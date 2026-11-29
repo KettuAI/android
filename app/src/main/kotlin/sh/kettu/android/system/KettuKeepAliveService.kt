@@ -263,6 +263,23 @@ class KettuKeepAliveService : Service() {
         private val stateMachine = KeepAliveStateMachine()
         private var activeService: KettuKeepAliveService? = null
 
+        /**
+         * Optional provider supplying the active Android 16+ Promoted Live Update `(notificationId, Notification)`.
+         * When non-null, [KettuKeepAliveService] attaches `startForeground()` directly to that single unified
+         * Live Update notification instead of posting a duplicate `NOTIFICATION_ID` keep-alive banner, and uses
+         * `STOP_FOREGROUND_DETACH` on stop so the Live Update capsule stays seamless across foreground/done transitions.
+         */
+        @Volatile
+        var liveUpdateProvider: (() -> Pair<Int, Notification>?)? = null
+
+        /** Detaches foreground service ownership if a unified Live Update notification is being explicitly cancelled. */
+        fun detachIfUsing(notificationId: Int) {
+            val svc = synchronized(lock) { activeService } ?: return
+            if (svc.attachedLiveNotificationId == notificationId) {
+                svc.detachLiveUpdateForeground()
+            }
+        }
+
         /** 注册静默低优保活通知渠道（Android 8.0+）。 */
         fun ensureChannel(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -379,6 +396,8 @@ class KettuKeepAliveService : Service() {
 
         @SuppressLint("MissingPermission")
         private fun postNotificationUpdate(context: Context, runningCount: Int, waitingCount: Int) {
+            // When unified with the active Live Update notification, FluidCloudLiveUpdates updates it in-place.
+            if (synchronized(lock) { activeService?.attachedLiveNotificationId != null }) return
             if (!hasNotificationPermission(context)) return
             ensureChannel(context)
             val notification = buildNotification(context, runningCount, waitingCount)
@@ -446,7 +465,19 @@ class KettuKeepAliveService : Service() {
         }
     }
 
+    @Volatile
+    private var attachedLiveNotificationId: Int? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun detachLiveUpdateForeground() {
+        if (attachedLiveNotificationId != null) {
+            attachedLiveNotificationId = null
+            runCatching {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+            }
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val isStopAction = intent?.action == ACTION_STOP
@@ -467,21 +498,35 @@ class KettuKeepAliveService : Service() {
                 return START_NOT_STICKY
             }
             is KeepAliveCommandAction.PromoteToForeground -> {
-                ensureChannel(this)
-                val notification = buildNotification(
-                    context = this,
-                    runningCount = commandAction.runningCount,
-                    waitingCount = commandAction.waitingCount,
-                )
+                val unifiedLive = liveUpdateProvider?.invoke()
+                val fgId: Int
+                val notification: Notification
+                if (unifiedLive != null) {
+                    fgId = unifiedLive.first
+                    notification = unifiedLive.second
+                    attachedLiveNotificationId = fgId
+                    // Ensure no stale standalone keep-alive banner lingers alongside the unified island.
+                    runCatching { NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID) }
+                } else {
+                    ensureChannel(this)
+                    fgId = NOTIFICATION_ID
+                    notification = buildNotification(
+                        context = this,
+                        runningCount = commandAction.runningCount,
+                        waitingCount = commandAction.waitingCount,
+                    )
+                    attachedLiveNotificationId = null
+                }
                 val promoted = try {
                     val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
                     } else {
                         0
                     }
-                    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+                    ServiceCompat.startForeground(this, fgId, notification, type)
                     true
                 } catch (t: Throwable) {
+                    attachedLiveNotificationId = null
                     // 服务由 startService() 拉起，晋升失败时仅记录日志并安全退出，不会触发系统崩溃
                     Log.w(TAG, "Failed to promote keep-alive service to foreground", t)
                     false
@@ -526,9 +571,16 @@ class KettuKeepAliveService : Service() {
     }
 
     private fun stopServiceCleanly(wasForeground: Boolean, startId: Int) {
+        val wasUnified = attachedLiveNotificationId != null
+        attachedLiveNotificationId = null
         if (wasForeground) {
+            val stopFlag = if (wasUnified) {
+                ServiceCompat.STOP_FOREGROUND_DETACH
+            } else {
+                ServiceCompat.STOP_FOREGROUND_REMOVE
+            }
             runCatching {
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                ServiceCompat.stopForeground(this, stopFlag)
             }
         }
         synchronized(lock) {
@@ -540,6 +592,13 @@ class KettuKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        val wasUnified = attachedLiveNotificationId != null
+        attachedLiveNotificationId = null
+        if (wasUnified) {
+            runCatching {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+            }
+        }
         synchronized(lock) {
             if (activeService === this) {
                 activeService = null

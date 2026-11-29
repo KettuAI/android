@@ -2851,6 +2851,7 @@ private fun NotificationsSettingsSubScreen(
     val hostPairs = ui.hosts.map { it to it.state.collectAsState().value }
 
     var systemGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
+    var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
@@ -2873,6 +2874,11 @@ private fun NotificationsSettingsSubScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 systemGranted = app.notifications.hasPermission()
+                val nextPromoted = app.notifications.canPostPromotedNotifications()
+                if (nextPromoted != promotedGranted) {
+                    promotedGranted = nextPromoted
+                    app.syncWidgetsAndLiveNotifications()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -3063,12 +3069,8 @@ private fun NotificationsSettingsSubScreen(
                     header = if (KettuStrings.isChinese()) "这台设备上的展示方式" else "On this device",
                 ) {
                     SettingsToggleRow(
-                        title = if (KettuStrings.isChinese()) "Live Updates 持续等待通知" else "Live Updates",
-                        subtitle = if (KettuStrings.isChinese()) {
-                            "有请求等待你批准时，在状态栏与锁屏保持一条常驻实时提醒"
-                        } else {
-                            "Keep an ongoing status bar and Lock Screen banner while requests wait for you"
-                        },
+                        title = KettuStrings.t("Live Updates"),
+                        subtitle = KettuStrings.t("Show live session progress, approvals, and completion in the status bar and Lock Screen"),
                         icon = KettuIcon.Activity,
                         checked = liveUpdates,
                         enabled = controlsActive,
@@ -3078,6 +3080,32 @@ private fun NotificationsSettingsSubScreen(
                             app.syncWidgetsAndLiveNotifications()
                         },
                     )
+                    if (Build.VERSION.SDK_INT >= 36) {
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = KettuStrings.t("Promoted notifications permission"),
+                            subtitle = if (promotedGranted) {
+                                KettuStrings.t("Allowed for status bar pill and Lock Screen")
+                            } else {
+                                KettuStrings.t("Tap to enable in system notification settings")
+                            },
+                            icon = KettuIcon.Bell,
+                            value = if (promotedGranted) KettuStrings.t("Allowed") else KettuStrings.t("Enable"),
+                            valueColor = if (promotedGranted) colors.ok else colors.warning,
+                            showChevron = true,
+                            onClick = {
+                                val promotedIntent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                                }
+                                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                                }
+                                if (runCatching { activity.startActivity(promotedIntent) }.isFailure) {
+                                    runCatching { activity.startActivity(fallback) }
+                                }
+                            },
+                        )
+                    }
                     SettingsRowDivider()
                     SettingsToggleRow(
                         title = if (KettuStrings.isChinese()) "后台运行会话时保持连接" else "Keep connection active in background",

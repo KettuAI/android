@@ -42,6 +42,7 @@ class KettuNotificationManager(private val context: Context) {
         const val EXTRA_REQUEST_ID = "request_id"
         const val EXTRA_OPTION_ID = "option_id"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
+        const val EXTRA_OPEN_OVERVIEW = "open_overview"
 
         private const val LIVE_NOTIFICATION_ID = 90001
 
@@ -52,12 +53,20 @@ class KettuNotificationManager(private val context: Context) {
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
             }
+
+        /** Opens the Overview screen to inspect multiple concurrent sessions. */
+        fun overviewIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_OVERVIEW, true)
+            }
     }
 
     private class Shown(val kind: HostAttention.Kind, var applied: Boolean = false)
 
     private val prefs = context.getSharedPreferences("kettu_notify_prefs", Context.MODE_PRIVATE)
     private val shown = ConcurrentHashMap<String, Shown>()
+    private val liveUpdates = LiveUpdatesController(context)
     private var waitingSince = 0L
 
     /** Settings > Allow notifications, which every notification of Kettu's follows. */
@@ -67,6 +76,7 @@ class KettuNotificationManager(private val context: Context) {
             prefs.edit().putBoolean("notificationsEnabled", value).apply()
             if (!value) {
                 KettuKeepAliveService.stop(context)
+                liveUpdates.cancel()
                 shown.clear()
                 NotificationManagerCompat.from(context).cancelAll()
             }
@@ -78,7 +88,46 @@ class KettuNotificationManager(private val context: Context) {
 
     var liveUpdatesEnabled: Boolean
         get() = prefs.getBoolean("liveUpdatesEnabled", true)
-        set(value) = prefs.edit().putBoolean("liveUpdatesEnabled", value).apply()
+        set(value) {
+            prefs.edit().putBoolean("liveUpdatesEnabled", value).apply()
+            if (!value) liveUpdates.cancel()
+        }
+
+    fun canPostPromotedNotifications(): Boolean = liveUpdates.canPostPromoted()
+
+    fun dismissLiveUpdate() {
+        liveUpdates.dismissTransient()
+    }
+
+    /** Returns `(LIVE_PROMOTED_NOTIFICATION_ID, Notification)` when an active Android 16+ Live Update is posted. */
+    fun currentLiveUpdateForegroundPair(): Pair<Int, Notification>? =
+        liveUpdates.currentForegroundNotificationPair()
+
+    fun updateLiveUpdateDigest(
+        hostId: String,
+        sessionId: String,
+        updater: (LiveSessionDigest) -> LiveSessionDigest,
+    ): Boolean = liveUpdates.updateDigest(hostId, sessionId, updater)
+
+    fun currentLiveUpdateDigest(hostId: String, sessionId: String): LiveSessionDigest? =
+        liveUpdates.currentDigest(hostId, sessionId)
+
+    fun pruneLiveUpdates(knownKeys: Set<String>) {
+        liveUpdates.pruneToKnownKeys(knownKeys)
+    }
+
+    fun removeLiveUpdateHost(hostId: String) {
+        liveUpdates.removeHost(hostId)
+    }
+
+    fun syncLiveUpdates(allSessions: List<LiveSessionRef>): LiveUpdateReducer.Snapshot? =
+        liveUpdates.sync(
+            enabled = enabled,
+            liveUpdatesEnabled = liveUpdatesEnabled,
+            hasPermission = hasPermission(),
+            showLockScreenDetails = showLockScreenDetails,
+            allSessions = allSessions,
+        )
 
     /** 是否在有运行中会话或待处理请求且退入后台时按需保持加密长连接。 */
     var keepAliveInBackgroundEnabled: Boolean
@@ -90,7 +139,7 @@ class KettuNotificationManager(private val context: Context) {
             }
         }
 
-    /** 创建通知渠道（Android 8.0+）。 */
+    /** 创建通知渠道（Android 8.0+；API 36+ 使用 Promoted Live Updates 渠道替代旧版低优通道）。 */
     fun ensureChannels() {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val attention = NotificationChannel(
@@ -108,15 +157,21 @@ class KettuNotificationManager(private val context: Context) {
         ).apply {
             description = KettuStrings.t("Finished turns and errors")
         }
-        val live = NotificationChannel(
-            CHANNEL_LIVE,
-            KettuStrings.t("Live updates"),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = KettuStrings.t("Ongoing requests waiting for your answer")
-            setShowBadge(false)
+        val channels = mutableListOf(attention, updates)
+        if (Build.VERSION.SDK_INT < 36) {
+            channels += NotificationChannel(
+                CHANNEL_LIVE,
+                KettuStrings.t("Live updates"),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = KettuStrings.t("Ongoing requests waiting for your answer")
+                setShowBadge(false)
+            }
         }
-        nm.createNotificationChannels(listOf(attention, updates, live))
+        nm.createNotificationChannels(channels)
+        if (Build.VERSION.SDK_INT >= 36) {
+            liveUpdates.ensureChannel()
+        }
         KettuKeepAliveService.ensureChannel(context)
     }
 
@@ -385,12 +440,22 @@ class NotificationActionReceiver : BroadcastReceiver() {
         var onQuickAnswer: (
             (hostId: String, sessionId: String, requestId: String, optionId: String?, allow: Boolean) -> Unit
         )? = null
+
+        @Volatile
+        var onDismissLiveUpdate: (() -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == KettuKeepAliveService.ACTION_STOP_BROADCAST) {
             KettuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(KettuKeepAliveService.NOTIFICATION_ID) }
+            return
+        }
+        if (intent.action == LiveUpdatesController.ACTION_DISMISS_LIVE_UPDATE) {
+            onDismissLiveUpdate?.invoke()
+            runCatching {
+                NotificationManagerCompat.from(context).cancel(LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID)
+            }
             return
         }
         val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return

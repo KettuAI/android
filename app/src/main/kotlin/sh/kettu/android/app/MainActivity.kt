@@ -164,6 +164,10 @@ class MainActivity : AppCompatActivity() {
             appModel.playBenchTurn()
         }
         intent.data?.let { appModel.handleIncomingUri(it) }
+        if (intent.getBooleanExtra(KettuNotificationManager.EXTRA_OPEN_OVERVIEW, false)) {
+            appModel.navigateTo(AppRoute.Overview)
+            return
+        }
         val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID)
         val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID)
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {

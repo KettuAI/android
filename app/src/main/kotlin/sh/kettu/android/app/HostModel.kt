@@ -569,6 +569,7 @@ class HostModel(
     internal fun onSessionShown(sessionId: String) {
         if (shownSessionIds.add(sessionId)) {
             syncShownSessions()
+            app?.syncWidgetsAndLiveNotifications()
         }
     }
 
@@ -576,6 +577,7 @@ class HostModel(
     internal fun onSessionHidden(sessionId: String) {
         if (shownSessionIds.remove(sessionId)) {
             syncShownSessions()
+            app?.syncWidgetsAndLiveNotifications()
         }
         trimOldSessionModels()
     }
@@ -1021,8 +1023,13 @@ class HostModel(
             .getOrDefault(NotificationChoices())
     }
 
+    /** Synchronously reads cached notification choices if already fetched for this computer. */
+    val cachedNotificationChoices: NotificationChoices?
+        get() = notificationChoices
+
     fun rememberNotificationChoices(choices: NotificationChoices) {
         notificationChoices = choices
+        app?.syncWidgetsAndLiveNotifications()
     }
 
     /**

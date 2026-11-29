@@ -34,7 +34,14 @@ import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
+import sh.kettu.android.system.LiveSessionRef
+import sh.kettu.android.system.LiveUpdateMarkdown
+import sh.kettu.android.system.LiveUpdateReducer
 import sh.kettu.android.system.NotificationActionReceiver
+import sh.kettu.kit.client.outline
+import sh.kettu.kit.client.sessionOutputs
+import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.ui.common.KettuToast
@@ -196,6 +203,12 @@ class AppModel(val context: Context) {
     private var demoChannel: FixtureChannel? = null
     /** 应用当前是否处于后台，用于控制按需后台长连接保活服务启停。 */
     private var inBackground: Boolean = false
+    private val liveTurnStartByKey = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val liveOutlineFetchedForTurn = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val liveOutputsFetchedForPlan = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val liveOutputsFetchedForEnd = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val liveReplyBaselineByKey = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val liveChoicesPrefetchingHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         KettuStrings.currentLocale = _state.value.language
@@ -240,6 +253,16 @@ class AppModel(val context: Context) {
     private fun wireNotificationQuickAnswer() {
         NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow ->
             hostModels[hostId]?.answerFromNotification(sessionId, requestId, optionId, allow)
+        }
+        NotificationActionReceiver.onDismissLiveUpdate = {
+            notifications.dismissLiveUpdate()
+        }
+        KettuKeepAliveService.liveUpdateProvider = {
+            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                notifications.currentLiveUpdateForegroundPair()
+            } else {
+                null
+            }
         }
     }
 
@@ -359,6 +382,7 @@ class AppModel(val context: Context) {
         val toRemove = hostModels.keys.filter { it !in desiredIds && it != demoHostId }
         for (id in toRemove) {
             hostModels.remove(id)?.stop()
+            clearLiveUpdateStateForHost(id)
         }
 
         // 启动新增主机连接（优先接管刚刚配对成功的现成通道，避免断线重连和双连接竞态）
@@ -707,12 +731,14 @@ class AppModel(val context: Context) {
     fun onActivityStarted() {
         inBackground = false
         KettuKeepAliveService.stop(context)
+        syncWidgetsAndLiveNotifications()
     }
 
     /** Activity 回到前台时调用：确保保活已停、自动续装已获权的更新包，并复位手动关闭授权浏览器后挂起的登录态。 */
     fun onActivityResumed() {
         inBackground = false
         KettuKeepAliveService.stop(context)
+        syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
         val pending = pendingOAuthCallback ?: return
         oauthResumeCancelJob?.cancel()
@@ -875,16 +901,51 @@ class AppModel(val context: Context) {
                 .filter { it.status.isRunning && it.prepared == null && !hostState.isSessionArchived(it.id) }
                 .map { h to it }
         }
+        val inFront = !inBackground &&
+            ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        val knownSessionKeys = HashSet<String>()
+        val allSessionRefs = allHosts.flatMap { h ->
+            val hostState = h.state.value
+            val cachedChoices = h.cachedNotificationChoices
+            if (cachedChoices == null && h.isOnline && android.os.Build.VERSION.SDK_INT >= 36) {
+                prefetchHostNotificationChoices(h)
+            }
+            val choices = cachedChoices ?: NotificationChoices()
+            hostState.sessions
+                .filter {
+                    it.origin != SessionOrigin.SUBAGENT &&
+                        !it.missing &&
+                        it.prepared == null &&
+                        !hostState.isSessionArchived(it.id)
+                }
+                .map { session ->
+                    knownSessionKeys.add("${h.id}:${session.id}")
+                    LiveSessionRef(
+                        hostId = h.id,
+                        hostName = hostState.name,
+                        session = session,
+                        choices = choices,
+                        suppressedInForeground = inFront && h.isShowing(session.id),
+                    )
+                }
+        }
         val totalWaiting = waitingSessions.sumOf { it.second.permissionCount }
         val firstWaiting = waitingSessions.firstOrNull()
-        notifications.updateLiveWaiting(
-            waitingCount = totalWaiting,
-            latestHostId = firstWaiting?.first?.id,
-            latestHostName = firstWaiting?.first?.state?.value?.name,
-            latestSessionId = firstWaiting?.second?.id,
-            latestSessionTitle = firstWaiting?.second?.title,
-            latestSummary = firstWaiting?.second?.description,
-        )
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            pruneLiveUpdateSessionState(knownSessionKeys)
+            notifications.updateLiveWaiting(waitingCount = 0)
+            val lead = notifications.syncLiveUpdates(allSessionRefs)
+            refreshLeadLiveUpdateDigest(lead, allHosts)
+        } else {
+            notifications.updateLiveWaiting(
+                waitingCount = totalWaiting,
+                latestHostId = firstWaiting?.first?.id,
+                latestHostName = firstWaiting?.first?.state?.value?.name,
+                latestSessionId = firstWaiting?.second?.id,
+                latestSessionTitle = firstWaiting?.second?.title,
+                latestSummary = firstWaiting?.second?.description,
+            )
+        }
         // 按需同步后台保活服务：仅在前台退出窗口内允许拉起，深后台只维持/更新通知或空闲自动停止
         KettuKeepAliveService.sync(
             context = context,
@@ -933,6 +994,125 @@ class AppModel(val context: Context) {
                     context,
                     WidgetPlanSnapshot(accounts = planAccounts),
                 )
+            }
+        }
+    }
+
+    private fun prefetchHostNotificationChoices(host: HostModel) {
+        if (!liveChoicesPrefetchingHosts.add(host.id)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                host.notificationChoices()
+            } finally {
+                liveChoicesPrefetchingHosts.remove(host.id)
+            }
+            syncWidgetsAndLiveNotifications()
+        }
+    }
+
+    private fun clearLiveUpdateStateForHost(hostId: String) {
+        val prefix = "$hostId:"
+        liveTurnStartByKey.keys.removeAll { it.startsWith(prefix) }
+        liveOutlineFetchedForTurn.keys.removeAll { it.startsWith(prefix) }
+        liveOutputsFetchedForPlan.keys.removeAll { it.startsWith(prefix) }
+        liveOutputsFetchedForEnd.keys.removeAll { it.startsWith(prefix) }
+        liveReplyBaselineByKey.keys.removeAll { it.startsWith(prefix) }
+        liveChoicesPrefetchingHosts.remove(hostId)
+        notifications.removeLiveUpdateHost(hostId)
+    }
+
+    private fun pruneLiveUpdateSessionState(knownKeys: Set<String>) {
+        liveTurnStartByKey.keys.retainAll(knownKeys)
+        liveOutlineFetchedForTurn.keys.retainAll(knownKeys)
+        liveOutputsFetchedForPlan.keys.retainAll(knownKeys)
+        liveOutputsFetchedForEnd.keys.retainAll(knownKeys)
+        liveReplyBaselineByKey.keys.retainAll(knownKeys)
+        notifications.pruneLiveUpdates(knownKeys)
+    }
+
+    /**
+     * Event-driven digest fetch for the single currently selected lead session.
+     *
+     * Avoids fixed-interval polling (each `sessions.outline` / `sessions.outputs` triggers a
+     * `checkpoint()` flush on the host). Only runs when:
+     * - Promoted Live Updates permission is actually granted (`canPostPromotedNotifications`),
+     * - the lead host is online, and
+     * - content details are allowed by both global and per-host privacy settings (`lead.showDetails`).
+     *
+     * Fetch triggers:
+     * - `sessions.outline`: at most once per turn start (`turnStartedAt`).
+     * - `sessions.outputs`: only when `session.plan` changes or once when a turn finishes (`DONE` / `ERROR`).
+     */
+    private fun refreshLeadLiveUpdateDigest(
+        lead: LiveUpdateReducer.Snapshot?,
+        allHosts: List<HostModel>,
+    ) {
+        if (lead == null || !lead.showDetails) return
+        if (!notifications.enabled || !notifications.liveUpdatesEnabled || !notifications.hasPermission()) return
+        if (!notifications.canPostPromotedNotifications()) return
+
+        val host = allHosts.firstOrNull { it.id == lead.hostId } ?: return
+        if (!host.isOnline) return
+        val session = host.state.value.sessions.firstOrNull { it.id == lead.sessionId } ?: return
+        val key = "${lead.hostId}:${lead.sessionId}"
+        val client = host.client
+
+        val turnStart = session.turnStartedAt?.toLong()
+        val prevTurnStart = liveTurnStartByKey[key]
+        if (turnStart != null && prevTurnStart != turnStart) {
+            liveTurnStartByKey[key] = turnStart
+            notifications.currentLiveUpdateDigest(lead.hostId, lead.sessionId)?.latestReply?.let { oldReply ->
+                liveReplyBaselineByKey[key] = oldReply
+            }
+        }
+        val turnMarker = turnStart ?: liveTurnStartByKey[key] ?: session.updatedAt.toLong()
+
+        val needOutline = liveOutlineFetchedForTurn[key] != turnMarker
+        val plan = session.plan?.takeIf { it.total > 0 }
+        val planSig = plan?.let { "${it.done}/${it.total}|${it.current?.text.orEmpty()}" }
+        val needOutputsForPlan = planSig != null && liveOutputsFetchedForPlan[key] != planSig
+        val isTerminal = lead.kind == LiveUpdateReducer.Kind.DONE || lead.kind == LiveUpdateReducer.Kind.ERROR
+        val needOutputsForEnd = isTerminal && liveOutputsFetchedForEnd[key] != turnMarker
+
+        if (needOutline) {
+            liveOutlineFetchedForTurn[key] = turnMarker
+            scope.launch(Dispatchers.IO) {
+                val entries = runCatching { client.outline(session.id) }.getOrNull() ?: return@launch
+                val latest = entries.lastOrNull { it.text.isNotBlank() || !it.title.isNullOrBlank() } ?: return@launch
+                val cleanPrompt = LiveUpdateMarkdown.summarize(latest.text, maxChars = 90)
+                    ?: LiveUpdateMarkdown.summarize(latest.title, maxChars = 90)
+                    ?: return@launch
+                val changed = notifications.updateLiveUpdateDigest(lead.hostId, lead.sessionId) { prev ->
+                    prev.copy(latestPrompt = cleanPrompt)
+                }
+                if (changed) {
+                    syncWidgetsAndLiveNotifications()
+                }
+            }
+        }
+
+        if (needOutputsForPlan || needOutputsForEnd) {
+            if (planSig != null) liveOutputsFetchedForPlan[key] = planSig
+            if (isTerminal) liveOutputsFetchedForEnd[key] = turnMarker
+            scope.launch(Dispatchers.IO) {
+                val outputs = runCatching { client.sessionOutputs(session.id) }.getOrNull() ?: return@launch
+                val cleanReply = LiveUpdateMarkdown.summarize(outputs.reply, maxChars = 180)
+                val turnMs = outputs.turnMs?.toLong()?.takeIf { it > 0L }
+                val todos = outputs.plan.orEmpty()
+                val activeTurn = liveTurnStartByKey[key] ?: outputs.turnStartedAt?.toLong()
+                val baseline = liveReplyBaselineByKey[key]
+                val freshForTurn = if (cleanReply != null && cleanReply != baseline) activeTurn else null
+                val changed = notifications.updateLiveUpdateDigest(lead.hostId, lead.sessionId) { prev ->
+                    prev.copy(
+                        latestReply = cleanReply ?: prev.latestReply,
+                        lastTurnMs = turnMs ?: prev.lastTurnMs,
+                        replyUpdatedForTurn = freshForTurn ?: prev.replyUpdatedForTurn,
+                        todoItems = todos,
+                    )
+                }
+                if (changed) {
+                    syncWidgetsAndLiveNotifications()
+                }
             }
         }
     }
