@@ -32,9 +32,16 @@ import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KettuAppIcon
+import sh.kettu.android.system.FluidCloudLiveUpdates
+import sh.kettu.android.system.FluidCloudMarkdown
+import sh.kettu.android.system.HostSessionRef
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
 import sh.kettu.android.system.NotificationActionReceiver
+import sh.kettu.kit.client.outline
+import sh.kettu.kit.client.sessionOutputs
+import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.UserContent
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.ui.common.KettuToast
@@ -196,6 +203,12 @@ class AppModel(val context: Context) {
     private var demoChannel: FixtureChannel? = null
     /** 应用当前是否处于后台，用于控制按需后台长连接保活服务启停。 */
     private var inBackground: Boolean = false
+    private val fluidPrevActiveKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val fluidLastTurnStartByKey = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val fluidReplyBaselineByKey = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val fluidLastPlanSigByKey = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val fluidLastOutlineFetchMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val fluidLastOutputsFetchMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     init {
         KettuStrings.currentLocale = _state.value.language
@@ -240,6 +253,29 @@ class AppModel(val context: Context) {
     private fun wireNotificationQuickAnswer() {
         NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow ->
             hostModels[hostId]?.answerFromNotification(sessionId, requestId, optionId, allow)
+        }
+        NotificationActionReceiver.onCancelSession = { hostId, sessionId ->
+            scope.launch {
+                runCatching { hostModels[hostId]?.client?.cancel(sessionId) }
+            }
+        }
+        NotificationActionReceiver.onDismissIsland = {
+            notifications.dismissFluidCloud()
+        }
+        NotificationActionReceiver.onQuickReply = { hostId, sessionId, text, isRunning ->
+            notifications.recordFluidCloudQuickReply(hostId, sessionId, text)
+            syncWidgetsAndLiveNotifications()
+            scope.launch(Dispatchers.IO) {
+                val client = hostModels[hostId]?.client ?: return@launch
+                val payload = listOf(UserContent.Text(text))
+                runCatching {
+                    if (isRunning) {
+                        client.queue(sessionId, payload)
+                    } else {
+                        client.prompt(sessionId, payload)
+                    }
+                }
+            }
         }
     }
 
@@ -875,16 +911,28 @@ class AppModel(val context: Context) {
                 .filter { it.status.isRunning && it.prepared == null && !hostState.isSessionArchived(it.id) }
                 .map { h to it }
         }
+        val allSessionRefs = allHosts.flatMap { h ->
+            val hostState = h.state.value
+            hostState.sessions
+                .filter { it.prepared == null && !hostState.isSessionArchived(it.id) }
+                .map { HostSessionRef(hostId = h.id, hostName = hostState.name, session = it) }
+        }
         val totalWaiting = waitingSessions.sumOf { it.second.permissionCount }
         val firstWaiting = waitingSessions.firstOrNull()
-        notifications.updateLiveWaiting(
-            waitingCount = totalWaiting,
-            latestHostId = firstWaiting?.first?.id,
-            latestHostName = firstWaiting?.first?.state?.value?.name,
-            latestSessionId = firstWaiting?.second?.id,
-            latestSessionTitle = firstWaiting?.second?.title,
-            latestSummary = firstWaiting?.second?.description,
-        )
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            notifications.updateLiveWaiting(waitingCount = 0)
+            notifications.syncFluidCloud(allSessionRefs)
+            refreshFluidCloudDigests(allSessionRefs)
+        } else {
+            notifications.updateLiveWaiting(
+                waitingCount = totalWaiting,
+                latestHostId = firstWaiting?.first?.id,
+                latestHostName = firstWaiting?.first?.state?.value?.name,
+                latestSessionId = firstWaiting?.second?.id,
+                latestSessionTitle = firstWaiting?.second?.title,
+                latestSummary = firstWaiting?.second?.description,
+            )
+        }
         // 按需同步后台保活服务：仅在前台退出窗口内允许拉起，深后台只维持/更新通知或空闲自动停止
         KettuKeepAliveService.sync(
             context = context,
@@ -935,6 +983,101 @@ class AppModel(val context: Context) {
                 )
             }
         }
+    }
+
+    private fun refreshFluidCloudDigests(allSessionRefs: List<HostSessionRef>) {
+        if (!notifications.enabled || !notifications.liveUpdatesEnabled || !notifications.hasPermission()) return
+        val now = System.currentTimeMillis()
+        val currentActive = mutableSetOf<String>()
+
+        for (ref in allSessionRefs) {
+            val s = ref.session
+            val key = "${ref.hostId}:${s.id}"
+            val isWaiting = s.permissionCount > 0 || s.status == SessionStatus.AWAITING_PERMISSION
+            val isRunning = s.status.isRunning || s.turnStartedAt != null
+            val isActive = isWaiting || isRunning
+            val wasActive = fluidPrevActiveKeys.contains(key)
+            if (isActive) currentActive.add(key)
+
+            val justFinished = wasActive && !isActive
+            if (!isActive && !justFinished) continue
+
+            val turnStart = s.turnStartedAt?.toLong()
+            val isNewTurn = turnStart != null && fluidLastTurnStartByKey[key] != turnStart
+            if (isNewTurn) {
+                fluidLastTurnStartByKey[key] = turnStart
+                notifications.currentFluidCloudDigest(ref.hostId, s.id)?.latestReply?.let { oldReply ->
+                    fluidReplyBaselineByKey[key] = oldReply
+                }
+            }
+
+            val existing = notifications.currentFluidCloudDigest(ref.hostId, s.id)
+            val hasPrompt = !existing?.latestPrompt.isNullOrBlank()
+            val lastOutlineMs = fluidLastOutlineFetchMs[key] ?: 0L
+            val needOutline = isNewTurn || justFinished ||
+                (!hasPrompt && isActive && now - lastOutlineMs >= 3_000L) ||
+                (isRunning && now - lastOutlineMs >= 15_000L)
+
+            val plan = s.plan?.takeIf { it.total > 0 }
+            val planSig = plan?.let { "${it.done}/${it.total}|${it.current?.text.orEmpty()}" }
+            val planChanged = if (planSig == null) {
+                fluidLastPlanSigByKey.remove(key) != null
+            } else {
+                val changed = fluidLastPlanSigByKey[key] != planSig || existing?.todoItems.isNullOrEmpty()
+                fluidLastPlanSigByKey[key] = planSig
+                changed
+            }
+            val lastOutputsMs = fluidLastOutputsFetchMs[key] ?: 0L
+            val needOutputs = justFinished || planChanged ||
+                (isRunning && now - lastOutputsMs >= 8_000L)
+
+            if (!needOutline && !needOutputs) continue
+            val client = hostModels[ref.hostId]?.client ?: continue
+
+            if (needOutline) {
+                fluidLastOutlineFetchMs[key] = now
+                scope.launch(Dispatchers.IO) {
+                    val entries = runCatching { client.outline(s.id) }.getOrNull() ?: return@launch
+                    val latest = entries.lastOrNull { it.text.isNotBlank() || !it.title.isNullOrBlank() } ?: return@launch
+                    val cleanPrompt = FluidCloudMarkdown.cleanPrompt(latest.text)
+                        ?: FluidCloudMarkdown.cleanPrompt(latest.title)
+                        ?: return@launch
+                    val changed = notifications.updateFluidCloudDigest(ref.hostId, s.id) { prev ->
+                        prev.copy(latestPrompt = cleanPrompt)
+                    }
+                    if (changed) {
+                        syncWidgetsAndLiveNotifications()
+                    }
+                }
+            }
+
+            if (needOutputs) {
+                fluidLastOutputsFetchMs[key] = now
+                scope.launch(Dispatchers.IO) {
+                    val outputs = runCatching { client.sessionOutputs(s.id) }.getOrNull() ?: return@launch
+                    val cleanReply = FluidCloudMarkdown.stripMarkdownSummary(outputs.reply)
+                    val turnMs = outputs.turnMs?.toLong()?.takeIf { it > 0L }
+                    val todos = outputs.plan.orEmpty()
+                    val activeTurn = fluidLastTurnStartByKey[key] ?: outputs.turnStartedAt?.toLong()
+                    val baseline = fluidReplyBaselineByKey[key]
+                    val freshForTurn = if (cleanReply != null && cleanReply != baseline) activeTurn else null
+                    val changed = notifications.updateFluidCloudDigest(ref.hostId, s.id) { prev ->
+                        prev.copy(
+                            latestReply = cleanReply ?: prev.latestReply,
+                            lastTurnMs = turnMs ?: prev.lastTurnMs,
+                            replyUpdatedForTurn = freshForTurn ?: prev.replyUpdatedForTurn,
+                            todoItems = todos,
+                        )
+                    }
+                    if (changed) {
+                        syncWidgetsAndLiveNotifications()
+                    }
+                }
+            }
+        }
+
+        fluidPrevActiveKeys.clear()
+        fluidPrevActiveKeys.addAll(currentActive)
     }
 
     private fun formatResetCountdown(resetsAtMs: Double): String {

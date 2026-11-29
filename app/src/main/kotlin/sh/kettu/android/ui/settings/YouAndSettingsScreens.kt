@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,6 +94,8 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.FluidCloudStyle
+import sh.kettu.android.system.FluidPreviewKind
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.BiometricHelper
@@ -2851,8 +2854,21 @@ private fun NotificationsSettingsSubScreen(
     val hostPairs = ui.hosts.map { it to it.state.collectAsState().value }
 
     var systemGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
+    var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
+    var batteryIgnored by remember {
+        mutableStateOf(
+            runCatching {
+                activity.getSystemService(PowerManager::class.java)
+                    ?.isIgnoringBatteryOptimizations(activity.packageName) == true
+            }.getOrDefault(false),
+        )
+    }
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
+    var fluidStyle by remember { mutableStateOf(app.notifications.fluidCloudStyle) }
+    var fluidHaptics by remember { mutableStateOf(app.notifications.fluidCloudHapticAlerts) }
+    var fluidPreviewActive by remember { mutableStateOf(app.notifications.isFluidCloudPreviewActive) }
+    var fluidDiagnostic by remember { mutableStateOf(app.notifications.fluidCloudDiagnosticSummary) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
     // 锁屏隐私开关：开启表示隐藏敏感会话与命令内容（对应 showLockScreenDetails == false）
     var hideLockScreenContent by remember { mutableStateOf(!app.notifications.showLockScreenDetails) }
@@ -2873,6 +2889,13 @@ private fun NotificationsSettingsSubScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 systemGranted = app.notifications.hasPermission()
+                promotedGranted = app.notifications.canPostPromotedNotifications()
+                batteryIgnored = runCatching {
+                    activity.getSystemService(PowerManager::class.java)
+                        ?.isIgnoringBatteryOptimizations(activity.packageName) == true
+                }.getOrDefault(false)
+                fluidPreviewActive = app.notifications.isFluidCloudPreviewActive
+                fluidDiagnostic = app.notifications.fluidCloudDiagnosticSummary
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -3063,11 +3086,11 @@ private fun NotificationsSettingsSubScreen(
                     header = if (KettuStrings.isChinese()) "这台设备上的展示方式" else "On this device",
                 ) {
                     SettingsToggleRow(
-                        title = if (KettuStrings.isChinese()) "Live Updates 持续等待通知" else "Live Updates",
+                        title = if (KettuStrings.isChinese()) "流体云 / Live Updates 实时更新" else "Live Updates & Fluid Cloud",
                         subtitle = if (KettuStrings.isChinese()) {
-                            "有请求等待你批准时，在状态栏与锁屏保持一条常驻实时提醒"
+                            "在 ColorOS 流体云、状态栏胶囊与锁屏实时展示任务进度、待审批与完成状态"
                         } else {
-                            "Keep an ongoing status bar and Lock Screen banner while requests wait for you"
+                            "Show live session progress, approvals, and completion in status bar pill and Lock Screen"
                         },
                         icon = KettuIcon.Activity,
                         checked = liveUpdates,
@@ -3078,6 +3101,158 @@ private fun NotificationsSettingsSubScreen(
                             app.syncWidgetsAndLiveNotifications()
                         },
                     )
+                    if (Build.VERSION.SDK_INT >= 36) {
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = if (KettuStrings.isChinese()) "系统流体云 / 实时更新权限" else "Promoted Live Updates permission",
+                            subtitle = if (promotedGranted) {
+                                if (KettuStrings.isChinese()) "已放行（支持胶囊与锁屏实况）" else "Allowed for status bar pill & Lock Screen"
+                            } else {
+                                if (KettuStrings.isChinese()) "未放行，点击前往系统通知设置开启" else "Tap to enable in system notification settings"
+                            },
+                            icon = KettuIcon.Bell,
+                            value = if (promotedGranted) {
+                                if (KettuStrings.isChinese()) "已开启" else "On"
+                            } else {
+                                if (KettuStrings.isChinese()) "去开启" else "Enable"
+                            },
+                            valueColor = if (promotedGranted) colors.ok else colors.warning,
+                            showChevron = true,
+                            onClick = {
+                                val promotedIntent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                                }
+                                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                                }
+                                if (runCatching { activity.startActivity(promotedIntent) }.isFailure) {
+                                    runCatching { activity.startActivity(fallback) }
+                                }
+                            },
+                        )
+                        SettingsRowDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (KettuStrings.isChinese()) "流体云卡片风格" else "Live Update card style",
+                                style = KettuType.body.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FluidCloudStyle.entries.forEach { st ->
+                                    val selected = fluidStyle == st
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) colors.control else colors.subtle)
+                                            .clickable {
+                                                fluidStyle = st
+                                                app.notifications.fluidCloudStyle = st
+                                                app.syncWidgetsAndLiveNotifications()
+                                                fluidDiagnostic = app.notifications.fluidCloudDiagnosticSummary
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = st.label(),
+                                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                            color = if (selected) Color.White else colors.ink2,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            // Interactive Live Update preview buttons for testing card styles without waiting for a live turn.
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val previews = listOf(
+                                    FluidPreviewKind.RUNNING to (if (KettuStrings.isChinese()) "预览运行" else "Run"),
+                                    FluidPreviewKind.WAITING to (if (KettuStrings.isChinese()) "预览审批" else "Wait"),
+                                    FluidPreviewKind.DONE to (if (KettuStrings.isChinese()) "预览摘要" else "Done"),
+                                )
+                                previews.forEach { (kind, lbl) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.subtle)
+                                            .clickable(enabled = controlsActive && liveUpdates) {
+                                                app.notifications.showFluidCloudPreview(kind)
+                                                fluidPreviewActive = app.notifications.isFluidCloudPreviewActive
+                                                fluidDiagnostic = app.notifications.fluidCloudDiagnosticSummary
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = lbl,
+                                            style = KettuType.tag,
+                                            color = if (controlsActive && liveUpdates) colors.ink else colors.faint,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                if (fluidPreviewActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.danger.copy(alpha = 0.14f))
+                                            .clickable {
+                                                app.notifications.clearFluidCloudPreview()
+                                                fluidPreviewActive = false
+                                                fluidDiagnostic = app.notifications.fluidCloudDiagnosticSummary
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (KettuStrings.isChinese()) "关闭" else "Stop",
+                                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.danger,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            fluidDiagnostic?.let { diag ->
+                                Text(
+                                    text = if (KettuStrings.isChinese()) "最近渲染：$diag" else "Last render: $diag",
+                                    style = KettuType.facts,
+                                    color = colors.faint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        SettingsRowDivider()
+                        SettingsToggleRow(
+                            title = if (KettuStrings.isChinese()) "待审批 / 出错轻震提醒" else "Haptic nudge on approval or error",
+                            subtitle = if (KettuStrings.isChinese()) {
+                                "新审批或任务异常出现时轻震一次，普通进度刷新保持静音"
+                            } else {
+                                "Gently vibrate once when a new approval or error appears"
+                            },
+                            icon = KettuIcon.Activity,
+                            checked = fluidHaptics,
+                            enabled = controlsActive && liveUpdates,
+                            onCheckedChange = { on ->
+                                fluidHaptics = on
+                                app.notifications.fluidCloudHapticAlerts = on
+                            },
+                        )
+                    }
                     SettingsRowDivider()
                     SettingsToggleRow(
                         title = if (KettuStrings.isChinese()) "后台运行会话时保持连接" else "Keep connection active in background",
@@ -3093,6 +3268,33 @@ private fun NotificationsSettingsSubScreen(
                             keepAliveInBackground = on
                             app.notifications.keepAliveInBackgroundEnabled = on
                             app.syncWidgetsAndLiveNotifications()
+                        },
+                    )
+                    SettingsRowDivider()
+                    SettingsItemRow(
+                        title = if (KettuStrings.isChinese()) "电池优化白名单" else "Battery optimization whitelist",
+                        subtitle = if (batteryIgnored) {
+                            if (KettuStrings.isChinese()) "已设为不受限制，息屏后流体云更新更稳定" else "Unrestricted for reliable background updates"
+                        } else {
+                            if (KettuStrings.isChinese()) "建议放行以防 ColorOS 息屏冻结长连接" else "Allow unrestricted background use"
+                        },
+                        icon = KettuIcon.Settings,
+                        value = if (batteryIgnored) {
+                            if (KettuStrings.isChinese()) "已放行" else "Allowed"
+                        } else {
+                            if (KettuStrings.isChinese()) "去设置" else "Configure"
+                        },
+                        valueColor = if (batteryIgnored) colors.ok else colors.warning,
+                        showChevron = true,
+                        onClick = {
+                            val batterySettings = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            val appDetails = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${activity.packageName}"),
+                            )
+                            if (runCatching { activity.startActivity(batterySettings) }.isFailure) {
+                                runCatching { activity.startActivity(appDetails) }
+                            }
                         },
                     )
                     SettingsRowDivider()
