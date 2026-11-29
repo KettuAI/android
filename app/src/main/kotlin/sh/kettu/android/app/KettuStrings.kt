@@ -26,11 +26,18 @@ object KettuStrings {
 
     /** Translates and formats a template compatible with Apple/iOS placeholders (%@, %lld, inflection). */
     fun tf(en: String, vararg args: Any?): String {
-        return formatAppleTemplate(
+        val formatted = formatAppleTemplate(
             template = t(en),
             locale = if (isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US,
             args = args,
         )
+        return if (isChinese()) {
+            formatted
+                .replace("这台 设备 ", "这台设备")
+                .replace("这台 设备", "这台设备")
+        } else {
+            formatted
+        }
     }
 
     private val INFLECT_REGEX = Regex("""\^\[([^\]]+)\]\(inflect:\s*true\)""")
@@ -2468,7 +2475,7 @@ object KettuStrings {
         m["Flashlight"] = "手电筒"
         m["Flashlight on"] = "手电筒已开"
         m["Flat"] = "平铺"
-        m["Flow"] = "Flow"
+        m["Flow"] = "流程"
         m["Flowchart"] = "Flowchart"
         m["Focus"] = "聚焦"
         m["Focus the page"] = "聚焦此页"
@@ -2757,7 +2764,7 @@ object KettuStrings {
         m["In this session's browser on %@ · with your sign-ins. Always allow keeps it for this project."] = "在 %@ 上本会话的浏览器里打开 · 带着你的登录状态。始终允许只对这个项目有效。"
         m["In use"] = "在用"
         m["In use · %@"] = "在用 · %@"
-        m["Inbox"] = "Inbox"
+        m["Inbox"] = "收件箱"
         m["Include %@ in the commit"] = "把 %@ 加入提交"
         m["Include recent messages"] = "包含最近消息"
         m["Include session title and request summary on the lock screen"] = "在锁屏通知中显示会话标题和请求摘要"
@@ -5843,7 +5850,7 @@ object KettuStrings {
         m["Time of day"] = "一天中的时段"
         m["Time range"] = "时间范围"
         m["Timed out"] = "已超时"
-        m["Timeline"] = "Timeline"
+        m["Timeline"] = "时间线"
         m["Title"] = "标题"
         m["Title (max 80 chars)"] = "标题（最多 80 字）"
         m["to"] = "改为"

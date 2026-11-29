@@ -997,7 +997,7 @@ fun NewSessionScreen(
                         val modeOpt = activeOptions.firstOrNull { it.category == ConfigOption.Category.MODE }
                         val activeSpeed = remember(activeOptions) { activeOptions.activeSpeed() }
                         val modelLabel = modelOpt?.valueName?.takeIf { it.isNotBlank() }
-                        val modeLabel = modeOpt?.valueName?.takeIf { it.isNotBlank() }
+                        val modeLabel = modeOpt?.valueName?.takeIf { it.isNotBlank() }?.let { KettuStrings.t(it) }
                         val primaryLabel = modelLabel ?: modeLabel ?: KettuStrings.t("Options")
                         val secondaryLabel = if (modelLabel != null) modeLabel else null
                         val pillA11y = formatModelAccessibilityLabel(

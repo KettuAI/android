@@ -201,7 +201,12 @@ internal fun HostPageTopBar(
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
-                KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
+                KettuIconView(
+                    icon = KettuIcon.Back,
+                    size = 18.dp,
+                    tint = colors.ink,
+                    contentDescription = KettuStrings.t("Back"),
+                )
             }
             Column(
                 modifier = Modifier

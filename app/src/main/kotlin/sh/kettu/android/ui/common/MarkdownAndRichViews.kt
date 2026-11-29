@@ -905,7 +905,7 @@ private fun BareIconAction(
 ) {
     Box(
         modifier = Modifier
-            .size(30.dp)
+            .size(36.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .semantics { this.contentDescription = contentDescription },
@@ -944,36 +944,54 @@ fun MarkdownCodeCard(
 
     if (isCommandBar) {
         val lines = remember(trimmedCode) { trimmedCode.split('\n') }
+        val scrollState = rememberScrollState()
         Row(
             modifier = modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.codeBlock)
                 .then(ringModifier)
-                .padding(start = 13.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.Top,
+                .padding(start = 13.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 3.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                lines.forEach { line ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "$",
-                            style = KettuType.code.copy(lineHeight = 19.sp),
-                            color = colors.threadFaint,
-                        )
-                        Text(
-                            text = line,
-                            style = KettuType.code.copy(lineHeight = 19.sp),
-                            color = colors.ink,
-                        )
+            Box(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState)
+                        .padding(top = 3.dp, bottom = 3.dp, end = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    lines.forEach { line ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "$",
+                                style = KettuType.code.copy(lineHeight = 19.sp),
+                                color = colors.threadFaint,
+                            )
+                            Text(
+                                text = line,
+                                style = KettuType.code.copy(lineHeight = 19.sp),
+                                color = colors.ink,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
+                }
+                if (scrollState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(24.dp)
+                            .height(26.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, colors.codeBlock),
+                                ),
+                            ),
+                    )
                 }
             }
             Row(
@@ -997,7 +1015,7 @@ fun MarkdownCodeCard(
                         .clip(RoundedCornerShape(999.dp))
                         .background(colors.primaryBg)
                         .clickable { onRunShellCommand?.invoke(code.trim(), "run") }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                 )
                 BareIconAction(
                     icon = KettuIcon.Terminal,

@@ -3336,9 +3336,9 @@ private fun AppearanceSettingsSubScreen(
                 SettingsGroupSection(
                     header = if (KettuStrings.isChinese()) "导航栏" else "Navigation",
                     footer = if (KettuStrings.isChinese()) {
-                        "默认仅显示图标，与 iOS 保持一致；开启后在图标下方显示文字名称。"
+                        "默认在底部导航栏图标下方显示文字名称；关闭后仅显示图标，界面更紧凑。"
                     } else {
-                        "Icons only by default to match iOS. Turn on to show text labels below tab icons."
+                        "Shown below tab icons by default. Turn off for a compact icons-only bar."
                     },
                 ) {
                     SettingsItemRow(
