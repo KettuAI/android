@@ -58,7 +58,7 @@ class KettuNotificationManager(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("kettu_notify_prefs", Context.MODE_PRIVATE)
     private val shown = ConcurrentHashMap<String, Shown>()
-    private val fluidCloud = FluidCloudLiveUpdates(context)
+    private val liveUpdates = LiveUpdatesController(context)
     private var waitingSince = 0L
 
     /** Settings > Allow notifications, which every notification of Kettu's follows. */
@@ -68,7 +68,7 @@ class KettuNotificationManager(private val context: Context) {
             prefs.edit().putBoolean("notificationsEnabled", value).apply()
             if (!value) {
                 KettuKeepAliveService.stop(context)
-                fluidCloud.cancel()
+                liveUpdates.cancel()
                 shown.clear()
                 NotificationManagerCompat.from(context).cancelAll()
             }
@@ -82,66 +82,36 @@ class KettuNotificationManager(private val context: Context) {
         get() = prefs.getBoolean("liveUpdatesEnabled", true)
         set(value) {
             prefs.edit().putBoolean("liveUpdatesEnabled", value).apply()
-            if (!value) fluidCloud.cancel()
+            if (!value) liveUpdates.cancel()
         }
 
-    var fluidCloudStyle: FluidCloudStyle
-        get() = FluidCloudStyle.fromPref(prefs.getString("fluidCloudStyle", null))
-        set(value) = prefs.edit().putString("fluidCloudStyle", value.prefValue).apply()
+    fun canPostPromotedNotifications(): Boolean = liveUpdates.canPostPromoted()
 
-    var fluidCloudHapticAlerts: Boolean
-        get() = prefs.getBoolean("fluidCloudHapticAlerts", true)
-        set(value) = prefs.edit().putBoolean("fluidCloudHapticAlerts", value).apply()
-
-    fun canPostPromotedNotifications(): Boolean = fluidCloud.canPostPromoted()
-
-    val isFluidCloudPreviewActive: Boolean get() = fluidCloud.isPreviewActive
-
-    val fluidCloudDiagnosticSummary: String? get() = fluidCloud.diagnosticSummary
-
-    fun showFluidCloudPreview(kind: FluidPreviewKind) {
-        fluidCloud.showPreview(
-            kind = kind,
-            enabled = enabled,
-            liveUpdatesEnabled = liveUpdatesEnabled,
-            hasPermission = hasPermission(),
-            showLockScreenDetails = showLockScreenDetails,
-            style = fluidCloudStyle,
-        )
-    }
-
-    fun clearFluidCloudPreview() {
-        fluidCloud.clearPreview()
-    }
-
-    fun dismissFluidCloud() {
-        fluidCloud.dismissTransient()
-    }
-
-    fun updateFluidCloudDigest(
+    fun updateLiveUpdateDigest(
         hostId: String,
         sessionId: String,
-        updater: (FluidSessionDigest) -> FluidSessionDigest,
-    ): Boolean = fluidCloud.updateDigest(hostId, sessionId, updater)
+        updater: (LiveSessionDigest) -> LiveSessionDigest,
+    ): Boolean = liveUpdates.updateDigest(hostId, sessionId, updater)
 
-    fun currentFluidCloudDigest(hostId: String, sessionId: String): FluidSessionDigest? =
-        fluidCloud.currentDigest(hostId, sessionId)
+    fun currentLiveUpdateDigest(hostId: String, sessionId: String): LiveSessionDigest? =
+        liveUpdates.currentDigest(hostId, sessionId)
 
-    fun recordFluidCloudQuickReply(hostId: String, sessionId: String, text: String) {
-        fluidCloud.recordQuickReply(hostId, sessionId, text)
+    fun pruneLiveUpdates(knownKeys: Set<String>) {
+        liveUpdates.pruneToKnownKeys(knownKeys)
     }
 
-    fun syncFluidCloud(allSessions: List<HostSessionRef>) {
-        fluidCloud.sync(
+    fun removeLiveUpdateHost(hostId: String) {
+        liveUpdates.removeHost(hostId)
+    }
+
+    fun syncLiveUpdates(allSessions: List<LiveSessionRef>): LiveUpdateReducer.Snapshot? =
+        liveUpdates.sync(
             enabled = enabled,
             liveUpdatesEnabled = liveUpdatesEnabled,
             hasPermission = hasPermission(),
             showLockScreenDetails = showLockScreenDetails,
-            style = fluidCloudStyle,
-            hapticAlerts = fluidCloudHapticAlerts,
             allSessions = allSessions,
         )
-    }
 
     /** 是否在有运行中会话或待处理请求且退入后台时按需保持加密长连接。 */
     var keepAliveInBackgroundEnabled: Boolean
@@ -153,7 +123,7 @@ class KettuNotificationManager(private val context: Context) {
             }
         }
 
-    /** 创建通知渠道（Android 8.0+）。 */
+    /** 创建通知渠道（Android 8.0+；API 36+ 使用 Promoted Live Updates 渠道替代旧版低优通道）。 */
     fun ensureChannels() {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val attention = NotificationChannel(
@@ -171,16 +141,21 @@ class KettuNotificationManager(private val context: Context) {
         ).apply {
             description = KettuStrings.t("Finished turns and errors")
         }
-        val live = NotificationChannel(
-            CHANNEL_LIVE,
-            KettuStrings.t("Live updates"),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = KettuStrings.t("Ongoing requests waiting for your answer")
-            setShowBadge(false)
+        val channels = mutableListOf(attention, updates)
+        if (Build.VERSION.SDK_INT < 36) {
+            channels += NotificationChannel(
+                CHANNEL_LIVE,
+                KettuStrings.t("Live updates"),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = KettuStrings.t("Ongoing requests waiting for your answer")
+                setShowBadge(false)
+            }
         }
-        nm.createNotificationChannels(listOf(attention, updates, live))
-        fluidCloud.ensureChannel()
+        nm.createNotificationChannels(channels)
+        if (Build.VERSION.SDK_INT >= 36) {
+            liveUpdates.ensureChannel()
+        }
         KettuKeepAliveService.ensureChannel(context)
     }
 
@@ -449,46 +424,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
         var onQuickAnswer: (
             (hostId: String, sessionId: String, requestId: String, optionId: String?, allow: Boolean) -> Unit
         )? = null
-
-        @Volatile
-        var onCancelSession: ((hostId: String, sessionId: String) -> Unit)? = null
-
-        @Volatile
-        var onDismissIsland: (() -> Unit)? = null
-
-        @Volatile
-        var onQuickReply: ((hostId: String, sessionId: String, text: String, isRunning: Boolean) -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == KettuKeepAliveService.ACTION_STOP_BROADCAST) {
             KettuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(KettuKeepAliveService.NOTIFICATION_ID) }
-            return
-        }
-        if (intent.action == FluidCloudLiveUpdates.ACTION_DISMISS_ISLAND) {
-            onDismissIsland?.invoke()
-            runCatching { NotificationManagerCompat.from(context).cancel(FluidCloudLiveUpdates.LIVE_ISLAND_NOTIFICATION_ID) }
-            return
-        }
-        if (intent.action == FluidCloudLiveUpdates.ACTION_CANCEL_SESSION) {
-            val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return
-            val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID) ?: return
-            onCancelSession?.invoke(hostId, sessionId)
-            return
-        }
-        if (intent.action == FluidCloudLiveUpdates.ACTION_QUICK_REPLY) {
-            val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return
-            val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID) ?: return
-            val isRunning = intent.getBooleanExtra(FluidCloudLiveUpdates.EXTRA_IS_RUNNING, false)
-            val replyText = android.app.RemoteInput.getResultsFromIntent(intent)
-                ?.getCharSequence(FluidCloudLiveUpdates.KEY_QUICK_REPLY_TEXT)
-                ?.toString()
-                ?.trim()
-                .orEmpty()
-            if (replyText.isNotEmpty()) {
-                onQuickReply?.invoke(hostId, sessionId, replyText, isRunning)
-            }
             return
         }
         val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return

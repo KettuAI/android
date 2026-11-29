@@ -385,8 +385,11 @@ data class MarkArt(
     val mono: List<MarkLayer>,
 )
 
-private val agentMarkCache = ConcurrentHashMap<String, ImageBitmap>()
-private val agentMarkBitmapCache = ConcurrentHashMap<String, android.graphics.Bitmap>()
+private class CachedAgentMark(val bitmap: android.graphics.Bitmap) {
+    val imageBitmap: ImageBitmap by lazy { bitmap.asImageBitmap() }
+}
+
+private val agentMarkCache = ConcurrentHashMap<String, CachedAgentMark>()
 
 /** Normalizes an agent ID (including aliases and `harness~profile` suffixes) to an [AgentMarkArt] key. */
 fun normalizeHarnessMarkId(agentId: String?): String {
@@ -413,7 +416,7 @@ fun renderAgentMarkBitmap(
     val art = AgentMarkArt.of(harness) ?: return null
     if (mono && art.mono.isEmpty()) return null
     if (!mono && art.color.isEmpty()) return null
-    return rasterizeAgentMarkRawBitmap(harness, art, pxSize, isDark, mono, inkArgb)
+    return rasterizeAgentMarkCached(harness, art, pxSize, isDark, mono, inkArgb).bitmap
 }
 
 /** Converts an SVG `[a,b,c,d,e,f]` affine matrix to an Android [Matrix]. */
@@ -425,17 +428,17 @@ private fun svgMatrix(m: FloatArray?): Matrix {
     return matrix
 }
 
-/** Off-screen rasterizer and cache for bundled harness vector marks. */
-private fun rasterizeAgentMarkRawBitmap(
+/** Off-screen rasterizer and single-key cache for bundled harness vector marks. */
+private fun rasterizeAgentMarkCached(
     harness: String,
     art: MarkArt,
     pxSize: Int,
     isDark: Boolean,
     mono: Boolean,
     inkArgb: Int,
-): android.graphics.Bitmap {
+): CachedAgentMark {
     val key = "$harness|$pxSize|$isDark|$mono|${if (mono) inkArgb else 0}"
-    return agentMarkBitmapCache.getOrPut(key) {
+    return agentMarkCache.getOrPut(key) {
         val safePx = max(8, pxSize)
         val bitmap = createBitmap(safePx, safePx)
         val canvas = AndroidCanvas(bitmap)
@@ -535,7 +538,7 @@ private fun rasterizeAgentMarkRawBitmap(
             canvas.drawPath(path, paint)
             canvas.restore()
         }
-        bitmap
+        CachedAgentMark(bitmap)
     }
 }
 
@@ -547,12 +550,7 @@ private fun rasterizeAgentMark(
     isDark: Boolean,
     mono: Boolean,
     inkArgb: Int,
-): ImageBitmap {
-    val key = "$harness|$pxSize|$isDark|$mono|${if (mono) inkArgb else 0}"
-    return agentMarkCache.getOrPut(key) {
-        rasterizeAgentMarkRawBitmap(harness, art, pxSize, isDark, mono, inkArgb).asImageBitmap()
-    }
-}
+): ImageBitmap = rasterizeAgentMarkCached(harness, art, pxSize, isDark, mono, inkArgb).imageBitmap
 
 /** 绘制 Agent 品牌标志（全量 40+ harness 1:1 复刻桌面端与 iOS 端，缺失时回退首字母方块）。 */
 @Composable
