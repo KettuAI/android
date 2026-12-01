@@ -921,7 +921,7 @@ class AppModel(val context: Context) {
                     is DaemonAttachOutcome.Failed -> {
                         if (!alreadyKnown) {
                             rollbackNewPairing()
-                            throw PairingException.Unreachable
+                            throw PairingException.Unreachable()
                         }
                     }
                     is DaemonAttachOutcome.Attached,
