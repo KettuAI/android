@@ -83,6 +83,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.newsession.shouldShowCodexSpeedUnavailableNotice
 import sh.kettu.kit.client.autoCompact
 import sh.kettu.kit.client.context
 import sh.kettu.kit.client.contextEstimates
@@ -366,9 +367,16 @@ fun ModelPickerSheet(
                             }
 
                             // Effort, model-config selects (e.g. Speed tiers), switches, and Switch agent
+                            val showCodexSpeedNotice = shouldShowCodexSpeedUnavailableNotice(
+                                agentId = agentId,
+                                options = options,
+                                isOnline = isOnline,
+                                loadingOptions = loading,
+                            )
                             val hasSettingsSection = effortStops.isNotEmpty() ||
                                 modelConfigSelects.isNotEmpty() ||
                                 switchOptions.isNotEmpty() ||
+                                showCodexSpeedNotice ||
                                 onSwitchAgent != null
                             if (shownModels.isNotEmpty() && hasSettingsSection) {
                                 HorizontalDivider(
@@ -491,6 +499,28 @@ fun ModelPickerSheet(
                                                     }
                                                 }
                                             },
+                                    )
+                                }
+                            }
+
+                            if (showCodexSpeedNotice) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = KettuStrings.t("Speed"),
+                                        style = KettuType.facts,
+                                        color = colors.ink2,
+                                    )
+                                    Text(
+                                        text = KettuStrings.t(
+                                            "Not available for this model. Switch to a Codex model that supports speed tiers, or update Kettu on your computer.",
+                                        ),
+                                        style = KettuType.tag.copy(fontWeight = FontWeight.Normal),
+                                        color = colors.faint,
                                     )
                                 }
                             }
