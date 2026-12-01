@@ -266,6 +266,10 @@ sealed class PairingException(message: String) : Exception(message) {
 
     /** 当前登录账号与主机账号不一致。 */
     class WrongAccount : PairingException("当前登录的账号与目标主机不一致")
+
+    /** 账号设备数已达套餐上限，无法接入新的 daemon。 */
+    class DeviceLimit(val devices: Int? = null, val maxDevices: Int? = null) :
+        PairingException("账号设备数已达上限")
 }
 
 /**
