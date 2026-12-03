@@ -1073,7 +1073,7 @@ private fun HostListItemCard(
                         val tagLabel = when {
                             isDirect -> KettuStrings.t("LAN")
                             reach is HostReach.Relay -> {
-                                if (Relay.isOwnReach(reach.origin, reach.region, Relay.MAIN)) {
+                                if (Relay.isOwnReach(reach.origin, reach.region, relayMain)) {
                                     OwnRelay.name(reach.origin)
                                 } else {
                                     KettuStrings.t("Relay")
@@ -1479,14 +1479,14 @@ fun AddComputerScreen(
                                 ) {
                                     KettuIconView(icon = KettuIcon.CheckCircle, size = 14.dp, tint = colors.ok)
                                     Text(
-                                        text = describePairingCodeRoute(parsedPreview),
+                                        text = describePairingCodeRoute(parsedPreview, app.regions.main),
                                         style = KettuType.facts,
                                         color = colors.success,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (parsedPreview.needsAccount() && !isSignedIn) {
+                                if (parsedPreview.needsAccount(app.regions.main) && !isSignedIn) {
                                     HostBanner(
                                         text = KettuStrings.t("This code uses the Kettu relay. Sign in to your Kettu account first."),
                                         tone = "warn",
@@ -2101,24 +2101,33 @@ internal fun describeAccountPairFailure(name: String, failure: AccountPairingFai
         KettuStrings.tf("%@ is answering another request. Try again in a moment.", name)
     AccountPairingFailure.UPDATE_CLIENT -> KettuStrings.tf("Update Kettu on this device to pair with %@.", name)
     AccountPairingFailure.UPDATE_HOST -> KettuStrings.tf("Update Kettu on %@ to pair with this device.", name)
-    AccountPairingFailure.WRONG_ACCOUNT, AccountPairingFailure.HOST_OFFLINE, AccountPairingFailure.UNREACHABLE ->
+    AccountPairingFailure.WRONG_ACCOUNT -> KettuStrings.t("This computer belongs to a different Kettu account.")
+    AccountPairingFailure.HOST_OFFLINE, AccountPairingFailure.UNREACHABLE ->
         KettuStrings.tf("Couldn't reach %@ through the Kettu relay.", name)
 }
 
-/** Describes the pairing code's route summary (LAN, official Kettu relay, or owner-hosted relay). */
-internal fun describePairingCodeRoute(code: PairingCode): String {
+/** Describes the pairing code's route summary (LAN, official Kettu relay, own relay, or dual relay). */
+internal fun describePairingCodeRoute(code: PairingCode, main: String = Relay.MAIN): String {
     val hostRelay = code.relay
     if (hostRelay == null) {
         return KettuStrings.t("LAN")
     }
-    val ownEndpoint = hostRelay.ownEndpoint(Relay.MAIN)
-    val hasOfficial = hostRelay.officialUrls(Relay.MAIN).isNotEmpty()
+    val ownEndpoint = hostRelay.ownEndpoint(main)
+    val hasOfficial = hostRelay.officialUrls(main).isNotEmpty()
     if (ownEndpoint != null && !hasOfficial) {
         val relayName = OwnRelay.name(ownEndpoint.url)
         return if (code.addresses.isEmpty()) {
             KettuStrings.tf("Its own relay, %@", relayName)
         } else {
             KettuStrings.tf("This network or %@", relayName)
+        }
+    }
+    if (ownEndpoint != null && hasOfficial) {
+        val relayName = OwnRelay.name(ownEndpoint.url)
+        return if (code.addresses.isEmpty()) {
+            KettuStrings.tf("Kettu relay and %@", relayName)
+        } else {
+            "${KettuStrings.t("This network")} · ${KettuStrings.tf("Kettu relay and %@", relayName)}"
         }
     }
     return if (code.addresses.isEmpty()) {
@@ -2265,7 +2274,7 @@ fun PairingScreen(
             return
         }
         lastCode = trimmed
-        if (parsed.needsAccount() && app.account.status.value !is AccountStatus.SignedIn) {
+        if (parsed.needsAccount(app.regions.main) && app.account.status.value !is AccountStatus.SignedIn) {
             val signedOut = PairingException.SignedOut()
             showFailure(signedOut, describePairingError(signedOut))
             return
@@ -2652,7 +2661,7 @@ fun PairingScreen(
                                 ) {
                                     KettuIconView(icon = KettuIcon.CheckCircle, size = 15.dp, tint = colors.ok)
                                     Text(
-                                        text = describePairingCodeRoute(parsed),
+                                        text = describePairingCodeRoute(parsed, app.regions.main),
                                         style = KettuType.facts,
                                         color = colors.success,
                                         maxLines = 2,

@@ -366,4 +366,84 @@ class PairingRequestsControllerTest {
         assertEquals(MAX_DEVICE_NAME, PairingRequestsController.codePointCount(trimmed))
         assertEquals("🦊".repeat(MAX_DEVICE_NAME), trimmed)
     }
+
+    @Test
+    fun `dismiss hides sheet locally while retaining pending request and re-surfacing on deviceConfirmed or reopen`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = TestScope(dispatcher)
+        val now = 1_005_000L
+        val toasts = mutableListOf<String>()
+        val cancelled = mutableListOf<Pair<String, Int>>()
+        val host = FakePairingHost(id = "host-a", displayName = "Mac Studio")
+        val controller = PairingRequestsController(
+            scope = controllerScope,
+            hostsProvider = { listOf(host) },
+            onToast = { toasts.add(it) },
+            onCancelDiscoveryNotice = { h, r -> cancelled.add(h to r) },
+            nowMs = { now },
+        )
+
+        // 1. Incoming unconfirmed request shows on frontCard.
+        controller.receive(
+            HostAdminEvent.Discovery(
+                DiscoveryRequestEvent(7, DiscoveryRequestEvent.State.Confirm(sampleConfirm(deviceName = "Mate 70", deviceConfirmed = false))),
+            ),
+            host,
+        )
+        val initialCard = controller.state.value.frontCard!!
+        assertFalse(initialCard.confirmed)
+
+        // 2. Dismissing hides frontCard locally but keeps the request in waiting/cards and waitsOn(host).
+        controller.dismiss(initialCard)
+        assertNull(controller.state.value.frontCard)
+        assertEquals(1, controller.state.value.waiting.size)
+        assertEquals(1, controller.state.value.cards.size)
+        assertTrue(controller.waitsOn("host-a"))
+        assertEquals(listOf("host-a" to 7), cancelled)
+
+        // 3. Reopening via bringForward re-surfaces the retained card immediately.
+        controller.bringForward("host-a")
+        assertNotNull(controller.state.value.frontCard)
+        assertEquals(initialCard.id, controller.state.value.frontCard?.id)
+
+        // 4. Dismiss again, then when the asking device confirms the code (false -> true), card re-surfaces!
+        controller.dismiss(controller.state.value.frontCard!!)
+        assertNull(controller.state.value.frontCard)
+        controller.receive(
+            HostAdminEvent.Discovery(
+                DiscoveryRequestEvent(7, DiscoveryRequestEvent.State.Confirm(sampleConfirm(deviceName = "Mate 70", deviceConfirmed = true))),
+            ),
+            host,
+        )
+        val resurfaced = controller.state.value.frontCard
+        assertNotNull(resurfaced)
+        assertTrue(resurfaced!!.confirmed)
+
+        // 5. Dismiss again, then reopen() re-surfaces it too.
+        controller.dismiss(resurfaced)
+        assertNull(controller.state.value.frontCard)
+        controller.reopen()
+        assertNotNull(controller.state.value.frontCard)
+
+        // 6. Dismiss once more and receive Closed(added) from another device: must still clean up & toast once.
+        controller.dismiss(controller.state.value.frontCard!!)
+        assertNull(controller.state.value.frontCard)
+        controller.receive(
+            HostAdminEvent.Discovery(
+                DiscoveryRequestEvent(7, DiscoveryRequestEvent.State.Closed(reason = "added", answeredOn = "iPad")),
+            ),
+            host,
+        )
+        assertTrue(controller.state.value.waiting.isEmpty())
+        assertTrue(controller.state.value.cards.isEmpty())
+        assertFalse(controller.waitsOn("host-a"))
+        assertEquals(listOf("Mate 70 was added on iPad"), toasts)
+
+        // Follow-up deviceJoined within dedup window is still suppressed even though sheet was dismissed.
+        controller.receive(
+            HostAdminEvent.DeviceJoined(JoinedDevice(id = "dev-7", name = "Mate 70", via = JoinedVia.ACCOUNT)),
+            host,
+        )
+        assertEquals(1, toasts.size)
+    }
 }
