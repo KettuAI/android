@@ -46,6 +46,26 @@ class ConnectionRelayP0Test {
     private val testPublicKey = CryptoPrimitives.ed25519PublicKey(testSeed)
     private val testKeys = mapOf("t1" to Base64Url.encode(testPublicKey))
 
+    private suspend fun awaitOfficialMeasured(service: RelayRegionService, vararg origins: String) {
+        withTimeout(3_000L) {
+            while (true) {
+                val snap = service.snapshot()
+                if (origins.all { snap.roundTrips[it] != null }) break
+                delay(10L)
+            }
+        }
+    }
+
+    private suspend fun awaitOwnMeasured(service: RelayRegionService, vararg origins: String) {
+        withTimeout(3_000L) {
+            while (true) {
+                val snap = service.snapshot()
+                if (origins.all { snap.ownRoundTrips[it] != null }) break
+                delay(10L)
+            }
+        }
+    }
+
     /** Runs a test body with an isolated host coroutine scope that is always cancelled and drained on exit. */
     private suspend fun withHostScope(
         block: suspend (hostScope: CoroutineScope, pair: () -> Pair<MemoryTransport, MemoryTransport>) -> Unit,
@@ -465,6 +485,7 @@ class ConnectionRelayP0Test {
                 service.setForeground(true)
                 service.setActive(true)
                 service.measureAll()
+                awaitOfficialMeasured(service, shOrigin, hkOrigin, main)
                 assertNotNull(service.token())
 
                 val hostKey = NoiseKeyPair.generate()
@@ -579,6 +600,7 @@ class ConnectionRelayP0Test {
                 service.setForeground(true)
                 service.setActive(true)
                 service.measureAll()
+                awaitOfficialMeasured(service, shOrigin, main)
                 assertNotNull(service.token())
 
                 val hostKey = NoiseKeyPair.generate()
@@ -597,6 +619,7 @@ class ConnectionRelayP0Test {
                 service.registerOwnRelays(listOf(dualRelay.own!!))
                 service.hostOwnRelay(ownHost.id, RelayOwnMessage(dualRelay.own, hostRtt = 5))
                 service.measureAll()
+                awaitOwnMeasured(service, ownOrigin)
 
                 val channelA = RemoteChannel(
                     host = ownHost,
@@ -819,6 +842,7 @@ class ConnectionRelayP0Test {
                 service.setForeground(true)
                 service.setActive(true)
                 service.measureAll()
+                awaitOfficialMeasured(service, hkOrigin, shOrigin, main)
                 assertNotNull(service.token())
 
                 val hostKey = NoiseKeyPair.generate()
@@ -1052,6 +1076,8 @@ class ConnectionRelayP0Test {
                 service.setActive(true)
                 service.registerOwnRelays(listOf(own))
                 service.measureAll()
+                awaitOfficialMeasured(service, main, hkOrigin, shOrigin)
+                awaitOwnMeasured(service, own.url)
                 assertNotNull(service.token())
                 service.seedHostRegions(saved.id, listOf(hkOrigin, shOrigin))
 
@@ -1106,6 +1132,7 @@ class ConnectionRelayP0Test {
             service.hostOwnRelay("host-b", RelayOwnMessage(ownB, hostRtt = 12))
             service.registerOwnRelays(listOf(ownA, ownB))
             service.measureAll()
+            awaitOwnMeasured(service, ownA.url, ownB.url)
             assertEquals(22, service.snapshot().ownRoundTrips[ownA.url])
             assertEquals(22, service.snapshot().ownRoundTrips[ownB.url])
 
