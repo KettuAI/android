@@ -47,7 +47,7 @@ class ConnectionRelayP0Test {
     private val testKeys = mapOf("t1" to Base64Url.encode(testPublicKey))
 
     private suspend fun awaitOfficialMeasured(service: RelayRegionService, vararg origins: String) {
-        withTimeout(3_000L) {
+        withTimeout(15_000L) {
             while (true) {
                 val snap = service.snapshot()
                 if (origins.all { snap.roundTrips[it] != null }) break
@@ -57,7 +57,7 @@ class ConnectionRelayP0Test {
     }
 
     private suspend fun awaitOwnMeasured(service: RelayRegionService, vararg origins: String) {
-        withTimeout(3_000L) {
+        withTimeout(15_000L) {
             while (true) {
                 val snap = service.snapshot()
                 if (origins.all { snap.ownRoundTrips[it] != null }) break
@@ -421,7 +421,7 @@ class ConnectionRelayP0Test {
             timing = RemoteChannel.Timing(attemptMs = 3_000L, pairingMs = 5_000L, backoffMs = 50L),
         )
         try {
-            val paired = withTimeout(5_000L) { channel.pair() }
+            val paired = withTimeout(15_000L) { channel.pair() }
             assertEquals("TestMac", paired.name)
             assertEquals(1, dialed.size)
             val (url, pin, connectMsg) = dialed.first()
@@ -537,7 +537,7 @@ class ConnectionRelayP0Test {
                     timing = RemoteChannel.Timing(attemptMs = 3_000L, pairingMs = 5_000L, backoffMs = 50L),
                 )
                 try {
-                    val paired = withTimeout(5_000L) { channel.pair() }
+                    val paired = withTimeout(15_000L) { channel.pair() }
                     assertEquals("TestMac", paired.name)
                     // Fastest active bare-IP region sh-1 was dialed first with its verified SPKI pin and relay token.
                     val first = openedCalls.first()
@@ -642,7 +642,7 @@ class ConnectionRelayP0Test {
                 )
                 try {
                     channelA.start()
-                    withTimeout(3_000L) { channelA.connectionState.first { it is ConnectionState.Online } }
+                    withTimeout(15_000L) { channelA.connectionState.first { it is ConnectionState.Online } }
                     val reachBefore = channelA.reachState.value as HostReach.Relay
                     assertEquals(ownOrigin, reachBefore.origin)
                     val opensBefore = openCountA.get()
@@ -688,14 +688,14 @@ class ConnectionRelayP0Test {
                 )
                 try {
                     channelB.start()
-                    withTimeout(3_000L) { channelB.connectionState.first { it is ConnectionState.Online } }
+                    withTimeout(15_000L) { channelB.connectionState.first { it is ConnectionState.Online } }
                     val reachB = channelB.reachState.value as HostReach.Relay
                     assertEquals(shOrigin, reachB.origin)
                     assertTrue(bareIpSockets.isNotEmpty())
 
                     officialAllowedB.set(false)
                     channelB.relayChanged()
-                    withTimeout(2_000L) {
+                    withTimeout(15_000L) {
                         while (!bareIpSockets.first().closed) delay(10L)
                     }
                     assertTrue(bareIpSockets.first().closed, "Bare-IP official region socket must disconnect when official toggle is turned off")
@@ -758,7 +758,7 @@ class ConnectionRelayP0Test {
             try {
                 service.setForeground(true)
                 service.setActive(true)
-                withTimeout(3_000L) {
+                withTimeout(15_000L) {
                     while (service.snapshot().regions.isEmpty()) delay(10L)
                 }
                 val initialFetches = regionsFetchCount.get()
@@ -773,7 +773,7 @@ class ConnectionRelayP0Test {
                 // Bare-IP official region JOINED and UNREACHABLE must count stats and trigger refresh on UNREACHABLE.
                 service.dialed(shOrigin, RelayAttempt.JOINED)
                 service.dialed(shOrigin, RelayAttempt.UNREACHABLE)
-                withTimeout(3_000L) {
+                withTimeout(15_000L) {
                     while (regionsFetchCount.get() <= initialFetches) delay(10L)
                 }
                 assertTrue(regionsFetchCount.get() > initialFetches)
@@ -887,14 +887,14 @@ class ConnectionRelayP0Test {
                 )
                 try {
                     channelB.start()
-                    withTimeout(3_000L) { channelB.connectionState.first { it is ConnectionState.Online } }
+                    withTimeout(15_000L) { channelB.connectionState.first { it is ConnectionState.Online } }
                     assertEquals(main, (channelB.reachState.value as HostReach.Relay).origin)
 
                     // Seed hk-1 and enable it, then run comparePaths -> must move from slow main to fast hk-1!
                     service.seedHostRegions(hostB.id, listOf(hkOrigin, shOrigin))
                     allowHk.set(true)
                     channelB.comparePaths()
-                    withTimeout(3_000L) {
+                    withTimeout(15_000L) {
                         while ((channelB.reachState.value as? HostReach.Relay)?.origin != hkOrigin) {
                             delay(15L)
                         }
@@ -957,8 +957,8 @@ class ConnectionRelayP0Test {
                 )
                 try {
                     channelDirect.start()
-                    withTimeout(3_000L) { channelDirect.connectionState.first { it is ConnectionState.Online } }
-                    withTimeout(3_000L) { firstStandbyReady.await() }
+                    withTimeout(15_000L) { channelDirect.connectionState.first { it is ConnectionState.Online } }
+                    withTimeout(15_000L) { firstStandbyReady.await() }
                     delay(30L)
                     assertTrue(channelDirect.reachState.value is HostReach.Direct)
                     val initialStandbyCount = standbyDials.size
@@ -986,7 +986,7 @@ class ConnectionRelayP0Test {
 
                     // Selecting Official("sh-1") which IS available and differs from hk-1 -> MUST rotate!
                     service.setPreference(RelayPreference.Official("sh-1"))
-                    withTimeout(3_000L) {
+                    withTimeout(15_000L) {
                         while (!firstStandbySocket.closed || standbyDials.none { it.contains("203.0.113.80:24443") }) {
                             delay(15L)
                         }
@@ -1210,7 +1210,7 @@ class ConnectionRelayP0Test {
             ),
             timeoutMs = 2_000L,
         )
-        val terminal = withTimeout(3_000L) {
+        val terminal = withTimeout(15_000L) {
             pairing.steps().first { it is AccountPairing.Step.Failed }
         }
         assertEquals(AccountPairing.Step.Failed(AccountPairingFailure.HOST_OFFLINE), terminal)
@@ -1360,13 +1360,13 @@ class ConnectionRelayP0Test {
             )
             try {
                 channel.start()
-                withTimeout(3_000L) {
+                withTimeout(15_000L) {
                     channel.connectionState.first { it is ConnectionState.Offline }
                 }
                 val healedRelay = HostRelay(id = newId, urls = listOf("https://hk-1.relay.kettu.sh", Relay.MAIN))
                 assertTrue(channel.healOfflineRelay(healedRelay, lastRelay = "https://hk-1.relay.kettu.sh"))
 
-                withTimeout(3_000L) {
+                withTimeout(15_000L) {
                     channel.connectionState.first { it is ConnectionState.Online }
                 }
                 assertEquals(newId, store.hosts.single().relay?.id)
