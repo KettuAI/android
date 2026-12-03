@@ -1,7 +1,11 @@
 package sh.kettu.kit.remote
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -41,6 +45,27 @@ class ConnectionRelayP0Test {
     private val testSeed = ByteArray(32) { (0x10 + it).toByte() }
     private val testPublicKey = CryptoPrimitives.ed25519PublicKey(testSeed)
     private val testKeys = mapOf("t1" to Base64Url.encode(testPublicKey))
+
+    /** Runs a test body with an isolated host coroutine scope that is always cancelled and drained on exit. */
+    private suspend fun withHostScope(
+        block: suspend (hostScope: CoroutineScope, pair: () -> Pair<MemoryTransport, MemoryTransport>) -> Unit,
+    ) {
+        val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transports = CopyOnWriteArrayList<MemoryTransport>()
+        try {
+            block(hostScope) {
+                MemoryTransport.pair().also { (a, b) ->
+                    transports.add(a)
+                    transports.add(b)
+                }
+            }
+        } finally {
+            hostScope.cancel()
+            for (tr in transports) {
+                tr.close()
+            }
+        }
+    }
 
     private fun signRegionList(serial: Int, regionsJson: String): SignedRegionList {
         val payloadJson = """{"v":1,"serial":$serial,"issuedAt":1700000000,"regions":$regionsJson}"""
@@ -335,6 +360,7 @@ class ConnectionRelayP0Test {
 
     @Test
     fun `v4 pairing dials own relay with pin and no token when signed out or in local mode`() = runBlocking {
+        withHostScope { hostScope, makePair ->
         val hostKey = NoiseKeyPair.generate()
         val deviceKey = NoiseKeyPair.generate()
         val secret = ByteArray(32) { (it + 7).toByte() }
@@ -361,8 +387,8 @@ class ConnectionRelayP0Test {
                 isSignedIn = { false },
                 staggerMs = 20L,
                 open = { url, pin ->
-                    val (devEnd, hostEnd) = MemoryTransport.pair()
-                    launch {
+                    val (devEnd, hostEnd) = makePair()
+                    hostScope.launch {
                         serveHost(hostKey, hostEnd, psk = secret, relay = dualRelay)()
                         hostJob.complete(Unit)
                     }
@@ -385,10 +411,12 @@ class ConnectionRelayP0Test {
         } finally {
             channel.stop()
         }
+        }
     }
 
     @Test
     fun `pairing races fastest active verified official regions including pinned bare-IP nodes`() = runBlocking {
+        withHostScope { hostScope, makePair ->
         val dir = Files.createTempDirectory("kettu-pair-regions").toFile()
         val regionsFile = File(dir, "regions.json")
         try {
@@ -465,8 +493,8 @@ class ConnectionRelayP0Test {
                         staggerMs = 30L,
                         open = { url, pin ->
                             if (url.startsWith("wss://203.0.113.80:24443")) {
-                                val (devEnd, hostEnd) = MemoryTransport.pair()
-                                launch { serveHost(hostKey, hostEnd, psk = secret, relay = dualRelay)() }
+                                val (devEnd, hostEnd) = makePair()
+                                hostScope.launch { serveHost(hostKey, hostEnd, psk = secret, relay = dualRelay)() }
                                 BridgedRelaySocket(
                                     onConnectText = { text -> openedCalls.add(Triple(url, pin, text)) },
                                     mem = devEnd,
@@ -505,6 +533,7 @@ class ConnectionRelayP0Test {
         } finally {
             dir.deleteRecursively()
         }
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -513,6 +542,7 @@ class ConnectionRelayP0Test {
 
     @Test
     fun `turning off official Kettu relay preserves own-relay session on dual-relay host and disconnects bare-IP official region`() = runBlocking {
+        withHostScope { hostScope, makePair ->
         val dir = Files.createTempDirectory("kettu-toggle-p0").toFile()
         val regionsFile = File(dir, "regions.json")
         try {
@@ -580,8 +610,8 @@ class ConnectionRelayP0Test {
                         staggerMs = 20L,
                         open = { url, _ ->
                             openCountA.incrementAndGet()
-                            val (devEnd, hostEnd) = MemoryTransport.pair()
-                            launch { serveHost(hostKey, hostEnd, relay = dualRelay)() }
+                            val (devEnd, hostEnd) = makePair()
+                            hostScope.launch { serveHost(hostKey, hostEnd, relay = dualRelay)() }
                             BridgedRelaySocket(onConnectText = {}, mem = devEnd)
                         },
                     ),
@@ -624,8 +654,8 @@ class ConnectionRelayP0Test {
                         allowed = { officialAllowedB.get() },
                         staggerMs = 20L,
                         open = { url, _ ->
-                            val (devEnd, hostEnd) = MemoryTransport.pair()
-                            launch { serveHost(hostKey, hostEnd, relay = officialHost.relay)() }
+                            val (devEnd, hostEnd) = makePair()
+                            hostScope.launch { serveHost(hostKey, hostEnd, relay = officialHost.relay)() }
                             BridgedRelaySocket(onConnectText = {}, mem = devEnd).also {
                                 if (url.startsWith("wss://203.0.113.80:24443")) bareIpSockets.add(it)
                             }
@@ -654,6 +684,7 @@ class ConnectionRelayP0Test {
             }
         } finally {
             dir.deleteRecursively()
+        }
         }
     }
 
@@ -743,6 +774,7 @@ class ConnectionRelayP0Test {
 
     @Test
     fun `global relayPreference for unrelated host does not freeze optimization or churn direct standby`() = runBlocking {
+        withHostScope { hostScope, makePair ->
         val dir = Files.createTempDirectory("kettu-pref-scope").toFile()
         val regionsFile = File(dir, "regions.json")
         try {
@@ -816,9 +848,9 @@ class ConnectionRelayP0Test {
                             if (url.contains("hk-1") && !allowHk.get()) {
                                 throw RuntimeException("hk-1 temporarily unavailable")
                             }
-                            val (devEnd, hostEnd) = MemoryTransport.pair()
+                            val (devEnd, hostEnd) = makePair()
                             val hsDelay = if (url.contains("hk-1")) 0L else 180L
-                            launch { serveHost(hostKey, hostEnd, relay = hostRelay, handshakeDelayMs = hsDelay)() }
+                            hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay, handshakeDelayMs = hsDelay)() }
                             BridgedRelaySocket(onConnectText = {}, mem = devEnd)
                         },
                     ),
@@ -874,9 +906,9 @@ class ConnectionRelayP0Test {
                         staggerMs = 20L,
                         open = { url, _ ->
                             standbyDials.add(url)
-                            val (devEnd, hostEnd) = MemoryTransport.pair()
+                            val (devEnd, hostEnd) = makePair()
                             val sock = BridgedRelaySocket(onConnectText = {}, mem = devEnd)
-                            launch {
+                            hostScope.launch {
                                 serveHost(
                                     hostKey = hostKey,
                                     hostEnd = hostEnd,
@@ -894,8 +926,8 @@ class ConnectionRelayP0Test {
                     timing = RemoteChannel.Timing(attemptMs = 3_000L, backoffMs = 50L, rejoinMs = 50L),
                     connect = { addr ->
                         if (addr != directAddr) throw TransportException(TransportException.Reason.CLOSED)
-                        val (devEnd, hostEnd) = MemoryTransport.pair()
-                        launch { serveHost(hostKey, hostEnd, relay = hostRelay, addresses = listOf(directAddr))() }
+                        val (devEnd, hostEnd) = makePair()
+                        hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay, addresses = listOf(directAddr))() }
                         devEnd
                     },
                 )
@@ -945,6 +977,7 @@ class ConnectionRelayP0Test {
             }
         } finally {
             dir.deleteRecursively()
+        }
         }
     }
 
@@ -1250,6 +1283,7 @@ class ConnectionRelayP0Test {
 
     @Test
     fun `RemoteChannel healOfflineRelay updates relay URLs, persists store, and reconnects immediately`() = runBlocking {
+        withHostScope { hostScope, makePair ->
         val dir = Files.createTempDirectory("kettu-heal-ch").toFile()
         val storeFile = File(dir, "known_hosts.json")
         try {
@@ -1278,9 +1312,9 @@ class ConnectionRelayP0Test {
                     open = { url, _ ->
                         dialedUrls.add(url)
                         if (url.contains(newId)) {
-                            val (devEnd, hostEnd) = MemoryTransport.pair()
+                            val (devEnd, hostEnd) = makePair()
                             val healedRelay = HostRelay(id = newId, urls = listOf("https://hk-1.relay.kettu.sh", Relay.MAIN))
-                            launch { serveHost(hostKey, hostEnd, relay = healedRelay)() }
+                            hostScope.launch { serveHost(hostKey, hostEnd, relay = healedRelay)() }
                             BridgedRelaySocket(onConnectText = {}, mem = devEnd)
                         } else {
                             object : RelaySocket {
@@ -1318,6 +1352,7 @@ class ConnectionRelayP0Test {
             }
         } finally {
             dir.deleteRecursively()
+        }
         }
     }
 }

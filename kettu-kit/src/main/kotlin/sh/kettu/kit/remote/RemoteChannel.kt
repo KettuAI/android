@@ -2013,23 +2013,39 @@ class RemoteChannel private constructor(
         hostKey: ByteArray,
         key: NoiseKeyPair,
         limitMs: Long,
-    ): List<OpenedRoute?> = coroutineScope {
+    ): List<OpenedRoute?> {
         val out = arrayOfNulls<OpenedRoute>(candidates.size)
-        val jobs = candidates.mapIndexed { idx, candidate ->
-            launch {
-                val opened = withTimeoutOrNull(limitMs) {
-                    try {
-                        val (tr, reach) = candidate.open()
-                        shake(tr, reach, hostKey, key, null)
-                    } catch (_: Throwable) {
-                        null
+        try {
+            coroutineScope {
+                val jobs = candidates.mapIndexed { idx, candidate ->
+                    launch {
+                        val opened = withTimeoutOrNull(limitMs) {
+                            var transport: Transport? = null
+                            try {
+                                val (tr, reach) = candidate.open()
+                                transport = tr
+                                shake(tr, reach, hostKey, key, null)
+                            } catch (e: CancellationException) {
+                                transport?.close()
+                                throw e
+                            } catch (_: Throwable) {
+                                transport?.close()
+                                null
+                            }
+                        }
+                        out[idx] = opened
                     }
                 }
-                out[idx] = opened
+                for (j in jobs) j.join()
             }
+            return out.toList()
+        } catch (e: Throwable) {
+            // Close any probe transports that completed before cancellation interrupted the group.
+            for (route in out) {
+                route?.transport?.close()
+            }
+            throw e
         }
-        for (j in jobs) j.join()
-        out.toList()
     }
 
     private suspend fun moveToRoute(target: OpenedRoute, fromConn: Int): Boolean {
@@ -2224,44 +2240,53 @@ class RemoteChannel private constructor(
         val (fromConn, route, keyPair) = prep
         try {
             val opened = withTimeoutOrNull(timing.attemptMs) {
+                var transport: Transport? = null
                 try {
                     val (tr, reach) = route()
+                    transport = tr
                     shake(tr, reach, keyPair.first, keyPair.second, null)
+                } catch (e: CancellationException) {
+                    transport?.close()
+                    throw e
                 } catch (_: Throwable) {
+                    transport?.close()
                     null
                 }
             } ?: return
 
-            var closeUnused = false
-            synchronized(lock) {
-                val handoff = opened.transport as? HandoffTransport
-                val token = resumeToken
-                if (stopped || connectionId != fromConn || session == null || standby != null || aside != null ||
-                    handoff == null || token == null
-                ) {
-                    closeUnused = true
-                    return@synchronized
-                }
-                val ch = NoiseChannel(opened.ciphers)
-                val hello = helloMessage(
-                    client = client,
-                    resume = ResumeRequest(token, receivedCount),
-                    regions = relay?.regions != null,
-                    standby = StandbyRequest.JOIN,
-                    toolOutputAppend = true,
-                    responseStream = true,
-                )
-                try {
-                    for (frame in ch.seal(NoiseChannel.Message.Json(hello))) {
-                        handoff.send(frame)
+            var handedOff = false
+            try {
+                synchronized(lock) {
+                    val handoff = opened.transport as? HandoffTransport
+                    val token = resumeToken
+                    if (stopped || connectionId != fromConn || session == null || standby != null || aside != null ||
+                        handoff == null || token == null
+                    ) {
+                        return@synchronized
                     }
-                    times.sample(opened.reach.pathKey, opened.rttMs.toDouble())
-                    standby = makeAsideLocked(handoff, ch, opened.reach)
-                } catch (_: Throwable) {
-                    closeUnused = true
+                    val ch = NoiseChannel(opened.ciphers)
+                    val hello = helloMessage(
+                        client = client,
+                        resume = ResumeRequest(token, receivedCount),
+                        regions = relay?.regions != null,
+                        standby = StandbyRequest.JOIN,
+                        toolOutputAppend = true,
+                        responseStream = true,
+                    )
+                    try {
+                        for (frame in ch.seal(NoiseChannel.Message.Json(hello))) {
+                            handoff.send(frame)
+                        }
+                        times.sample(opened.reach.pathKey, opened.rttMs.toDouble())
+                        standby = makeAsideLocked(handoff, ch, opened.reach)
+                        handedOff = true
+                    } catch (_: Throwable) {
+                        handedOff = false
+                    }
                 }
+            } finally {
+                if (!handedOff) opened.transport.close()
             }
-            if (closeUnused) opened.transport.close()
         } finally {
             synchronized(lock) { joiningStandby = false }
         }
