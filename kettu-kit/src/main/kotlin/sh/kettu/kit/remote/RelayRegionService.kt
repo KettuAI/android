@@ -247,6 +247,14 @@ class RelayRegionService(
             return roundTrips.entries.firstOrNull { sameOrigin(it.key, target) }?.value
         }
 
+        /** Returns the measured round-trip latency in ms for an owner-hosted relay origin, if available. */
+        fun ownRoundTripFor(origin: String): Int? {
+            ownRoundTrips[origin]?.let { return it }
+            val target = RelayRegions.normalizeOrigin(origin) ?: return null
+            ownRoundTrips[target]?.let { return it }
+            return ownRoundTrips.entries.firstOrNull { sameOrigin(it.key, target) }?.value
+        }
+
         /** Returns whether the given origin matches any verified region in this snapshot. */
         fun isKnownOrigin(origin: String): Boolean {
             if (findRegionByOrigin(origin) != null) return true

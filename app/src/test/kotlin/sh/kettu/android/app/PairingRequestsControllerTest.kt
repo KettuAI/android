@@ -3,7 +3,9 @@ package sh.kettu.android.app
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -445,5 +447,89 @@ class PairingRequestsControllerTest {
             host,
         )
         assertEquals(1, toasts.size)
+    }
+
+    @Test
+    fun `dismissedCards tracks collapsed requests, reopen by cardId promotes target, and auto-expiry clears stale cards`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = TestScope(dispatcher)
+        val startMs = 2_000_000L
+        val toasts = mutableListOf<String>()
+        val cancelled = mutableListOf<Pair<String, Int>>()
+        val hostA = FakePairingHost(id = "host-a", displayName = "Mac Studio")
+        val hostB = FakePairingHost(id = "host-b", displayName = "Mac Mini")
+        val controller = PairingRequestsController(
+            scope = controllerScope,
+            hostsProvider = { listOf(hostA, hostB) },
+            onToast = { toasts.add(it) },
+            onCancelDiscoveryNotice = { h, r -> cancelled.add(h to r) },
+            nowMs = { startMs + testScheduler.currentTime },
+        )
+
+        controller.receive(
+            HostAdminEvent.Discovery(
+                DiscoveryRequestEvent(
+                    1,
+                    DiscoveryRequestEvent.State.Confirm(
+                        sampleConfirm(
+                            deviceName = "iPhone 17",
+                            code = "482913",
+                            startedAt = startMs.toDouble(),
+                            expiresAt = (startMs + 30_000L).toDouble(),
+                        ),
+                    ),
+                ),
+            ),
+            hostA,
+        )
+        controller.receive(
+            HostAdminEvent.Discovery(
+                DiscoveryRequestEvent(
+                    2,
+                    DiscoveryRequestEvent.State.Confirm(
+                        sampleConfirm(
+                            deviceName = "iPad Pro",
+                            code = "901234",
+                            startedAt = startMs.toDouble(),
+                            expiresAt = (startMs + 60_000L).toDouble(),
+                        ),
+                    ),
+                ),
+            ),
+            hostB,
+        )
+
+        val cardA = controller.state.value.frontCard!!
+        assertEquals("482 913", cardA.formattedCode)
+        assertTrue(controller.state.value.dismissedCards.isEmpty())
+
+        // Dismiss both cards without declining them.
+        controller.dismiss(cardA)
+        val cardB = controller.state.value.frontCard!!
+        controller.dismiss(cardB)
+        assertNull(controller.state.value.frontCard)
+        assertEquals(listOf(cardA.id, cardB.id), controller.state.value.dismissedCards.map { it.id })
+        assertTrue(hostA.answeredCalls.isEmpty())
+        assertTrue(hostB.answeredCalls.isEmpty())
+
+        // Reopen specifically targets cardB and brings it to frontCard.
+        controller.reopen(cardB.id)
+        assertEquals(cardB.id, controller.state.value.frontCard?.id)
+        assertEquals(listOf(cardA.id), controller.state.value.dismissedCards.map { it.id })
+
+        // Dismiss cardB again and advance virtual clock past cardA's expiry.
+        controller.dismiss(cardB)
+        advanceTimeBy(31_000L)
+        runCurrent()
+        assertEquals(listOf(cardB.id), controller.state.value.dismissedCards.map { it.id })
+        assertTrue(cancelled.contains("host-a" to 1))
+        assertTrue(toasts.any { it.contains("iPhone 17") })
+
+        // Advance past cardB's expiry so queue becomes completely empty.
+        advanceTimeBy(31_000L)
+        runCurrent()
+        assertTrue(controller.state.value.waiting.isEmpty())
+        assertTrue(controller.state.value.dismissedCards.isEmpty())
+        assertNull(controller.state.value.frontCard)
     }
 }

@@ -98,6 +98,7 @@ import sh.kettu.kit.remote.ChannelMessage
 import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.ConnectionFailure
 import sh.kettu.kit.remote.ConnectionState
+import sh.kettu.kit.remote.DirectAddress
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.HostRelay
 import sh.kettu.kit.remote.HostRelayPreference
@@ -133,12 +134,16 @@ data class HostUiState(
     val ownRelay: String? = null,
     /** Short display name (host or host:port) for the own relay; null when none. */
     val ownRelayName: String? = null,
+    /** Whether the configured owner-hosted relay endpoint carries a TLS SPKI certificate pin. */
+    val ownRelayPinned: Boolean = false,
     /** Whether this host can also be reached through official Kettu relays. */
     val usesKettuRelay: Boolean = true,
     /** Whether the official relay can currently be used for this host (host supports + account signed in + toggle on). */
     val officialRelayActive: Boolean = usesKettuRelay,
     /** Per-host relay route preference (auto, own, or official). */
     val relayRoutePreference: HostRelayPreference = HostRelayPreference.AUTO,
+    /** Direct LAN/VPN addresses last reported by this host. */
+    val directAddresses: List<DirectAddress> = emptyList(),
     /** 最近一次连接失败或离线时的中继归因。 */
     val missedProblem: RelayProblem? = null,
     /** Structured failure reason for the latest failed connection/reconnection attempt. */
@@ -173,6 +178,14 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
 ) {
+    /** True when both an official Kettu relay and an owner-hosted relay are available for this host. */
+    val hasDualRelay: Boolean
+        get() = ownRelay != null && usesKettuRelay
+
+    /** Current direct LAN/VPN address if connected directly, or the first saved direct address. */
+    val primaryDirectAddress: DirectAddress?
+        get() = (reach as? HostReach.Direct)?.address ?: directAddresses.firstOrNull()
+
     /** Looks up a project's custom icon by its primary folder path, or null for the default folder. */
     fun projectIcon(path: String?): ProjectIcon? {
         if (path.isNullOrBlank()) return null
@@ -492,11 +505,8 @@ class HostModel(
 
     /** Updates this computer's per-host relay route preference (auto, own, or official). */
     fun setRelayRoutePreference(preference: HostRelayPreference) {
-        if (remote != null) {
-            remote.setRelayRoutePreference(preference)
-        } else {
-            _state.update { it.copy(relayRoutePreference = preference) }
-        }
+        _state.update { it.copy(relayRoutePreference = preference) }
+        remote?.setRelayRoutePreference(preference)
     }
 
     /** Recomputes effective official-relay eligibility when account sign-in or device relay settings change. */
@@ -524,9 +534,11 @@ class HostModel(
             reachLabel = if (remote == null) KettuStrings.t("LAN") else "",
             ownRelay = initialOwnOrigin,
             ownRelayName = initialOwnOrigin?.let { OwnRelay.name(it) },
+            ownRelayPinned = !initialOwnEndpoint?.pin.isNullOrBlank(),
             usesKettuRelay = initialUsesKettu,
             officialRelayActive = computeOfficialRelayActive(initialUsesKettu),
             relayRoutePreference = currentKnownHost.relayRoutePreference,
+            directAddresses = currentKnownHost.addresses,
         ),
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
@@ -754,9 +766,11 @@ class HostModel(
                         accountId = h.accountId,
                         ownRelay = ownOrigin,
                         ownRelayName = ownOrigin?.let { OwnRelay.name(it) },
+                        ownRelayPinned = !ownEndpoint?.pin.isNullOrBlank(),
                         usesKettuRelay = usesOfficial,
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
                         relayRoutePreference = h.relayRoutePreference,
+                        directAddresses = h.addresses,
                     )
                     updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), main))
                 }
