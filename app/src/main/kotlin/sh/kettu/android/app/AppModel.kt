@@ -218,7 +218,8 @@ class AppModel(val context: Context) {
         file = File(context.filesDir, "relay_regions.json"),
         accessToken = { refused -> account.accessToken(refused) },
         exchangeRelayToken = { account.relayToken() },
-        initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)),
+        initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
+            .normalizeOfficialOnly(),
     )
 
     val clientInfo: ClientInfo
@@ -280,7 +281,7 @@ class AppModel(val context: Context) {
             botSortMode = botPrefsStore.sortMode(),
             localMode = prefs.getBoolean("localMode", false),
             relayEnabled = prefs.getBoolean("relayEnabled", true),
-            preferredRelay = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)),
+            preferredRelay = loadNormalizedOfficialPreference(),
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean("showTabBarLabels", true),
@@ -642,12 +643,27 @@ class AppModel(val context: Context) {
         hostModels.values.forEach { it.remote?.relayChanged() }
     }
 
-    /** Persists the user's preferred relay selection across official regions and own relays. */
+    /** Persists the user's global official relay preference, normalizing any legacy own selection. */
     fun setPreferredRelay(preference: RelayPreference) {
-        if (_state.value.preferredRelay == preference) return
-        prefs.edit().putString("preferredRelay", preference.rawValue).apply()
-        _state.update { it.copy(preferredRelay = preference) }
-        scope.launch { regions.setPreference(preference) }
+        val normalized = RelayDisplay.normalizeGlobalOfficialPreference(preference)
+        if (_state.value.preferredRelay == normalized &&
+            prefs.getString("preferredRelay", null) == normalized.rawValue
+        ) {
+            return
+        }
+        prefs.edit().putString("preferredRelay", normalized.rawValue).apply()
+        _state.update { it.copy(preferredRelay = normalized) }
+        scope.launch { regions.setPreference(normalized) }
+    }
+
+    /** Loads and normalizes the global official relay preference, migrating legacy own entries. */
+    private fun loadNormalizedOfficialPreference(): RelayPreference {
+        val stored = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
+        val normalized = RelayDisplay.normalizeGlobalOfficialPreference(stored)
+        if (stored != normalized) {
+            prefs.edit().putString("preferredRelay", normalized.rawValue).apply()
+        }
+        return normalized
     }
 
     /** Clears removed hosts and registers active paired host own-relay endpoints with the region service. */

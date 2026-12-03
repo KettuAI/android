@@ -1,6 +1,8 @@
 package sh.kettu.android.app
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,13 +65,16 @@ data class PairingRequestCard(
     val startedAt: Double get() = requests.minOf { it.confirm.startedAt }
     val expiresAt: Double get() = requests.minOf { it.confirm.expiresAt }
     val confirmed: Boolean get() = requests.all { it.confirm.deviceConfirmed }
+    /** Six-digit verification code grouped as `XXX XXX` for banners and sheets. */
+    val formattedCode: String get() = if (code.length == 6) "${code.take(3)} ${code.takeLast(3)}" else code
 }
 
-/** Immutable UI snapshot exposed to the root app shell. */
+/** Immutable UI snapshot exposed to the root app shell and Computers/Home banners. */
 data class PairingRequestsUiState(
     val waiting: List<WaitingDiscoveryRequest> = emptyList(),
     val cards: List<PairingRequestCard> = emptyList(),
     val frontCard: PairingRequestCard? = null,
+    val dismissedCards: List<PairingRequestCard> = emptyList(),
 )
 
 /** Outcome returned by [PairingRequestsController.answer]. */
@@ -108,6 +113,7 @@ class PairingRequestsController(
     private val joins = ArrayList<JoinRecord>()
     private var addedElsewhere: AddedElsewhereRecord? = null
     private var forwardHostId: String? = null
+    private var expirationJob: Job? = null
 
     private val _state = MutableStateFlow(PairingRequestsUiState())
     val state: StateFlow<PairingRequestsUiState> = _state.asStateFlow()
@@ -149,13 +155,17 @@ class PairingRequestsController(
         if (forwardHostId == hostId) {
             forwardHostId = null
         }
+        scheduleExpiration()
         publishState()
     }
 
     /** Expires waiting requests whose `expiresAt` deadline has passed. */
     fun expire(now: Long = nowMs()) {
         val expired = waitingList.filter { it.confirm.expiresAt <= now.toDouble() }
-        if (expired.isEmpty()) return
+        if (expired.isEmpty()) {
+            scheduleExpiration()
+            return
+        }
         waitingList.removeAll { it.confirm.expiresAt <= now.toDouble() }
         for (req in expired) {
             answered.remove(req.key)
@@ -166,6 +176,7 @@ class PairingRequestsController(
         if (forwardHostId != null && waitingList.none { it.hostId == forwardHostId }) {
             forwardHostId = null
         }
+        scheduleExpiration()
         publishState()
         endedNote(reason = "expired", name = expired.first().confirm.device.name)?.let(onToast)
     }
@@ -199,6 +210,7 @@ class PairingRequestsController(
         if (forwardHostId != null && card.requests.any { it.hostId == forwardHostId }) {
             forwardHostId = null
         }
+        scheduleExpiration()
         publishState()
     }
 
@@ -213,9 +225,26 @@ class PairingRequestsController(
             for (req in card.requests) {
                 if (dismissed.remove(req.key)) changed = true
             }
-            if (!changed) return
+            if (!changed && forwardHostId == card.requests.firstOrNull()?.hostId) return
+            forwardHostId = card.requests.firstOrNull()?.hostId
         }
         publishState()
+    }
+
+    /** Schedules automatic expiry for the earliest pending request, even while collapsed to the banner. */
+    private fun scheduleExpiration() {
+        expirationJob?.cancel()
+        expirationJob = null
+        val soonest = waitingList.minOfOrNull { it.confirm.expiresAt } ?: return
+        val startNow = nowMs()
+        val delayMs = (soonest.toLong() - startNow).coerceAtLeast(0L) + 200L
+        expirationJob = scope.launch {
+            delay(delayMs)
+            val afterNow = nowMs()
+            if (afterNow.toDouble() >= soonest) {
+                expire(afterNow)
+            }
+        }
     }
 
     private fun isDismissed(card: PairingRequestCard): Boolean =
@@ -289,6 +318,7 @@ class PairingRequestsController(
         if (forwardHostId != null && waitingList.none { it.hostId == forwardHostId }) {
             forwardHostId = null
         }
+        scheduleExpiration()
         publishState()
 
         return when {
@@ -334,6 +364,7 @@ class PairingRequestsController(
                         dismissed.remove(key)
                     }
                 }
+                scheduleExpiration()
                 publishState()
                 if (isNew) {
                     onNotifyDiscovery?.invoke(host, event.requestId, confirm.device.name)
@@ -349,6 +380,7 @@ class PairingRequestsController(
                 if (forwardHostId == closed.hostId && waitingList.none { it.hostId == closed.hostId }) {
                     forwardHostId = null
                 }
+                scheduleExpiration()
                 publishState()
 
                 // For a multi-host group, emit only one closing toast once the last request closes.
@@ -429,6 +461,7 @@ class PairingRequestsController(
     private fun publishState() {
         val cards = buildCards()
         val visible = cards.filter { !isDismissed(it) }
+        val hidden = cards.filter { isDismissed(it) }
         val front = forwardHostId?.let { target ->
             visible.firstOrNull { card -> card.requests.any { it.hostId == target } }
         } ?: visible.firstOrNull()
@@ -436,6 +469,7 @@ class PairingRequestsController(
             waiting = waitingList.toList(),
             cards = cards,
             frontCard = front,
+            dismissedCards = hidden,
         )
     }
 

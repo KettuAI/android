@@ -865,6 +865,7 @@ class AccountPairing(
     private val deviceKey: () -> NoiseKeyPair,
     private val store: KnownHostStore? = null,
     private val accountId: String? = null,
+    private val group: PairGroup? = null,
     private val connect: suspend () -> Pair<Transport, String>,
 ) {
     /** 同账号发现配对交互步骤。 */
@@ -886,9 +887,15 @@ class AccountPairing(
     private var transport: Transport? = null
     private var channel: NoiseChannel? = null
     private var code: String? = null
+    @Volatile
+    private var latestTranscript: DiscoveryTranscript? = null
     private var matched: Boolean = false
     private var done: Boolean = false
     private var lastClosing: String? = null
+
+    /** Returns the verified transcript once the commit/reveal exchange completes, for multi-host group codes. */
+    val transcript: DiscoveryTranscript?
+        get() = latestTranscript
 
     /** 启动配对流程并返回步骤事件流（重复调用返回同一流程流）。 */
     fun steps(): Flow<Step> {
@@ -997,7 +1004,7 @@ class AccountPairing(
             val ch = NoiseChannel(handshake.split())
 
             val deviceNonce = Discovery.nonce()
-            for (frame in ch.seal(NoiseChannel.Message.Json(Discovery.commitMessage(deviceNonce)))) {
+            for (frame in ch.seal(NoiseChannel.Message.Json(Discovery.commitMessage(deviceNonce, group)))) {
                 tr.send(frame)
             }
 
@@ -1021,6 +1028,11 @@ class AccountPairing(
                 tr.send(frame)
             }
             val derivedCode = Discovery.code(handshakeHash = hash, hostNonce = hostNonce, deviceNonce = deviceNonce)
+            latestTranscript = DiscoveryTranscript(
+                handshakeHash = hash,
+                hostNonce = hostNonce,
+                deviceNonce = deviceNonce,
+            )
             for (frame in ch.seal(NoiseChannel.Message.Json(helloMessage(client, pairing = device)))) {
                 tr.send(frame)
             }
@@ -1111,6 +1123,7 @@ class AccountPairing(
             deviceKey: () -> NoiseKeyPair,
             store: KnownHostStore? = null,
             accountId: String? = null,
+            group: PairGroup? = null,
             relayAccess: RemoteChannel.RelayAccess,
             timeoutMs: Long = 15_000L,
         ): AccountPairing {
@@ -1122,6 +1135,7 @@ class AccountPairing(
                 deviceKey = deviceKey,
                 store = store,
                 accountId = accountId,
+                group = group,
             ) {
                 if (!relayAccess.allowed()) throw UnreachedException(AccountPairingFailure.UNREACHABLE)
                 val firstToken = relayAccess.token(null) ?: throw UnreachedException(AccountPairingFailure.SIGNED_OUT)
