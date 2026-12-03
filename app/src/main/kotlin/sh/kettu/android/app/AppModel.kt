@@ -40,6 +40,9 @@ import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.ui.common.KettuToast
+import sh.kettu.android.ui.files.FilePreviewKind
+import sh.kettu.android.ui.files.FilePreviewPreferencesBackend
+import sh.kettu.android.ui.files.FilePreviewPreferencesStore
 import sh.kettu.android.widget.WidgetPlanAccount
 import sh.kettu.android.widget.WidgetPlanSnapshot
 import sh.kettu.android.widget.WidgetSessionItem
@@ -62,6 +65,7 @@ import sh.kettu.kit.client.removeDevice
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
 import sh.kettu.kit.model.HostAdminEvent
+import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.remote.ACCOUNT_ATTACH_FEATURE
@@ -170,6 +174,16 @@ class AppModel(val context: Context) {
             }
         },
     )
+    private val filePreviewPrefs = FilePreviewPreferencesStore(
+        object : FilePreviewPreferencesBackend {
+            override fun readBoolean(key: String, defaultValue: Boolean): Boolean =
+                prefs.getBoolean(key, defaultValue)
+
+            override fun writeBoolean(key: String, value: Boolean) {
+                prefs.edit().putBoolean(key, value).apply()
+            }
+        },
+    )
 
     val secureStore = AndroidSecureStore(context)
     private val secretBridge = KeyStoreSecretBridge(secureStore)
@@ -242,6 +256,7 @@ class AppModel(val context: Context) {
     /** 等待系统浏览器 OAuth 重定向回调的挂起点。 */
     private var pendingOAuthCallback: CompletableDeferred<String>? = null
     private var oauthResumeCancelJob: Job? = null
+    private var incomingLinkJob: Job? = null
     private val hostModels = LinkedHashMap<String, HostModel>()
     /** 正在扫码/粘贴配对且准备由 hostModels 直接接管的通道，避免保存 KnownHost 后触发双连接竞态。 */
     private val pendingAdoptedChannels = java.util.concurrent.ConcurrentHashMap<String, RemoteChannel>()
@@ -730,6 +745,13 @@ class AppModel(val context: Context) {
         _state.update { it.copy(starDismissed = true) }
     }
 
+    internal fun preferFilePreview(kind: FilePreviewKind): Boolean =
+        filePreviewPrefs.preferPreview(kind)
+
+    internal fun setPreferFilePreview(kind: FilePreviewKind, preferPreview: Boolean) {
+        filePreviewPrefs.setPreferPreview(kind, preferPreview)
+    }
+
     fun showToast(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
         _state.update { it.copy(toast = KettuToast(message = message, actionLabel = actionLabel, onAction = onAction)) }
     }
@@ -803,21 +825,28 @@ class AppModel(val context: Context) {
         _resumedSignIn.value = null
     }
 
-    /** 处理外部深度链接（OAuth 登录回调、`https://app.kettu.sh/pair#...` 配对链接等）。 */
-    fun handleIncomingUri(uri: Uri) {
+    /**
+     * Handles incoming external deep links and in-app `kettu://` links (OAuth callbacks,
+     * `https://app.kettu.sh/pair#...` pairing links, `kettu://artifact/<id>[/<place>]`, and
+     * `kettu://session/...`).
+     */
+    fun handleIncomingUri(uri: Uri, preferredHostId: String? = null) {
         val str = uri.toString()
-        if (uri.scheme == "sh.kettu.android" || uri.scheme == "sh.kettu.ios" || uri.scheme == "kettu") {
-            if (uri.path?.contains("callback") == true || uri.getQueryParameter("code") != null) {
-                oauthResumeCancelJob?.cancel()
-                val waiting = pendingOAuthCallback
-                pendingOAuthCallback = null
-                if (waiting == null || !waiting.complete(str)) {
-                    scope.launch { account.completeSignIn(str)?.let { _resumedSignIn.value = it } }
-                }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "sh.kettu.android" || scheme == "sh.kettu.ios" || scheme == "kettu") {
+            val isCallback = uri.host.equals("callback", ignoreCase = true) ||
+                uri.path?.contains("callback", ignoreCase = true) == true ||
+                uri.getQueryParameter("code") != null
+            if (isCallback) {
+                completeOAuthCallbackUri(str)
                 return
             }
         }
-        if (uri.scheme == "https" && uri.host in PAIRING_HOSTS &&
+        if (scheme == "kettu") {
+            handleKettuDeepLink(str, preferredHostId)
+            return
+        }
+        if (scheme == "https" && uri.host in PAIRING_HOSTS &&
             (uri.path == "/pair" || uri.path.orEmpty().startsWith("/pair/"))
         ) {
             val code = uri.encodedFragment?.takeIf { it.isNotEmpty() }
@@ -826,6 +855,58 @@ class AppModel(val context: Context) {
                 _state.update { it.copy(openedPairingLink = OpenedPairingLink(code)) }
             } else {
                 navigateTo(AppRoute.Pairing(initialLink = code))
+            }
+        }
+    }
+
+    private fun completeOAuthCallbackUri(rawUri: String) {
+        oauthResumeCancelJob?.cancel()
+        val waiting = pendingOAuthCallback
+        pendingOAuthCallback = null
+        if (waiting == null || !waiting.complete(rawUri)) {
+            scope.launch { account.completeSignIn(rawUri)?.let { _resumedSignIn.value = it } }
+        }
+    }
+
+    private fun handleKettuDeepLink(rawUri: String, preferredHostId: String?) {
+        val parsed = KettuLink.parse(rawUri)
+        if (parsed == KettuLink.OAuthCallback) {
+            completeOAuthCallbackUri(rawUri)
+            return
+        }
+        incomingLinkJob?.cancel()
+        incomingLinkJob = scope.launch {
+            // On cold start from an external link, wait briefly for paired hosts to finish connecting.
+            if (hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
+                val deadlineMs = SystemClock.elapsedRealtime() + COLD_START_LINK_WAIT_MS
+                while (hostModels.values.none { it.isOnline } && SystemClock.elapsedRealtime() < deadlineMs) {
+                    delay(100L)
+                }
+            }
+            val handles = hostModels.values.map(::HostModelLinkHandle)
+            when (
+                val resolution = resolveKettuLink(
+                    rawUri = rawUri,
+                    hosts = handles,
+                    preferredHostId = preferredHostId,
+                    hostFilter = _state.value.hostFilter,
+                    otherAccountHostCount = _state.value.otherAccountHostCount,
+                )
+            ) {
+                is KettuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
+                is KettuLinkResolution.OpenRoute -> {
+                    val notice = resolution.noticeKey?.let { key ->
+                        val arg = resolution.noticeArg
+                        if (arg != null) KettuStrings.tf(key, arg) else KettuStrings.t(key)
+                    }
+                    if (notice != null) showToast(notice)
+                    navigateTo(resolution.route)
+                }
+                is KettuLinkResolution.Notice -> {
+                    val msg = resolution.arg?.let { KettuStrings.tf(resolution.messageKey, it) }
+                        ?: KettuStrings.t(resolution.messageKey)
+                    showToast(msg)
+                }
             }
         }
     }
@@ -1266,6 +1347,7 @@ class AppModel(val context: Context) {
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
+        private const val COLD_START_LINK_WAIT_MS = 2_500L
         private val PAIRING_HOSTS = setOf("kettu.sh", "app.kettu.sh")
     }
 }
