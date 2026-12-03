@@ -295,6 +295,13 @@ class RemoteChannel private constructor(
         val buffer: ByteArrayOutputStream = ByteArrayOutputStream(),
     )
 
+    /** Completed `response.stream` payload detached from `lock` for off-lock inflate and JSON parsing. */
+    private class PendingStreamDecode(
+        val callId: Int,
+        val raw: ByteArray,
+        val deflated: Boolean,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
 
@@ -2229,6 +2236,7 @@ class RemoteChannel private constructor(
             var ownRelayToForward: Pair<RelayRegionService, Pair<String, RelayOwnMessage>>? = null
             var asidesToCloseOnRelayMove: List<AsideConnection> = emptyList()
             var rejoinStandbyOnRelayMove = false
+            var pendingStreamDecode: PendingStreamDecode? = null
             val outcome: Ending? = synchronized(lock) {
                 if (movedTarget != null) return@synchronized Ending.Moved(frame)
                 val active = session
@@ -2292,7 +2300,9 @@ class RemoteChannel private constructor(
                                 }
                             }
                             "stream.end" -> {
-                                parseStreamId((value as? JsonObject)?.get("stream"))?.let { onStreamEndLocked(it) }
+                                parseStreamId((value as? JsonObject)?.get("stream"))?.let { sid ->
+                                    pendingStreamDecode = onStreamEndLocked(sid)
+                                }
                             }
                             "stream.cancel" -> {
                                 parseStreamId((value as? JsonObject)?.get("stream"))?.let {
@@ -2393,6 +2403,33 @@ class RemoteChannel private constructor(
                             else -> Unit
                         }
                         null
+                    }
+                }
+            }
+            if (pendingStreamDecode != null) {
+                val decode = pendingStreamDecode!!
+                val parsed = runCatching {
+                    val jsonBytes = if (decode.deflated) {
+                        RawDeflate.inflate(decode.raw, NoiseChannel.MAX_MESSAGE)
+                    } else {
+                        decode.raw
+                    }
+                    val text = Charsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(jsonBytes))
+                        .toString()
+                    KettuJson.parseToJsonElement(text)
+                }.getOrNull()
+                synchronized(lock) {
+                    val call = calls[decode.callId]
+                    if (call != null) {
+                        val result = when {
+                            call.cancelled -> Result.failure(CancellationException("Request cancelled"))
+                            parsed == null -> Result.failure(brokenStreamError())
+                            else -> Result.success(parsed)
+                        }
+                        finishCallLocked(decode.callId, result)
                     }
                 }
             }
@@ -2878,39 +2915,28 @@ class RemoteChannel private constructor(
         }
     }
 
-    private fun onStreamEndLocked(stream: UInt) {
-        val download = downloadsByStream.remove(stream) ?: return
-        val call = calls[download.callId] ?: return
+    private fun onStreamEndLocked(stream: UInt): PendingStreamDecode? {
+        val download = downloadsByStream.remove(stream) ?: return null
+        val call = calls[download.callId] ?: return null
         call.waitingStreams.remove(stream)
         if (download.buffer.size() != download.expectedSize) {
             finishCallLocked(download.callId, Result.failure(brokenStreamError()))
-            return
+            return null
         }
-        when (val kind = download.kind) {
+        return when (val kind = download.kind) {
             DownloadKind.Field -> {
                 call.receivedStreams[stream] = download.buffer.toByteArray()
                 if (call.waitingStreams.isEmpty()) {
                     val filled = fillStreamRefs(call.pendingResult ?: JsonNull, call.receivedStreams)
                     finishCallLocked(download.callId, Result.success(filled))
                 }
+                null
             }
-            is DownloadKind.Response -> {
-                val parsed = runCatching {
-                    val raw = download.buffer.toByteArray()
-                    val jsonBytes = if (kind.deflated) RawDeflate.inflate(raw, NoiseChannel.MAX_MESSAGE) else raw
-                    val text = Charsets.UTF_8.newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(jsonBytes))
-                        .toString()
-                    KettuJson.parseToJsonElement(text)
-                }.getOrNull()
-                if (parsed == null) {
-                    finishCallLocked(download.callId, Result.failure(brokenStreamError()))
-                } else {
-                    finishCallLocked(download.callId, Result.success(parsed))
-                }
-            }
+            is DownloadKind.Response -> PendingStreamDecode(
+                callId = download.callId,
+                raw = download.buffer.toByteArray(),
+                deflated = kind.deflated,
+            )
         }
     }
 
