@@ -575,6 +575,9 @@ class HostModel(
         if (stale) {
             scheduleRefresh()
         }
+        sessionModels.values.toList().forEach { model ->
+            runCatching { model.onHostResumed() }
+        }
         if (_state.value.updateStatus != null || _state.value.isRestartingForUpdate) {
             scope.launch { refreshUpdateStatus() }
         }
@@ -694,7 +697,7 @@ class HostModel(
                 if (shouldRefreshIfOnline) {
                     runCatching { model.onHostReconnected() }
                 } else {
-                    runCatching { model.flushOfflineOutbox() }
+                    runCatching { model.onHostResumed() }
                 }
             }
             maybeBackfillDaemonAccount()
@@ -862,6 +865,9 @@ class HostModel(
             is ChannelMessage.Resync -> {
                 stayedOnlineSinceSync = false
                 scheduleRefresh()
+                sessionModels.values.toList().forEach { model ->
+                    runCatching { model.resync() }
+                }
             }
             else -> Unit
         }
