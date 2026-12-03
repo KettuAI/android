@@ -1838,11 +1838,7 @@ private fun HostRemoteAccessPage(
                                 if (idx > 0) HostCardDivider()
                                 val isOnline = device.id in onlineSet
                                 val isCurrent = thisDeviceId != null && device.id == thisDeviceId
-                                val devIcon = when (device.kind) {
-                                    "ios", "android" -> KettuIcon.Phone
-                                    "web" -> KettuIcon.Web
-                                    else -> KettuIcon.Computer
-                                }
+                                val devIcon = pairedDeviceIcon(device.kind)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1888,7 +1884,12 @@ private fun HostRemoteAccessPage(
                                             }
                                         }
                                         val sub = buildList {
-                                            device.model.takeIf { it.isNotBlank() }?.let { add(it) }
+                                            val modelText = device.model.trim()
+                                            if (modelText.isNotEmpty()) {
+                                                add(modelText)
+                                            } else {
+                                                add(pairedDeviceKindLabel(device.kind))
+                                            }
                                             if (isOnline) {
                                                 if (isCurrent) {
                                                     val via = hostUi.displayReachLabel(regionSnapshot, app.regions.main)
@@ -2224,7 +2225,9 @@ private fun PairedDeviceSheet(
             Text(text = device.name, style = KettuType.navTitle, color = colors.ink)
             Text(
                 text = buildList {
-                    add(device.platform)
+                    val platformLabel = formatDevicePlatformLabel(device.platform, device.kind)
+                        .ifBlank { pairedDeviceKindLabel(device.kind) }
+                    if (platformLabel.isNotBlank()) add(platformLabel)
                     device.model.takeIf { it.isNotBlank() }?.let { add(it) }
                     if (device.addedAt > 0) add(KettuStrings.tf("Added %@", formatRelativeMs(device.addedAt)))
                 }.joinToString(" · "),
@@ -2366,6 +2369,22 @@ private fun PairedDeviceSheet(
             },
         )
     }
+}
+
+/** Resolves the device icon for a paired device kind, including HarmonyOS mobile clients. */
+internal fun pairedDeviceIcon(kind: String): KettuIcon = when (kind.lowercase(Locale.ROOT)) {
+    "ios", "android", "harmonyos" -> KettuIcon.Phone
+    "web" -> KettuIcon.Web
+    else -> KettuIcon.Computer
+}
+
+/** Resolves the display label for a paired device kind, including HarmonyOS. */
+internal fun pairedDeviceKindLabel(kind: String): String = when (kind.lowercase(Locale.ROOT)) {
+    "ios" -> "iOS"
+    "android" -> "Android"
+    "harmonyos" -> "HarmonyOS"
+    "web" -> "Web"
+    else -> KettuStrings.t("Desktop")
 }
 
 /** Read-only status row for an active owner-hosted relay, keeping Retry for failed links. */

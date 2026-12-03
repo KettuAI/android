@@ -99,6 +99,8 @@ import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.ConnectionFailure
 import sh.kettu.kit.remote.ConnectionState
 import sh.kettu.kit.remote.HostReach
+import sh.kettu.kit.remote.HostRelay
+import sh.kettu.kit.remote.HostRelayPreference
 import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.OwnRelayEndpoint
@@ -135,6 +137,8 @@ data class HostUiState(
     val usesKettuRelay: Boolean = true,
     /** Whether the official relay can currently be used for this host (host supports + account signed in + toggle on). */
     val officialRelayActive: Boolean = usesKettuRelay,
+    /** Per-host relay route preference (auto, own, or official). */
+    val relayRoutePreference: HostRelayPreference = HostRelayPreference.AUTO,
     /** 最近一次连接失败或离线时的中继归因。 */
     val missedProblem: RelayProblem? = null,
     /** Structured failure reason for the latest failed connection/reconnection attempt. */
@@ -461,17 +465,23 @@ class HostModel(
     val relayId: String?
         get() = currentKnownHost.relay?.id
 
-    /** 当前主机是否配置在自建中继上。 */
+    private fun currentRelayMain(): String =
+        app?.regions?.main ?: Relay.MAIN
+
+    private fun usesOfficialRelay(relay: HostRelay?, main: String): Boolean =
+        relay != null && relay.officialUrls(main).isNotEmpty()
+
     /** Owner-hosted relay endpoint configured on this computer, if any. */
     val ownRelayEndpoint: OwnRelayEndpoint?
-        get() = currentKnownHost.relay?.ownEndpoint(Relay.MAIN)
+        get() = currentKnownHost.relay?.ownEndpoint(currentRelayMain())
 
+    /** True when this host uses an owner-hosted relay exclusively (no official relay URLs). */
     val isOwnRelay: Boolean
-        get() = currentKnownHost.relay?.isOwn(Relay.MAIN) == true
+        get() = currentKnownHost.relay?.isOwn(currentRelayMain()) == true
 
     private val initialOwnEndpoint: OwnRelayEndpoint? = ownRelayEndpoint
     private val initialOwnOrigin: String? = initialOwnEndpoint?.url
-    private val initialUsesKettu: Boolean = !(currentKnownHost.relay?.isOwn(Relay.MAIN) ?: false)
+    private val initialUsesKettu: Boolean = usesOfficialRelay(currentKnownHost.relay, currentRelayMain())
 
     private fun computeOfficialRelayActive(usesKettu: Boolean): Boolean {
         val currentApp = app ?: return usesKettu
@@ -480,13 +490,24 @@ class HostModel(
         return usesKettu && signedIn && !ui.localMode && ui.relayEnabled
     }
 
+    /** Updates this computer's per-host relay route preference (auto, own, or official). */
+    fun setRelayRoutePreference(preference: HostRelayPreference) {
+        if (remote != null) {
+            remote.setRelayRoutePreference(preference)
+        } else {
+            _state.update { it.copy(relayRoutePreference = preference) }
+        }
+    }
+
     /** Recomputes effective official-relay eligibility when account sign-in or device relay settings change. */
     fun refreshRelayPolicy() {
+        val snapshot = currentRegionSnapshot()
+        val main = currentRelayMain()
         _state.update { cur ->
             val active = computeOfficialRelayActive(cur.usesKettuRelay)
             if (cur.officialRelayActive == active) return@update cur
             val updated = cur.copy(officialRelayActive = active)
-            updated.copy(reachLabel = updated.displayReachLabel())
+            updated.copy(reachLabel = updated.displayReachLabel(snapshot, main))
         }
     }
 
@@ -505,6 +526,7 @@ class HostModel(
             ownRelayName = initialOwnOrigin?.let { OwnRelay.name(it) },
             usesKettuRelay = initialUsesKettu,
             officialRelayActive = computeOfficialRelayActive(initialUsesKettu),
+            relayRoutePreference = currentKnownHost.relayRoutePreference,
         ),
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
@@ -537,9 +559,6 @@ class HostModel(
 
     private fun currentRegionSnapshot(): RelayRegionService.Snapshot =
         app?.regionSnapshot?.value ?: RelayRegionService.Snapshot()
-
-    private fun currentRelayMain(): String =
-        app?.regions?.main ?: Relay.MAIN
 
     private fun observeRegionSnapshot() {
         val snapshotFlow = app?.regionSnapshot ?: return
@@ -722,9 +741,10 @@ class HostModel(
 
         scope.launch {
             ch.hostState.collect { h ->
-                val ownEndpoint = h.relay?.ownEndpoint(Relay.MAIN)
+                val main = currentRelayMain()
+                val ownEndpoint = h.relay?.ownEndpoint(main)
                 val ownOrigin = ownEndpoint?.url
-                val usesOfficial = !(h.relay?.isOwn(Relay.MAIN) ?: false)
+                val usesOfficial = usesOfficialRelay(h.relay, main)
                 _state.update { cur ->
                     val updated = cur.copy(
                         name = h.name,
@@ -736,8 +756,9 @@ class HostModel(
                         ownRelayName = ownOrigin?.let { OwnRelay.name(it) },
                         usesKettuRelay = usesOfficial,
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
+                        relayRoutePreference = h.relayRoutePreference,
                     )
-                    updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), currentRelayMain()))
+                    updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), main))
                 }
                 app?.syncOwnRelays()
             }

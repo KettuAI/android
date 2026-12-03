@@ -101,6 +101,7 @@ class PairingRequestsController(
     private data class AddedElsewhereRecord(val hostIds: Set<String>, val message: String, val atMs: Long)
 
     private val waitingList = ArrayList<WaitingDiscoveryRequest>()
+    private val dismissed = HashSet<String>()
     private val answered = HashMap<String, Boolean>()
     private val notifiedAddedKeys = HashSet<String>()
     private val added = ArrayList<AddedRecord>()
@@ -131,12 +132,18 @@ class PairingRequestsController(
 
     /** Clears pending discovery requests belonging to a disconnected or removed host. */
     fun onHostDropped(hostId: String) {
+        val prefix = "$hostId:"
+        val removedDismissed = dismissed.removeAll { it.startsWith(prefix) }
         val removed = waitingList.filter { it.hostId == hostId }
-        if (removed.isEmpty()) return
+        if (removed.isEmpty()) {
+            if (removedDismissed) publishState()
+            return
+        }
         waitingList.removeAll { it.hostId == hostId }
         for (req in removed) {
             answered.remove(req.key)
             notifiedAddedKeys.remove(req.key)
+            dismissed.remove(req.key)
             onCancelDiscoveryNotice?.invoke(req.hostId, req.requestId)
         }
         if (forwardHostId == hostId) {
@@ -153,6 +160,7 @@ class PairingRequestsController(
         for (req in expired) {
             answered.remove(req.key)
             notifiedAddedKeys.remove(req.key)
+            dismissed.remove(req.key)
             onCancelDiscoveryNotice?.invoke(req.hostId, req.requestId)
         }
         if (forwardHostId != null && waitingList.none { it.hostId == forwardHostId }) {
@@ -162,9 +170,16 @@ class PairingRequestsController(
         endedNote(reason = "expired", name = expired.first().confirm.device.name)?.let(onToast)
     }
 
-    /** Prioritizes any waiting discovery request for [hostId] and refreshes pending state if online. */
+    /** Prioritizes any waiting discovery request for [hostId], un-dismisses it, and refreshes if online. */
     fun bringForward(hostId: String) {
         forwardHostId = hostId
+        val prefix = "$hostId:"
+        dismissed.removeAll { it.startsWith(prefix) }
+        for (card in buildCards()) {
+            if (card.requests.any { it.hostId == hostId }) {
+                card.requests.forEach { dismissed.remove(it.key) }
+            }
+        }
         publishState()
         val host = hostsProvider().firstOrNull { it.id == hostId }
         if (host != null && host.isOnline && waitingList.none { it.hostId == hostId }) {
@@ -172,12 +187,13 @@ class PairingRequestsController(
         }
     }
 
-    /** Dismisses a card locally on this device without rejecting the request on the host. */
+    /**
+     * Hides a waiting request sheet locally on this device while keeping the request in the
+     * pending queue so it can re-surface on `deviceConfirmed` or when reopened.
+     */
     fun dismiss(card: PairingRequestCard) {
-        val keys = card.requests.map { it.key }.toSet()
-        val removed = waitingList.filter { it.key in keys }
-        waitingList.removeAll { it.key in keys }
-        for (req in removed) {
+        for (req in card.requests) {
+            dismissed.add(req.key)
             onCancelDiscoveryNotice?.invoke(req.hostId, req.requestId)
         }
         if (forwardHostId != null && card.requests.any { it.hostId == forwardHostId }) {
@@ -185,6 +201,25 @@ class PairingRequestsController(
         }
         publishState()
     }
+
+    /** Re-surfaces dismissed pending request sheets (all pending cards when [cardId] is null). */
+    fun reopen(cardId: String? = null) {
+        if (cardId == null) {
+            if (dismissed.isEmpty()) return
+            dismissed.clear()
+        } else {
+            val card = buildCards().firstOrNull { it.id == cardId } ?: return
+            var changed = false
+            for (req in card.requests) {
+                if (dismissed.remove(req.key)) changed = true
+            }
+            if (!changed) return
+        }
+        publishState()
+    }
+
+    private fun isDismissed(card: PairingRequestCard): Boolean =
+        card.requests.all { it.key in dismissed }
 
     /** Returns true when at least one discovery request is waiting on [hostId]. */
     fun waitsOn(hostId: String): Boolean = waitingList.any { it.hostId == hostId }
@@ -290,9 +325,14 @@ class PairingRequestsController(
                 val idx = waitingList.indexOfFirst { it.key == key }
                 val isNew = idx < 0
                 if (isNew) {
+                    dismissed.remove(key)
                     waitingList.add(next)
                 } else {
+                    val becameConfirmed = !waitingList[idx].confirm.deviceConfirmed && confirm.deviceConfirmed
                     waitingList[idx] = next
+                    if (becameConfirmed || forwardHostId == host.id) {
+                        dismissed.remove(key)
+                    }
                 }
                 publishState()
                 if (isNew) {
@@ -300,6 +340,7 @@ class PairingRequestsController(
                 }
             }
             is DiscoveryRequestEvent.State.Closed -> {
+                dismissed.remove(key)
                 val idx = waitingList.indexOfFirst { it.key == key }
                 if (idx < 0) return
                 val closed = waitingList.removeAt(idx)
@@ -381,14 +422,16 @@ class PairingRequestsController(
 
     private fun removeWaitingKey(key: String, hostId: String, requestId: Int) {
         waitingList.removeAll { it.key == key }
+        dismissed.remove(key)
         onCancelDiscoveryNotice?.invoke(hostId, requestId)
     }
 
     private fun publishState() {
         val cards = buildCards()
+        val visible = cards.filter { !isDismissed(it) }
         val front = forwardHostId?.let { target ->
-            cards.firstOrNull { card -> card.requests.any { it.hostId == target } }
-        } ?: cards.firstOrNull()
+            visible.firstOrNull { card -> card.requests.any { it.hostId == target } }
+        } ?: visible.firstOrNull()
         _state.value = PairingRequestsUiState(
             waiting = waitingList.toList(),
             cards = cards,
