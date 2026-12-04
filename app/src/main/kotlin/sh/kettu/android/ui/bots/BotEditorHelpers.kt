@@ -116,6 +116,16 @@ internal fun defaultPaletteForPreset(preset: BotAvatarPreset): BotAvatarPalette 
     is BotAvatarPreset.Other -> BotAvatarPalette.FOX
 }
 
+/** Resolves the initial preset and palette for [BotEditorSheet] across edit, template, and blank modes. */
+internal fun initialBotEditorAvatar(
+    editingBot: BotView?,
+    initialTemplate: BotStarterTemplate?,
+): BotAvatar.Preset = when (val existing = editingBot?.avatar) {
+    is BotAvatar.Preset -> existing
+    null -> initialTemplate?.avatar ?: BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX)
+    else -> BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX)
+}
+
 /** Converts a display name into a valid lowercase @handle aligned with host slugifyBotHandle. */
 internal fun slugifyBotHandle(input: String): String {
     val lower = input.trim().lowercase(Locale.ROOT)

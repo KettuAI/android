@@ -98,6 +98,128 @@ class BotTypesTest {
     }
 
     @Test
+    fun `ALL_PRESETS has eight non-null entries even after subclass initialization`() {
+        // Touch subclass singletons and BotAvatar.DEFAULT first to exercise class-init ordering.
+        assertEquals(BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX), BotAvatar.DEFAULT)
+        assertNotNull(BotAvatarPreset.Architect)
+
+        val rawList: List<Any?> = BotAvatarPreset.ALL_PRESETS
+        assertEquals(8, rawList.size)
+        assertTrue(rawList.all { it != null }, "ALL_PRESETS must never contain a null element: $rawList")
+        assertEquals(
+            listOf(
+                BotAvatarPreset.Architect,
+                BotAvatarPreset.Owl,
+                BotAvatarPreset.Sentinel,
+                BotAvatarPreset.Scribe,
+                BotAvatarPreset.Courier,
+                BotAvatarPreset.Compass,
+                BotAvatarPreset.Anvil,
+                BotAvatarPreset.Spark,
+            ),
+            BotAvatarPreset.ALL_PRESETS,
+        )
+    }
+
+    @Test
+    fun `decodes all twelve desktop origami presets, all legacy presets, and null or malformed avatars`() {
+        val desktopMapped = mapOf(
+            "fox" to (BotAvatarPreset.Architect to "fox"),
+            "owl" to (BotAvatarPreset.Owl to "owl"),
+            "penguin" to (BotAvatarPreset.Sentinel to "penguin"),
+            "bear" to (BotAvatarPreset.Scribe to "bear"),
+            "rabbit" to (BotAvatarPreset.Courier to "rabbit"),
+            "lion" to (BotAvatarPreset.Compass to "shiba"),
+            "elephant" to (BotAvatarPreset.Anvil to "cat"),
+            "whale" to (BotAvatarPreset.Spark to "koala"),
+        )
+        for ((id, expected) in desktopMapped) {
+            val decoded = ModelJson.decodeFromString<BotAvatar>(
+                """{"kind":"preset","preset":"$id","palette":"sage"}""",
+            ) as BotAvatar.Preset
+            assertEquals(expected.first, decoded.preset, "desktop preset '$id'")
+            assertEquals(expected.second, decoded.preset.animalName, "animalName for '$id'")
+            assertEquals(BotAvatarPalette.SAGE, decoded.palette)
+        }
+
+        // Desktop-only presets not in Android's 8 bundled drawables preserve their raw IDs and render safely.
+        val desktopExtra = listOf("turtle", "snail", "bat", "lamb")
+        for (id in desktopExtra) {
+            val decoded = ModelJson.decodeFromString<BotAvatar>(
+                """{"kind":"preset","preset":"$id","palette":"cyan"}""",
+            ) as BotAvatar.Preset
+            assertEquals(BotAvatarPreset.Other(id), decoded.preset)
+            assertEquals(id, decoded.preset.rawValue)
+            assertEquals("fox", decoded.preset.animalName)
+            assertEquals(BotAvatarPalette.CYAN, decoded.palette)
+            val roundTripped = ModelJson.decodeFromString<BotAvatar>(ModelJson.encodeToString<BotAvatar>(decoded))
+            assertEquals(decoded, roundTripped)
+        }
+
+        // All 8 legacy preset IDs continue to decode identically.
+        val legacyMapped = mapOf(
+            "architect" to BotAvatarPreset.Architect,
+            "owl" to BotAvatarPreset.Owl,
+            "sentinel" to BotAvatarPreset.Sentinel,
+            "scribe" to BotAvatarPreset.Scribe,
+            "courier" to BotAvatarPreset.Courier,
+            "compass" to BotAvatarPreset.Compass,
+            "anvil" to BotAvatarPreset.Anvil,
+            "spark" to BotAvatarPreset.Spark,
+        )
+        for ((id, expected) in legacyMapped) {
+            assertEquals(expected, BotAvatarPreset.fromRaw(id))
+            val decoded = ModelJson.decodeFromString<BotAvatar>(
+                """{"kind":"preset","preset":"$id","palette":"fox"}""",
+            ) as BotAvatar.Preset
+            assertEquals(expected, decoded.preset)
+        }
+
+        // Trimmed / case-insensitive values normalize cleanly.
+        assertEquals(BotAvatarPreset.Architect, BotAvatarPreset.fromRaw(" Fox "))
+        assertEquals(BotAvatarPreset.Spark, BotAvatarPreset.fromRaw("WHALE"))
+        assertEquals(BotAvatarPreset.Other("turtle"), BotAvatarPreset.fromRaw("  turtle  "))
+
+        // Missing, empty, whitespace, null, and non-string values always fall back to non-null Architect / FOX.
+        val fallbackPayloads = listOf(
+            """{"kind":"preset"}""",
+            """{"kind":"preset","preset":null,"palette":null}""",
+            """{"kind":"preset","preset":"","palette":""}""",
+            """{"kind":"preset","preset":"   ","palette":"   "}""",
+            """{"kind":"preset","preset":123,"palette":false}""",
+            """{}""",
+            """null""",
+            """"unexpected-string"""",
+        )
+        for (payload in fallbackPayloads) {
+            val decoded = ModelJson.decodeFromString<BotAvatar>(payload)
+            assertEquals(BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX), decoded, "payload=$payload")
+        }
+
+        // Direct serializer calls tolerate JSON null and non-string primitives.
+        assertEquals(BotAvatarPreset.Architect, ModelJson.decodeFromString<BotAvatarPreset>("null"))
+        assertEquals(BotAvatarPreset.Architect, ModelJson.decodeFromString<BotAvatarPreset>("42"))
+        assertEquals(BotAvatarPalette.FOX, ModelJson.decodeFromString<BotAvatarPalette>("null"))
+        assertEquals(BotAvatarPalette.FOX, ModelJson.decodeFromString<BotAvatarPalette>("42"))
+
+        // BotView with explicit null or missing avatar falls back to BotAvatar.DEFAULT.
+        val nullAvatarBot = ModelJson.decodeFromString<BotView>(
+            """{"id":"bot-null-avatar","name":"Null Avatar","handle":"nullav","avatar":null}""",
+        )
+        assertEquals(BotAvatar.DEFAULT, nullAvatarBot.avatar)
+
+        // Monogram and image avatars tolerate missing/malformed optional fields.
+        assertEquals(
+            BotAvatar.Monogram("B", BotAvatarPalette.FOX),
+            ModelJson.decodeFromString<BotAvatar>("""{"kind":"monogram","text":"   ","palette":null}"""),
+        )
+        assertEquals(
+            BotAvatar.Image("", null),
+            ModelJson.decodeFromString<BotAvatar>("""{"kind":"image","file":null,"crop":"bad"}"""),
+        )
+    }
+
+    @Test
     fun `decodes plugin-based BotList payload, channel views, and orders bots by Home priority`() {
         val raw = """
             {
