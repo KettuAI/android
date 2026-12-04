@@ -4078,7 +4078,7 @@ object KettuStrings {
         m["Notify"] = "仅提醒"
         m["Notify me about"] = "通知我"
         m["now"] = "当前"
-        m["Now"] = "立即重启"
+        m["Now"] = "刚刚"
         m["Now (board section)"] = "进行中"
         m["Now runs a script"] = "现在会运行脚本"
         m["npx -y @modelcontextprotocol/server-everything"] = "npx -y @modelcontextprotocol/server-everything"
