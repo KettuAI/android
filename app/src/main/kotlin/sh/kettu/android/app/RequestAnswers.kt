@@ -307,7 +307,8 @@ internal fun failureWords(error: Throwable, computer: String): String {
     return when {
         error.code == "offline" -> KettuStrings.tf("%@ isn't connected. Try again once it's back.", computer)
         error.code == "host_restarted" -> KettuStrings.tf("The connection to %@ dropped. Try again once it's back.", computer)
-        error.code == "unknown_method" -> KettuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
+        error.code == "unknown_method" || error.code == "method_not_found" ->
+            KettuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
         error.code == "busy" && error.message.isBlank() ->
             KettuStrings.tf("%@ is busy with this right now. Try again in a moment.", computer)
         error.message.isNotBlank() -> error.message
