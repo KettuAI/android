@@ -267,7 +267,7 @@ fun BoardPanelScreen(
                 if (waitingAgents.isNotEmpty() || runningAgents.isNotEmpty() || runningTasks.isNotEmpty()) {
                     item(key = "now_head") {
                         KettuSectionHeader(
-                            title = KettuStrings.t("Now"),
+                            title = if (KettuStrings.isChinese()) KettuStrings.t("Now (board section)") else "Now",
                             count = waitingAgents.size + runningAgents.size + runningTasks.size,
                             modifier = Modifier.padding(horizontal = 0.dp),
                         )

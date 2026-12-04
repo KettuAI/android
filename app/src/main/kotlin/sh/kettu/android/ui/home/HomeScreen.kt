@@ -3133,10 +3133,10 @@ internal fun formatAbnormalTurnLine(
     }
 }
 
-internal fun formatRelativeClock(epochMs: Double): String {
+@JvmOverloads
+internal fun formatRelativeClock(epochMs: Double, nowMs: Long = System.currentTimeMillis()): String {
     if (epochMs <= 0.0) return ""
-    val now = System.currentTimeMillis()
-    val diffSec = ((now - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
+    val diffSec = ((nowMs - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
     return when {
         diffSec < 60L -> KettuStrings.t("Now")
         diffSec < 3600L -> KettuStrings.tf("%lld min", diffSec / 60L)
@@ -3146,9 +3146,10 @@ internal fun formatRelativeClock(epochMs: Double): String {
     }
 }
 
-internal fun formatShortAgo(epochMs: Double): String {
+@JvmOverloads
+internal fun formatShortAgo(epochMs: Double, nowMs: Long = System.currentTimeMillis()): String {
     if (epochMs <= 0.0) return ""
-    val diffSec = ((System.currentTimeMillis() - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
+    val diffSec = ((nowMs - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
     return when {
         diffSec < 60L -> KettuStrings.t("Now")
         diffSec < 3600L -> "${diffSec / 60L}m"

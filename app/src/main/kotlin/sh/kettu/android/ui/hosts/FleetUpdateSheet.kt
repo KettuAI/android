@@ -570,7 +570,7 @@ private fun FleetHostRow(
                             modifier = Modifier.weight(1f),
                         )
                         KettuButton(
-                            text = KettuStrings.t("Now"),
+                            text = KettuStrings.t("Restart now"),
                             onClick = onRestartNow,
                             style = KettuButtonStyle.Subtle,
                             compact = true,
@@ -671,7 +671,7 @@ private fun FleetHostRow(
                                     }
                                     if (conf.allowsNow) {
                                         KettuButton(
-                                            text = KettuStrings.t("Now"),
+                                            text = KettuStrings.t("Restart now"),
                                             onClick = { onConfirm(conf.requestId, UpdateConfirmationAction.NOW) },
                                             style = KettuButtonStyle.Subtle,
                                             compact = true,

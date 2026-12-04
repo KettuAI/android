@@ -306,6 +306,25 @@ class KettuStringsTest {
     }
 
     @Test
+    fun relativeTimeNowKeyIsNotShadowedByRestartActionTranslation() {
+        val prev = KettuStrings.currentLocale
+        try {
+            KettuStrings.currentLocale = "zh-CN"
+            assertEquals("刚刚", KettuStrings.t("Now"))
+            assertEquals("刚刚", KettuStrings.t("Just now"))
+            assertEquals("立即重启", KettuStrings.t("Restart now"))
+            assertEquals("进行中", KettuStrings.t("Now (board section)"))
+
+            KettuStrings.currentLocale = "en"
+            assertEquals("Now", KettuStrings.t("Now"))
+            assertEquals("Just now", KettuStrings.t("Just now"))
+            assertEquals("Restart now", KettuStrings.t("Restart now"))
+        } finally {
+            KettuStrings.currentLocale = prev
+        }
+    }
+
+    @Test
     fun androidXmlStringResourcesStayInSyncForSimplifiedChinese() {
         val moduleDir = listOf(File("."), File("app")).firstOrNull {
             File(it, "src/main/res/values/strings.xml").isFile
