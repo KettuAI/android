@@ -159,6 +159,7 @@ import sh.kettu.android.ui.requests.problemReportDraftDescription
 import sh.kettu.android.ui.requests.problemReportSaveOnly
 import sh.kettu.android.ui.requests.sendDraftedProblemReport
 import sh.kettu.android.ui.requests.writeReportZipToUri
+import sh.kettu.android.ui.routines.RoutineChangeTimelineCard
 import sh.kettu.kit.client.buildReport
 import sh.kettu.kit.client.cloudEnabled
 import sh.kettu.kit.client.find
@@ -1142,6 +1143,26 @@ fun SessionScreen(
                                         },
                                     )
 
+                                    is ThreadEntry.RoutineChange -> RoutineChangeTimelineCard(
+                                        entry = entry.entry,
+                                        agentName = hostState.agents.firstOrNull { it.id == agentId }?.name ?: agentId,
+                                        hostName = hostState.name,
+                                        onJumpToPending = if (entry.entry.outcome == null) {
+                                            {
+                                                val idx = pendingRequests.indexOfFirst { it.id == entry.id }
+                                                if (idx >= 0) {
+                                                    sessionModel.setActiveRequestIndex(idx)
+                                                    sessionModel.setReplyInstead(false)
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onOpenRoutine = { routineId ->
+                                            onNavigate(AppRoute.RoutineDetail(host.id, routineId))
+                                        },
+                                    )
+
                                     is ThreadEntry.GenUi -> GenUiTimelineCard(
                                         entry = entry.entry,
                                         sessionId = sessionRef.sessionId,
@@ -1332,6 +1353,10 @@ fun SessionScreen(
                         if (target >= 0) {
                             scope.launch { listState.animateScrollToItem(target) }
                         }
+                    },
+                    hostState = hostState,
+                    onOpenRoutine = { routineId ->
+                        onNavigate(AppRoute.RoutineDetail(host.id, routineId))
                     },
                 )
             }
@@ -2935,6 +2960,10 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
         is ThreadEntry.BotChange -> entry.entry.bot.name.contains(query, ignoreCase = true) ||
             entry.entry.bot.handle.contains(query, ignoreCase = true) ||
             entry.entry.bot.description.contains(query, ignoreCase = true)
+        is ThreadEntry.RoutineChange -> entry.entry.routine.name.contains(query, ignoreCase = true) ||
+            entry.entry.routine.prompt.contains(query, ignoreCase = true) ||
+            (entry.entry.before?.name?.contains(query, ignoreCase = true) == true) ||
+            (entry.entry.before?.prompt?.contains(query, ignoreCase = true) == true)
         is ThreadEntry.GenUi -> entry.entry.title.contains(query, ignoreCase = true) ||
             (entry.entry.spec?.subtitle?.contains(query, ignoreCase = true) == true) ||
             (entry.entry.fallbackMarkdown?.contains(query, ignoreCase = true) == true) ||

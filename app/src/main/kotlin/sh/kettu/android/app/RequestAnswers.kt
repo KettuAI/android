@@ -17,6 +17,7 @@ import sh.kettu.kit.client.answerMemory
 import sh.kettu.kit.client.answerProjectHooks
 import sh.kettu.kit.client.answerPublish
 import sh.kettu.kit.client.answerReport
+import sh.kettu.kit.client.answerRoutineChange
 import sh.kettu.kit.client.answerSettingsChange
 import sh.kettu.kit.client.answerSurfaceAccess
 import sh.kettu.kit.client.answerWorkflowSuggestion
@@ -36,6 +37,7 @@ import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.ProjectHooksEntry
 import sh.kettu.kit.model.ProjectMcpEntry
 import sh.kettu.kit.model.QuestionAnswer
+import sh.kettu.kit.model.RoutineChangeEntry
 import sh.kettu.kit.model.SettingsChangeEntry
 import sh.kettu.kit.model.SurfaceAccessEntry
 import sh.kettu.kit.model.ThreadEntry
@@ -274,6 +276,10 @@ internal fun answerCall(
         val keepSessions = payload["keepSessions"] as? Boolean
         ({ client -> client.answerBotChange(sessionId, request.entry.id, botDecision, keepSessions) })
     }
+    is ThreadRequest.RoutineChange -> {
+        val routineDecision = routineChangeDecision(decision)
+        ({ client -> client.answerRoutineChange(sessionId, request.entry.id, routineDecision) })
+    }
     is ThreadRequest.GenUi -> {
         if (decision == "dismiss") {
             ({ client -> client.genUiDismiss(sessionId, request.entry.id) })
@@ -340,6 +346,7 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         is ThreadRequest.SettingsChange -> settingsDecision(decision) == SettingsChangeEntry.Decision.CHANGE
         is ThreadRequest.SurfaceAccess -> surfaceChoice(decision) == SurfaceAccessEntry.Choice.ALLOW
         is ThreadRequest.BotChange -> decision == "confirm" || decision == "allow"
+        is ThreadRequest.RoutineChange -> routineChangeDecision(decision) == RoutineChangeEntry.Decision.CONFIRM
         is ThreadRequest.Questions,
         is ThreadRequest.MemoryProposal,
         is ThreadRequest.ControlStep,
@@ -405,3 +412,10 @@ internal fun settingsDecision(decision: String): SettingsChangeEntry.Decision =
 
 internal fun surfaceChoice(decision: String): SurfaceAccessEntry.Choice =
     if (decision == "allow") SurfaceAccessEntry.Choice.ALLOW else SurfaceAccessEntry.Choice.DENY
+
+internal fun routineChangeDecision(decision: String): RoutineChangeEntry.Decision =
+    if (decision == "confirm" || decision == "allow") {
+        RoutineChangeEntry.Decision.CONFIRM
+    } else {
+        RoutineChangeEntry.Decision.DECLINE
+    }

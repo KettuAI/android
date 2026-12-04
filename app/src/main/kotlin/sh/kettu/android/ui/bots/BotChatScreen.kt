@@ -128,6 +128,8 @@ import sh.kettu.android.ui.composer.rememberMultiAttachmentPickers
 import sh.kettu.android.ui.genui.GenUiTimelineCard
 import sh.kettu.android.ui.requests.RequestCodePreviewBox
 import sh.kettu.android.ui.requests.RequestDock
+import sh.kettu.android.ui.routines.RoutineChangeTimelineCard
+import sh.kettu.android.ui.routines.routineChangeTargetSummary
 import sh.kettu.android.ui.session.AgentReplyBlock
 import sh.kettu.android.ui.session.ArtifactRow
 import sh.kettu.android.ui.session.CompactionCard
@@ -768,6 +770,27 @@ fun BotChatScreen(
                                             },
                                         )
 
+                                        is ThreadEntry.RoutineChange -> RoutineChangeTimelineCard(
+                                            entry = entry.entry,
+                                            agentName = hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+                                                ?: activeAgentId,
+                                            hostName = hostState.name,
+                                            onJumpToPending = if (entry.entry.outcome == null) {
+                                                {
+                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    if (idx >= 0) {
+                                                        sessionModel.setActiveRequestIndex(idx)
+                                                        sessionModel.setReplyInstead(false)
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onOpenRoutine = { routineId ->
+                                                onNavigate(AppRoute.RoutineDetail(host.id, routineId))
+                                            },
+                                        )
+
                                         is ThreadEntry.Subagent -> SubagentCard(
                                             entry = entry.entry,
                                             host = host,
@@ -950,6 +973,10 @@ fun BotChatScreen(
                         }
                     },
                     failure = { req -> sessionState.answers.failure(req) },
+                    hostState = hostState,
+                    onOpenRoutine = { routineId ->
+                        onNavigate(AppRoute.RoutineDetail(host.id, routineId))
+                    },
                 )
             }
         } else {
@@ -1562,6 +1589,7 @@ private fun BotWorkApprovalDock(
             ?: req.tool.title
         is ThreadRequest.Questions -> req.questions.firstOrNull()?.question
         is ThreadRequest.PlanApproval -> KettuStrings.t("Plan waiting for approval")
+        is ThreadRequest.RoutineChange -> routineChangeTargetSummary(req.entry.action, req.entry.routine.name)
         is ThreadRequest.GenUi -> req.entry.title.ifBlank { KettuStrings.t("Interactive UI waiting") }
         else -> item.summary
     }
