@@ -126,6 +126,7 @@ import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.requests.InlinePendingRequestCard
+import sh.kettu.android.ui.routines.routineChangeTargetSummary
 import sh.kettu.kit.model.BotRequest
 import sh.kettu.kit.model.BotRequestStatus
 import sh.kettu.kit.model.BotStatus
@@ -134,6 +135,7 @@ import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.OpenRequests
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
+import sh.kettu.kit.model.RoutineChangeEntry
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
@@ -1713,6 +1715,10 @@ private fun NeedsYouItemRow(
             request is ThreadRequest.PlanApproval -> KettuStrings.t("Plan waiting for approval")
             request is ThreadRequest.SettingsChange -> KettuStrings.t("Wants to change Kettu's settings")
             request is ThreadRequest.BotChange -> KettuStrings.t("Bot change awaiting confirmation")
+            request is ThreadRequest.RoutineChange -> routineChangeTargetSummary(
+                request.entry.action,
+                request.entry.routine.name,
+            )
             request is ThreadRequest.GenUi -> request.entry.title.ifBlank { KettuStrings.t("Interactive UI waiting") }
             request != null -> KettuStrings.t("Waiting for your answer")
             item.hostState.linkVisual == HostLinkVisual.Online -> KettuStrings.t("Reading the request…")
@@ -1863,6 +1869,7 @@ private fun NeedsYouItemRow(
                         failure = failure,
                         onAnswer = { decision, payload -> onAnswer(request, decision, payload) },
                         onOpenSession = onOpen,
+                        hostState = item.hostState,
                     )
                 } else {
                     // 请求主体预览块
@@ -1885,6 +1892,13 @@ private fun NeedsYouItemRow(
                             is ThreadRequest.Permission -> request.tool.description ?: request.tool.rawInput
                             is ThreadRequest.PlanApproval -> request.plan.markdown.lineSequence().firstOrNull { it.isNotBlank() }
                             is ThreadRequest.Questions -> request.questions.firstOrNull()?.options?.joinToString(" · ") { it.label }
+                            is ThreadRequest.RoutineChange -> if (request.entry.action == RoutineChangeEntry.Action.RUN) {
+                                null
+                            } else {
+                                request.entry.routine.schedule.describe(
+                                    if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH,
+                                )
+                            }
                             else -> null
                         }
                         if (!detailLine.isNullOrBlank()) {
