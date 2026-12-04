@@ -161,6 +161,8 @@ import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.KettuLink
+import sh.kettu.kit.model.LocalFileLink
 import sh.kettu.kit.model.OpenRequests
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.QueuePresentationState
@@ -333,6 +335,16 @@ fun BotChatScreen(
     var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+
+    fun handleBotLink(url: String) {
+        val trimmed = url.trim()
+        when {
+            KettuLink.isKettuUri(trimmed) -> app.handleIncomingUri(Uri.parse(trimmed), preferredHostId = host.id)
+            LocalFileLink.isExternalLink(trimmed) -> pendingExternalUrl = trimmed
+            trimmed.isEmpty() || trimmed.startsWith("#") -> Unit
+            else -> app.showToast(KettuStrings.t("Cannot open link"))
+        }
+    }
 
     // Pre-session composer controller (used before bot.mainSessionId exists).
     val botComposer = remember(host.id, bot.id) { BotComposerController(botId = bot.id, host = host) }
@@ -661,6 +673,7 @@ fun BotChatScreen(
                                             highlightQuery = "",
                                             onOpenFile = {},
                                             onOpenImage = openImage,
+                                            onLinkClick = ::handleBotLink,
                                             onCopied = { app.showToast(KettuStrings.t("Copied")) },
                                         )
 
@@ -669,7 +682,7 @@ fun BotChatScreen(
                                             sessionId = activeSid,
                                             host = host,
                                             highlightQuery = "",
-                                            onLinkClick = { url -> pendingExternalUrl = url },
+                                            onLinkClick = ::handleBotLink,
                                             onRunShellCommand = { _, _ -> },
                                             onOpenFile = {},
                                             onOpenImage = openImage,

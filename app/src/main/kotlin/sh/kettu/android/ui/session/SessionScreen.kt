@@ -667,6 +667,13 @@ fun SessionScreen(
                 )
                 viewingImages = listOf(viewerImage) to 0
             }
+            is LinkTapDecision.OpenKettuUri -> {
+                if (closeSideChat) {
+                    showSideChat = false
+                    sideChatInitialQuote = null
+                }
+                app.handleIncomingUri(Uri.parse(decision.uri), preferredHostId = host.id)
+            }
             is LinkTapDecision.ConfirmExternalUrl -> {
                 pendingExternalUrl = decision.url
             }
@@ -997,6 +1004,7 @@ fun SessionScreen(
                                             )
                                         },
                                         onOpenImage = openImage,
+                                        onLinkClick = { url -> handleMarkdownLink(url) },
                                         onCopied = { app.showToast(KettuStrings.t("Copied")) },
                                         onEditFromHere = if (entry.id in editableEntryIds && !sessionState.rewinding) {
                                             { requestEditFrom(entry.id) }
