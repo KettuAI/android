@@ -23,6 +23,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import sh.kettu.kit.core.str
+import sh.kettu.kit.core.strVal
 import java.util.Locale
 
 // ============================================================================
@@ -70,28 +71,42 @@ sealed class BotAvatarPreset {
         }
 
     companion object {
-        val ALL_PRESETS: List<BotAvatarPreset> = listOf(
-            Architect,
-            Owl,
-            Sentinel,
-            Scribe,
-            Courier,
-            Compass,
-            Anvil,
-            Spark,
-        )
+        /**
+         * Computed on access rather than during `BotAvatarPreset.<clinit>` so touching a subclass
+         * singleton first (e.g. `BotAvatar.DEFAULT` referencing `Architect`) never traps a `null`
+         * `INSTANCE` inside `ALL_PRESETS`.
+         */
+        val ALL_PRESETS: List<BotAvatarPreset>
+            get() = listOf(
+                Architect,
+                Owl,
+                Sentinel,
+                Scribe,
+                Courier,
+                Compass,
+                Anvil,
+                Spark,
+            )
 
-        fun fromRaw(raw: String?): BotAvatarPreset = when (raw) {
-            "architect" -> Architect
-            "owl" -> Owl
-            "sentinel" -> Sentinel
-            "scribe" -> Scribe
-            "courier" -> Courier
-            "compass" -> Compass
-            "anvil" -> Anvil
-            "spark" -> Spark
-            null, "" -> Architect
-            else -> Other(raw)
+        /**
+         * Decodes both legacy preset IDs (`architect`, `sentinel`, ...) and desktop origami animal
+         * IDs (`fox`, `penguin`, `bear`, `rabbit`, `lion`, `elephant`, `whale`, `owl`), preserving
+         * newer desktop-only IDs (`turtle`, `snail`, `bat`, `lamb`) and future IDs via [Other].
+         */
+        fun fromRaw(raw: String?): BotAvatarPreset {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return Architect
+            return when (trimmed.lowercase(Locale.ROOT)) {
+                "architect", "fox" -> Architect
+                "owl" -> Owl
+                "sentinel", "penguin" -> Sentinel
+                "scribe", "bear" -> Scribe
+                "courier", "rabbit" -> Courier
+                "compass", "lion" -> Compass
+                "anvil", "elephant" -> Anvil
+                "spark", "whale" -> Spark
+                else -> Other(trimmed)
+            }
         }
     }
 }
@@ -103,8 +118,14 @@ private object BotAvatarPresetSerializer : KSerializer<BotAvatarPreset> {
     override fun serialize(encoder: Encoder, value: BotAvatarPreset) =
         encoder.encodeString(value.rawValue)
 
-    override fun deserialize(decoder: Decoder): BotAvatarPreset =
-        BotAvatarPreset.fromRaw(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): BotAvatarPreset {
+        val raw = if (decoder is JsonDecoder) {
+            decoder.decodeJsonElement().strVal()
+        } else {
+            decoder.decodeString()
+        }
+        return BotAvatarPreset.fromRaw(raw)
+    }
 }
 
 /** Curated background palettes shared by preset and monogram Bot avatars. */
@@ -120,8 +141,10 @@ enum class BotAvatarPalette(val rawValue: String) {
     PLUM("plum");
 
     companion object {
-        fun fromRaw(raw: String?): BotAvatarPalette =
-            entries.firstOrNull { it.rawValue == raw } ?: FOX
+        fun fromRaw(raw: String?): BotAvatarPalette {
+            val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return FOX
+            return entries.firstOrNull { it.rawValue == normalized } ?: FOX
+        }
     }
 }
 
@@ -132,8 +155,14 @@ private object BotAvatarPaletteSerializer : KSerializer<BotAvatarPalette> {
     override fun serialize(encoder: Encoder, value: BotAvatarPalette) =
         encoder.encodeString(value.rawValue)
 
-    override fun deserialize(decoder: Decoder): BotAvatarPalette =
-        BotAvatarPalette.fromRaw(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): BotAvatarPalette {
+        val raw = if (decoder is JsonDecoder) {
+            decoder.decodeJsonElement().strVal()
+        } else {
+            decoder.decodeString()
+        }
+        return BotAvatarPalette.fromRaw(raw)
+    }
 }
 
 /** Bot avatar descriptor: bundled origami preset, monogram tile, or custom uploaded image. */
@@ -162,7 +191,9 @@ sealed class BotAvatar {
     ) : BotAvatar()
 
     companion object {
-        val DEFAULT: BotAvatar = Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX)
+        /** Computed on access to avoid initializing `BotAvatar.Preset` during `BotAvatar.<clinit>`. */
+        val DEFAULT: BotAvatar
+            get() = Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX)
     }
 }
 
