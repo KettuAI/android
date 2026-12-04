@@ -2206,7 +2206,10 @@ private fun GuideCommandRow(
     }
 }
 
-/** 同账号免扫码配对 6 位防中间人比对码确认面板（1:1 复刻 AccountPairSheet.swift）。 */
+private fun isLinuxServerPlatform(platform: String): Boolean =
+    platform.lowercase(Locale.ROOT).contains("linux")
+
+/** Same-account passwordless pairing modal with a 6-digit MITM verification code. */
 @Composable
 internal fun AccountPairingModalContent(
     app: AppModel,
@@ -2304,6 +2307,16 @@ internal fun AccountPairingModalContent(
                     color = colors.ink3,
                     textAlign = TextAlign.Center,
                 )
+                if (isLinuxServerPlatform(target.platform)) {
+                    Text(
+                        text = KettuStrings.t(
+                            "Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal.",
+                        ),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 KettuButton(
                     text = KettuStrings.t("Cancel"),
                     style = KettuButtonStyle.Subtle,
@@ -2330,6 +2343,16 @@ internal fun AccountPairingModalContent(
                     color = colors.ink3,
                     textAlign = TextAlign.Center,
                 )
+                if (isLinuxServerPlatform(target.platform)) {
+                    Text(
+                        text = KettuStrings.t(
+                            "Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal.",
+                        ),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -3466,6 +3489,17 @@ internal fun GroupAccountPairingModalContent(
             color = colors.ink2,
             textAlign = TextAlign.Center,
         )
+
+        if (members.any { isLinuxServerPlatform(it.host.platform) }) {
+            Text(
+                text = KettuStrings.t(
+                    "Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal.",
+                ),
+                style = KettuType.facts,
+                color = colors.ink3,
+                textAlign = TextAlign.Center,
+            )
+        }
 
         if (canMatchAll) {
             KettuButton(

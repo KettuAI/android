@@ -2791,6 +2791,7 @@ object KettuStrings {
         m["has not answered yet"] = "还没有回应"
         m["Has problems"] = "有问题"
         m["Headers"] = "请求头"
+        m["Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal."] = "如果是无桌面服务器，请在已连接它的 Kettu 桌面端或手机上批准；若尚未配对其他设备，请在服务器终端运行 kettu requests 和 kettu requests add。"
         m["Heart"] = "喜欢"
         m["Held %lld"] = "扣下的 %lld"
         m["Held for review · v%@"] = "等待审核 · v%@"
