@@ -28,12 +28,15 @@ import sh.kettu.kit.client.TerminalClient
 import sh.kettu.kit.client.archiveDoneBotRequests
 import sh.kettu.kit.client.bindBotChannel
 import sh.kettu.kit.client.botChannelsList
+import sh.kettu.kit.client.botTargets
 import sh.kettu.kit.client.bots
 import sh.kettu.kit.client.cancelBotRequest
 import sh.kettu.kit.client.cancelUpdate
 import sh.kettu.kit.client.checkForUpdate
 import sh.kettu.kit.client.configureBotChannel
 import sh.kettu.kit.client.confirmUpdate
+import sh.kettu.kit.client.createBot
+import sh.kettu.kit.client.deleteBot
 import sh.kettu.kit.client.detachBotSession
 import sh.kettu.kit.client.dismissUpdate
 import sh.kettu.kit.client.downloadUpdate
@@ -47,6 +50,7 @@ import sh.kettu.kit.client.startBotChannelPairing
 import sh.kettu.kit.client.tasks
 import sh.kettu.kit.client.testBotChannel
 import sh.kettu.kit.client.unwatchLoad
+import sh.kettu.kit.client.updateBot
 import sh.kettu.kit.client.updateProject
 import sh.kettu.kit.client.updateProjectIcon
 import sh.kettu.kit.client.updateStatus
@@ -55,9 +59,12 @@ import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentStatus
+import sh.kettu.kit.model.BotChanges
 import sh.kettu.kit.model.BotChannelBinding
 import sh.kettu.kit.model.BotChannelTestResult
 import sh.kettu.kit.model.BotChannelView
+import sh.kettu.kit.model.BotDraft
+import sh.kettu.kit.model.BotHostTarget
 import sh.kettu.kit.model.BotList
 import sh.kettu.kit.model.BotPairingCode
 import sh.kettu.kit.model.BotRequest
@@ -166,6 +173,7 @@ data class HostUiState(
     val bots: List<BotView> = emptyList(),
     val botRequests: List<BotRequest> = emptyList(),
     val botChannels: List<BotChannelView> = emptyList(),
+    val botTargets: List<BotHostTarget> = emptyList(),
     val projects: List<Project> = emptyList(),
     val agents: List<AgentStatus> = emptyList(),
     val agentOptions: List<AgentOptions> = emptyList(),
@@ -1677,6 +1685,50 @@ class HostModel(
             publishCache()
             persistLists()
             options
+        }
+
+    /** Creates a new Bot on this host and updates cached state immediately. */
+    suspend fun createBot(draft: BotDraft): Result<BotView> =
+        runCatching {
+            val created = client.createBot(draft)
+            hostCache.apply(HostEventMessage.BotChanged(created))
+            publishCache()
+            persistLists()
+            created
+        }
+
+    /** Updates an existing Bot on this host and updates cached state immediately. */
+    suspend fun updateBot(botId: String, changes: BotChanges): Result<BotView> =
+        runCatching {
+            val updated = client.updateBot(botId, changes)
+            if (changes.avatar != null) {
+                botAvatarCache.keys.removeAll { it.startsWith("$botId:") }
+            }
+            hostCache.apply(HostEventMessage.BotChanged(updated))
+            publishCache()
+            persistLists()
+            updated
+        }
+
+    /** Deletes a Bot on this host, removes it from cache immediately, and refreshes sessions. */
+    suspend fun deleteBot(botId: String, keepSessions: Boolean = true): Result<Unit> =
+        runCatching {
+            client.deleteBot(botId, keepSessions = keepSessions)
+            botAvatarCache.keys.removeAll { it.startsWith("$botId:") }
+            hostCache.apply(HostEventMessage.BotRemoved(botId))
+            publishCache()
+            persistLists()
+            scheduleRefresh()
+        }
+
+    /** Refreshes available local and paired computer project targets (`bots.listTargets`). */
+    suspend fun refreshBotTargets(botId: String? = null): Result<List<BotHostTarget>> =
+        runCatching {
+            val targets = client.botTargets(botId)
+            if (botId.isNullOrBlank()) {
+                _state.update { it.copy(botTargets = targets) }
+            }
+            targets
         }
 
     /** Sends a prompt (and optional attachment content blocks) to a Bot's isolated main conversation. */

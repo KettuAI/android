@@ -94,6 +94,8 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.bots.BotActionSheet
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.bots.BotChannelPill
+import sh.kettu.android.ui.bots.BotDeleteConfirmDialog
+import sh.kettu.android.ui.bots.BotEditorSheet
 import sh.kettu.android.ui.bots.BotSortMenuButton
 import sh.kettu.android.ui.bots.BotSourceTag
 import sh.kettu.android.ui.bots.BotWorkAttributionChip
@@ -127,6 +129,7 @@ import sh.kettu.android.ui.requests.InlinePendingRequestCard
 import sh.kettu.kit.model.BotRequest
 import sh.kettu.kit.model.BotRequestStatus
 import sh.kettu.kit.model.BotStatus
+import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.OpenRequests
 import sh.kettu.kit.model.Project
@@ -556,6 +559,8 @@ fun HomeScreen(
     var projectActionTarget by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var iconPickerTarget by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var botActionTarget by remember { mutableStateOf<ScopedBotItem?>(null) }
+    var botEditorTarget by remember { mutableStateOf<Pair<HostModel, BotView>?>(null) }
+    var botDeleteTarget by remember { mutableStateOf<Pair<HostModel, BotView>?>(null) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
@@ -1434,7 +1439,7 @@ fun HomeScreen(
         )
     }
 
-    // Long-press quick menu for Bot rows on Home (Pin/Unpin, Open chat, Pause/Resume).
+    // Long-press quick menu for Bot rows on Home (Pin/Unpin, Open chat, Edit, Pause/Resume, Delete).
     botActionTarget?.let { target ->
         val liveItem = scopedBots.firstOrNull { it.stableKey == target.stableKey } ?: target
         BotActionSheet(
@@ -1442,7 +1447,32 @@ fun HomeScreen(
             onDismiss = { botActionTarget = null },
             onTogglePin = { app.togglePinBot(liveItem.host.id, liveItem.bot.id) },
             onOpenChat = { onNavigate(AppRoute.BotChat(liveItem.host.id, liveItem.bot.id)) },
+            onEdit = { botEditorTarget = liveItem.host to liveItem.bot },
             onTogglePaused = { liveItem.host.setBotPaused(liveItem.bot.id, !liveItem.bot.paused) },
+            onDelete = { botDeleteTarget = liveItem.host to liveItem.bot },
+        )
+    }
+
+    botEditorTarget?.let { (targetHost, targetBot) ->
+        BotEditorSheet(
+            app = app,
+            initialHost = targetHost,
+            editingBot = targetBot,
+            onSaved = { _, _ -> app.showToast(KettuStrings.t("Bot updated")) },
+            onDismiss = { botEditorTarget = null },
+        )
+    }
+
+    botDeleteTarget?.let { (targetHost, targetBot) ->
+        BotDeleteConfirmDialog(
+            bot = targetBot,
+            host = targetHost,
+            onDeleted = {
+                botDeleteTarget = null
+                app.setBotPinned(targetHost.id, targetBot.id, pinned = false)
+                app.showToast(KettuStrings.t("Bot deleted"))
+            },
+            onDismiss = { botDeleteTarget = null },
         )
     }
 }

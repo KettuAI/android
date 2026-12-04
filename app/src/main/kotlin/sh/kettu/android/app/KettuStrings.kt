@@ -88,7 +88,7 @@ object KettuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(13556).apply {
+        HashMap<String, String>(13670).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -723,6 +723,8 @@ object KettuStrings {
         m["%lld screenshots couldn't be attached."] = "有 %lld 张截图未能添加。"
         m["%lld screenshots were already attached."] = "有 %lld 张截图已在附件列表中。"
         m["%lld seconds"] = "%lld 秒"
+        m["%lld selected"] = "已选 %lld 个"
+        m["%lld selected · ^[%lld computer](inflect: true)"] = "已选 %1\$lld 个 · %2\$lld 台电脑"
         m["%lld servers through Kettu"] = "经过 Kettu 的 %lld 个服务器"
         m["%lld sessions"] = "%lld 个会话"
         m["%lld sessions from %lld agents"] = "来自 %2\$lld 个智能体的 %1\$lld 个会话"
@@ -847,6 +849,7 @@ object KettuStrings {
         m["1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit."] = "1 到 32 个小写字母、数字和连字符，以字母或数字开头和结尾。"
         m["1 turn is running"] = "1 轮对话正在运行"
         m["1 uncommitted file"] = "1 个未提交的文件"
+        m["1-tap setup"] = "一键配置"
         m["15m"] = "15 分钟"
         m["1h"] = "1 小时"
         m["1y"] = "一年"
@@ -874,12 +877,12 @@ object KettuStrings {
         m["A device"] = "一台设备"
         m["A device asked to join this computer"] = "有一台设备请求加入此电脑"
         m["A device asks to join %@, or joined it"] = "有设备请求加入 %@，或已经加入"
-        m["A device joined this computer"] = "有一台新设备已加入此电脑"
-        m["A device that doesn’t connect for 90 days is removed."] = "90 天没有连接的设备会被移除。"
-        m["A file put in this host's workflow folder."] = "放进这台电脑工作流文件夹的一个文件。"
     }
 
     private fun fillChunk3(m: MutableMap<String, String>) {
+        m["A device joined this computer"] = "有一台新设备已加入此电脑"
+        m["A device that doesn’t connect for 90 days is removed."] = "90 天没有连接的设备会被移除。"
+        m["A file put in this host's workflow folder."] = "放进这台电脑工作流文件夹的一个文件。"
         m["A first launch in steps, from the account to notifications"] = "首次启动分步引导，从账号到通知"
         m["A folder"] = "文件夹"
         m["A folder on %@. Folders complete as you type."] = "%@ 上的一个文件夹。输入时会补全文件夹。"
@@ -1127,12 +1130,12 @@ object KettuStrings {
         m["All computers are offline. Connect a computer to open this artifact."] = "所有电脑均已离线，请先连接电脑后再打开此产物。"
         m["All computers are offline. Connect a computer to open this session."] = "所有电脑均已离线，请先连接电脑后再打开此会话。"
         m["All computers are up to date"] = "所有电脑已是最新"
-        m["all done"] = "全部完成"
-        m["All files"] = "全部文件"
-        m["All models"] = "所有模型"
     }
 
     private fun fillChunk4(m: MutableMap<String, String>) {
+        m["all done"] = "全部完成"
+        m["All files"] = "全部文件"
+        m["All models"] = "所有模型"
         m["All of this project's allowed"] = "已允许这个项目的全部"
         m["All of this project’s used"] = "已使用这个项目的全部"
         m["All on"] = "全部打开"
@@ -1161,6 +1164,7 @@ object KettuStrings {
         m["Allow terminal"] = "允许终端"
         m["Allow the agent's request"] = "允许智能体的请求"
         m["Allow USB debugging on the device"] = "请在设备上允许 USB 调试"
+        m["Allow web search and fetches"] = "允许联网搜索与网页读取"
         m["Allowed"] = "已允许"
         m["Allowed all"] = "已全部允许"
         m["Allowed for project"] = "已对当前项目允许"
@@ -1195,6 +1199,7 @@ object KettuStrings {
         m["Always on while devices have no relay to use. Plain TCP, so a tunnel that only forwards HTTPS can't carry them."] = "设备用不了中继时一直开启。走的是普通 TCP，只转发 HTTPS 的隧道传不了。"
         m["Always on while devices have no relay to use. Plain TCP, so a tunnel that only forwards HTTPS can't carry them. Change direct connection settings on %@."] = "设备用不了中继时一直开启。走的是普通 TCP，只转发 HTTPS 的隧道传不了。直连设置需在 %@ 上修改。"
         m["Always run"] = "总是运行"
+        m["Always-on coordinators that manage projects across your computers and reply in your connected channels."] = "常驻协调者，可跨电脑管理项目并在已连接的渠道中自动回复。"
         m["Amber"] = "琥珀"
         m["Amount"] = "数量"
         m["An agent does it, picked when the step starts"] = "由智能体完成，步骤开始时再选"
@@ -1240,6 +1245,9 @@ object KettuStrings {
         m["Answering…"] = "正在回答…"
         m["Any agent"] = "任意智能体"
         m["Any network"] = "任何网络"
+        m["Any project"] = "任意项目"
+        m["Any project on demand"] = "按需调度任意项目"
+        m["Any project on demand · ^[%lld computer](inflect: true)"] = "按需调度任意项目 · %lld 台电脑"
         m["Anyone with the link and its access code can open it."] = "拿到链接和访问码的人都能打开。"
         m["Anyone with the link can open it."] = "拿到链接的人都能打开。"
         m["Anything to wrap up?"] = "还有要收尾的吗？"
@@ -1375,6 +1383,9 @@ object KettuStrings {
         m["Auto-publish new versions"] = "自动发布新版本"
         m["Auto-update harness"] = "自动更新 Harness"
         m["Autocompact buffer"] = "自动压缩预留"
+    }
+
+    private fun fillChunk5(m: MutableMap<String, String>) {
         m["Automatic"] = "自动"
         m["Automatic · Current: %@"] = "自动 · 当前：%@"
         m["Automatic · Current: %@ · %@"] = "自动 · 当前：%1\$@ · %2\$@"
@@ -1383,9 +1394,6 @@ object KettuStrings {
         m["Automatic updates"] = "自动更新"
         m["Automatic updates are unavailable (%@)."] = "自动更新不可用（%@）。"
         m["Automatically connects to the main relay, the fastest regions for %@, and regions preferred by your paired devices."] = "自动连接主中继、对 %@ 最快的区域，以及已配对设备偏好的区域。"
-    }
-
-    private fun fillChunk5(m: MutableMap<String, String>) {
         m["Automatically picks the fastest path between your own relay and the official Kettu relay. Direct LAN always takes priority."] = "在自建中继与官方 Kettu 中继之间自动选择最快路径。局域网直连始终优先。"
         m["Automatically update shared links when artifacts change"] = "产物更新时自动同步已分享的链接"
         m["Available"] = "可用"
@@ -1393,6 +1401,7 @@ object KettuStrings {
         m["Available once the turn ends"] = "这一轮结束后可用"
         m["Available paths"] = "可用路径"
         m["Available to install"] = "可安装"
+        m["Avatar"] = "头像"
         m["Back"] = "返回"
         m["back at %@"] = "%@ 恢复"
         m["Back online"] = "已恢复连接"
@@ -1436,6 +1445,7 @@ object KettuStrings {
         m["Binary file"] = "二进制文件"
         m["Binary file changed"] = "二进制文件已变更"
         m["Binary path updated"] = "可执行文件路径已更新"
+        m["Blank"] = "空白"
         m["Block %lld (%@ chars)"] = "片段 %lld（%@ 字符）"
         m["Blocked at %@"] = "在 %@ 处受阻"
         m["Blocked by the branch's rules"] = "被分支规则阻止"
@@ -1450,11 +1460,14 @@ object KettuStrings {
         m["Bot change expired"] = "Bot 变更已过期"
         m["Bot change failed: %@"] = "Bot 变更失败：%@"
         m["Bot change request"] = "Bot 变更请求"
+        m["Bot created"] = "已创建 Bot"
         m["Bot default (%@)"] = "Bot 默认（%@）"
+        m["Bot deleted"] = "已删除 Bot"
         m["Bot details & work"] = "Bot 详情与工作"
         m["Bot is paused"] = "Bot 已暂停"
         m["Bot not found"] = "未找到该 Bot"
         m["Bot options"] = "Bot 选项"
+        m["Bot updated"] = "已更新 Bot"
         m["Bot work session"] = "Bot 工作会话"
         m["Bot workbench"] = "Bot 工作台"
         m["Both are kept on %@, so they come back when it does."] = "两者都保存在 %@ 上，它回来时它们也回来。"
@@ -1623,6 +1636,9 @@ object KettuStrings {
         m["Check that Kettu on your computer shows the same 6-digit code before adding this %@."] = "添加这台 %@ 前，请确认电脑上的 Kettu 显示着相同的 6 位验证码。"
         m["Check that the computers, or another of your devices, show this code. One Codes match confirms them all."] = "确认这些电脑或你的另一台设备上显示的是这个验证码。点一次“验证码一致”就全部确认。"
         m["Check that the server can start and answer, or increase the wait in Settings."] = "确认服务器能启动并回答，或在设置里延长等待时间。"
+    }
+
+    private fun fillChunk6(m: MutableMap<String, String>) {
         m["Check that your computer shows this same 6-digit code before approving."] = "批准前，请确认电脑上显示相同的 6 位验证码。"
         m["Check the address and that this computer can reach it."] = "确认地址正确，以及这台电脑能连到它。"
         m["Check the dependencies for updates and known vulnerabilities, and say which ones matter."] = "检查依赖的更新和已知漏洞，说明哪些需要处理。"
@@ -1636,9 +1652,6 @@ object KettuStrings {
         m["Checked plugin updates"] = "已检查插件更新"
         m["Checking"] = "正在检查"
         m["Checking %@…"] = "正在检查 %@…"
-    }
-
-    private fun fillChunk6(m: MutableMap<String, String>) {
         m["Checking Android release…"] = "正在检查 Android 新版本…"
         m["Checking computers for updates…"] = "正在检查全部电脑的更新…"
         m["Checking for updates…"] = "正在检查更新…"
@@ -1684,10 +1697,12 @@ object KettuStrings {
         m["Choose option on page"] = "在网页中选择"
         m["Choose project"] = "选择项目"
         m["Choose the workflow"] = "选择工作流"
+        m["Choose whether historical work sessions should stay in your project lists as normal sessions."] = "选择历史工作会话是否保留在项目列表中作为普通会话。"
         m["Choose which source to use"] = "选择用哪一处的密钥"
         m["Choose who does it"] = "选谁来做"
         m["Choose your publisher handle"] = "设置你的发布者名"
         m["Chooses who does it"] = "选谁来做"
+        m["CI On-Call"] = "CI 值班员"
         m["Claim"] = "认领"
         m["Claude Code and Codex"] = "Claude Code 和 Codex"
         m["Claude Code and Codex agents"] = "Claude Code 和 Codex 智能体"
@@ -1804,6 +1819,7 @@ object KettuStrings {
         m["Computers · %lld/%lld"] = "电脑 · %1\$lld/%2\$lld"
         m["Computers with unsaved files are never restarted automatically."] = "有未保存文件的电脑绝不会自动重启。"
         m["Computers you pair with from now on show this name. To change it on a computer this %@ already reaches, open that computer's page."] = "之后配对的电脑会显示这个名称。要在这台 %@ 已经连接的电脑上修改，请打开那台电脑的页面。"
+        m["Concurrent ceiling"] = "并发上限"
         m["Config folder path (optional — leave blank to create one)"] = "配置目录路径（可选，留空则自动创建）"
         m["Configuration"] = "配置"
         m["Configuration files"] = "配置文件"
@@ -1828,6 +1844,7 @@ object KettuStrings {
         m["Connect %@ to start"] = "先连接 %@ 才能开始"
         m["Connect ^[%lld computer](inflect: true)"] = "连接 %lld 台电脑"
         m["Connect a Cloudflare account in Settings › Sharing."] = "请在“设置 › 分享”中连接 Cloudflare 账号。"
+        m["Connect a computer to create a Bot."] = "请先连接电脑后再创建 Bot。"
         m["Connect a phone or boot an iOS simulator / Android emulator on your computer."] = "请在电脑上连接手机，或启动 iOS 模拟器 / Android 模拟器。"
         m["Connect all %lld with one code"] = "用一个验证码连接全部 %lld 台"
         m["Connect anyway"] = "仍要连接"
@@ -1872,6 +1889,9 @@ object KettuStrings {
         m["Connections, requests and errors"] = "连接、请求和错误"
         m["Connects through"] = "连接方式"
         m["Connects to %@"] = "连接到 %@"
+    }
+
+    private fun fillChunk7(m: MutableMap<String, String>) {
         m["Connects with a code at %@"] = "在 %@ 输入验证码连接"
         m["container"] = "容器"
         m["Container quota"] = "容器配额"
@@ -1889,9 +1909,6 @@ object KettuStrings {
         m["Control"] = "Control"
         m["Conversation"] = "对话"
         m["Conversations"] = "对话"
-    }
-
-    private fun fillChunk7(m: MutableMap<String, String>) {
         m["Conversations are searched from 2 characters."] = "输入 2 个字符起才会搜索对话。"
         m["Copied"] = "已复制"
         m["Copied the log"] = "已复制日志"
@@ -2111,18 +2128,23 @@ object KettuStrings {
         m["Create a Bot on your computer to coordinate work"] = "在电脑端创建 Bot 以跨电脑协调工作"
         m["Create a pull request"] = "创建 PR"
         m["Create a token with Workers Scripts Edit"] = "创建具有 Workers Scripts Edit 权限的 token"
+        m["Create an always-on coordinator on your computer"] = "在电脑上创建常驻协调者"
         m["Create artifact"] = "创建产物"
         m["Create artifact from type"] = "按类型创建产物"
         m["Create as draft"] = "创建为草稿"
         m["Create Bot"] = "创建 Bot"
         m["Create Bot %@"] = "创建 Bot %@"
         m["Create branch"] = "新建分支"
+        m["Create custom Bot"] = "创建自定义 Bot"
         m["Create pull request"] = "创建拉取请求"
         m["Create pull request…"] = "创建拉取请求…"
         m["Create workflow"] = "创建工作流"
         m["Created"] = "已创建"
         m["Created %@"] = "已创建 %@"
         m["Created Bot %@"] = "已创建 Bot %@"
+    }
+
+    private fun fillChunk8(m: MutableMap<String, String>) {
         m["Created PR #%lld"] = "已创建 PR #%lld"
         m["Creating the worktree…"] = "正在建工作树…"
         m["Creating…"] = "正在创建…"
@@ -2140,11 +2162,9 @@ object KettuStrings {
         m["Currently %@"] = "当前：%@"
         m["Custom"] = "自定义"
         m["Custom agents"] = "自定义智能体"
+        m["Custom avatar active. Tap a preset below to replace it."] = "当前使用自定义头像，轻点下方预设可替换。"
         m["Custom base URL (optional)"] = "自定义接口地址 Base URL（可选）"
         m["Custom binary path override"] = "自定义可执行文件路径"
-    }
-
-    private fun fillChunk8(m: MutableMap<String, String>) {
         m["Customize icon"] = "自定义图标"
         m["Daily"] = "每天"
         m["Daily dispatch limit reached"] = "已达今日派发上限"
@@ -2185,6 +2205,8 @@ object KettuStrings {
         m["Delete all sessions?"] = "删除全部会话？"
         m["Delete artifact"] = "删除产物"
         m["Delete Bot"] = "删除 Bot"
+        m["Delete Bot (Keep sessions)"] = "删除 Bot（保留会话）"
+        m["Delete Bot & sessions"] = "删除 Bot 并移除会话"
         m["Delete Bot %@"] = "删除 Bot %@"
         m["Delete file"] = "删除文件"
         m["Delete Kettu’s install and install it again."] = "删掉 Kettu 装的这一份，重新安装。"
@@ -2209,6 +2231,7 @@ object KettuStrings {
         m["Deletes what Kettu counted on %@. Agents’ own logs stay."] = "删除 Kettu 在 %@ 上统计的数据。智能体自己的日志不受影响。"
         m["Deletes what Kettu counted. Agents’ own logs stay."] = "删除 Kettu 自己统计的数据。智能体自己的日志不受影响。"
         m["Deleting"] = "正在删除"
+        m["Deleting…"] = "正在删除…"
         m["Deliver real-time alerts to this phone"] = "向这台设备推送实时提醒"
         m["Deliverables"] = "交付物"
         m["Delivered"] = "已交付"
@@ -2241,6 +2264,7 @@ object KettuStrings {
         m["Details stay end-to-end encrypted. You can change this per computer in Settings › Notifications."] = "详情全程端到端加密。你可在「设置 › 通知」中按电脑分别调整。"
         m["Detected: %@"] = "已检测到：%@"
         m["Dev"] = "开发中"
+        m["Dev Manager"] = "研发管家"
         m["Developer Disk Image is not mounted"] = "未挂载开发者磁盘映像"
         m["Developer Mode is off on this device"] = "此设备尚未开启开发者模式"
         m["Developer tools"] = "开发者工具"
@@ -2321,6 +2345,7 @@ object KettuStrings {
         m["Dispatched task"] = "派发任务"
         m["Dispatched to %@"] = "已派发至 %@"
         m["Dispatched work"] = "派发的工作"
+        m["Dispatches features, bug fixes & release tasks"] = "派发功能开发、缺陷修复与发布任务"
         m["Display name (e.g. Work Claude)"] = "显示名称（例如：工作用 Claude）"
         m["Display name for this computer"] = "这台电脑的显示名称"
         m["do a step"] = "做一步"
@@ -2348,6 +2373,7 @@ object KettuStrings {
         m["Don't send"] = "不提交"
         m["Don’t use"] = "不使用"
         m["Done"] = "完成"
+        m["Done (^[%lld project](inflect: true))"] = "完成（%lld 个项目）"
         m["Down"] = "下"
         m["Download"] = "下载"
         m["Download and restart automatically when no sessions are running."] = "在没有会话运行时自动下载并重启更新。"
@@ -2369,6 +2395,9 @@ object KettuStrings {
         m["Draft with AI"] = "AI 起草"
         m["Drafted by %@ on %@ from what it saw lately. Edit it freely."] = "由 %2\$@ 上的 %1\$@ 根据最近的情况起草，可以随意修改。"
         m["Drafted from the branch's commits"] = "根据分支上的提交起草"
+    }
+
+    private fun fillChunk9(m: MutableMap<String, String>) {
         m["Drafted from the ticked files"] = "根据勾选的文件起草"
         m["Drafted on %@ from what it saw lately. Edit it freely."] = "由 %@ 根据最近的情况起草，可以随意修改。"
         m["Drafting…"] = "正在起草…"
@@ -2382,6 +2411,7 @@ object KettuStrings {
         m["Dual relay"] = "双中继"
         m["Duplicate"] = "复制一份"
         m["Dynamic lifetime"] = "动态时长"
+        m["e.g. Release Coordinator"] = "例如：发布协调员"
         m["Each computer"] = "每台电脑"
         m["Each computer now"] = "每台电脑现在"
         m["Each computer sends only the kinds you turn on for it."] = "每台电脑只发送你为它打开的种类。"
@@ -2395,9 +2425,6 @@ object KettuStrings {
         m["Each step runs in its own session, on a new branch cut from %@."] = "每一步在自己的会话里进行，从 %@ 切出新分支。"
         m["Each step runs in its own session."] = "每一步在自己的会话里进行。"
         m["Earlier"] = "更早"
-    }
-
-    private fun fillChunk9(m: MutableMap<String, String>) {
         m["Earlier (board section)"] = "已结束"
         m["Earlier match"] = "上一个结果"
         m["Earlier messages"] = "更早的消息"
@@ -2406,6 +2433,7 @@ object KettuStrings {
         m["Earlier turns load as you scroll up"] = "往上滚动加载更早的轮"
         m["Easing into Monday"] = "周一，慢慢进入状态"
         m["Edit"] = "编辑"
+        m["Edit & run"] = "读写 + 命令"
         m["Edit & run commands"] = "读写项目文件并执行命令"
         m["Edit %@"] = "编辑 %@"
         m["edit a file"] = "编辑文件"
@@ -2435,6 +2463,7 @@ object KettuStrings {
         m["Email code"] = "邮箱验证码"
         m["Email, GitHub, Google or Apple. It's free, and signing in the first time makes your account."] = "邮箱、GitHub、Google 或 Apple 都行。免费，第一次登录就建好账号。"
         m["Emoji"] = "表情符号"
+        m["Empty"] = "空"
         m["Empty until an agent draws it"] = "智能体画好之前是空的"
         m["Emulator"] = "模拟器"
         m["Enable"] = "开启"
@@ -2619,6 +2648,9 @@ object KettuStrings {
         m["Finish in your browser on %@"] = "在浏览器中完成 %@ 上的操作"
         m["Finish setting up on %@"] = "要在 %@ 上完成设置"
         m["Finish signing in on %@"] = "在 %@ 上完成登录"
+    }
+
+    private fun fillChunk10(m: MutableMap<String, String>) {
         m["Finished"] = "已结束"
         m["Finished %@"] = "%@完成"
         m["Finished turns"] = "一轮结束"
@@ -2648,9 +2680,6 @@ object KettuStrings {
         m["Focus"] = "聚焦"
         m["Focus the page"] = "聚焦此页"
         m["Focuses the page"] = "聚焦此页"
-    }
-
-    private fun fillChunk10(m: MutableMap<String, String>) {
         m["Folder"] = "文件夹"
         m["Folder found"] = "找到了文件夹"
         m["Folders"] = "文件夹"
@@ -2776,12 +2805,15 @@ object KettuStrings {
         m["Hand back"] = "交还"
         m["Hand off a concise summary instead of raw turns"] = "交接精简摘要，而非全部原始对话"
         m["Handed to these agents at the start of each session."] = "在每个会话开始时交给这些智能体。"
+        m["Handle (for @mentions)"] = "代号（用于 @ 提及）"
+        m["Handle must start with a letter or number."] = "代号必须以字母或数字开头。"
         m["Handoff"] = "转交"
         m["Handshake refused by this computer. Pair this device again if it was reset."] = "加密握手被此电脑拒绝。如果电脑重置了远程访问，请重新配对。"
         m["Hard-coded keys"] = "文件里写死了密钥"
         m["Hard-coded keys move to the keychain"] = "写死的密钥会移进钥匙串"
         m["Hardware keys"] = "硬件按键"
         m["Harness"] = "Harness"
+        m["Harness & model"] = "运行时与模型"
         m["Harness on %@"] = "%@ 上的 Harness"
         m["Harness updates"] = "Harness 更新"
         m["Harness updates never restart Kettu. Swipe one to skip its version."] = "Harness 更新从不重启 Kettu。左滑一个可以跳过它的版本。"
@@ -2831,6 +2863,7 @@ object KettuStrings {
         m["Holds"] = "成立"
         m["Holds changes"] = "有改动"
         m["Home"] = "首页"
+        m["Home computer"] = "宿主电脑"
         m["Home folder"] = "主目录"
         m["Home starts empty. The agents keep their transcripts, so you can import the sessions again from each project’s page."] = "首页将变为空白。智能体会保留各自的对话记录，之后可以在每个项目的页面里重新导入这些会话。"
         m["Home, sessions, settings, artifacts and usage redrawn in a native look"] = "首页、会话、设置、产物和用量换成原生外观"
@@ -2868,7 +2901,11 @@ object KettuStrings {
         m["I've installed it"] = "我装好了"
         m["Icon color"] = "图标颜色"
         m["Icons"] = "图标"
+    }
+
+    private fun fillChunk11(m: MutableMap<String, String>) {
         m["Idea"] = "灵感"
+        m["Identity"] = "基本信息"
         m["Identity in use"] = "身份被占用"
         m["Idle"] = "空闲"
         m["Idle · finished %@ ago"] = "空闲 · %@前结束"
@@ -2902,9 +2939,6 @@ object KettuStrings {
         m["Imported from %@"] = "从 %@ 导入"
         m["Importing leaves their own config alone."] = "导入会保留它们自己的设置。"
         m["Importing…"] = "正在导入…"
-    }
-
-    private fun fillChunk11(m: MutableMap<String, String>) {
         m["in %@"] = "还有 %@"
         m["In %@"] = "在 %@ 中"
         m["In %@, %lld entries Kettu wrote were changed outside Kettu. Kettu won’t change them back on its own."] = "%1\$@ 里有 %2\$lld 个 Kettu 写的条目在 Kettu 之外被改过。Kettu 不会自己改回去。"
@@ -3120,6 +3154,9 @@ object KettuStrings {
         m["Its own relay, %@"] = "电脑自己的中继，%@"
         m["Its own servers, as you had them. Restoring this turns it off."] = "原来自己的服务器。恢复这一份就等于关闭。"
         m["Its owner chose Don't add."] = "它的主人选了“不添加”。"
+    }
+
+    private fun fillChunk12(m: MutableMap<String, String>) {
         m["Its owner tapped Don't add, or the request timed out after 2 minutes."] = "电脑的主人点了“不添加”，或者请求在 2 分钟后超时。"
         m["Its permissions are listed before you install it, and an update that asks for more waits for you."] = "安装前会列出它要的权限，要求更多权限的更新会等你决定。"
         m["Its picks hold"] = "选择都成立"
@@ -3155,9 +3192,6 @@ object KettuStrings {
         m["Keep it"] = "留着"
         m["Keep planning: say what to change"] = "继续计划：说说要改什么"
         m["Keep planning…"] = "继续规划…"
-    }
-
-    private fun fillChunk12(m: MutableMap<String, String>) {
         m["Keep running"] = "继续做"
         m["Keep the file’s version"] = "保留文件里的版本"
         m["Keep the key %@ has"] = "沿用 %@ 上的密钥"
@@ -3348,6 +3382,7 @@ object KettuStrings {
         m["Let paired devices connect to this computer"] = "允许已配对设备连接到这台电脑"
         m["Let paired phones open a shell on this computer"] = "允许已配对手机在这台电脑上打开终端 Shell"
         m["Let the agents you run in a terminal, and the apps on this computer, use Kettu’s MCP servers. Kettu backs up each file first."] = "让你在终端里运行的智能体和这台电脑上的应用也用 Kettu 的 MCP 服务器。Kettu 改每个文件之前先备份。"
+        m["Let this Bot dispatch into any folder you name"] = "允许此 Bot 按需向你指定的任意目录派发任务"
         m["Lets agents"] = "会让智能体"
         m["License"] = "许可证"
         m["Licenses"] = "许可证"
@@ -3372,6 +3407,9 @@ object KettuStrings {
         m["List artifacts"] = "列出产物"
         m["List devices"] = "列出设备"
         m["List memories"] = "列出记忆"
+    }
+
+    private fun fillChunk13(m: MutableMap<String, String>) {
         m["List published"] = "列出已发布的"
         m["List sessions"] = "列出会话"
         m["List terminals"] = "列出终端"
@@ -3408,9 +3446,6 @@ object KettuStrings {
         m["Loading host settings…"] = "正在加载电脑设置…"
         m["Loading Marketplace…"] = "正在加载应用市场…"
         m["Loading memories…"] = "正在加载记忆…"
-    }
-
-    private fun fillChunk13(m: MutableMap<String, String>) {
         m["Loading models…"] = "正在加载模型…"
         m["Loading more…"] = "正在加载更多…"
         m["Loading notification preferences…"] = "正在加载通知偏好…"
@@ -3475,6 +3510,7 @@ object KettuStrings {
         m["Managed by package manager"] = "由包管理器维护"
         m["managed by the agent"] = "由智能体管理"
         m["managed install"] = "由包管理器维护"
+        m["Managed projects"] = "受管项目"
         m["Managed targets"] = "受管目标"
         m["Manual DMG download required"] = "需手动下载 DMG 安装"
         m["Mark as read"] = "标为已读"
@@ -3507,6 +3543,7 @@ object KettuStrings {
         m["MCP tools"] = "MCP 工具"
         m["Media"] = "影像"
         m["Medium"] = "中"
+        m["Meet Kettu Bots"] = "认识 Kettu Bots"
         m["Mem"] = "内存"
         m["Memory"] = "记忆"
         m["Memory (RAM)"] = "内存"
@@ -3570,6 +3607,7 @@ object KettuStrings {
         m["Modify files inside authorized projects; shell commands stay disabled."] = "允许在已授权项目内修改文件，禁止运行终端命令。"
         m["Module"] = "模块"
         m["Mondays at %@"] = "每周一 %@"
+        m["Monitors failed builds & prepares minimal fixes"] = "跟踪构建失败并准备最小化修复方案"
         m["Month"] = "月份"
         m["monthly"] = "每月"
         m["Monthly"] = "每月"
@@ -3622,6 +3660,9 @@ object KettuStrings {
         m["Needs approval"] = "待审批"
         m["Needs approval · %@"] = "待审批 · %@"
         m["Needs gh"] = "需要 gh"
+    }
+
+    private fun fillChunk14(m: MutableMap<String, String>) {
         m["Needs installed"] = "需要先装好"
         m["Needs keys"] = "要填密钥"
         m["Needs OK"] = "待审批"
@@ -3641,6 +3682,7 @@ object KettuStrings {
         m["Never run"] = "从未运行"
         m["new"] = "新文件"
         m["New"] = "新建"
+        m["New Bot"] = "新建 Bot"
         m["New branch"] = "新建分支"
         m["New branch from here…"] = "从此处新建分支…"
         m["New branch name…"] = "新分支名称…"
@@ -3661,9 +3703,6 @@ object KettuStrings {
         m["New sub-session"] = "新建子会话"
         m["New task"] = "新建任务"
         m["New terminal"] = "新建终端"
-    }
-
-    private fun fillChunk14(m: MutableMap<String, String>) {
         m["New terminal or device"] = "新建终端或设备"
         m["New version…"] = "新版本…"
         m["New week. What’s first?"] = "新的一周，先做什么？"
@@ -3801,6 +3840,7 @@ object KettuStrings {
         m["No project"] = "无项目"
         m["No projects authorized on this computer"] = "此电脑上尚未授权任何项目"
         m["No projects found"] = "未找到项目"
+        m["No projects listed on this computer yet."] = "这台电脑上还没有已添加的项目。"
         m["No projects on this computer yet."] = "这台电脑上还没有项目。"
         m["No projects yet"] = "还没有项目"
         m["No provider is connected yet."] = "还没有连接厂商。"
@@ -3873,6 +3913,9 @@ object KettuStrings {
         m["Not connected"] = "未连接"
         m["Not connected · sign in on %@"] = "未连接 · 在 %@ 上登录"
         m["Not connected on %@"] = "没有在 %@ 上连接"
+    }
+
+    private fun fillChunk15(m: MutableMap<String, String>) {
         m["Not done"] = "未完成"
         m["Not enough memory to process the selected image."] = "内存不足，无法处理所选图片。"
         m["not found"] = "未找到"
@@ -3914,9 +3957,6 @@ object KettuStrings {
         m["Not running. It starts when a session first calls one of its tools."] = "没有在运行。会话第一次调用它的工具时才启动。"
         m["Not saved. The routine still runs on its last valid schedule: %@"] = "未保存。定时任务仍按上一个合法的计划运行：%@"
         m["Not sent"] = "未提交"
-    }
-
-    private fun fillChunk15(m: MutableMap<String, String>) {
         m["Not sent yet"] = "还没发出"
         m["Not set"] = "未设置"
         m["Not signed in"] = "未登录"
@@ -4057,6 +4097,7 @@ object KettuStrings {
         m["One thing per entry, with why. Memory never keeps keys or passwords."] = "一条只写一件事，并写明为什么。记忆不保存密钥和密码。"
         m["One you run on your own server. No account needed."] = "在你自己的服务器上运行，不需要账号。"
         m["One-line index description"] = "一句话摘要说明"
+        m["One-line role"] = "一句话角色定位"
         m["One-tap pairing"] = "一键配对"
         m["One-way authorization:"] = "单向授权："
         m["One-way connection:"] = "单向连接："
@@ -4125,6 +4166,9 @@ object KettuStrings {
         m["Open as a draft"] = "作为草稿创建"
         m["Open Bot chat"] = "打开 Bot 对话"
         m["Open chat"] = "进入对话"
+    }
+
+    private fun fillChunk16(m: MutableMap<String, String>) {
         m["Open device"] = "打开设备"
         m["Open download page"] = "打开下载页面"
         m["Open full screen"] = "全屏打开"
@@ -4167,9 +4211,6 @@ object KettuStrings {
         m["Open side chat"] = "打开侧聊"
         m["Open source. Bring any provider."] = "开源，可以接任意模型服务商。"
         m["Open sub-session"] = "打开子会话"
-    }
-
-    private fun fillChunk16(m: MutableMap<String, String>) {
         m["Open task"] = "打开需求"
         m["Open terminal"] = "打开终端"
         m["Open the last part used"] = "打开上次用的部分"
@@ -4378,6 +4419,9 @@ object KettuStrings {
         m["Pin Bot"] = "置顶 Bot"
         m["Pin for every task"] = "为每个需求固定"
         m["Pin for this task"] = "为这个需求固定"
+    }
+
+    private fun fillChunk17(m: MutableMap<String, String>) {
         m["Pin on the workflow for every task…"] = "在工作流上为每个需求固定…"
         m["Pin session"] = "置顶会话"
         m["Pin someone else…"] = "固定别人来做…"
@@ -4420,9 +4464,6 @@ object KettuStrings {
         m["Plug in"] = "插上数据线"
         m["Plugged in"] = "已接电源"
         m["Plugin"] = "插件"
-    }
-
-    private fun fillChunk17(m: MutableMap<String, String>) {
         m["Plugin installed"] = "插件已安装"
         m["Plugin uninstalled"] = "插件已卸载"
         m["Plugin updated"] = "插件已更新"
@@ -4442,6 +4483,7 @@ object KettuStrings {
         m["Powered off"] = "已关机"
         m["PR"] = "PR"
         m["PR #%lld"] = "PR #%lld"
+        m["PR Reviewer"] = "PR 审查官"
         m["Prefer own"] = "优先自建"
         m["Prefers this computer's own relay and falls back to the official Kettu relay if unreachable. Direct LAN always takes priority."] = "优先使用这台电脑的自建中继，不可达时自动回退至官方 Kettu 中继。局域网直连始终优先。"
         m["Preparing Kettu %@…"] = "正在准备更新 Kettu %@…"
@@ -4630,6 +4672,9 @@ object KettuStrings {
         m["Read artifact data"] = "读取产物数据"
         m["Read artifact type"] = "读取产物类型"
         m["Read comments"] = "读取评论"
+    }
+
+    private fun fillChunk18(m: MutableMap<String, String>) {
         m["Read console"] = "读取控制台"
         m["Read conversations"] = "读取对话"
         m["Read device logs"] = "读取设备日志"
@@ -4673,9 +4718,6 @@ object KettuStrings {
         m["Reading what fills the context…"] = "正在读取上下文明细…"
         m["Reading what it waits for…"] = "正在读取它在等什么…"
         m["Reading what you shared…"] = "正在读取分享的内容…"
-    }
-
-    private fun fillChunk18(m: MutableMap<String, String>) {
         m["Reading…"] = "正在读取…"
         m["Reads its recent output and types commands into it. Passwords stay yours to type."] = "读取它最近的输出，并在里面输入命令。密码仍由你自己输入。"
         m["Reads its recent output."] = "读取它最近的输出。"
@@ -4883,6 +4925,9 @@ object KettuStrings {
         m["Requests that wait for you"] = "等你处理的请求"
         m["Requests that wait, on the Lock Screen"] = "在锁屏上显示等你的请求"
         m["Requests, finished turns and errors while Kettu is open"] = "Kettu 打开时提醒请求、一轮结束和出错"
+    }
+
+    private fun fillChunk19(m: MutableMap<String, String>) {
         m["Require Face ID to open Kettu"] = "打开 Kettu 需要面容 ID"
         m["Require it to allow a request"] = "允许请求前需要验证"
         m["Require it to choose Full access"] = "选择完全访问前需要验证"
@@ -4926,9 +4971,6 @@ object KettuStrings {
         m["Restarts automatically once running work finishes."] = "当前任务完成后会自动重启。"
         m["Restore"] = "恢复"
         m["Restore %@"] = "恢复 %@"
-    }
-
-    private fun fillChunk19(m: MutableMap<String, String>) {
         m["Restore a backup…"] = "恢复备份…"
         m["Restore artifact version"] = "恢复产物版本"
         m["Restore or delete archived work"] = "恢复或删除已归档的会话"
@@ -4978,6 +5020,7 @@ object KettuStrings {
         m["Review update"] = "查看更新"
         m["Reviews"] = "审阅点"
         m["Reviews %@"] = "审查 %@"
+        m["Reviews diffs for security, races & edge cases"] = "审查代码差异中的安全隐患、竞态与边界问题"
         m["Revoke"] = "撤回"
         m["Rewound %lld turns"] = "已回退 %lld 轮"
         m["Rewound 1 turn"] = "已回退 1 轮"
@@ -4986,6 +5029,8 @@ object KettuStrings {
         m["Robot"] = "机器人"
         m["Rocket"] = "火箭"
         m["Role"] = "角色"
+        m["Role instructions (ROLE.md)"] = "角色指令（ROLE.md）"
+        m["Role instructions, boundaries, and reporting style (optional)"] = "输入角色职责、行为边界与汇报风格（可选）"
         m["Roles"] = "角色"
         m["Roll back"] = "回退"
         m["Roll back to %@"] = "回退到 %@"
@@ -5059,6 +5104,7 @@ object KettuStrings {
         m["Runs once"] = "只运行一次"
         m["Runs the suite and proposes a fix"] = "运行测试并给出修复"
         m["Runs with %@"] = "用 %@ 运行"
+        m["Runtime & scope"] = "运行时与范围"
         m["Same as before"] = "沿用上一轮"
         m["Same as round %lld"] = "沿用第 %lld 轮"
         m["Same as the session"] = "和会话一样"
@@ -5083,6 +5129,8 @@ object KettuStrings {
         m["Save path"] = "保存路径"
         m["Save proxy"] = "保存代理"
         m["Save role"] = "保存职责"
+        m["Save scope (^[%lld project](inflect: true))"] = "保存范围（%lld 个项目）"
+        m["Save scope (Any project)"] = "保存范围（任意项目）"
         m["Save scopes"] = "保存范围"
         m["Save shell"] = "保存 Shell"
         m["save to global memory"] = "记进全局记忆"
@@ -5129,6 +5177,10 @@ object KettuStrings {
         m["Scheduled routine runs and reports"] = "定时任务的运行结果与报告"
         m["Scheduling restart…"] = "正在安排重启…"
         m["Scope"] = "范围"
+        m["Scope & instructions"] = "范围与指令"
+    }
+
+    private fun fillChunk20(m: MutableMap<String, String>) {
         m["Scopes"] = "作用域"
         m["Scratch (no project)"] = "临时会话（无项目）"
         m["Screen & input"] = "屏幕与输入"
@@ -5179,9 +5231,6 @@ object KettuStrings {
         m["Secret"] = "保密"
         m["Secrets or tokens cannot be saved in memory."] = "不能将密钥或令牌保存到记忆中。"
         m["Security"] = "安全"
-    }
-
-    private fun fillChunk20(m: MutableMap<String, String>) {
         m["Security settings below are changed on %@ itself."] = "以下安全设置需在 %@ 本机修改。"
         m["See all"] = "查看全部"
         m["See each session's title, project, agent, state and what it is doing, but not what was said in it."] = "查看每个会话的标题、项目、智能体、状态和正在做什么，不含对话内容。"
@@ -5382,6 +5431,9 @@ object KettuStrings {
         m["Show on Dynamic Island"] = "灵动岛展示范围"
         m["Show output"] = "查看输出"
         m["Show plan"] = "查看计划"
+    }
+
+    private fun fillChunk21(m: MutableMap<String, String>) {
         m["Show the diagram"] = "显示图表"
         m["Show the exact change"] = "显示确切的改动"
         m["Show the key"] = "显示密钥"
@@ -5432,9 +5484,6 @@ object KettuStrings {
         m["Sign in to a Kettu account on this computer to use Kettu Relay."] = "请在这台电脑上登录 Kettu 账号以使用 Kettu 中继。"
         m["Sign in to connect away from your network"] = "登录后即可在离开局域网时连接"
         m["Sign in to Kettu"] = "登录 Kettu 账号"
-    }
-
-    private fun fillChunk21(m: MutableMap<String, String>) {
         m["Sign in to Kettu first"] = "请先登录 Kettu 账号"
         m["Sign in to Kettu on this computer to receive push notifications."] = "请在这台电脑上登录 Kettu 以接收推送通知。"
         m["Sign in to Kettu to publish."] = "登录 Kettu 后才能发布。"
@@ -5550,6 +5599,7 @@ object KettuStrings {
         m["Start building in"] = "开始构建时用"
         m["Start device"] = "启动设备"
         m["Start from %@"] = "从“%@”开始"
+        m["Start from a template"] = "从模板开始"
         m["Start from an example"] = "从示例开始"
         m["start MCP servers"] = "启动 MCP 服务器"
         m["Start or connect"] = "启动或连接"
@@ -5593,6 +5643,7 @@ object KettuStrings {
         m["Starts on a new branch, cut from %@. Kettu names it when you send."] = "从 %@ 切出新分支，发出时由 Kettu 起名。"
         m["Starts where its own settings say"] = "按它自己的设置开始"
         m["Status"] = "状态"
+        m["Status & limits"] = "状态与限额"
         m["Status priority"] = "按状态优先"
         m["Stay on current version"] = "留在当前版本"
         m["Stay quiet on this phone while you are actively using Kettu on the computer"] = "当你在电脑上活跃使用 Kettu 时，这台手机保持静音"
@@ -5633,6 +5684,9 @@ object KettuStrings {
         m["Stopped"] = "已停止"
         m["Stopped at the request limit"] = "已在请求上限处停止"
         m["Stopped at the token limit"] = "已在 token 上限处停止"
+    }
+
+    private fun fillChunk22(m: MutableMap<String, String>) {
         m["Stopped at the token limit · %@"] = "已在 token 上限处停止 · %@"
         m["Stopped with an error"] = "出错停止"
         m["Stopping services and starting the installer on %@…"] = "正在停止 %@ 上的服务并启动安装程序…"
@@ -5685,9 +5739,6 @@ object KettuStrings {
         m["Sundays at %@"] = "每周日 %@"
         m["SVG image"] = "SVG 图片"
         m["Swipe a row to sign it out. A computer you sign out stays paired and still works on your own network."] = "滑动一行即可让它退出登录。退出登录的电脑仍保持配对，在你自己的网络里照常可用。"
-    }
-
-    private fun fillChunk22(m: MutableMap<String, String>) {
         m["Swipe left to unmute."] = "左滑取消静音。"
         m["Swipe on device"] = "在设备上滑动"
         m["Switch"] = "切换"
@@ -5886,6 +5937,9 @@ object KettuStrings {
         m["The name its sessions and menus show, on every device."] = "它的会话和菜单在每台设备上显示的名字。"
         m["The next message reads about %@ tokens again at full price."] = "下一条消息会按全价重新读取约 %@ 个 token。"
         m["The next message reads all %@ again at full price."] = "下一条消息会按全价重新读取全部 %@。"
+    }
+
+    private fun fillChunk23(m: MutableMap<String, String>) {
         m["The note it hands in is there"] = "要交的说明已经写好"
         m["The official Kettu relay needs a Kettu account. Computers on your own relay still connect without one."] = "使用官方 Kettu 中继需要登录账号；已配置自建中继的电脑仍可直接连接。"
         m["The official Kettu relay needs a Kettu account. Without one this %@ reaches your computers on your local network or VPN only."] = "使用官方 Kettu 中继需要登录账号；未登录时这台 %@ 只能通过内网或 VPN 连接到你的电脑。"
@@ -5938,9 +5992,6 @@ object KettuStrings {
         m["The selected image is corrupted or unsupported."] = "所选图片已损坏或格式不受支持。"
         m["The selected image is empty."] = "所选图片为空文件。"
         m["The selected image is too large to compress under 2 MB."] = "所选图片过大，无法压缩至 2 MB 以内。"
-    }
-
-    private fun fillChunk23(m: MutableMap<String, String>) {
         m["The server can't be reached. Check the connection, then try again."] = "连不上服务器，检查网络后再试。"
         m["The session page, the composer and its menus redesigned"] = "会话页、输入框和它的菜单重新设计"
         m["The session starts here"] = "会话从这里开始"
@@ -6139,6 +6190,9 @@ object KettuStrings {
         m["This removes the project from Kettu's list. Your folder and files stay untouched."] = "这只会将项目从 Kettu 列表中移除，你的文件夹和文件不会受任何影响。"
         m["This repository has several remotes and none is set for this branch; push from the terminal, naming the remote."] = "这个仓库有好几个远程仓库，这个分支没有设定其中之一；请在终端里推送，写明远程仓库。"
         m["This schedule's kind is newer than the app."] = "这种计划比 App 新。"
+    }
+
+    private fun fillChunk24(m: MutableMap<String, String>) {
         m["This server is no longer in Kettu."] = "这个服务器已经不在 Kettu 里了。"
         m["This server may have to be signed in through its agent."] = "这个服务器可能需要从它的智能体登录。"
         m["This session"] = "本会话"
@@ -6191,9 +6245,6 @@ object KettuStrings {
         m["Tight"] = "紧张"
         m["Time"] = "时间"
         m["Time for the hard part"] = "适合啃块硬骨头"
-    }
-
-    private fun fillChunk24(m: MutableMap<String, String>) {
         m["Time limit"] = "时限"
         m["Time of day"] = "一天中的时段"
         m["Time range"] = "时间范围"
@@ -6392,6 +6443,9 @@ object KettuStrings {
         m["unsupported"] = "当前平台不支持"
         m["Unsupported block (%@)"] = "暂不支持的区块（%@）"
         m["Unsupported entry (%@)"] = "暂不支持的记录类型（%@）"
+    }
+
+    private fun fillChunk25(m: MutableMap<String, String>) {
         m["Unsupported field type: %@"] = "不支持的字段类型：%@"
         m["Unsupported file format"] = "不支持的文件格式"
         m["Unsupported image format: %@"] = "不支持的图片格式：%@"
@@ -6435,6 +6489,7 @@ object KettuStrings {
         m["Update failed."] = "更新失败。"
         m["Update failed. Other computers continue normally."] = "更新失败，其余电脑继续正常更新。"
         m["Update global memory"] = "更新全局记忆"
+        m["Update identity, runtime, and managed scope"] = "更新名称、运行时与受管项目范围"
         m["Update Kettu on %@ to get notifications from it."] = "在 %@ 上更新 Kettu 才能收到它的通知。"
         m["Update Kettu on %@ to pair with this %@."] = "更新 %1\$@ 上的 Kettu 后，才能和这台 %2\$@ 配对。"
         m["Update Kettu on %@ to pair with this device."] = "请更新 %@ 上的 Kettu 以与这台设备配对。"
@@ -6444,9 +6499,6 @@ object KettuStrings {
         m["Update Kettu on this device to pair with %@."] = "请更新这台设备上的 Kettu 以与 %@ 配对。"
         m["Update memory"] = "更新记忆"
         m["Update plan"] = "更新计划"
-    }
-
-    private fun fillChunk25(m: MutableMap<String, String>) {
         m["Update ready"] = "更新已就绪"
         m["Update role for %@"] = "更新 %@ 的角色设定"
         m["Update this Android (%@)"] = "更新本机 Android（%@）"
@@ -6499,9 +6551,11 @@ object KettuStrings {
         m["use a tool"] = "使用工具"
         m["Use all"] = "全部使用"
         m["use an app"] = "使用应用"
+        m["Use any project"] = "允许任意项目"
         m["Use Bot default"] = "跟随 Bot 默认配置"
         m["Use default"] = "使用默认"
         m["Use detected"] = "使用检测路径"
+        m["Use harness default model"] = "使用运行时默认模型"
         m["Use https. Plain http works only for a relay on %@ itself."] = "请用 https。明文 http 只能用于 %@ 本机上的中继。"
         m["Use in"] = "用于"
         m["Use iOS size"] = "使用 iOS 的大小"
@@ -6642,6 +6696,9 @@ object KettuStrings {
         m["Waiting for you"] = "等你授权"
         m["Waiting for you · %@"] = "在等你 · %@"
         m["Waiting for you (board)"] = "等你处理"
+    }
+
+    private fun fillChunk26(m: MutableMap<String, String>) {
         m["Waiting for you to do the step"] = "等你做完这一步"
         m["Waiting for you to enter the code"] = "等你输入验证码"
         m["Waiting for you to pass the check"] = "等你通过验证"
@@ -6674,6 +6731,7 @@ object KettuStrings {
         m["Watch live and take over in Kettu on %@"] = "在 %@ 上的 Kettu 中实时查看和接管"
         m["Watching"] = "监控对象"
         m["Web"] = "网页"
+        m["Web access"] = "联网访问"
         m["Web access off"] = "禁用联网"
         m["Web access on"] = "允许联网"
         m["Web client"] = "网页客户端"
@@ -6697,9 +6755,6 @@ object KettuStrings {
         m["What agents may use"] = "智能体可以用什么"
         m["What already worked is not done again"] = "已经成功的不重做"
         m["What changed in this version"] = "这个版本改了什么"
-    }
-
-    private fun fillChunk26(m: MutableMap<String, String>) {
         m["What changed since the last version."] = "和上一版相比改了什么。"
         m["What each version of the app brought"] = "每个版本带来了什么"
         m["What fills the context shows between turns."] = "上下文明细在两轮之间显示。"
@@ -6721,6 +6776,7 @@ object KettuStrings {
         m["What the agent got"] = "智能体收到的内容"
         m["What the server wrote to its error output, the last 1 MB of each process. Keys are masked when the log goes into a problem report."] = "服务器写到错误输出的内容，每个进程留最后 1 MB。日志放进问题报告时会隐藏密钥。"
         m["What this %@ keeps, and clearing it"] = "这台 %@ 保存了什么，以及清除"
+        m["What this Bot coordinates or monitors"] = "说明此 Bot 负责协调或监控的工作"
         m["What this project runs or changes"] = "这个项目会运行或改动的"
         m["What this version uploaded, as installs download it."] = "这个版本上传的文件，安装时就下载这些。"
         m["What would you like to work on?"] = "今天想做点什么？"
@@ -6893,6 +6949,9 @@ object KettuStrings {
         m["you do %@"] = "%@由你来做"
         m["You do it yourself"] = "由你自己完成"
         m["You enter a code at %@. Kettu on %@ keeps the sign-in, and its agents reach the server through Kettu."] = "你会在 %1\$@ 输入一个验证码。登录信息由 %2\$@ 上的 Kettu 保管，它的智能体通过 Kettu 访问这个服务器。"
+    }
+
+    private fun fillChunk27(m: MutableMap<String, String>) {
         m["You have this terminal"] = "这个终端由你操作"
         m["You review"] = "你审阅"
         m["you see %@"] = "%@给你看"
@@ -6950,9 +7009,6 @@ object KettuStrings {
         m["Your other computers show up here while the Kettu relay is on for this %@."] = "这台 %@ 开着 Kettu 中继时，你的其他电脑会显示在这里。"
         m["Your other computers show up here while the Kettu relay is on for this device."] = "当这台设备开启 Kettu 中继时，你的其他电脑会显示在这里。"
         m["Your own"] = "你自己装的"
-    }
-
-    private fun fillChunk27(m: MutableMap<String, String>) {
         m["Your own · %@"] = "你自己装的 · %@"
         m["Your own addresses"] = "自己的地址"
         m["Your own Cloudflare account"] = "自己的 Cloudflare 账号"
