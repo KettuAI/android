@@ -36,6 +36,12 @@ import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
+import sh.kettu.android.system.LiveSessionDigest
+import sh.kettu.android.system.LiveSessionSnapshot
+import sh.kettu.android.system.LiveUpdateMarkdown
+import sh.kettu.android.system.LiveUpdateReducer
+import sh.kettu.android.system.LiveUpdateState
+import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
@@ -61,12 +67,15 @@ import sh.kettu.kit.client.BenchThread
 import sh.kettu.kit.client.FixtureChannel
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.accountAttach
+import sh.kettu.kit.client.outline
 import sh.kettu.kit.client.removeDevice
+import sh.kettu.kit.client.sessionOutputs
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.SessionAttention
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.remote.ACCOUNT_ATTACH_FEATURE
 import sh.kettu.kit.remote.AccountComputer
@@ -193,6 +202,11 @@ class AppModel(val context: Context) {
     val drafts = DraftStore(File(context.filesDir, "drafts"))
     val lock = AppLockController(context)
     val notifications = KettuNotificationManager(context)
+    val liveUpdates = LiveUpdatesController(
+        context = context,
+        scope = scope,
+        onTransientExpired = { syncWidgetsAndLiveNotifications() },
+    )
     val crashReports = CrashReports(context)
     val updater = AppUpdateController(context)
     val fleetUpdates = FleetUpdateController(this)
@@ -264,12 +278,19 @@ class AppModel(val context: Context) {
     private var demoChannel: FixtureChannel? = null
     /** 应用当前是否处于后台，用于控制按需后台长连接保活服务启停。 */
     private var inBackground: Boolean = false
+    private val liveUpdateReducer = LiveUpdateReducer()
+    private val liveDigestsByKey = LinkedHashMap<String, LiveSessionDigest>()
+    private val liveOutlineFetchedTurnByKey = LinkedHashMap<String, String>()
+    private val liveOutputsFetchedPlanByKey = LinkedHashMap<String, String>()
+    private val liveOutputsFetchedTerminalByKey = LinkedHashMap<String, String>()
+    private val liveDigestInFlightKeys = LinkedHashSet<String>()
 
     init {
         KettuStrings.currentLocale = _state.value.language
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
+        wireLiveUpdatesHooks()
         observeRegions()
         observeAccountAndHosts()
         observeNetworkChanges()
@@ -310,6 +331,23 @@ class AppModel(val context: Context) {
     private fun wireNotificationQuickAnswer() {
         NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow ->
             hostModels[hostId]?.answerFromNotification(sessionId, requestId, optionId, allow)
+        }
+    }
+
+    private fun wireLiveUpdatesHooks() {
+        notifications.onCancelLiveUpdates = {
+            liveUpdateReducer.reset()
+            clearAllLiveDigests()
+            liveUpdates.cancel()
+        }
+        KettuKeepAliveService.liveUpdateProvider = {
+            liveUpdates.currentActiveNotification()
+        }
+        NotificationActionReceiver.onLiveUpdateDismissed = { dismissedKey ->
+            scope.launch {
+                liveUpdateReducer.dismissTransient(dismissedKey)
+                syncWidgetsAndLiveNotifications()
+            }
         }
     }
 
@@ -432,6 +470,7 @@ class AppModel(val context: Context) {
         val toRemove = hostModels.keys.filter { it !in desiredIds && it != demoHostId }
         for (id in toRemove) {
             pairingRequests.onHostDropped(id)
+            clearLiveUpdateStateForHost(id)
             hostModels.remove(id)?.stop()
         }
 
@@ -726,6 +765,8 @@ class AppModel(val context: Context) {
         KettuStrings.currentLocale = localeCode
         prefs.edit().putString("language", localeCode).apply()
         _state.update { it.copy(language = localeCode, languageVersion = it.languageVersion + 1) }
+        notifications.ensureChannels()
+        syncWidgetsAndLiveNotifications()
     }
 
     fun setAppIcon(icon: KettuAppIcon) {
@@ -919,12 +960,14 @@ class AppModel(val context: Context) {
     fun onActivityStarted() {
         inBackground = false
         KettuKeepAliveService.stop(context)
+        syncWidgetsAndLiveNotifications()
     }
 
     /** Activity 回到前台时调用：确保保活已停、自动续装已获权的更新包，并复位手动关闭授权浏览器后挂起的登录态。 */
     fun onActivityResumed() {
         inBackground = false
         KettuKeepAliveService.stop(context)
+        syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
         val pending = pendingOAuthCallback ?: return
         oauthResumeCancelJob?.cancel()
@@ -1190,6 +1233,7 @@ class AppModel(val context: Context) {
     /** Removes a paired host, clears its offline caches, and unregisters its own relay from probing. */
     fun removeHost(hostId: String) {
         pairingRequests.onHostDropped(hostId)
+        clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingDrafts()
             it.stop()
@@ -1228,9 +1272,12 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
     }
 
-    /** 同步更新系统 Live Updates 通知、按需保活服务与 Glance 桌面小组件快照。 */
+    /** Synchronizes Android Live Updates, on-demand keep-alive service, and Glance widgets. */
     fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
         val allHosts = hostModels.values.toList()
+        val appInForeground = !inBackground
+
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             hostState.sessions
@@ -1244,16 +1291,93 @@ class AppModel(val context: Context) {
                 .map { h to it }
         }
         val totalWaiting = waitingSessions.sumOf { it.second.permissionCount }
-        val firstWaiting = waitingSessions.firstOrNull()
-        notifications.updateLiveWaiting(
-            waitingCount = totalWaiting,
-            latestHostId = firstWaiting?.first?.id,
-            latestHostName = firstWaiting?.first?.state?.value?.name,
-            latestSessionId = firstWaiting?.second?.id,
-            latestSessionTitle = firstWaiting?.second?.title,
-            latestSummary = firstWaiting?.second?.description,
-        )
-        // 按需同步后台保活服务：仅在前台退出窗口内允许拉起，深后台只维持/更新通知或空闲自动停止
+
+        val snapshots = ArrayList<LiveSessionSnapshot>()
+        val presentKeys = LinkedHashSet<String>()
+        for (h in allHosts) {
+            val hostState = h.state.value
+            val choices = h.cachedNotificationChoices
+            val agentNames = hostState.agents.associate { it.id to it.name }
+            for (s in hostState.sessions) {
+                val snap = LiveSessionSnapshot(
+                    hostId = h.id,
+                    hostName = hostState.name,
+                    sessionId = s.id,
+                    agentId = s.agentId,
+                    agentName = agentNames[s.agentId] ?: s.agentId.substringBefore("~"),
+                    title = s.title,
+                    description = s.description,
+                    status = s.status,
+                    attention = s.attention,
+                    permissionCount = s.permissionCount,
+                    origin = s.origin,
+                    missing = s.missing,
+                    archived = hostState.isSessionArchived(s.id),
+                    prepared = s.prepared != null,
+                    updatedAtMs = s.updatedAt.toLong(),
+                    turnStartedAtMs = s.turnStartedAt?.toLong(),
+                    plan = s.plan,
+                    lastTurn = s.lastTurn,
+                    isShowingInForeground = h.isShowing(s.id),
+                    choices = choices,
+                    hostOnline = h.isOnline,
+                )
+                snapshots.add(snap)
+                presentKeys.add(snap.key)
+            }
+        }
+
+        pruneLiveDigests(presentKeys)
+        val liveFeatureEnabled = notifications.enabled && notifications.liveUpdatesEnabled && notifications.hasPermission()
+
+        if (notifications.supportsPromotedLiveUpdates()) {
+            notifications.cancelLegacyLiveWaiting()
+            val reduced = if (liveFeatureEnabled) {
+                liveUpdateReducer.reduce(
+                    sessions = snapshots,
+                    digests = liveDigestsByKey,
+                    appInForeground = appInForeground,
+                    showLockScreenDetails = notifications.showLockScreenDetails,
+                    nowMs = nowMs,
+                )
+            } else {
+                liveUpdateReducer.reset()
+                clearAllLiveDigests()
+                LiveUpdateState.Idle
+            }
+            liveUpdates.render(
+                state = reduced,
+                enabled = notifications.enabled && notifications.liveUpdatesEnabled,
+                hasPermission = notifications.hasPermission(),
+                nowMs = nowMs,
+            )
+            if (liveFeatureEnabled && reduced.canFetchDigest && notifications.canPostPromotedNotifications()) {
+                maybeFetchLeadDigest(reduced)
+            }
+        } else {
+            val eligibleWaiting = waitingSessions.filter { (h, s) ->
+                val choices = h.cachedNotificationChoices
+                choices.permission &&
+                    s.id !in choices.muted &&
+                    !s.missing &&
+                    s.origin != SessionOrigin.SUBAGENT &&
+                    !(appInForeground && h.isShowing(s.id))
+            }
+            val eligibleWaitingCount = eligibleWaiting.sumOf { it.second.permissionCount }
+            val firstWaiting = eligibleWaiting.firstOrNull()
+            notifications.updateLiveWaiting(
+                waitingCount = eligibleWaitingCount,
+                latestHostId = firstWaiting?.first?.id,
+                latestHostName = firstWaiting?.first?.state?.value?.name,
+                latestSessionId = firstWaiting?.second?.id,
+                latestSessionTitle = firstWaiting?.second?.title,
+                latestSummary = firstWaiting?.second?.description,
+                details = firstWaiting?.first?.cachedNotificationChoices?.details ?: true,
+            )
+        }
+
+        // Sync keep-alive AFTER LiveUpdatesController.render() so API 36+ backgrounding can attach
+        // startForeground() directly to the promoted Live Update notification without duplicates.
         KettuKeepAliveService.sync(
             context = context,
             notificationsEnabled = notifications.enabled,
@@ -1303,6 +1427,119 @@ class AppModel(val context: Context) {
                 )
             }
         }
+    }
+
+    /**
+     * Event-driven, on-demand digest fetcher for the single current lead session.
+     * Runs only when promoted notifications are allowed, details are unredacted, and the host is
+     * online: fetches `sessions.outline` at most once per turn start, and `sessions.outputs` only
+     * when the plan signature changes or on terminal DONE/ERROR transitions.
+     */
+    private fun maybeFetchLeadDigest(state: LiveUpdateState) {
+        val leadKey = state.leadKey ?: return
+        val hostId = state.leadHostId ?: return
+        val sessionId = state.leadSessionId ?: return
+        val host = hostModels[hostId] ?: return
+        if (!host.isOnline) return
+
+        val turnKey = state.digestTurnKey
+        if (turnKey != null && liveOutlineFetchedTurnByKey[leadKey] != turnKey) {
+            val inflightId = "outline:$turnKey"
+            if (liveDigestInFlightKeys.add(inflightId)) {
+                liveOutlineFetchedTurnByKey[leadKey] = turnKey
+                scope.launch {
+                    try {
+                        val entries = runCatching { host.client.outline(sessionId) }.getOrNull()
+                        if (entries != null && hostModels[hostId] === host) {
+                            val latestPrompt = entries.lastOrNull { it.text.isNotBlank() }?.text
+                            val cleaned = LiveUpdateMarkdown.summarize(latestPrompt, 140).takeIf { it.isNotBlank() }
+                            val prev = liveDigestsByKey[leadKey] ?: LiveSessionDigest()
+                            liveDigestsByKey[leadKey] = prev.copy(
+                                userPrompt = cleaned,
+                                promptTurnKey = turnKey,
+                            )
+                            syncWidgetsAndLiveNotifications()
+                        }
+                    } finally {
+                        liveDigestInFlightKeys.remove(inflightId)
+                    }
+                }
+            }
+        }
+
+        val planSigKey = state.digestPlanSignature
+        if (planSigKey != null && liveOutputsFetchedPlanByKey[leadKey] != planSigKey) {
+            val inflightId = "outputs_plan:$planSigKey"
+            if (liveDigestInFlightKeys.add(inflightId)) {
+                liveOutputsFetchedPlanByKey[leadKey] = planSigKey
+                val expectedPlanSig = LiveUpdateReducer.planSignature(state.leadPlan)
+                scope.launch {
+                    try {
+                        val outputs = runCatching { host.client.sessionOutputs(sessionId) }.getOrNull()
+                        if (outputs != null && hostModels[hostId] === host) {
+                            val prev = liveDigestsByKey[leadKey] ?: LiveSessionDigest()
+                            liveDigestsByKey[leadKey] = prev.copy(
+                                planItems = outputs.plan.orEmpty(),
+                                planSignature = expectedPlanSig,
+                            )
+                            syncWidgetsAndLiveNotifications()
+                        }
+                    } finally {
+                        liveDigestInFlightKeys.remove(inflightId)
+                    }
+                }
+            }
+        }
+
+        val terminalKey = state.digestTerminalKey
+        if (terminalKey != null && liveOutputsFetchedTerminalByKey[leadKey] != terminalKey) {
+            val inflightId = "outputs_terminal:$terminalKey"
+            if (liveDigestInFlightKeys.add(inflightId)) {
+                liveOutputsFetchedTerminalByKey[leadKey] = terminalKey
+                scope.launch {
+                    try {
+                        val outputs = runCatching { host.client.sessionOutputs(sessionId) }.getOrNull()
+                        if (outputs != null && hostModels[hostId] === host) {
+                            val summary = LiveUpdateMarkdown.summarize(outputs.reply, 200).takeIf { it.isNotBlank() }
+                            val prev = liveDigestsByKey[leadKey] ?: LiveSessionDigest()
+                            liveDigestsByKey[leadKey] = prev.copy(
+                                replySummary = summary,
+                                replyTurnKey = terminalKey,
+                                planItems = outputs.plan ?: prev.planItems,
+                            )
+                            syncWidgetsAndLiveNotifications()
+                        }
+                    } finally {
+                        liveDigestInFlightKeys.remove(inflightId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pruneLiveDigests(presentKeys: Set<String>) {
+        liveDigestsByKey.keys.retainAll(presentKeys)
+        liveOutlineFetchedTurnByKey.keys.retainAll(presentKeys)
+        liveOutputsFetchedPlanByKey.keys.retainAll(presentKeys)
+        liveOutputsFetchedTerminalByKey.keys.retainAll(presentKeys)
+    }
+
+    private fun clearLiveUpdateStateForHost(hostId: String) {
+        val prefix = "$hostId:"
+        liveUpdateReducer.removeHost(hostId)
+        liveDigestsByKey.keys.removeAll { it.startsWith(prefix) }
+        liveOutlineFetchedTurnByKey.keys.removeAll { it.startsWith(prefix) }
+        liveOutputsFetchedPlanByKey.keys.removeAll { it.startsWith(prefix) }
+        liveOutputsFetchedTerminalByKey.keys.removeAll { it.startsWith(prefix) }
+        liveDigestInFlightKeys.removeAll { it.contains(prefix) }
+    }
+
+    private fun clearAllLiveDigests() {
+        liveDigestsByKey.clear()
+        liveOutlineFetchedTurnByKey.clear()
+        liveOutputsFetchedPlanByKey.clear()
+        liveOutputsFetchedTerminalByKey.clear()
+        liveDigestInFlightKeys.clear()
     }
 
     private fun formatResetCountdown(resetsAtMs: Double): String {

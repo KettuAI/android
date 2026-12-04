@@ -457,6 +457,7 @@ class HostModel(
     private var loadRenewJob: Job? = null
     private var savesDrafts = true
     private var notificationChoices: NotificationChoices? = null
+    private var notificationChoicesPreloadJob: Job? = null
     /** Target key (`hostId\nagentId\nprojectPath`) associated with the held prepared session. */
     private var preparedKey: String? = null
     /** Reference counts of screens currently claiming a prepared session per target key. */
@@ -626,6 +627,7 @@ class HostModel(
     internal fun onSessionShown(sessionId: String) {
         if (shownSessionIds.add(sessionId)) {
             syncShownSessions()
+            runCatching { app?.syncWidgetsAndLiveNotifications() }
         }
     }
 
@@ -633,6 +635,7 @@ class HostModel(
     internal fun onSessionHidden(sessionId: String) {
         if (shownSessionIds.remove(sessionId)) {
             syncShownSessions()
+            runCatching { app?.syncWidgetsAndLiveNotifications() }
         }
         trimOldSessionModels()
     }
@@ -732,6 +735,7 @@ class HostModel(
                 }
             }
             maybeBackfillDaemonAccount()
+            preloadNotificationChoicesIfNeeded()
             app?.onHostConnectedForPairing(this)
         } else {
             daemonBackfillJob?.cancel()
@@ -1178,6 +1182,10 @@ class HostModel(
     /** Whether the session's page is open, which shows it while the app is in front. */
     fun isShowing(sessionId: String): Boolean = sessionModels[sessionId]?.isOnScreen == true
 
+    /** Cached per-host notification choices for synchronous checks such as Live Updates reduction. */
+    val cachedNotificationChoices: NotificationChoices
+        get() = notificationChoices ?: NotificationChoices()
+
     /**
      * This device's notification choices on this computer, read once and kept as Settings changes
      * them; the computer's defaults stand in while they cannot be read.
@@ -1193,8 +1201,20 @@ class HostModel(
             .getOrDefault(NotificationChoices())
     }
 
+    private fun preloadNotificationChoicesIfNeeded() {
+        if (notificationChoices != null || remote == null) return
+        if (notificationChoicesPreloadJob?.isActive == true) return
+        notificationChoicesPreloadJob = scope.launch {
+            notificationChoices()
+            if (notificationChoices != null) {
+                runCatching { app?.syncWidgetsAndLiveNotifications() }
+            }
+        }
+    }
+
     fun rememberNotificationChoices(choices: NotificationChoices) {
         notificationChoices = choices
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
 
     /**
@@ -1844,6 +1864,7 @@ class HostModel(
         loadRenewJob?.cancel()
         refreshJob?.cancel()
         updateAdminRefreshJob?.cancel()
+        notificationChoicesPreloadJob?.cancel()
         scope.cancel()
         remote?.stop()
     }
