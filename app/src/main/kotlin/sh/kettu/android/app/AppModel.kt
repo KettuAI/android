@@ -91,6 +91,7 @@ import sh.kettu.kit.remote.NoiseKeyPair
 import sh.kettu.kit.remote.OkHttpRelaySocket
 import sh.kettu.kit.remote.OwnRelayEndpoint
 import sh.kettu.kit.remote.PairingCode
+import sh.kettu.kit.remote.ShortPairingCode
 import sh.kettu.kit.remote.PairingDevice
 import sh.kettu.kit.remote.PairingException
 import sh.kettu.kit.remote.Relay
@@ -1076,8 +1077,28 @@ class AppModel(val context: Context) {
         onConfirming: (verificationCode: String) -> Unit = {},
     ): Result<KnownHost> {
         val trimmed = rawCode.trim()
-        val parsed = PairingCode.parseLink(trimmed) ?: PairingCode.parseFragment(trimmed)
-            ?: return Result.failure(IllegalArgumentException(KettuStrings.t("Not a valid Kettu pairing code")))
+        val parsed = PairingCode.parseLink(trimmed) ?: PairingCode.parseFragment(trimmed) ?: run {
+            val shortCode = ShortPairingCode.normalize(trimmed)
+                ?: return Result.failure(IllegalArgumentException(KettuStrings.t("Not a valid Kettu pairing code")))
+            when (val redeemed = ShortPairingCode.redeem(shortCode, baseUrl = accountService.baseUrl)) {
+                is ShortPairingCode.RedeemResult.Ok -> redeemed.code
+                is ShortPairingCode.RedeemResult.Failed -> {
+                    val error = when (redeemed.reason) {
+                        ShortPairingCode.RedeemFailure.INVALID ->
+                            IllegalArgumentException(KettuStrings.t("Not a valid Kettu pairing code"))
+                        ShortPairingCode.RedeemFailure.NOT_FOUND ->
+                            PairingException.CodeNotValid()
+                        ShortPairingCode.RedeemFailure.RATE_LIMITED,
+                        ShortPairingCode.RedeemFailure.UNREACHABLE,
+                        -> PairingException.Unreachable()
+                    }
+                    return Result.failure(error)
+                }
+            }
+        }
+        if (parsed.needsAccount(regions.main) && account.status.value !is AccountStatus.SignedIn) {
+            return Result.failure(PairingException.SignedOut())
+        }
         val suggestedName = _state.value.chosenDeviceName ?: (Build.MODEL ?: "Android")
         val pairingDevice = PairingDevice(name = suggestedName, model = Build.MODEL ?: "Android")
         val expectedHostId = KnownHost(name = "", publicKey = parsed.hostKey).id
