@@ -387,6 +387,10 @@ data class WorkflowEntry(
     val origin: WorkflowOrigin? = null,
     val file: String? = null,
     val addedAt: Double? = null,
+    /** When the current or last approved version was approved; null before approval or on an older host. */
+    val approvedAt: Double? = null,
+    /** When an approved workflow's file changed; null while unchanged, unapproved, or on an older host. */
+    val changedAt: Double? = null,
     val pins: Map<String, StepPick> = emptyMap(),
 ) {
     val usable: Boolean
@@ -394,10 +398,30 @@ data class WorkflowEntry(
             (approval == WorkflowApproval.OFFICIAL || approval == WorkflowApproval.APPROVED)
 }
 
+/**
+ * Snapshot of what a changed workflow looked like when the user last approved it, returned by
+ * `workflows.read` so clients can display a unified diff alongside approval and change timestamps.
+ */
+@Serializable
+data class ApprovedWorkflow(
+    /** SHA-256 of the approved file as read, hex. */
+    val hash: String,
+    /** Approved YAML file text; null when the approval predates keeping a copy. */
+    val text: String? = null,
+    /** Parsed approved workflow; null when [text] is absent or no longer parses. */
+    val workflow: Workflow? = null,
+    /** When this version was approved; null when the record predates keeping the timestamp. */
+    val approvedAt: Double? = null,
+    /** When the file changed after approval; null while unchanged. */
+    val changedAt: Double? = null,
+)
+
 @Serializable
 data class WorkflowFile(
     val entry: WorkflowEntry,
     val text: String? = null,
+    /** Snapshot of the previously approved version when the workflow changed; null otherwise or on older hosts. */
+    val approved: ApprovedWorkflow? = null,
 )
 
 @Serializable

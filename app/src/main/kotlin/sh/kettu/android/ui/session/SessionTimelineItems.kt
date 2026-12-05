@@ -52,10 +52,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -103,6 +105,8 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.SiteIconBadge
+import sh.kettu.android.ui.common.SiteIconRegistry
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.genui.GenUiActionRow
 import sh.kettu.android.ui.requests.CompactDiffPreview
@@ -729,6 +733,7 @@ private fun WorkMiniTile(
     icon: KettuIcon,
     failed: Boolean = false,
     flat: Boolean = false,
+    siteUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -742,11 +747,21 @@ private fun WorkMiniTile(
             .then(if (flat) Modifier else Modifier.border(0.5.dp, colors.line, shape)),
         contentAlignment = Alignment.Center,
     ) {
-        KettuIconView(
-            icon = icon,
-            size = 12.dp,
-            tint = if (failed) colors.dangerStrong else colors.iconInk,
-        )
+        if (!failed && !siteUrl.isNullOrBlank()) {
+            SiteIconBadge(
+                url = siteUrl,
+                size = 13.dp,
+                cornerRadius = 3.dp,
+                fallbackIcon = icon,
+                fallbackTint = colors.iconInk,
+            )
+        } else {
+            KettuIconView(
+                icon = icon,
+                size = 12.dp,
+                tint = if (failed) colors.dangerStrong else colors.iconInk,
+            )
+        }
     }
 }
 
@@ -1119,6 +1134,14 @@ internal fun ToolCallCard(
                 }
             }
 
+            val webSiteUrl = remember(tool.toolKind, tool.rawInput, targetPreview) {
+                if (tool.toolKind == ToolEntry.Kind.FETCH || tool.toolKind == ToolEntry.Kind.SEARCH) {
+                    SiteIconRegistry.extractFirstHttpUrl(targetPreview)
+                        ?: SiteIconRegistry.extractFirstHttpUrl(tool.rawInput)
+                } else {
+                    null
+                }
+            }
             if (isRunning) {
                 DotMatrix(size = 14.dp, color = colors.fox, animated = true)
             } else {
@@ -1126,6 +1149,7 @@ internal fun ToolCallCard(
                     icon = toolKindIcon(tool.toolKind),
                     failed = isFailed,
                     flat = expanded,
+                    siteUrl = webSiteUrl,
                 )
             }
 
@@ -2110,38 +2134,227 @@ internal fun SubagentCard(
     }
 }
 
+/**
+ * A turn of the conversation an agent was given when it took over, parsed from
+ * `[Turn N, who]` blocks while skipping `<earlier_conversation>` wrapper tags.
+ */
+internal data class CarriedTurn(
+    /** Speaker name, or null for the user. */
+    val speaker: String?,
+    val text: String,
+) {
+    companion object {
+        fun parse(carried: String): List<CarriedTurn> {
+            val turns = ArrayList<Pair<String?, MutableList<String>>>()
+            for (line in carried.split('\n')) {
+                if (line.startsWith("<earlier_conversation") || line.startsWith("</earlier_conversation")) {
+                    continue
+                }
+                if (line.startsWith("[Turn ") && line.endsWith("]")) {
+                    val comma = line.indexOf(',')
+                    if (comma >= 0) {
+                        val who = line.substring(comma + 1, line.length - 1).trim()
+                        turns.add((if (who == "the user") null else who) to ArrayList())
+                        continue
+                    }
+                }
+                if (turns.isNotEmpty()) {
+                    turns.last().second.add(line)
+                }
+            }
+            return turns.map { (speaker, lines) ->
+                val normalized = lines.joinToString(" ")
+                    .split(Regex("\\s+"))
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ")
+                CarriedTurn(speaker = speaker, text = normalized)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun TakeoverDivider(
     entry: TakeoverEntry,
     agentName: String,
 ) {
     val colors = Palette.colors
-    Row(
+    val carried = entry.carried?.takeIf { it.isNotEmpty() }
+    var open by rememberSaveable(entry.id) { mutableStateOf(false) }
+    var whole by rememberSaveable("${entry.id}_whole") { mutableStateOf(false) }
+    val headline = if (entry.turns > 0) {
+        KettuStrings.tf("%@ took over · with %lld earlier turns", agentName, entry.turns)
+    } else {
+        KettuStrings.tf("%@ took over", agentName)
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        HorizontalDivider(modifier = Modifier.weight(1f), color = colors.line, thickness = 0.5.dp)
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(colors.subtle)
-                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .fillMaxWidth()
+                .then(
+                    if (carried != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { open = !open }
+                    } else {
+                        Modifier
+                    },
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AgentMark(agentId = entry.agentId, size = 14.dp)
-            val detail = if (entry.summarize == true) {
-                KettuStrings.tf("Switched to %@ · summarized", agentName)
-            } else {
-                KettuStrings.tf("Switched to %@ · %lld turns", agentName, entry.turns)
+            HorizontalDivider(modifier = Modifier.weight(1f), color = colors.line, thickness = 0.5.dp)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.subtle)
+                    .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AgentMark(agentId = entry.agentId, size = 14.dp)
+                Text(
+                    text = headline,
+                    style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (carried != null) {
+                    KettuIconView(
+                        icon = if (open) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
+                        size = 12.dp,
+                        tint = colors.faint,
+                    )
+                }
             }
-            Text(text = detail, style = KettuType.tag.copy(fontWeight = FontWeight.Medium), color = colors.ink2)
+            HorizontalDivider(modifier = Modifier.weight(1f), color = colors.line, thickness = 0.5.dp)
         }
-        HorizontalDivider(modifier = Modifier.weight(1f), color = colors.line, thickness = 0.5.dp)
+
+        AnimatedVisibility(
+            visible = open && carried != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            if (carried != null) {
+                val turns = remember(carried) { CarriedTurn.parse(carried) }
+                val howText = when {
+                    entry.summarize == true ->
+                        KettuStrings.t("Asked to summarize the conversation before carrying on")
+                    (entry.omitted ?: 0) > 0 ->
+                        KettuStrings.tf(
+                            "%lld earlier turns were left out; it can read them with the history tool.",
+                            entry.omitted ?: 0,
+                        )
+                    else -> null
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.subtle)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (howText != null) {
+                        Text(
+                            text = howText,
+                            style = KettuType.facts,
+                            color = colors.ink2,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            color = colors.line,
+                            thickness = 0.5.dp,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (whole) Modifier else Modifier.heightIn(max = 66.dp).clipToBounds()),
+                    ) {
+                        SelectionContainer {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (turns.isEmpty()) {
+                                    Text(
+                                        text = carried,
+                                        style = KettuType.facts.copy(lineHeight = 19.sp),
+                                        color = colors.ink3,
+                                    )
+                                } else {
+                                    turns.forEach { turn ->
+                                        val speakerLabel = turn.speaker ?: KettuStrings.t("You")
+                                        Text(
+                                            text = buildAnnotatedString {
+                                                withStyle(
+                                                    SpanStyle(
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.ink,
+                                                    ),
+                                                ) {
+                                                    append(speakerLabel)
+                                                }
+                                                append("  ")
+                                                append(turn.text)
+                                            },
+                                            style = KettuType.facts.copy(lineHeight = 19.sp),
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (!whole) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                                    .align(Alignment.BottomCenter)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(colors.subtle.copy(alpha = 0f), colors.subtle),
+                                        ),
+                                    ),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { whole = !whole }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        KettuIconView(
+                            icon = if (whole) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
+                            size = 13.dp,
+                            tint = colors.ink2,
+                        )
+                        Text(
+                            text = if (whole) KettuStrings.t("Show less") else KettuStrings.t("Show all it was given"),
+                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink2,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3151,11 +3364,16 @@ private fun ContentRefPreview(
         }
         is ContentRef.Audio -> SmallRefChip(icon = KettuIcon.Volume, label = ref.name ?: KettuStrings.t("Audio"))
         is ContentRef.Video -> SmallRefChip(icon = KettuIcon.Video, label = ref.name ?: KettuStrings.t("Video"))
-        is ContentRef.Link -> SmallRefChip(
-            icon = KettuIcon.File,
-            label = ref.name.ifBlank { ref.uri.substringAfterLast('/') },
-            onClick = { onOpenFile(ref.uri) },
-        )
+        is ContentRef.Link -> {
+            val isWeb = ref.uri.startsWith("http://", ignoreCase = true) ||
+                ref.uri.startsWith("https://", ignoreCase = true)
+            SmallRefChip(
+                icon = if (isWeb) KettuIcon.Globe else KettuIcon.File,
+                label = ref.name.ifBlank { ref.uri.substringAfterLast('/') },
+                siteUrl = if (isWeb) ref.uri else null,
+                onClick = { onOpenFile(ref.uri) },
+            )
+        }
         is ContentRef.AttachmentRef -> {
             val att = ref.attachment
             if (att.canOpenInImageViewer()) {
@@ -3336,6 +3554,7 @@ private fun ThreadImageThumbnail(
 private fun SmallRefChip(
     icon: KettuIcon,
     label: String,
+    siteUrl: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -3349,7 +3568,17 @@ private fun SmallRefChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        KettuIconView(icon = icon, size = 12.dp, tint = colors.ink2)
+        if (!siteUrl.isNullOrBlank()) {
+            SiteIconBadge(
+                url = siteUrl,
+                size = 13.dp,
+                cornerRadius = 3.dp,
+                fallbackIcon = icon,
+                fallbackTint = colors.ink2,
+            )
+        } else {
+            KettuIconView(icon = icon, size = 12.dp, tint = colors.ink2)
+        }
         Text(
             text = label,
             style = KettuType.tag.copy(fontWeight = FontWeight.Medium),

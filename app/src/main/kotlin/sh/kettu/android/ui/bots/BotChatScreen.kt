@@ -39,6 +39,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -65,6 +67,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -72,6 +83,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -172,6 +184,10 @@ import sh.kettu.kit.model.OpenRequests
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.QueuePresentationState
 import sh.kettu.kit.model.QueuedPrompt
+import sh.kettu.kit.model.ReturnKeyAction
+import sh.kettu.kit.model.ReturnKeyModifiers
+import sh.kettu.kit.model.ReturnKeyPolicy
+import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
@@ -1045,6 +1061,9 @@ fun BotChatScreen(
                     }
                 },
                 onOpenModelPicker = ::openModelPicker,
+                returnToSend = appState.returnToSend,
+                runningSendMode = appState.runningSendMode,
+                supportsSteering = hostState.agents.firstOrNull { it.id == activeAgentId }?.capabilities?.steering == true,
                 onSend = { steerNow -> sendBotMessage(steerNow = steerNow) },
                 onStop = {
                     if (sessionModel != null) {
@@ -1771,6 +1790,9 @@ private fun BotComposerBar(
     onRemoveQueuedPrompt: (QueuedPrompt) -> Unit,
     onOpenAttachMenu: () -> Unit,
     onOpenModelPicker: () -> Unit,
+    returnToSend: Boolean = false,
+    runningSendMode: RunningSendMode = RunningSendMode.QUEUE,
+    supportsSteering: Boolean = false,
     onSend: (steerNow: Boolean) -> Unit,
     onStop: () -> Unit,
 ) {
@@ -1781,6 +1803,13 @@ private fun BotComposerBar(
 
     val uploading = uploadingCount > 0
     val canSendIdle = hasDraftPayload && !uploading && !sending && (isOnline || hasMainSession)
+    val effectiveRunningMode = runningSendMode.effectiveMode(supportsSteering = supportsSteering)
+    val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
+    val canReturnSubmit = if (isRunning) {
+        hasDraftPayload && !uploading && !sending && hasMainSession
+    } else {
+        canSendIdle
+    }
 
     Column(
         modifier = Modifier
@@ -1894,6 +1923,7 @@ private fun BotComposerBar(
                     val hint = when {
                         !isOnline && hasMainSession -> KettuStrings.t("Offline — messages queue until reconnected")
                         !isOnline -> KettuStrings.t("Computer is offline")
+                        isRunning && hasMainSession && steersByDefault -> KettuStrings.t("Send into this turn…")
                         isRunning && hasMainSession -> KettuStrings.t("Queue a follow-up…")
                         else -> KettuStrings.tf("Message %@…", botName)
                     }
@@ -1911,7 +1941,43 @@ private fun BotComposerBar(
                     textStyle = KettuType.body.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.control),
                     maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = if (returnToSend) ImeAction.Send else ImeAction.Default,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (returnToSend && canReturnSubmit) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSend(if (isRunning) steersByDefault else false)
+                            }
+                        },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            if (keyEvent.key != Key.Enter && keyEvent.key != Key.NumPadEnter) {
+                                return@onPreviewKeyEvent false
+                            }
+                            val action = ReturnKeyPolicy.resolveHardwareReturn(
+                                returnToSend = returnToSend,
+                                hasSubmitHandler = canReturnSubmit,
+                                isComposing = false,
+                                modifiers = ReturnKeyModifiers(
+                                    shift = keyEvent.isShiftPressed,
+                                    alt = keyEvent.isAltPressed,
+                                    meta = keyEvent.isMetaPressed,
+                                    ctrl = keyEvent.isCtrlPressed,
+                                ),
+                            )
+                            if (action == ReturnKeyAction.SUBMIT) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSend(if (isRunning) steersByDefault else false)
+                                true
+                            } else {
+                                false
+                            }
+                        },
                 )
             }
 
@@ -1992,20 +2058,26 @@ private fun BotComposerBar(
                     }
                     isRunning -> {
                         if (hasDraftPayload && !uploading && hasMainSession) {
-                            val queueLabel = KettuStrings.t("Queue next")
+                            val primaryLabel = if (steersByDefault) {
+                                KettuStrings.t("Send now")
+                            } else {
+                                KettuStrings.t("Queue next")
+                            }
+                            val primaryIcon = if (steersByDefault) KettuIcon.Bolt else KettuIcon.Queue
+                            val primaryBg = if (steersByDefault) colors.fox else colors.control
                             Box {
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .semantics {
-                                            contentDescription = queueLabel
+                                            contentDescription = primaryLabel
                                             role = Role.Button
                                         }
                                         .clip(CircleShape)
                                         .combinedClickable(
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSend(false)
+                                                onSend(steersByDefault)
                                             },
                                             onLongClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2018,10 +2090,10 @@ private fun BotComposerBar(
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(CircleShape)
-                                            .background(colors.control),
+                                            .background(primaryBg),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = Color.White)
+                                        KettuIconView(icon = primaryIcon, size = 16.dp, tint = Color.White)
                                     }
                                 }
                                 DropdownMenu(
@@ -2029,48 +2101,58 @@ private fun BotComposerBar(
                                     onDismissRequest = { showSteerMenu = false },
                                     modifier = Modifier.background(colors.raised),
                                 ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = KettuStrings.t("Queue next"),
-                                                    style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                                    color = colors.ink,
-                                                )
-                                                Text(
-                                                    text = KettuStrings.t("Send after current turn finishes"),
-                                                    style = KettuType.tag,
-                                                    color = colors.ink3,
-                                                )
-                                            }
-                                        },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = colors.control) },
-                                        onClick = {
-                                            showSteerMenu = false
-                                            onSend(false)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = KettuStrings.t("Steer now"),
-                                                    style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                                    color = colors.fox,
-                                                )
-                                                Text(
-                                                    text = KettuStrings.t("Interrupt and redirect this turn"),
-                                                    style = KettuType.tag,
-                                                    color = colors.ink3,
-                                                )
-                                            }
-                                        },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.Bolt, size = 16.dp, tint = colors.fox) },
-                                        onClick = {
-                                            showSteerMenu = false
-                                            onSend(true)
-                                        },
-                                    )
+                                    val menuOrder = if (steersByDefault) {
+                                        listOf(RunningSendMode.STEER, RunningSendMode.QUEUE)
+                                    } else {
+                                        listOf(RunningSendMode.QUEUE, RunningSendMode.STEER)
+                                    }
+                                    menuOrder.forEach { mode ->
+                                        if (mode == RunningSendMode.STEER) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(
+                                                            text = KettuStrings.t("Send now"),
+                                                            style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                                            color = colors.fox,
+                                                        )
+                                                        Text(
+                                                            text = KettuStrings.t("Sends it into this turn straight away"),
+                                                            style = KettuType.tag,
+                                                            color = colors.ink3,
+                                                        )
+                                                    }
+                                                },
+                                                leadingIcon = { KettuIconView(icon = KettuIcon.Bolt, size = 16.dp, tint = colors.fox) },
+                                                onClick = {
+                                                    showSteerMenu = false
+                                                    onSend(true)
+                                                },
+                                            )
+                                        } else {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(
+                                                            text = KettuStrings.t("Queue it"),
+                                                            style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                                            color = colors.ink,
+                                                        )
+                                                        Text(
+                                                            text = KettuStrings.t("Sends when this turn ends"),
+                                                            style = KettuType.tag,
+                                                            color = colors.ink3,
+                                                        )
+                                                    }
+                                                },
+                                                leadingIcon = { KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = colors.control) },
+                                                onClick = {
+                                                    showSteerMenu = false
+                                                    onSend(false)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

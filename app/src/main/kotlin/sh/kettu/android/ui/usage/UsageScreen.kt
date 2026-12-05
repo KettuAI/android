@@ -114,6 +114,7 @@ import sh.kettu.kit.model.DayUsage
 import sh.kettu.kit.model.HourUsage
 import sh.kettu.kit.model.ModelUsage
 import sh.kettu.kit.model.PlanLimit
+import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.PlanLimitLevel
 import sh.kettu.kit.model.PlanReadings
 import sh.kettu.kit.model.ProjectUsage
@@ -755,10 +756,18 @@ fun UsageTabScreen(
                             KettuSectionHeader(
                                 title = trU(isZh, "Plan limits", "套餐限额"),
                                 count = planCards.size,
+                                trailing = {
+                                    PlanLimitDisplaySwitch(
+                                        mode = appState.planLimitDisplayMode,
+                                        isZh = isZh,
+                                        onSelect = { app.setPlanLimitDisplayMode(it) },
+                                    )
+                                },
                             )
                             PlanLimitsGrid(
                                 cards = planCards,
                                 nowMs = nowMs,
+                                displayMode = appState.planLimitDisplayMode,
                                 isZh = isZh,
                                 onOpenCard = { card ->
                                     onNavigate(AppRoute.PlanLimits(card.primaryHostId, card.cardKey))
@@ -1083,10 +1092,30 @@ fun UsageTabScreen(
 // Plan Limits 网格与单张卡片
 // ============================================================================
 
+/** Compact Used / Left segmented toggle synced globally via AppModel. */
+@Composable
+private fun PlanLimitDisplaySwitch(
+    mode: PlanLimitDisplayMode,
+    isZh: Boolean,
+    onSelect: (PlanLimitDisplayMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    KettuSegmentedControl(
+        options = listOf(
+            PlanLimitDisplayMode.USED to trU(isZh, "Used", "已用"),
+            PlanLimitDisplayMode.LEFT to trU(isZh, "Left", "剩余"),
+        ),
+        selected = mode,
+        onSelect = onSelect,
+        modifier = modifier.width(124.dp),
+    )
+}
+
 @Composable
 private fun PlanLimitsGrid(
     cards: List<PlanCardItem>,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isZh: Boolean,
     onOpenCard: (PlanCardItem) -> Unit,
     onOpenResets: (PlanCardItem) -> Unit,
@@ -1114,6 +1143,7 @@ private fun PlanLimitsGrid(
             PlanLimitCardView(
                 card = card,
                 nowMs = nowMs,
+                displayMode = displayMode,
                 isWide = true,
                 isZh = isZh,
                 onClick = { onOpenCard(card) },
@@ -1128,6 +1158,7 @@ private fun PlanLimitsGrid(
                 PlanLimitCardView(
                     card = rowItems.first(),
                     nowMs = nowMs,
+                    displayMode = displayMode,
                     isWide = true,
                     isZh = isZh,
                     onClick = { onOpenCard(rowItems.first()) },
@@ -1143,6 +1174,7 @@ private fun PlanLimitsGrid(
                         PlanLimitCardView(
                             card = item,
                             nowMs = nowMs,
+                            displayMode = displayMode,
                             isWide = false,
                             isZh = isZh,
                             onClick = { onOpenCard(item) },
@@ -1160,6 +1192,7 @@ private fun PlanLimitsGrid(
 private fun PlanLimitCardView(
     card: PlanCardItem,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isWide: Boolean,
     isZh: Boolean,
     onClick: () -> Unit,
@@ -1234,6 +1267,7 @@ private fun PlanLimitCardView(
                                     PlanCardModelGroupCell(
                                         section = rowSections[0],
                                         nowMs = nowMs,
+                                        displayMode = displayMode,
                                         isZh = isZh,
                                         ringSize = 38.dp,
                                         ringStroke = 3.8.dp,
@@ -1249,6 +1283,7 @@ private fun PlanLimitCardView(
                                         PlanCardModelGroupCell(
                                             section = rowSections[1],
                                             nowMs = nowMs,
+                                            displayMode = displayMode,
                                             isZh = isZh,
                                             ringSize = 38.dp,
                                             ringStroke = 3.8.dp,
@@ -1269,6 +1304,7 @@ private fun PlanLimitCardView(
                                 PlanCardModelGroupCell(
                                     section = section,
                                     nowMs = nowMs,
+                                    displayMode = displayMode,
                                     isZh = isZh,
                                     ringSize = if (isWide) 42.dp else 34.dp,
                                     ringStroke = if (isWide) 4.2.dp else 3.4.dp,
@@ -1294,13 +1330,14 @@ private fun PlanLimitCardView(
                                 ratios = bodyLayout.primaryRatios,
                                 size = 44.dp,
                                 strokeWidth = 4.5.dp,
+                                showRemaining = displayMode.showsRemaining,
                             )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 bodyLayout.primaryGroup.windows.forEach { w ->
-                                    CompactWindowLine(w, nowMs, isZh)
+                                    CompactWindowLine(w, nowMs, displayMode, isZh)
                                 }
                             }
                         }
@@ -1316,7 +1353,7 @@ private fun PlanLimitCardView(
                         ) {
                             bodyLayout.extraGroups.forEach { grp ->
                                 grp.windows.take(2).forEach { w ->
-                                    CompactWindowLine(w, nowMs, isZh, prefix = grp.scope)
+                                    CompactWindowLine(w, nowMs, displayMode, isZh, prefix = grp.scope)
                                 }
                             }
                         }
@@ -1332,13 +1369,14 @@ private fun PlanLimitCardView(
                             ratios = bodyLayout.primaryRatios,
                             size = if (isWide) 46.dp else 38.dp,
                             strokeWidth = if (isWide) 4.5.dp else 3.8.dp,
+                            showRemaining = displayMode.showsRemaining,
                         )
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             bodyLayout.visibleWindows.forEach { w ->
-                                CompactWindowLine(w, nowMs, isZh)
+                                CompactWindowLine(w, nowMs, displayMode, isZh)
                             }
                         }
                     }
@@ -1521,6 +1559,7 @@ internal fun planDetailGroupHeaderTitle(
 private fun PlanCardModelGroupCell(
     section: PlanCardGroupSection,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isZh: Boolean,
     ringSize: Dp,
     ringStroke: Dp,
@@ -1547,13 +1586,14 @@ private fun PlanCardModelGroupCell(
                 ratios = section.ratios,
                 size = ringSize,
                 strokeWidth = ringStroke,
+                showRemaining = displayMode.showsRemaining,
             )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 section.windows.forEach { w ->
-                    CompactWindowLine(w, nowMs, isZh)
+                    CompactWindowLine(w, nowMs, displayMode, isZh)
                 }
             }
         }
@@ -1564,6 +1604,7 @@ private fun PlanCardModelGroupCell(
 private fun CompactWindowLine(
     window: CardWindow,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isZh: Boolean,
     prefix: String? = null,
 ) {
@@ -1591,7 +1632,7 @@ private fun CompactWindowLine(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${window.percent}%",
+                text = window.formattedPercent(displayMode),
                 style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
                 color = pctColor,
             )
@@ -3205,7 +3246,12 @@ fun PlanLimitsDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         if (heroRatios.isNotEmpty()) {
-                            ConcentricLimitRings(ratios = heroRatios, size = 62.dp, strokeWidth = 5.5.dp)
+                            ConcentricLimitRings(
+                                ratios = heroRatios,
+                                size = 62.dp,
+                                strokeWidth = 5.5.dp,
+                                showRemaining = appState.planLimitDisplayMode.showsRemaining,
+                            )
                         } else {
                             AgentMark(card.agentId, size = 44.dp)
                         }
@@ -3252,13 +3298,27 @@ fun PlanLimitsDetailScreen(
 
                 // 2. 完整限额窗口列表（按全套餐 / 单模型分组）
                 if (groups.isNotEmpty()) {
-                    groups.forEach { group ->
+                    groups.forEachIndexed { groupIdx, group ->
                         val headerTitle = planDetailGroupHeaderTitle(
                             group = group,
                             hasTimedBasePool = hasTimedBasePool,
                             isZh = isZh,
                         )
-                        KettuSectionHeader(title = headerTitle, count = group.windows.size)
+                        KettuSectionHeader(
+                            title = headerTitle,
+                            count = group.windows.size,
+                            trailing = if (groupIdx == 0) {
+                                {
+                                    PlanLimitDisplaySwitch(
+                                        mode = appState.planLimitDisplayMode,
+                                        isZh = isZh,
+                                        onSelect = { app.setPlanLimitDisplayMode(it) },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        )
 
                         KettuCard(
                             modifier = Modifier
@@ -3270,11 +3330,26 @@ fun PlanLimitsDetailScreen(
                                     if (idx > 0) {
                                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     }
-                                    PlanWindowDetailRow(window = w, nowMs = nowMs, isZh = isZh)
+                                    PlanWindowDetailRow(
+                                        window = w,
+                                        nowMs = nowMs,
+                                        displayMode = appState.planLimitDisplayMode,
+                                        isZh = isZh,
+                                    )
                                 }
                             }
                         }
                     }
+                    Text(
+                        text = if (appState.planLimitDisplayMode == PlanLimitDisplayMode.LEFT) {
+                            KettuStrings.t("At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
+                        } else {
+                            KettuStrings.t("At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
+                        },
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
                 }
 
                 // 3. 余额明细（若有）
@@ -3452,6 +3527,7 @@ fun PlanLimitsDetailScreen(
 private fun PlanWindowDetailRow(
     window: CardWindow,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isZh: Boolean,
 ) {
     val colors = Palette.colors
@@ -3465,7 +3541,7 @@ private fun PlanWindowDetailRow(
         PlanLimitLevel.WARN -> colors.planWarnText
         PlanLimitLevel.OK -> colors.ink
     }
-    val ratio = (window.percent / 100f).coerceIn(0f, 1f)
+    val ratio = window.shownShare(displayMode).toFloat().coerceIn(0f, 1f)
     val stale = window.limit.isStale(nowMs)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3493,7 +3569,7 @@ private fun PlanWindowDetailRow(
                 }
             }
             Text(
-                text = "${window.percent}%",
+                text = window.formattedPercent(displayMode),
                 style = KettuType.mono.copy(fontWeight = FontWeight.SemiBold),
                 color = pctTextColor,
             )

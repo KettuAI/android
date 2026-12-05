@@ -92,6 +92,7 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.kit.client.addProject
 import sh.kettu.kit.client.completePath
+import sh.kettu.kit.client.diagnosticsStatus
 import sh.kettu.kit.client.gitStatus
 import sh.kettu.kit.client.remoteStatus
 import sh.kettu.kit.client.removeProject
@@ -168,6 +169,11 @@ fun HostDashboardScreen(
         }.onSuccess { todayUsage = it }
         runCatching { host.client.routines() }.onSuccess { list ->
             activeRoutinesCount = list.routines.count { it.state.rawValue == "on" }
+        }
+        if (hostUi.hostDetails?.diagnostics != false) {
+            runCatching { host.client.diagnosticsStatus() }.onSuccess { status ->
+                host.applyDiagnosticsStatus(status)
+            }
         }
     }
 
@@ -309,6 +315,20 @@ fun HostDashboardScreen(
                             onClick = { onNavigate(AppRoute.HostSessions(host.id, "all")) },
                         )
                     }
+                }
+            }
+
+            // Live diagnostics banners (active reproduction recording or debug mode)
+            val liveDiagnostics = hostUi.diagnosticsStatus
+            if (liveDiagnostics != null && (liveDiagnostics.recording != null || liveDiagnostics.debug.on)) {
+                item {
+                    HostDiagnosticsBanners(
+                        host = host,
+                        diagnostics = liveDiagnostics,
+                        onError = { msg -> app.showToast(msg) },
+                        onNavigate = onNavigate,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                 }
             }
 
@@ -694,6 +714,13 @@ fun HostDashboardScreen(
                         icon = KettuIcon.Share,
                         enabled = online,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Sharing)) },
+                    )
+                    HostCardDivider()
+                    HostNavRow(
+                        title = KettuStrings.t("Computer use"),
+                        icon = KettuIcon.Cursor,
+                        enabled = online,
+                        onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.ComputerUse)) },
                     )
                     HostCardDivider()
                     HostNavRow(

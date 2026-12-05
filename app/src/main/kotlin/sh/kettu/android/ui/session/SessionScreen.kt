@@ -95,9 +95,12 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +114,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
@@ -174,6 +178,7 @@ import sh.kettu.kit.client.undoSettingsChange
 import sh.kettu.kit.client.worktreeSetupLog
 import sh.kettu.kit.model.EditFromFacts
 import sh.kettu.kit.model.OutlineEntry
+import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.ReportContext
@@ -211,6 +216,7 @@ fun SessionScreen(
     app: AppModel,
     host: HostModel,
     sessionRef: SessionRef,
+    routineRun: RoutineRunRef? = null,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -709,6 +715,14 @@ fun SessionScreen(
             onTitleClick = { showTitleMenu = true },
             onPanelsClick = { showPanelsSheet = true },
         )
+
+        // 1.5 Routine run context banner when opened from a scheduled routine's run (matches iOS RoutineRunScreen)
+        if (routineRun != null) {
+            RoutineRunBanner(
+                runRef = routineRun,
+                onClick = { onNavigate(AppRoute.RoutineDetail(routineRun.hostId, routineRun.routineId)) },
+            )
+        }
 
         // 2. 顶部状态条组合：PlanBanner / FindBar / 已归档 / 主机离线 / 其他设备打开 / Worktree 状态卡
         val plan = sessionState.plan
@@ -2981,4 +2995,69 @@ private fun buildCliResumeCommand(agentId: String, sessionId: String): String {
         "gemini" in harness -> "gemini --resume $sessionId"
         else -> "kettu resume $sessionId"
     }
+}
+
+/** Compact top capsule identifying the scheduled routine run that owns this session (matches iOS `RoutineRunScreen`). */
+@Composable
+private fun RoutineRunBanner(
+    runRef: RoutineRunRef,
+    onClick: () -> Unit,
+) {
+    val colors = Palette.colors
+    val levelLabel = when (runRef.level) {
+        PermissionScope.Level.READ -> KettuStrings.t("Read")
+        PermissionScope.Level.EDIT -> KettuStrings.t("Edit")
+        PermissionScope.Level.COMMANDS -> KettuStrings.t("Commands")
+    }.lowercase(java.util.Locale.getDefault())
+    val runWhen = remember(runRef.runTime) {
+        runRef.runTime?.let { formatRoutineBannerTime(it) }
+    }
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.app)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(shape)
+                .background(colors.card)
+                .border(0.5.dp, colors.line, shape)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            KettuIconView(icon = KettuIcon.Repeat, size = 13.dp, tint = colors.ink3)
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.ink)) {
+                        append(runRef.routineName.ifBlank { KettuStrings.t("Routine") })
+                    }
+                    if (runWhen != null) {
+                        append(" · ")
+                        append(KettuStrings.tf("run of %@", runWhen))
+                    }
+                    append(" · ")
+                    append(levelLabel)
+                },
+                style = KettuType.facts,
+                color = colors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun formatRoutineBannerTime(epochMs: Double): String {
+    val locale = if (KettuStrings.isChinese()) java.util.Locale.SIMPLIFIED_CHINESE else java.util.Locale.getDefault()
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = epochMs.toLong() }
+    val now = java.util.Calendar.getInstance()
+    val sameDay = cal.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) &&
+        cal.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)
+    val pattern = if (sameDay) "HH:mm" else if (KettuStrings.isChinese()) "M月d日 HH:mm" else "MMM d, HH:mm"
+    return java.text.SimpleDateFormat(pattern, locale).format(java.util.Date(epochMs.toLong()))
 }

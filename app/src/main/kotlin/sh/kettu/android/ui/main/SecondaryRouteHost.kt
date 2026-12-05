@@ -363,6 +363,8 @@ fun SecondaryRouteHost(
                     app = app,
                     host = host,
                     page = route.page,
+                    recordedFrom = route.recordedFrom,
+                    recordedTo = route.recordedTo,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )
@@ -553,6 +555,7 @@ fun SecondaryRouteHost(
 
         // 以下主路由已由 KettuAppRoot.RouteDispatcher 优先处理，此处保底返回
         is AppRoute.Session,
+        is AppRoute.RoutineRun,
         is AppRoute.Search,
         is AppRoute.Overview,
         is AppRoute.OverviewDetail,

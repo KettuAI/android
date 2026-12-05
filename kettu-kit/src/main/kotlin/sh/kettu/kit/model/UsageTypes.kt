@@ -468,6 +468,16 @@ val PlanLimit.model: String?
     }
 
 private val TRAILING_MODEL_VERSION_REGEX = Regex("""\s+\d+(?:\.\d+)*$""")
+private val WHOLE_PLAN_LENGTH_REGEX = Regex("""^\d+_(?:minute|hour|day)$""")
+private val LEADING_PERIOD_PREFIX_REGEX = Regex("""^(?:five_hour|seven_day)_""")
+private val LEADING_PERIOD_LABEL_REGEX = Regex("""^(?:Weekly|5-hour) (.+)$""")
+private val TRAILING_PERIOD_SUFFIX_REGEX = Regex("""_(five_hour|seven_day|monthly|annual|\d+_(?:minute|hour|day))$""")
+private val WHOLE_PLAN_LENGTHS: Set<String> = setOf(
+    "five_hour", "rolling", "seven_day", "weekly", "daily", "1_day", "monthly", "annual",
+)
+
+private fun isWholePlanLength(id: String): Boolean =
+    id in WHOLE_PLAN_LENGTHS || WHOLE_PLAN_LENGTH_REGEX.matches(id)
 
 /** 限额窗口对应的展示模型名（如 `"Opus"`、`"Gemini"`）；全套餐窗口返回 null。 */
 val PlanLimit.scope: String?
@@ -482,13 +492,111 @@ val PlanLimit.scope: String?
         return if (name.isEmpty()) name else name.substring(0, 1).uppercase(Locale.ROOT) + name.substring(1)
     }
 
+/**
+ * The model, model group, or pool scope parsed from `window` and `label` in parity with desktop's
+ * `windowParts(limit).scope`; null for whole-plan or non-model windows.
+ */
+internal val PlanLimit.matchingScope: String?
+    get() {
+        val separator = " · "
+        var id = window
+        var currentLabel = label
+        val colonIndex = id.indexOf(':')
+        if (colonIndex >= 0) {
+            id = id.substring(colonIndex + 1)
+            val splitIndex = currentLabel.indexOf(separator)
+            if (splitIndex >= 0) {
+                currentLabel = currentLabel.substring(splitIndex + separator.length)
+            }
+        }
+
+        val dotIndex = currentLabel.indexOf(separator)
+        val named = if (dotIndex >= 0) currentLabel.substring(dotIndex + separator.length) else null
+
+        if (isWholePlanLength(id)) return null
+
+        val leading = LEADING_PERIOD_PREFIX_REGEX.find(id)
+        if (leading != null) {
+            if (named != null) return named
+            val labelMatch = LEADING_PERIOD_LABEL_REGEX.matchEntire(currentLabel)
+            if (labelMatch != null) return labelMatch.groupValues[1]
+            val suffix = id.substring(leading.range.last + 1)
+            return suffix.split('_')
+                .filter { it.isNotEmpty() }
+                .joinToString(" ") { word ->
+                    word.substring(0, 1).uppercase(Locale.ROOT) + word.substring(1)
+                }
+        }
+
+        if (named != null) {
+            val ending = TRAILING_PERIOD_SUFFIX_REGEX.find(id)
+            if (ending != null && isWholePlanLength(ending.groupValues[1])) {
+                return named
+            }
+        }
+
+        return null
+    }
+
+/**
+ * Whether plan limits display the share used or the share left, matching desktop's `usage.limits`.
+ */
+@Serializable
+enum class PlanLimitDisplayMode(val rawValue: String) {
+    /** Shows the percentage used in each plan window (0% empty to 100% full). */
+    @SerialName("used")
+    USED("used"),
+
+    /** Shows the percentage left in each plan window (100% full to 0% empty). */
+    @SerialName("left")
+    LEFT("left");
+
+    /** Whether rings and bars fill with the remaining share rather than the used share. */
+    val showsRemaining: Boolean get() = this == LEFT
+
+    /** Whole percentage (0..100) shown for a window's used percentage; used and left sum to 100. */
+    fun shownPercent(usedPercent: Int, reached: Boolean = false): Int {
+        val used = if (reached) 100 else usedPercent.coerceIn(0, 100)
+        return if (this == LEFT) max(0, 100 - used) else used
+    }
+
+    /** Normalized fill fraction (0.0..1.0) drawn by rings and progress bars under this mode. */
+    fun shownShare(usedPercent: Int, reached: Boolean = false): Double =
+        shownPercent(usedPercent = usedPercent, reached = reached) / 100.0
+
+    /** Formatted whole percentage text (for example, `"72%"` or `"28%"`). */
+    fun formattedPercent(usedPercent: Int, reached: Boolean = false): String =
+        "${shownPercent(usedPercent = usedPercent, reached = reached)}%"
+
+    companion object {
+        /** SharedPreferences / DataStore key for this device's plan-limit display mode. */
+        const val STORAGE_KEY: String = "planLimitDisplayMode"
+
+        /** Resolves a stored raw value, falling back to [USED] when absent or unrecognized. */
+        fun resolve(rawValue: String?): PlanLimitDisplayMode =
+            entries.firstOrNull { it.rawValue == rawValue } ?: USED
+    }
+}
+
 /** 卡片上渲染的单个限额窗口（已处理过期归零与取整）。 */
 data class CardWindow(
     val limit: PlanLimit,
     val percent: Int,
     val level: PlanLimitLevel,
     val reached: Boolean,
-)
+) {
+    /** Whole percentage (0..100) displayed for this window under [mode]. */
+    fun shownPercent(mode: PlanLimitDisplayMode): Int =
+        mode.shownPercent(usedPercent = percent, reached = reached)
+
+    /** Normalized fill fraction (0.0..1.0) drawn by rings and progress bars under [mode]. */
+    fun shownShare(mode: PlanLimitDisplayMode): Double =
+        mode.shownShare(usedPercent = percent, reached = reached)
+
+    /** Formatted whole percentage text (for example, `"72%"` or `"28%"`) under [mode]. */
+    fun formattedPercent(mode: PlanLimitDisplayMode): String =
+        mode.formattedPercent(usedPercent = percent, reached = reached)
+}
 
 /** 按作用范围分组的限额窗口集合（全套餐窗口组 `scope == null` 排在最前）。 */
 data class CardGroup(
@@ -701,27 +809,132 @@ fun List<PlanLimit>.tightest(now: Double, lengthMs: Double): CardWindow? =
             }
         }
 
-/** 筛出当前所选模型会受到约束的限额窗口（避免无关单模型窗口误报限额）。 */
+private enum class PlanModelFamily {
+    GEMINI,
+    CLAUDE,
+    GPT,
+}
+
+private data class AnalyzedPlanLimit(
+    val limit: PlanLimit,
+    val isGrouped: Boolean,
+    val isScoped: Boolean,
+    val exactModel: Boolean,
+    val exactScope: Boolean,
+    val familyPool: Boolean,
+    val sameFamily: Boolean,
+    val disjointFamily: Boolean,
+)
+
+private val EFFORT_WORDS: Set<String> = setOf(
+    "low", "medium", "high", "xhigh", "minimal", "max", "thinking",
+)
+private val ORCHESTRATOR_CODENAMES: List<String> = listOf("neon", "carbon", "argon", "hydrogen")
+private val PURE_FAMILY_BRANCH: Map<String, PlanModelFamily> = mapOf(
+    "gemini" to PlanModelFamily.GEMINI,
+    "claude" to PlanModelFamily.CLAUDE,
+    "gpt" to PlanModelFamily.GPT,
+    "chatgpt" to PlanModelFamily.GPT,
+    "openai" to PlanModelFamily.GPT,
+)
+private val VERSION_ZERO_REGEX = Regex("""(\d+)\.0(?=$|[^0-9])""")
+private val EFFORT_VALUE_SUFFIX_REGEX = Regex(
+    """(?i)(?:\s*\(\s*(?:low|medium|high|xhigh|minimal|max|thinking)\s*\)|[-_\s]+(?:low|medium|high|xhigh|minimal|max|thinking))+$""",
+)
+private val SCOPE_TRAILING_MODELS_REGEX = Regex("""(?i)\s+models?$""")
+private val SCOPE_BRANCH_SPLIT_REGEX = Regex("""(?i)\s*(?:,|/|&|\band\b|\bor\b)\s*""")
+
+/**
+ * Filters plan-limit windows that constrain a session on the model selected in [option].
+ *
+ * A per-model window counts only on a model that names it; a window naming none of the menu's
+ * models or families counts for all of them, and so does every window when the model is unknown.
+ * Model-pool windows (such as Gemini Models vs Claude and GPT models) match by explicit model list,
+ * scope branch, or model family, and never fall back across disjoint model families.
+ */
 fun List<PlanLimit>.holding(option: ConfigOption?): List<PlanLimit> {
-    if (option == null) return this
-    val choices = option.choices ?: return this
-    val value = (option.value as? ConfigValue.Text)?.value ?: return this
-    val current = choices.firstOrNull { it.value == value } ?: return this
-    val known = extractAsciiWords(choices.flatMap { listOf(it.value, it.name) })
-    val own = extractAsciiWords(listOf(current.value, current.name, current.description.orEmpty()))
-    return filter { limit ->
-        val names = limit.model?.split('_')?.filter { it.isNotEmpty() }
-        if (names.isNullOrEmpty() || !names.all { it in known }) {
-            true
-        } else {
-            names.all { it in own }
+    val selected = (option?.value as? ConfigValue.Text)?.value?.trim() ?: return this
+    if (selected.isEmpty()) return this
+
+    val choices = option.choices.orEmpty()
+    val baseValue = stripEffortValue(selected).lowercase(Locale.ROOT)
+    val current = choices.firstOrNull { it.value == selected }
+        ?: choices.firstOrNull { it.modelId == selected }
+        ?: choices.firstOrNull {
+            it.value.lowercase(Locale.ROOT) == baseValue ||
+                it.modelId?.lowercase(Locale.ROOT) == baseValue
         }
+
+    val known = extractWords(
+        listOf<String?>(selected) + choices.flatMap { listOf(it.value, it.name, it.modelId) },
+    )
+    val ownIdentity = if (current != null) {
+        extractWords(listOf(selected, current.value, current.name, current.modelId))
+    } else {
+        extractWords(listOf(selected))
+    }
+    // Only inspect choice description when the model's own id and name do not establish its family
+    // (e.g. a "Default" alias whose description names the resolved model).
+    val own = if (modelFamilies(ownIdentity).isEmpty() && !current?.description.isNullOrEmpty()) {
+        extractWords(listOf(selected, current?.value, current?.name, current?.modelId, current?.description))
+    } else {
+        ownIdentity
+    }
+    val ownFamilies = modelFamilies(own)
+
+    val analyzed = map { limit ->
+        val listed = limit.models.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+        val scope = limit.matchingScope
+        val branches = scope?.let(::scopeBranches).orEmpty()
+        val families = modelFamilies(extractWords(listed + listOf(scope)))
+        val poolFamilies = familyPoolFamilies(branches)
+        val scopeKnown = branches.isNotEmpty() && branches.any { branch -> branch.all { it in known } }
+        val isGrouped = listed.isNotEmpty()
+        val isScoped = isGrouped || (scope != null && (families.isNotEmpty() || scopeKnown))
+        val exactModel = isGrouped && listed.any { matchesModelName(own, it) }
+        val exactScope = branches.isNotEmpty() && matchesScopeBranches(own, branches)
+        val familyPool = hasFamilyOverlap(ownFamilies, poolFamilies)
+        val sameFamily = hasFamilyOverlap(ownFamilies, families)
+        val disjointFamily = ownFamilies.isNotEmpty() && families.isNotEmpty() && !sameFamily
+        AnalyzedPlanLimit(
+            limit = limit,
+            isGrouped = isGrouped,
+            isScoped = isScoped,
+            exactModel = exactModel,
+            exactScope = exactScope,
+            familyPool = familyPool,
+            sameFamily = sameFamily,
+            disjointFamily = disjointFamily,
+        )
+    }
+
+    val hasExactGroupedModel = analyzed.any { it.isGrouped && it.exactModel }
+    val hasExactGroupedScope = !hasExactGroupedModel && analyzed.any { it.isGrouped && it.exactScope }
+    val hasFamilyGrouped = !hasExactGroupedModel &&
+        !hasExactGroupedScope &&
+        analyzed.any { it.isGrouped && (it.familyPool || it.sameFamily) }
+
+    return analyzed.mapNotNull { entry ->
+        if (!entry.isScoped) return@mapNotNull entry.limit
+        if (entry.isGrouped) {
+            if (hasExactGroupedModel) return@mapNotNull if (entry.exactModel) entry.limit else null
+            if (hasExactGroupedScope) return@mapNotNull if (entry.exactScope) entry.limit else null
+            if (hasFamilyGrouped) return@mapNotNull if (entry.familyPool || entry.sameFamily) entry.limit else null
+            if (entry.disjointFamily) return@mapNotNull null
+            return@mapNotNull if (ownFamilies.isEmpty()) entry.limit else null
+        }
+        if (entry.exactScope || entry.familyPool) entry.limit else null
     }
 }
 
-private fun extractAsciiWords(texts: List<String>): Set<String> {
-    val result = hashSetOf<String>()
-    val joined = texts.joinToString(" ").lowercase(Locale.ROOT)
+private fun normalizeVersion(text: String): String =
+    VERSION_ZERO_REGEX.replace(text) { it.groupValues[1] }
+
+private fun extractWordList(texts: List<String?>): List<String> {
+    val joined = texts.mapNotNull { it?.let(::normalizeVersion) }
+        .joinToString(" ")
+        .lowercase(Locale.ROOT)
+    val result = ArrayList<String>()
     val sb = StringBuilder()
     for (ch in joined) {
         if ((ch in 'a'..'z') || (ch in '0'..'9')) {
@@ -734,6 +947,76 @@ private fun extractAsciiWords(texts: List<String>): Set<String> {
     if (sb.isNotEmpty()) result.add(sb.toString())
     return result
 }
+
+private fun extractWords(texts: List<String?>): Set<String> = extractWordList(texts).toHashSet()
+
+private fun stripEffortTokens(tokens: List<String>): List<String> {
+    var end = tokens.size
+    while (end > 0 && tokens[end - 1] in EFFORT_WORDS) {
+        end--
+    }
+    if (end == 0 || end == tokens.size) return tokens
+    val core = tokens.subList(0, end)
+    return if (core.any { word -> !word.all { it in '0'..'9' } }) core else tokens
+}
+
+private fun stripEffortValue(value: String): String =
+    EFFORT_VALUE_SUFFIX_REGEX.replace(value, "").trim()
+
+private fun matchesModelName(own: Set<String>, name: String): Boolean {
+    val tokens = extractWordList(listOf(name))
+    if (tokens.isEmpty()) return false
+    if (tokens.all { it in own }) return true
+    val core = stripEffortTokens(tokens)
+    return core.size < tokens.size && core.all { it in own }
+}
+
+private fun modelFamilies(tokens: Set<String>): Set<PlanModelFamily> {
+    val families = HashSet<PlanModelFamily>()
+    if ("gemini" in tokens ||
+        ("orchestrator" in tokens && ORCHESTRATOR_CODENAMES.any { it in tokens })
+    ) {
+        families.add(PlanModelFamily.GEMINI)
+    }
+    if ("claude" in tokens || "opus" in tokens || "sonnet" in tokens ||
+        "haiku" in tokens || "fable" in tokens
+    ) {
+        families.add(PlanModelFamily.CLAUDE)
+    }
+    if ("gpt" in tokens || "chatgpt" in tokens || "openai" in tokens ||
+        "codex" in tokens || "o1" in tokens || "o3" in tokens || "o4" in tokens ||
+        tokens.any { word -> word.startsWith("gpt") && word.length > 3 && word[3] in '0'..'9' }
+    ) {
+        families.add(PlanModelFamily.GPT)
+    }
+    return families
+}
+
+private fun hasFamilyOverlap(a: Set<PlanModelFamily>, b: Set<PlanModelFamily>): Boolean =
+    a.isNotEmpty() && b.isNotEmpty() && a.any { it in b }
+
+private fun scopeBranches(scope: String): List<List<String>> {
+    val stripped = SCOPE_TRAILING_MODELS_REGEX.replace(scope, "")
+    return SCOPE_BRANCH_SPLIT_REGEX.split(stripped)
+        .map { part ->
+            val cleaned = SCOPE_TRAILING_MODELS_REGEX.replace(part, "")
+            extractWordList(listOf(cleaned))
+        }
+        .filter { it.isNotEmpty() }
+}
+
+private fun familyPoolFamilies(branches: List<List<String>>): Set<PlanModelFamily> {
+    val families = HashSet<PlanModelFamily>()
+    for (branch in branches) {
+        if (branch.size == 1) {
+            PURE_FAMILY_BRANCH[branch[0]]?.let(families::add)
+        }
+    }
+    return families
+}
+
+private fun matchesScopeBranches(own: Set<String>, branches: List<List<String>>): Boolean =
+    branches.any { branch -> branch.isNotEmpty() && branch.all { it in own } }
 
 /** 供应商多钱包汇总（以首个钱包的币种汇总相同币种金额）。 */
 data class BalanceTotal(

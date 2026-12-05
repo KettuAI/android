@@ -846,6 +846,8 @@ data class PlanLimit(
     val resetsAt: Double? = null,
     val state: State = State.OK,
     val observedAt: Double = 0.0,
+    /** Models counted by a group window, as reported by the agent; null for whole-plan windows or older hosts. */
+    val models: List<String>? = null,
 ) {
     @Serializable(with = PlanLimitStateSerializer::class)
     enum class State(val rawValue: String) {
@@ -1069,10 +1071,14 @@ data class AgentStatus(
         val listSessions: Boolean? = null,
         val forkSession: Boolean? = null,
         val forkAtMessage: Boolean? = null,
+        /** Whether the agent accepts a steered message into a running turn. */
+        val steering: Boolean? = null,
         /** Whether the agent can cut its conversation before a turn for Edit from here. */
         val rewind: Boolean? = null,
         /** Whether rewinding also reverts files changed by the agent since that turn. */
         val rewindFiles: Boolean? = null,
+        /** Whether the agent supports HTTP MCP (required for Bot coordinator tools). */
+        val mcpHttp: Boolean? = null,
     )
 
     /** `agents.setApiKey` 交给 Harness 的 API Key 元数据（不含密钥本身）。 */
@@ -1276,6 +1282,8 @@ data class ConfigOption(
         val name: String,
         val description: String? = null,
         val group: String? = null,
+        /** Canonical model identifier this choice represents, when reported by the host. */
+        val modelId: String? = null,
     )
 
     /** Selected string value when this option holds a text/select choice. */
@@ -1387,6 +1395,27 @@ data class ConfigOption(
 
         /** True when a speed-tier value or choice label represents an ultrafast tier. */
         fun isUltrafastSpeed(value: String): Boolean = ULTRAFAST_SPEED_REGEX.containsMatchIn(value)
+
+        /**
+         * Builds a model option focused on [value], falling back to a synthetic select option when
+         * cached model choices are not loaded yet so model-pool filtering still runs.
+         */
+        fun modelOption(option: ConfigOption?, value: String?): ConfigOption? {
+            if (value == null || value.trim().isEmpty()) return null
+            if (option != null) {
+                return option.copy(value = ConfigValue.Text(value))
+            }
+            return ConfigOption(
+                id = "model",
+                name = "Model",
+                description = null,
+                category = Category.MODEL,
+                type = "select",
+                value = ConfigValue.Text(value),
+                choices = emptyList(),
+                idleOnly = null,
+            )
+        }
     }
 }
 
@@ -1494,6 +1523,7 @@ fun applyConfigOptionPick(
     levels: Map<String, ConfigOption> = emptyMap(),
     optionId: String,
     value: ConfigValue,
+    noLevels: List<String> = emptyList(),
 ): Map<String, ConfigValue> {
     val next = LinkedHashMap(picks)
     val pickedOption = options.firstOrNull { it.id == optionId }
@@ -1511,12 +1541,16 @@ fun applyConfigOptionPick(
     val isModelPick = pickedOption?.category == ConfigOption.Category.MODEL && !pickedOption.isBoolean
     if (isModelPick && value is ConfigValue.Text) {
         val currentBaseModel = pickedOption?.stringValue
-        val targetLevel = levels[value.value]
-            ?: if (currentBaseModel == value.value) {
-                options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
-            } else {
-                null
-            }
+        val targetLevel = if (value.value in noLevels) {
+            null
+        } else {
+            levels[value.value]
+                ?: if (currentBaseModel == value.value) {
+                    options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+                } else {
+                    null
+                }
+        }
         val effortIds = buildSet {
             options.filter { it.category == ConfigOption.Category.THOUGHT_LEVEL }.forEach { add(it.id) }
             levels.values.filter { it.category == ConfigOption.Category.THOUGHT_LEVEL }.forEach { add(it.id) }
@@ -1565,31 +1599,52 @@ fun orderStartOptionIds(
 fun List<ConfigOption>.showing(
     picks: Map<String, ConfigValue>,
     levels: Map<String, ConfigOption> = emptyMap(),
+    noLevels: List<String> = emptyList(),
 ): List<ConfigOption> {
     val modelOption = firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     val pickedModel = modelOption?.let { opt ->
         val chosen = picks[opt.id] as? ConfigValue.Text
         if (chosen != null && opt.takes(chosen)) chosen.value else null
     }
-    return map { raw ->
-        var option = raw
-        if (option.category == ConfigOption.Category.THOUGHT_LEVEL && pickedModel != null) {
-            levels[pickedModel]?.let { option = it }
-        }
-        val directPick = picks[option.id]
+    val activeModel = pickedModel ?: modelOption?.stringValue
+    val hidesLevel = activeModel != null && activeModel in noLevels
+    val hasLevel = any { it.category == ConfigOption.Category.THOUGHT_LEVEL }
+    val addedLevel = if (!hasLevel && !hidesLevel && activeModel != null) levels[activeModel] else null
+
+    fun applyPick(raw: ConfigOption): ConfigOption {
+        val directPick = picks[raw.id]
         val resolvedPick = when {
-            directPick != null && option.takes(directPick) -> directPick
-            directPick is ConfigValue.Text && option.category == ConfigOption.Category.THOUGHT_LEVEL ->
-                carriedLevel(option, directPick.value)?.let { ConfigValue.Text(it) }
-            directPick == null && option.isSpeedOption ->
-                resolveCrossSpeedPick(option, picks)?.takeIf { option.takes(it) }
+            directPick != null && raw.takes(directPick) -> directPick
+            directPick is ConfigValue.Text && raw.category == ConfigOption.Category.THOUGHT_LEVEL ->
+                carriedLevel(raw, directPick.value)?.let { ConfigValue.Text(it) }
+            directPick == null && raw.isSpeedOption ->
+                resolveCrossSpeedPick(raw, picks)?.takeIf { raw.takes(it) }
             else -> null
         }
-        if (resolvedPick != null) {
-            option = option.copy(value = resolvedPick)
-        }
-        option
+        return if (resolvedPick != null) raw.copy(value = resolvedPick) else raw
     }
+
+    val resolved = ArrayList<ConfigOption>(size + if (addedLevel != null) 1 else 0)
+    for (raw in this) {
+        var option = raw
+        if (option.category == ConfigOption.Category.THOUGHT_LEVEL) {
+            // Hide thought_level when the active model is known not to offer effort levels.
+            if (hidesLevel) continue
+            if (activeModel != null) {
+                levels[activeModel]?.let { option = it }
+            }
+        }
+        resolved.add(applyPick(option))
+    }
+
+    if (addedLevel != null) {
+        // Restore thought_level when switching from a no-level default model to one that supports levels.
+        val extra = applyPick(addedLevel)
+        val modelIndex = resolved.indexOfFirst { it.category == ConfigOption.Category.MODEL }
+        val insertAt = if (modelIndex >= 0) modelIndex + 1 else resolved.size
+        resolved.add(insertAt, extra)
+    }
+    return resolved
 }
 
 /** Builds the initial option map sent to `sessions.create`. */
@@ -1618,11 +1673,34 @@ data class AgentOptions(
     val config: List<ConfigOption> = emptyList(),
     /** Last observed `thought_level` option per model choice value. */
     val levels: Map<String, ConfigOption>? = null,
+    /** Models observed not to offer a `thought_level` option, preventing fallback to default model levels. */
+    val noLevels: List<String>? = null,
     val remembered: Map<String, ConfigValue> = emptyMap(),
     val observedAt: Double = 0.0,
     /** Host-configured default permission mode for new sessions of this agent. */
     val startMode: String? = null,
 ) {
+    /** Returns true when [model] has been observed not to offer a `thought_level` option. */
+    fun hasNoLevels(model: String?): Boolean = model != null && noLevels?.contains(model) == true
+
+    /**
+     * Resolves the `thought_level` option for [model]; returns null when [model] is known to have
+     * no effort levels, otherwise prefers the per-model cached level option over the default config.
+     */
+    fun effortOption(model: String?): ConfigOption? {
+        if (hasNoLevels(model)) return null
+        val own = model?.let { levels?.get(it) }
+        val option = own ?: config.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+        return option?.takeIf { !it.choices.isNullOrEmpty() }
+    }
+
+    /** All `thought_level` option IDs observed across the default config and per-model cached levels. */
+    val thoughtLevelIds: Set<String>
+        get() = buildSet {
+            config.filter { it.category == ConfigOption.Category.THOUGHT_LEVEL }.forEach { add(it.id) }
+            levels?.values?.filter { it.category == ConfigOption.Category.THOUGHT_LEVEL }?.forEach { add(it.id) }
+        }
+
     /** Merges agent defaults, remembered selections, configured start mode, and local picks. */
     fun startConfig(picks: Map<String, ConfigValue> = emptyMap()): List<ConfigOption> {
         val carriedIds = config.filter {
@@ -1631,7 +1709,7 @@ data class AgentOptions(
                 ConfigOption.Category.MODEL_CONFIG,
                 ConfigOption.Category.THOUGHT_LEVEL,
             ) || it.isSpeedOption
-        }.map { it.id }.toSet()
+        }.map { it.id }.toSet() + thoughtLevelIds
         val hasSpeedOption = config.any { it.isSpeedOption }
         val explicitSpeedPicked = picks.keys.any { key ->
             config.any { it.id == key && it.isSpeedOption } || ConfigOption.isSpeedOptionId(key)
@@ -1651,7 +1729,7 @@ data class AgentOptions(
             if (modeOpt != null) values[modeOpt.id] = ConfigValue.Text(startMode)
         }
         values.putAll(picks)
-        return config.showing(picks = values, levels = levels ?: emptyMap())
+        return config.showing(picks = values, levels = levels ?: emptyMap(), noLevels = noLevels.orEmpty())
     }
 }
 

@@ -82,6 +82,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.app.SessionRef
 import sh.kettu.android.system.BiometricHelper
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.HostSystemIcon
@@ -845,6 +846,7 @@ private fun TabletMainShell(
 ) {
     val colors = Palette.colors
     val isDetailRoute = activeRoute is AppRoute.Session ||
+        activeRoute is AppRoute.RoutineRun ||
         activeRoute is AppRoute.BotChat ||
         activeRoute is AppRoute.Task ||
         activeRoute is AppRoute.OverviewDetail ||
@@ -1428,6 +1430,21 @@ private fun RouteDispatcher(
                     app = app,
                     host = host,
                     sessionRef = route.ref,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                MissingHostFallback(onBack = onBack)
+            }
+        }
+        is AppRoute.RoutineRun -> {
+            val host = remember(route.runRef.hostId) { app.hostById(route.runRef.hostId) }
+            if (host != null) {
+                SessionScreen(
+                    app = app,
+                    host = host,
+                    sessionRef = SessionRef(route.runRef.hostId, route.runRef.sessionId),
+                    routineRun = route.runRef,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )

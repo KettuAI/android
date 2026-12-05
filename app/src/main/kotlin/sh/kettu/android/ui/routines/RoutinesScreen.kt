@@ -75,6 +75,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
@@ -767,7 +768,18 @@ fun RoutinesTabScreen(
                                     },
                                     onToggleEnabled = { next -> toggleRoutineEnabled(host, routine, next) },
                                     onOpenActiveSession = { sid ->
-                                        onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
+                                        onNavigate(
+                                            AppRoute.RoutineRun(
+                                                RoutineRunRef(
+                                                    hostId = host.id,
+                                                    routineId = routine.id,
+                                                    sessionId = sid,
+                                                    routineName = routine.name,
+                                                    runTime = routine.activeRun?.time,
+                                                    level = routine.scope.level,
+                                                ),
+                                            ),
+                                        )
                                     },
                                 )
                             }
@@ -834,7 +846,18 @@ fun RoutinesTabScreen(
                         label = tr(isZh, "Open active session", "打开运行中的会话"),
                         onClick = {
                             actionTarget = null
-                            onNavigate(AppRoute.Session(SessionRef(host.id, activeSid)))
+                            onNavigate(
+                                AppRoute.RoutineRun(
+                                    RoutineRunRef(
+                                        hostId = host.id,
+                                        routineId = routine.id,
+                                        sessionId = activeSid,
+                                        routineName = routine.name,
+                                        runTime = routine.activeRun?.time,
+                                        level = routine.scope.level,
+                                    ),
+                                ),
+                            )
                         },
                     )
                 }
@@ -1757,11 +1780,25 @@ fun RoutineDetailScreen(
                                         }
                                     }
                                     activeRun.sessionId?.let { sid ->
+                                        val currentRoutine = routine
                                         KettuButton(
                                             text = tr(isZh, "Open", "打开"),
                                             style = KettuButtonStyle.Primary,
                                             compact = true,
-                                            onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
+                                            onClick = {
+                                                onNavigate(
+                                                    AppRoute.RoutineRun(
+                                                        RoutineRunRef(
+                                                            hostId = host.id,
+                                                            routineId = currentRoutine?.id ?: routineId,
+                                                            sessionId = sid,
+                                                            routineName = currentRoutine?.name.orEmpty(),
+                                                            runTime = activeRun.time,
+                                                            level = currentRoutine?.scope?.level ?: PermissionScope.Level.READ,
+                                                        ),
+                                                    ),
+                                                )
+                                            },
                                         )
                                     }
                                     KettuButton(
@@ -1948,15 +1985,16 @@ fun RoutineDetailScreen(
                                     onClick = { showAgentPicker = true },
                                 )
 
-                                // 模型选择（若主机上报了该 Agent 的模型列表）
-                                val agentConfig = hState.agentOptions
-                                    .firstOrNull { it.agentId == editAgentId }
-                                    ?.config
+                                // Model and reasoning-effort options (hiding effort for models in noLevels)
+                                val agentEntry = hState.agentOptions.firstOrNull { it.agentId == editAgentId }
+                                val agentConfig = agentEntry?.config
                                     ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+                                val chosenModelVal = agentConfig?.let { cfg ->
+                                    (editOptions.firstOrNull { it.id == cfg.id }?.value as? ConfigValue.Text)?.value
+                                        ?: (cfg.value as? ConfigValue.Text)?.value
+                                }
                                 if (agentConfig != null && !agentConfig.choices.isNullOrEmpty()) {
                                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                    val chosenModelVal = (editOptions.firstOrNull { it.id == agentConfig.id }?.value as? ConfigValue.Text)?.value
-                                        ?: (agentConfig.value as? ConfigValue.Text)?.value
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
                                             text = tr(isZh, "Model", "模型"),
@@ -1974,8 +2012,46 @@ fun RoutineDetailScreen(
                                                     label = choice.name,
                                                     selected = choice.value == chosenModelVal,
                                                     onClick = {
-                                                        val filtered = editOptions.filterNot { it.id == agentConfig.id }
+                                                        val nextEffort = agentEntry.effortOption(choice.value)
+                                                        val thoughtIds = agentEntry.thoughtLevelIds
+                                                        val filtered = editOptions.filterNot { opt ->
+                                                            opt.id == agentConfig.id || (
+                                                                opt.id in thoughtIds &&
+                                                                    (nextEffort == null || !nextEffort.takes(opt.value))
+                                                                )
+                                                        }
                                                         editOptions = filtered + RoutineOption(agentConfig.id, ConfigValue.Text(choice.value))
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                val effortConfig = agentEntry?.effortOption(chosenModelVal)
+                                if (effortConfig != null && !effortConfig.choices.isNullOrEmpty()) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                                    val chosenEffortVal = (editOptions.firstOrNull { it.id == effortConfig.id }?.value as? ConfigValue.Text)?.value
+                                        ?: (effortConfig.value as? ConfigValue.Text)?.value
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = effortConfig.name.ifBlank { tr(isZh, "Effort", "思考强度") },
+                                            style = KettuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            effortConfig.choices.orEmpty().forEach { choice ->
+                                                FilterChipPill(
+                                                    label = choice.name,
+                                                    selected = choice.value == chosenEffortVal,
+                                                    onClick = {
+                                                        val thoughtIds = agentEntry.thoughtLevelIds
+                                                        editOptions = editOptions.filterNot { it.id in thoughtIds } +
+                                                            RoutineOption(effortConfig.id, ConfigValue.Text(choice.value))
                                                     },
                                                 )
                                             }
@@ -2101,7 +2177,19 @@ fun RoutineDetailScreen(
                                     }
                                 },
                                 onOpenSession = { sid ->
-                                    onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
+                                    val currentRoutine = routine
+                                    onNavigate(
+                                        AppRoute.RoutineRun(
+                                            RoutineRunRef(
+                                                hostId = host.id,
+                                                routineId = currentRoutine?.id ?: routineId,
+                                                sessionId = sid,
+                                                routineName = currentRoutine?.name.orEmpty(),
+                                                runTime = run.time,
+                                                level = currentRoutine?.scope?.level ?: PermissionScope.Level.READ,
+                                            ),
+                                        ),
+                                    )
                                 },
                             )
                         }
@@ -2614,15 +2702,16 @@ fun NewRoutineScreen(
                         onClick = { showAgentPicker = true },
                     )
 
-                    // 可选模型胶囊
-                    val modelOpt = hState?.agentOptions
-                        ?.firstOrNull { it.agentId == agentId }
-                        ?.config
+                    // Model and reasoning-effort selectors (hiding effort for models in noLevels)
+                    val newAgentEntry = hState?.agentOptions?.firstOrNull { it.agentId == agentId }
+                    val modelOpt = newAgentEntry?.config
                         ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+                    val pickedVal = modelOpt?.let { opt ->
+                        (options.firstOrNull { it.id == opt.id }?.value as? ConfigValue.Text)?.value
+                            ?: (opt.value as? ConfigValue.Text)?.value
+                    }
                     if (modelOpt != null && !modelOpt.choices.isNullOrEmpty()) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                        val pickedVal = (options.firstOrNull { it.id == modelOpt.id }?.value as? ConfigValue.Text)?.value
-                            ?: (modelOpt.value as? ConfigValue.Text)?.value
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(text = tr(isZh, "Model", "模型"), style = KettuType.facts, color = colors.ink3)
                             Row(
@@ -2636,8 +2725,45 @@ fun NewRoutineScreen(
                                         label = c.name,
                                         selected = c.value == pickedVal,
                                         onClick = {
-                                            options = options.filterNot { it.id == modelOpt.id } +
-                                                RoutineOption(modelOpt.id, ConfigValue.Text(c.value))
+                                            val nextEffort = newAgentEntry.effortOption(c.value)
+                                            val thoughtIds = newAgentEntry.thoughtLevelIds
+                                            options = options.filterNot { opt ->
+                                                opt.id == modelOpt.id || (
+                                                    opt.id in thoughtIds &&
+                                                        (nextEffort == null || !nextEffort.takes(opt.value))
+                                                    )
+                                            } + RoutineOption(modelOpt.id, ConfigValue.Text(c.value))
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val newEffortOpt = newAgentEntry?.effortOption(pickedVal)
+                    if (newEffortOpt != null && !newEffortOpt.choices.isNullOrEmpty()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        val pickedEffort = (options.firstOrNull { it.id == newEffortOpt.id }?.value as? ConfigValue.Text)?.value
+                            ?: (newEffortOpt.value as? ConfigValue.Text)?.value
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = newEffortOpt.name.ifBlank { tr(isZh, "Effort", "思考强度") },
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                newEffortOpt.choices.orEmpty().forEach { c ->
+                                    FilterChipPill(
+                                        label = c.name,
+                                        selected = c.value == pickedEffort,
+                                        onClick = {
+                                            val thoughtIds = newAgentEntry.thoughtLevelIds
+                                            options = options.filterNot { it.id in thoughtIds } +
+                                                RoutineOption(newEffortOpt.id, ConfigValue.Text(c.value))
                                         },
                                     )
                                 }

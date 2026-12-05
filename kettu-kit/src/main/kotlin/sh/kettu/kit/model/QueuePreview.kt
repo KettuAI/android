@@ -44,6 +44,7 @@ data class QueuedPromptDraftPayload(
     val text: String,
     val attachments: List<Attachment>,
     val links: List<String>,
+    val pluginMentions: List<PluginMentionRef> = emptyList(),
 )
 
 /**
@@ -121,10 +122,12 @@ fun QueuedPrompt.extractDraftPayload(): QueuedPromptDraftPayload {
     val refs = content.mapNotNull { (it as? UserContent.Ref)?.ref }
     val attachments = refs.mapNotNull { (it as? ContentRef.AttachmentRef)?.attachment }
     val links = refs.mapNotNull { (it as? ContentRef.Link)?.uri?.takeIf { uri -> uri.isNotBlank() } }
+    val pluginMentions = refs.mapNotNull { (it as? ContentRef.Plugin)?.mention }
     return QueuedPromptDraftPayload(
         text = text,
         attachments = attachments,
         links = links,
+        pluginMentions = pluginMentions,
     )
 }
 

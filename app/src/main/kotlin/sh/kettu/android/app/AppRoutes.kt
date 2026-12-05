@@ -1,6 +1,7 @@
 package sh.kettu.android.app
 
 import kotlinx.serialization.Serializable
+import sh.kettu.kit.model.PermissionScope
 
 /** Top-level navigation tabs matching iOS AppSection order. */
 enum class AppSection {
@@ -15,6 +16,17 @@ enum class AppSection {
 data class SessionRef(
     val hostId: String,
     val sessionId: String,
+)
+
+/** Reference to a routine run's session carrying banner metadata (matches iOS `RoutineRunRef`). */
+@Serializable
+data class RoutineRunRef(
+    val hostId: String,
+    val routineId: String,
+    val sessionId: String,
+    val routineName: String,
+    val runTime: Double? = null,
+    val level: PermissionScope.Level = PermissionScope.Level.READ,
 )
 
 /** Workflow 需求任务引用。 */
@@ -50,13 +62,16 @@ enum class HostManagePage {
     Updates,
     Memory,
     Sharing,
+    ComputerUse,
     ReportProblem,
 }
 
 /** You（头像设置页）下的各子页面枚举。 */
 enum class YouSubPage {
     Account,
+    Name,
     Connection,
+    Input,
     Notifications,
     Appearance,
     AppIcon,
@@ -65,6 +80,7 @@ enum class YouSubPage {
     Help,
     WhatsNew,
     About,
+    Acknowledgements,
 }
 
 /** 会话项目面板类型（对齐桌面与 iOS 统一面板菜单）。 */
@@ -111,13 +127,19 @@ sealed interface AppRoute {
     @Serializable data class HostSessions(val hostId: String, val filter: String = "all") : AppRoute
     @Serializable data class HostSettings(val hostId: String) : AppRoute
     @Serializable data class ArchivedSessions(val hostId: String, val projectPath: String? = null) : AppRoute
-    @Serializable data class HostManage(val hostId: String, val page: HostManagePage) : AppRoute
+    @Serializable data class HostManage(
+        val hostId: String,
+        val page: HostManagePage,
+        val recordedFrom: Double? = null,
+        val recordedTo: Double? = null,
+    ) : AppRoute
     @Serializable data class AgentDetail(val hostId: String, val agentId: String) : AppRoute
     @Serializable data class HostNotifications(val hostId: String) : AppRoute
     @Serializable data class HostLoad(val hostId: String) : AppRoute
     @Serializable data class Project(val hostId: String, val path: String) : AppRoute
     @Serializable data class Routines(val hostId: String? = null) : AppRoute
     @Serializable data class RoutineDetail(val hostId: String, val routineId: String) : AppRoute
+    @Serializable data class RoutineRun(val runRef: RoutineRunRef) : AppRoute
     @Serializable data class NewRoutine(val hostId: String? = null) : AppRoute
     @Serializable data class Usage(val hostId: String? = null) : AppRoute
     @Serializable data class PlanLimits(val hostId: String, val cardKey: String) : AppRoute
