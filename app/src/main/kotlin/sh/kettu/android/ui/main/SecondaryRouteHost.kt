@@ -70,6 +70,8 @@ import sh.kettu.android.ui.hosts.HostSettingsScreen
 import sh.kettu.android.ui.hosts.HostsListScreen
 import sh.kettu.android.ui.hosts.PairingScreen
 import sh.kettu.android.ui.marketplace.MarketplaceScreen
+import sh.kettu.android.ui.marketplace.McpServerDetailScreen
+import sh.kettu.android.ui.marketplace.PluginHomeScreen
 import sh.kettu.android.ui.marketplace.WorkflowDetailScreen
 import sh.kettu.android.ui.projects.ProjectPageScreen
 import sh.kettu.android.ui.projects.ProjectWorktreeSettingsScreen
@@ -516,6 +518,37 @@ fun SecondaryRouteHost(
                     app = app,
                     host = host,
                     initialTab = route.tab,
+                    initialFilter = route.initialFilter,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.PluginHome -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                PluginHomeScreen(
+                    app = app,
+                    host = host,
+                    pluginId = route.pluginId,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.McpServerDetail -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                McpServerDetailScreen(
+                    app = app,
+                    host = host,
+                    serverId = route.serverId,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )

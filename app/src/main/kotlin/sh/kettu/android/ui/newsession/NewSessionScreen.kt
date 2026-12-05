@@ -980,7 +980,7 @@ fun NewSessionScreen(
                             stepPins = stepPins,
                             onNavigateMarketplace = {
                                 selectedHost?.let { h ->
-                                    onNavigate(AppRoute.Marketplace(h.id, MarketTabKind.Workflows))
+                                    onNavigate(AppRoute.Marketplace(h.id, MarketTabKind.Discover, initialFilter = "workflows"))
                                 }
                             },
                         )

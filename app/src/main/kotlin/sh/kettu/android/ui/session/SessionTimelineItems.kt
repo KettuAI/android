@@ -42,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -109,9 +110,11 @@ import sh.kettu.android.ui.common.SiteIconBadge
 import sh.kettu.android.ui.common.SiteIconRegistry
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.genui.GenUiActionRow
+import sh.kettu.android.ui.marketplace.MarketIconTile
 import sh.kettu.android.ui.requests.CompactDiffPreview
 import sh.kettu.android.ui.requests.toolKindIcon
 import sh.kettu.kit.client.issue
+import sh.kettu.kit.client.pluginLinkCard
 import sh.kettu.kit.model.AgentEntry
 import sh.kettu.kit.model.ArtifactEntry
 import sh.kettu.kit.model.Attachment
@@ -135,6 +138,10 @@ import sh.kettu.kit.model.NoticeEntry
 import sh.kettu.kit.model.OutlineEntry
 import sh.kettu.kit.model.PermissionResult
 import sh.kettu.kit.model.PluginDenialEntry
+import sh.kettu.kit.model.PluginLinkCard
+import sh.kettu.kit.model.PluginLinkDecl
+import sh.kettu.kit.model.PluginLinkResult
+import sh.kettu.kit.model.PluginRefSource
 import sh.kettu.kit.model.PluginToolName
 import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.ProjectHooksEntry
@@ -1798,7 +1805,21 @@ internal fun AgentReplyBlock(
         PassageActions(onReply = { replyQuote = it }, onSideChat = { askSideChat(it) })
     }
 
+    val hostState by host.state.collectAsState()
+    LaunchedEffect(host.id, host.isOnline, hostState.pluginRefSources.isEmpty()) {
+        if (host.isOnline && hostState.pluginRefSources.isEmpty()) {
+            host.refreshPluginRefs()
+        }
+    }
+
     val githubRefs = remember(entry.markdown) { extractGitHubReferences(entry.markdown) }
+    val pluginLinkMatches = remember(entry.markdown, hostState.pluginRefSources, githubRefs) {
+        extractPluginLinkMatches(
+            markdown = entry.markdown,
+            sources = hostState.pluginRefSources,
+            excludedUrls = githubRefs.mapTo(HashSet()) { it.url },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1856,6 +1877,19 @@ internal fun AgentReplyBlock(
                 githubRefs.take(4).forEach { ref ->
                     GitHubRefCard(
                         reference = ref,
+                        host = host,
+                        onOpenUrl = onLinkClick,
+                    )
+                }
+            }
+        }
+
+        // 插件声明匹配的链接引用卡片（plugins.linkCard）
+        if (pluginLinkMatches.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                pluginLinkMatches.forEach { match ->
+                    PluginLinkRefCard(
+                        match = match,
                         host = host,
                         onOpenUrl = onLinkClick,
                     )
@@ -2105,6 +2139,245 @@ private fun GitHubRefCard(
             )
         }
         KettuIconView(icon = KettuIcon.External, size = 13.dp, tint = colors.faint)
+    }
+}
+
+/** 命中插件链接卡片模式的 URL 匹配项。 */
+internal data class MatchedPluginLink(
+    val plugin: PluginRefSource,
+    val decl: PluginLinkDecl,
+    val url: String,
+)
+
+/** 插件链接卡片加载状态。 */
+private sealed interface PluginLinkCardState {
+    data object Loading : PluginLinkCardState
+    data class Loaded(val card: PluginLinkCard) : PluginLinkCardState
+    data object Hidden : PluginLinkCardState
+}
+
+/** 插件声明式链接引用卡片（按需调用主机 `plugins.linkCard` 拉取结构化预览，失败静默收起）。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PluginLinkRefCard(
+    match: MatchedPluginLink,
+    host: HostModel,
+    onOpenUrl: (String) -> Unit,
+) {
+    val colors = Palette.colors
+    var state by remember(match.plugin.pluginId, match.decl.id, match.url) {
+        mutableStateOf<PluginLinkCardState>(PluginLinkCardState.Loading)
+    }
+    var bodyExpanded by remember(match.url) { mutableStateOf(false) }
+
+    LaunchedEffect(match.plugin.pluginId, match.decl.id, match.url, host.isOnline) {
+        if (!host.isOnline) {
+            if (state is PluginLinkCardState.Loading) state = PluginLinkCardState.Hidden
+            return@LaunchedEffect
+        }
+        if (state is PluginLinkCardState.Loaded) return@LaunchedEffect
+        state = PluginLinkCardState.Loading
+        val result = runCatching {
+            host.client.pluginLinkCard(
+                pluginId = match.plugin.pluginId,
+                link = match.decl.id,
+                url = match.url,
+            )
+        }.getOrNull()
+        state = when (result) {
+            is PluginLinkResult.Card -> PluginLinkCardState.Loaded(result.card)
+            is PluginLinkResult.Failed, null -> PluginLinkCardState.Hidden
+        }
+    }
+
+    when (val current = state) {
+        PluginLinkCardState.Hidden -> Unit
+        PluginLinkCardState.Loading -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.card)
+                    .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
+                    .clickable { onOpenUrl(match.url) }
+                    .padding(horizontal = 11.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                MarketIconTile(
+                    title = match.plugin.title,
+                    iconUrl = match.decl.icon ?: match.plugin.icon,
+                    siteUrl = match.url,
+                    fallbackIcon = KettuIcon.Link,
+                    size = 24.dp,
+                    cornerRadius = 6.dp,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = match.plugin.title,
+                        style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = match.url.removePrefix("https://").removePrefix("http://"),
+                        style = KettuType.tag,
+                        color = colors.faint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                DotMatrix(size = 11.dp, color = colors.ink3, animated = true)
+            }
+        }
+        is PluginLinkCardState.Loaded -> {
+            val card = current.card
+            val badges = card.badges.orEmpty()
+            val fields = card.fields.orEmpty()
+            val body = card.body?.trim()?.takeIf { it.isNotEmpty() }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.card)
+                    .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
+                    .clickable { onOpenUrl(match.url) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    MarketIconTile(
+                        title = card.title.ifBlank { match.plugin.title },
+                        iconUrl = card.icon ?: match.decl.icon ?: match.plugin.icon,
+                        siteUrl = match.url,
+                        fallbackIcon = KettuIcon.Link,
+                        size = 28.dp,
+                        cornerRadius = 7.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        val eyebrow = card.label?.takeIf { it.isNotBlank() } ?: match.plugin.title
+                        Text(
+                            text = eyebrow,
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = card.title,
+                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitle = card.subtitle?.takeIf { it.isNotBlank() }
+                        if (subtitle != null) {
+                            Text(
+                                text = subtitle,
+                                style = KettuType.tag,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    KettuIconView(icon = KettuIcon.External, size = 13.dp, tint = colors.faint)
+                }
+
+                if (badges.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        badges.take(6).forEach { badge ->
+                            val (fg, bg) = when (badge.tone?.lowercase(Locale.ROOT)) {
+                                "success" -> colors.success to colors.successTint
+                                "warning" -> colors.warning to colors.warningTint
+                                "danger" -> colors.danger to colors.dangerTint
+                                "info" -> colors.primaryInk to colors.primaryBg
+                                else -> colors.ink2 to colors.subtle
+                            }
+                            Text(
+                                text = badge.text,
+                                style = KettuType.tag.copy(fontSize = 11.sp),
+                                color = fg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(bg)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (fields.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        fields.take(6).forEach { field ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "${field.label}:",
+                                    style = KettuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = field.value,
+                                    style = if (field.mono == true) KettuType.code else KettuType.tag,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (body != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { bodyExpanded = !bodyExpanded }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (bodyExpanded) KettuStrings.t("Hide details") else KettuStrings.t("Show details"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = colors.primaryInk,
+                        )
+                        KettuIconView(
+                            icon = if (bodyExpanded) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
+                            size = 11.dp,
+                            tint = colors.primaryInk,
+                        )
+                    }
+                    AnimatedVisibility(visible = bodyExpanded) {
+                        KettuMarkdown(
+                            markdown = body,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            onLinkClick = onOpenUrl,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3990,6 +4263,41 @@ private fun extractGitHubReferences(markdown: String): List<GitHubReference> {
         val ref = mention.reference
         val key = "${ref.owner.lowercase()}/${ref.repo.lowercase()}#${ref.number}"
         if (seen.add(key)) out.add(ref)
+    }
+    return out
+}
+
+private val HTTP_URL_REGEX = Regex("""https?://[^\s<>()\[\]"'`]+""")
+
+/** 从回复文本中提取命中已启用插件链接模式的 URL（去重、跳过已有 GitHub 卡片）。 */
+internal fun extractPluginLinkMatches(
+    markdown: String,
+    sources: List<PluginRefSource>,
+    excludedUrls: Set<String> = emptySet(),
+    maxCount: Int = 4,
+): List<MatchedPluginLink> {
+    if (markdown.isBlank() || sources.isEmpty()) return emptyList()
+    val linkSources = sources.filter { it.links.isNotEmpty() }
+    if (linkSources.isEmpty()) return emptyList()
+
+    val out = ArrayList<MatchedPluginLink>()
+    val seen = HashSet<String>()
+    for (match in HTTP_URL_REGEX.findAll(markdown)) {
+        val raw = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"')
+        if (raw.isEmpty() || raw in excludedUrls || !seen.add(raw)) continue
+        var matched: MatchedPluginLink? = null
+        outer@ for (plugin in linkSources) {
+            for (decl in plugin.links) {
+                if (decl.matches(raw)) {
+                    matched = MatchedPluginLink(plugin = plugin, decl = decl, url = raw)
+                    break@outer
+                }
+            }
+        }
+        if (matched != null) {
+            out.add(matched)
+            if (out.size >= maxCount) break
+        }
     }
     return out
 }
