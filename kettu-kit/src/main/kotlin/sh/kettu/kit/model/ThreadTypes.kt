@@ -68,6 +68,14 @@ sealed class ThreadEntry {
     data class BotDispatch(val entry: BotDispatchEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class BotHandoff(val entry: BotHandoffEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class BotChange(val entry: BotChangeEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class BotTargetAccess(val entry: BotTargetAccessEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class BotSshAccess(val entry: BotSshAccessEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class BotWorkRequest(val entry: BotWorkRequestEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class BotChannelReply(val entry: BotChannelReplyEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class BotReceipt(val entry: BotReceiptEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class BotNotice(val entry: BotNoticeEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class BotEvent(val entry: BotEventEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class BotDelivery(val entry: BotDeliveryEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class RoutineChange(val entry: RoutineChangeEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class GenUi(val entry: GenUiEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class Unsupported(override val id: String, val kind: String) : ThreadEntry()
@@ -86,7 +94,14 @@ sealed class ThreadEntry {
         is DeviceAccess -> if (entry.decision == null) ThreadRequest.DeviceAccess(entry) else null
         is ProjectMcp -> if (entry.decision == null) ThreadRequest.ProjectMcp(entry) else null
         is HostRequest -> if (entry.answer == null) ThreadRequest.HostAccess(entry) else null
-        is Memory -> if (entry.status == MemoryWriteEntry.Status.PROPOSED) ThreadRequest.MemoryProposal(entry) else null
+        is Memory -> if (
+            (entry.layer == MemoryWriteEntry.Layer.GLOBAL || entry.layer == MemoryWriteEntry.Layer.BOT) &&
+            entry.status == MemoryWriteEntry.Status.PROPOSED
+        ) {
+            ThreadRequest.MemoryProposal(entry)
+        } else {
+            null
+        }
         is ControlAsk -> if (entry.outcome == null) ThreadRequest.ControlStep(entry) else null
         is ProjectHooks -> if (entry.decision == null) ThreadRequest.ProjectHooks(entry) else null
         is ProblemReport -> if (entry.outcome == null) ThreadRequest.ProblemReport(entry) else null
@@ -94,6 +109,11 @@ sealed class ThreadEntry {
         is SettingsChange -> if (entry.asked && entry.outcome == null) ThreadRequest.SettingsChange(entry) else null
         is SurfaceAccess -> if (entry.decision == null) ThreadRequest.SurfaceAccess(entry) else null
         is BotChange -> if (entry.outcome == null) ThreadRequest.BotChange(entry) else null
+        is BotTargetAccess -> if (entry.outcome == null) ThreadRequest.BotTargetAccess(entry) else null
+        is BotSshAccess -> if (entry.outcome == null) ThreadRequest.BotSshAccess(entry) else null
+        is BotChannelReply -> if (entry.state == BotChannelReplyEntry.State.WAITING) ThreadRequest.BotChannelReply(entry) else null
+        is BotWorkRequest -> if (entry.waits) ThreadRequest.BotWorkRequest(entry) else null
+        is BotDelivery -> if (entry.delivery.awaitsChoice || entry.delivery.isUnfinished) ThreadRequest.BotDelivery(entry) else null
         is RoutineChange -> if (entry.outcome == null) ThreadRequest.RoutineChange(entry) else null
         is GenUi -> if (entry.status == GenUiStatus.WAITING) ThreadRequest.GenUi(entry) else null
         else -> null
@@ -142,6 +162,14 @@ sealed class ThreadEntry {
                 "bot_dispatch" -> decodeEntry<BotDispatchEntry>(json, id, kind) { BotDispatch(it) }
                 "bot_handoff" -> decodeEntry<BotHandoffEntry>(json, id, kind) { BotHandoff(it) }
                 "bot_change" -> decodeEntry<BotChangeEntry>(json, id, kind) { BotChange(it) }
+                "bot_target_access" -> decodeEntry<BotTargetAccessEntry>(json, id, kind) { BotTargetAccess(it) }
+                "bot_ssh_access" -> decodeEntry<BotSshAccessEntry>(json, id, kind) { BotSshAccess(it) }
+                "bot_work_request" -> decodeEntry<BotWorkRequestEntry>(json, id, kind) { BotWorkRequest(it) }
+                "bot_channel_reply" -> decodeEntry<BotChannelReplyEntry>(json, id, kind) { BotChannelReply(it) }
+                "bot_receipt" -> decodeEntry<BotReceiptEntry>(json, id, kind) { BotReceipt(it) }
+                "bot_notice" -> decodeEntry<BotNoticeEntry>(json, id, kind) { BotNotice(it) }
+                "bot_event" -> decodeEntry<BotEventEntry>(json, id, kind) { BotEvent(it) }
+                "bot_delivery" -> decodeEntry<BotDeliveryEntry>(json, id, kind) { BotDelivery(it) }
                 "routine_change" -> decodeEntry<RoutineChangeEntry>(json, id, kind) { RoutineChange(it) }
                 "genui" -> runCatching { GenUi(GenUiEntry.fromJson(json)) }
                     .getOrElse { Unsupported(id = id, kind = kind) }
@@ -251,6 +279,31 @@ sealed class ThreadRequest {
 
     /** Agent-proposed Bot create/update/delete/role-edit confirmation card. */
     data class BotChange(val entry: BotChangeEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    /** In-session Bot request for access to an unauthorized project, folder, or computer. */
+    data class BotTargetAccess(val entry: BotTargetAccessEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    /** In-session Bot request for access to a managed SSH server. */
+    data class BotSshAccess(val entry: BotSshAccessEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    /** External channel group reply awaiting owner review before sending. */
+    data class BotChannelReply(val entry: BotChannelReplyEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    /** Work session permission escalated into its parent Bot conversation. */
+    data class BotWorkRequest(val entry: BotWorkRequestEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    /** Code delivery card awaiting owner action (push PR / merge / discard / continue). */
+    data class BotDelivery(val entry: BotDeliveryEntry) : ThreadRequest() {
         override val id: String get() = entry.id
     }
 
@@ -890,10 +943,16 @@ data class MemoryWriteEntry(
     val draft: Draft? = null,
     val device: FromDevice? = null,
 ) {
-    @Serializable
-    enum class Layer {
-        @SerialName("global") GLOBAL,
-        @SerialName("project") PROJECT,
+    @Serializable(with = MemoryWriteLayerSerializer::class)
+    enum class Layer(val rawValue: String) {
+        GLOBAL("global"),
+        PROJECT("project"),
+        BOT("bot");
+
+        companion object {
+            fun fromRaw(raw: String?): Layer =
+                entries.firstOrNull { it.rawValue == raw } ?: PROJECT
+        }
     }
 
     @Serializable
@@ -918,6 +977,17 @@ data class MemoryWriteEntry(
         val description: String,
         val body: String,
     )
+}
+
+private object MemoryWriteLayerSerializer : KSerializer<MemoryWriteEntry.Layer> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("MemoryWriteLayer", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: MemoryWriteEntry.Layer) =
+        encoder.encodeString(value.rawValue)
+
+    override fun deserialize(decoder: Decoder): MemoryWriteEntry.Layer =
+        MemoryWriteEntry.Layer.fromRaw(decoder.decodeString())
 }
 
 /** 交互表面类型。 */

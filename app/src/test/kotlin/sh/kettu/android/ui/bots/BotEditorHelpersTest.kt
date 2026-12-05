@@ -275,7 +275,7 @@ class BotEditorHelpersTest {
         assertEquals(BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX), BotAvatar.DEFAULT)
 
         val presetsAsAny: List<Any?> = BotAvatarPreset.ALL_PRESETS
-        assertEquals(8, presetsAsAny.size)
+        assertEquals(12, presetsAsAny.size)
         assertTrue(presetsAsAny.all { it != null })
 
         for (preset in BotAvatarPreset.ALL_PRESETS) {

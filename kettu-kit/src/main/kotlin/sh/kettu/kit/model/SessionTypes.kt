@@ -30,11 +30,13 @@ import kotlinx.serialization.json.put
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.double
+import sh.kettu.kit.core.int
 import sh.kettu.kit.core.jsonObj
 import sh.kettu.kit.core.jsonObjNullable
 import sh.kettu.kit.core.long
 import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
+import sh.kettu.kit.core.strVal
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
@@ -3450,6 +3452,19 @@ sealed class HostEventMessage {
     data class BotRequestUpdated(val request: BotRequest) : HostEventMessage()
     /** Plugin-provided Bot channel states or host-level configuration changed. */
     data class BotChannelsChanged(val channels: List<BotChannelView>) : HostEventMessage()
+    /** Pending external-channel Bot memory write proposals updated for a Bot. */
+    data class BotMemoryProposals(val botId: String, val proposals: List<BotMemoryProposal>) : HostEventMessage()
+    /** Available cross-computer Bot targets changed (paired host came online, projects changed, etc.). */
+    data object BotTargetsChanged : HostEventMessage()
+    /** A paired computer came back online with pending Bot requests ready to drain. */
+    data class BotHostOnline(
+        val hostId: String,
+        val hostName: String,
+        val pendingCount: Int,
+        val botIds: List<String>,
+    ) : HostEventMessage()
+    /** Managed SSH vault snapshot changed on the host. */
+    data class SshVaultChanged(val snapshot: SshVaultSnapshot) : HostEventMessage()
     /** Open browser tabs attached to a session changed on the desktop host. */
     data class BrowserTabs(val sessionId: String, val tabs: List<SessionBrowserTab>) : HostEventMessage()
     data class Other(val type: String, val json: JsonElement?) : HostEventMessage()
@@ -3498,6 +3513,24 @@ sealed class HostEventMessage {
                 "bot.channelsChanged" -> BotChannelsChanged(
                     ModelJson.decodeFromJsonElement<List<BotChannelView>>(
                         obj?.get("channels") ?: JsonArray(emptyList()),
+                    ),
+                )
+                "bot.memoryProposals" -> BotMemoryProposals(
+                    botId = obj.str("botId") ?: "",
+                    proposals = ModelJson.decodeFromJsonElement<List<BotMemoryProposal>>(
+                        obj?.get("proposals") ?: JsonArray(emptyList()),
+                    ),
+                )
+                "bot.targetsChanged" -> BotTargetsChanged
+                "bot.hostOnline" -> BotHostOnline(
+                    hostId = obj.str("hostId") ?: "",
+                    hostName = obj.str("hostName") ?: "",
+                    pendingCount = obj.int("pendingCount") ?: 0,
+                    botIds = (obj?.get("botIds") as? JsonArray)?.mapNotNull { it.strVal() } ?: emptyList(),
+                )
+                "sshVault.changed" -> SshVaultChanged(
+                    ModelJson.decodeFromJsonElement<SshVaultSnapshot>(
+                        obj?.get("snapshot") ?: JsonObject(emptyMap()),
                     ),
                 )
                 "browser.tabs" -> {

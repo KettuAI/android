@@ -58,7 +58,9 @@ object TurnSettlement {
         is ThreadEntry.Subagent,
         is ThreadEntry.Compaction,
         -> true
-        is ThreadEntry.Memory -> entry.entry.layer == MemoryWriteEntry.Layer.PROJECT
+        is ThreadEntry.Memory -> entry.entry.status == MemoryWriteEntry.Status.WRITTEN ||
+            entry.entry.status == MemoryWriteEntry.Status.UNDONE ||
+            entry.entry.layer == MemoryWriteEntry.Layer.PROJECT
         else -> false
     }
 }

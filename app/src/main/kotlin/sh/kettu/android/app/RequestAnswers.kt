@@ -11,6 +11,9 @@ import kotlinx.serialization.SerializationException
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.answerBrowserOrigin
 import sh.kettu.kit.client.answerBotChange
+import sh.kettu.kit.client.answerBotChannelReply
+import sh.kettu.kit.client.answerBotSshAccess
+import sh.kettu.kit.client.answerBotTargetAccess
 import sh.kettu.kit.client.answerComputerApp
 import sh.kettu.kit.client.answerControlAsk
 import sh.kettu.kit.client.answerMemory
@@ -21,11 +24,18 @@ import sh.kettu.kit.client.answerRoutineChange
 import sh.kettu.kit.client.answerSettingsChange
 import sh.kettu.kit.client.answerSurfaceAccess
 import sh.kettu.kit.client.answerWorkflowSuggestion
+import sh.kettu.kit.client.botDeliveryAction
 import sh.kettu.kit.client.declineComputerSetup
 import sh.kettu.kit.client.genUiDismiss
 import sh.kettu.kit.client.respondWithValues
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.BotChangeEntry
+import sh.kettu.kit.model.BotDeliveryAction
+import sh.kettu.kit.model.BotGrantLevel
+import sh.kettu.kit.model.BotHostProjectMode
+import sh.kettu.kit.model.BotSshAccessDecision
+import sh.kettu.kit.model.BotSshGrantLevel
+import sh.kettu.kit.model.BotTargetAccessDecision
 import sh.kettu.kit.model.ControlAskEntry
 import sh.kettu.kit.model.DeviceAccessEntry
 import sh.kettu.kit.model.FormValue
@@ -158,6 +168,7 @@ val ThreadRequest.answerKey: String
         is ThreadRequest.Questions -> permission.requestId
         is ThreadRequest.PlanApproval -> permission.requestId
         is ThreadRequest.Elicitation -> permission.requestId
+        is ThreadRequest.BotWorkRequest -> entry.permission?.requestId ?: id
         else -> id
     }
 
@@ -274,7 +285,56 @@ internal fun answerCall(
             BotChangeEntry.Decision.DECLINE
         }
         val keepSessions = payload["keepSessions"] as? Boolean
-        ({ client -> client.answerBotChange(sessionId, request.entry.id, botDecision, keepSessions) })
+        val createdBotId = payload["createdBotId"] as? String
+        ({ client -> client.answerBotChange(sessionId, request.entry.id, botDecision, keepSessions, createdBotId) })
+    }
+    is ThreadRequest.BotTargetAccess -> {
+        val targetDecision = BotTargetAccessDecision.fromRaw(decision) ?: BotTargetAccessDecision.DECLINE
+        val projectMode = payload["projectMode"] as? BotHostProjectMode
+        val projectPaths = (payload["projectPaths"] as? List<*>)?.filterIsInstance<String>()
+        val level = payload["level"] as? BotGrantLevel
+        ({ client ->
+            client.answerBotTargetAccess(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = targetDecision,
+                projectMode = projectMode,
+                projectPaths = projectPaths,
+                level = level,
+            )
+        })
+    }
+    is ThreadRequest.BotSshAccess -> {
+        val sshDecision = BotSshAccessDecision.fromRaw(decision) ?: BotSshAccessDecision.DECLINE
+        val level = payload["level"] as? BotSshGrantLevel
+        ({ client ->
+            client.answerBotSshAccess(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = sshDecision,
+                level = level,
+            )
+        })
+    }
+    is ThreadRequest.BotChannelReply -> {
+        val send = decision == "send" || decision == "allow"
+        val text = payload["text"] as? String
+        ({ client -> client.answerBotChannelReply(request.entry.botId, request.entry.replyId, send, text) })
+    }
+    is ThreadRequest.BotWorkRequest -> {
+        val permission = request.entry.permission
+        val workSid = request.entry.workSessionId
+        if (permission != null && workSid.isNotEmpty() && request.entry.workHostId == null) {
+            permissionCall(workSid, permission, decision, payload)
+        } else {
+            null
+        }
+    }
+    is ThreadRequest.BotDelivery -> {
+        val action = BotDeliveryAction.fromRaw(decision)
+        action?.let { chosen ->
+            { client -> client.botDeliveryAction(request.entry.requestId, chosen) }
+        }
     }
     is ThreadRequest.RoutineChange -> {
         val routineDecision = routineChangeDecision(decision)
@@ -346,7 +406,14 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         is ThreadRequest.SettingsChange -> settingsDecision(decision) == SettingsChangeEntry.Decision.CHANGE
         is ThreadRequest.SurfaceAccess -> surfaceChoice(decision) == SurfaceAccessEntry.Choice.ALLOW
         is ThreadRequest.BotChange -> decision == "confirm" || decision == "allow"
+        is ThreadRequest.BotTargetAccess -> decision == "allow_once" || decision == "allow_permanent"
+        is ThreadRequest.BotSshAccess -> decision == "allow_once" || decision == "allow_permanent"
+        is ThreadRequest.BotChannelReply -> decision == "send" || decision == "allow"
+        is ThreadRequest.BotWorkRequest -> request.entry.permission?.let { perm ->
+            optionAllows(perm.options, permissionOptionId(perm.options, decision, payload))
+        } == true
         is ThreadRequest.RoutineChange -> routineChangeDecision(decision) == RoutineChangeEntry.Decision.CONFIRM
+        is ThreadRequest.BotDelivery,
         is ThreadRequest.Questions,
         is ThreadRequest.MemoryProposal,
         is ThreadRequest.ControlStep,
