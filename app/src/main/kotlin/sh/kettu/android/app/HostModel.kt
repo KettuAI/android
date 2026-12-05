@@ -1140,6 +1140,9 @@ class HostModel(
                     is HostEventMessage.SshVaultChanged,
                     is HostEventMessage.SessionPatches,
                     is HostEventMessage.BrowserTabs,
+                    is HostEventMessage.McpCheckChanged,
+                    is HostEventMessage.McpToolsChanged,
+                    is HostEventMessage.MarketConnectionChanged,
                     is HostEventMessage.Other,
                     -> false
                 }

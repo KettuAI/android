@@ -85,6 +85,7 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.newsession.shouldShowCodexSpeedUnavailableNotice
+import sh.kettu.android.ui.session.SessionMcpSection
 import sh.kettu.kit.client.autoCompact
 import sh.kettu.kit.client.context
 import sh.kettu.kit.client.contextEstimates
@@ -1554,7 +1555,15 @@ fun SessionInfoSheet(
                     }
                 }
 
-                // 2. Prompt cache section (hit rate, TTL status, and token breakdown)
+                // 2. MCP servers section (active library & project servers, held tool diffs, live Use now apply)
+                SessionMcpSection(
+                    sessionModel = sessionModel,
+                    host = host,
+                    onDismissSheet = onDismiss,
+                    onNavigate = onNavigate,
+                )
+
+                // 3. Prompt cache section (hit rate, TTL status, and token breakdown)
                 if (promptCacheInfo != null) {
                     PromptCacheSection(info = promptCacheInfo)
                 }

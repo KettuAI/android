@@ -116,6 +116,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionPanelKind
@@ -1388,6 +1389,29 @@ fun SessionScreen(
                                         },
                                         onOpenRoutine = { routineId ->
                                             onNavigate(AppRoute.RoutineDetail(host.id, routineId))
+                                        },
+                                    )
+
+                                    is ThreadEntry.McpChange -> McpChangeTimelineItem(
+                                        entry = entry.entry,
+                                        agentName = hostState.agents.firstOrNull { it.id == agentId }?.name ?: agentId,
+                                        hostState = hostState,
+                                        connected = isOnline,
+                                        answersInDock = true,
+                                        onJumpToPending = if (entry.entry.outcome == null) {
+                                            {
+                                                val idx = pendingRequests.indexOfFirst { it.id == entry.id }
+                                                if (idx >= 0) {
+                                                    sessionModel.setActiveRequestIndex(idx)
+                                                    sessionModel.setReplyInstead(false)
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onUndo = { sessionModel.undoMcpChange(entry.id) },
+                                        onOpenMarketplace = {
+                                            onNavigate(AppRoute.Marketplace(host.id, MarketTabKind.Installed))
                                         },
                                     )
 
@@ -3090,6 +3114,7 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
             entry.entry.routine.prompt.contains(query, ignoreCase = true) ||
             (entry.entry.before?.name?.contains(query, ignoreCase = true) == true) ||
             (entry.entry.before?.prompt?.contains(query, ignoreCase = true) == true)
+        is ThreadEntry.McpChange -> mcpChangeMatchesQuery(entry.entry, query)
         is ThreadEntry.GenUi -> entry.entry.title.contains(query, ignoreCase = true) ||
             (entry.entry.spec?.subtitle?.contains(query, ignoreCase = true) == true) ||
             (entry.entry.fallbackMarkdown?.contains(query, ignoreCase = true) == true) ||
