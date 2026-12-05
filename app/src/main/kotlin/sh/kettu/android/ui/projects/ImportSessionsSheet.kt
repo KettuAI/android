@@ -293,7 +293,7 @@ fun ImportSessionsSheet(
                     }
                 }
 
-                if (shownAgent != null && shownAgentId != null) {
+                if (shownAgent != null) {
                     item(key = "section_header") {
                         Row(
                             modifier = Modifier
