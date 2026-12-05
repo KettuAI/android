@@ -254,7 +254,7 @@ internal fun openPromotedNotificationSettings(context: Context) {
     openAppNotificationSettings(context)
 }
 
-/** Localized display names for the 6 selectable app icons. */
+/** Localized display names for all selectable app icons. */
 internal fun KettuAppIcon.localizedLabel(): String = if (KettuStrings.isChinese()) {
     when (this) {
         KettuAppIcon.Default -> "Kettu"
@@ -263,6 +263,15 @@ internal fun KettuAppIcon.localizedLabel(): String = if (KettuStrings.isChinese(
         KettuAppIcon.OrangeFlat -> "扁平橙"
         KettuAppIcon.InkSheets -> "叠纸黑"
         KettuAppIcon.PaperSheets -> "叠纸白"
+        KettuAppIcon.OrigamiKettu -> "折纸橙"
+        KettuAppIcon.OrigamiWarm -> "折纸暖杏"
+        KettuAppIcon.OrigamiOrange -> "折纸白狐"
+        KettuAppIcon.OrigamiInk -> "折纸墨黑"
+        KettuAppIcon.OrigamiPaper -> "折纸素纸"
+        KettuAppIcon.OrigamiNight -> "折纸雪夜"
+        KettuAppIcon.OrigamiSage -> "折纸松青"
+        KettuAppIcon.OrigamiIndigo -> "折纸靛蓝"
+        KettuAppIcon.OrigamiRose -> "折纸玫红"
     }
 } else {
     label
@@ -3817,7 +3826,7 @@ private fun TextSizePreviewBubble(step: TextSizeStep) {
 }
 
 // ============================================================================
-// 子页 5：AppIcon（6 格品牌图标网格，读取真实 app_icon_preview_* 资源）
+// Sub-screen 5: AppIcon (Classic & Origami brand icon grids)
 // ============================================================================
 
 @Composable
@@ -3828,7 +3837,6 @@ private fun AppIconSettingsSubScreen(
     val _lang = LocalLanguageVersion.current
     val ui by app.state.collectAsState()
     val colors = Palette.colors
-    val icons = KettuAppIcon.entries
 
     Column(
         modifier = Modifier
@@ -3843,9 +3851,21 @@ private fun AppIconSettingsSubScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            item(key = "icon_grid") {
+            item(key = "icon_grid_classic") {
                 SettingsGroupSection(
-                    header = if (KettuStrings.isChinese()) "选择桌面图标" else "Choose an icon",
+                    header = if (KettuStrings.isChinese()) "经典" else "Classic",
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 18.dp),
+                ) {
+                    AppIconGrid(
+                        icons = KettuAppIcon.classicEntries,
+                        selectedIcon = ui.appIcon,
+                        onSelect = { app.setAppIcon(it) },
+                    )
+                }
+            }
+            item(key = "icon_grid_origami") {
+                SettingsGroupSection(
+                    header = if (KettuStrings.isChinese()) "折纸" else "Origami",
                     footer = if (KettuStrings.isChinese()) {
                         "选中后会立即切换主屏幕与应用切换器中的 Kettu 图标。部分启动器可能需要几秒刷新桌面缓存。"
                     } else {
@@ -3853,27 +3873,43 @@ private fun AppIconSettingsSubScreen(
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 18.dp),
                 ) {
-                    val rows = icons.chunked(3)
-                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        rows.forEach { rowIcons ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                rowIcons.forEach { icon ->
-                                    val chosen = ui.appIcon == icon
-                                    AppIconGridCell(
-                                        icon = icon,
-                                        selected = chosen,
-                                        onClick = {
-                                            if (!chosen) app.setAppIcon(icon)
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    AppIconGrid(
+                        icons = KettuAppIcon.origamiEntries,
+                        selectedIcon = ui.appIcon,
+                        onSelect = { app.setAppIcon(it) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppIconGrid(
+    icons: List<KettuAppIcon>,
+    selectedIcon: KettuAppIcon,
+    onSelect: (KettuAppIcon) -> Unit,
+) {
+    val rows = icons.chunked(3)
+    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        rows.forEach { rowIcons ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowIcons.forEach { icon ->
+                    val chosen = selectedIcon == icon
+                    AppIconGridCell(
+                        icon = icon,
+                        selected = chosen,
+                        onClick = {
+                            if (!chosen) onSelect(icon)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                repeat(3 - rowIcons.size) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }

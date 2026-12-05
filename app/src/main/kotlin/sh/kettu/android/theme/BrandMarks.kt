@@ -108,6 +108,15 @@ fun KettuAppIcon.previewDrawableRes(): Int = when (this) {
     KettuAppIcon.OrangeFlat -> R.drawable.app_icon_preview_orange_flat
     KettuAppIcon.InkSheets -> R.drawable.app_icon_preview_ink_sheets
     KettuAppIcon.PaperSheets -> R.drawable.app_icon_preview_paper_sheets
+    KettuAppIcon.OrigamiKettu -> R.drawable.app_icon_preview_origami_kettu
+    KettuAppIcon.OrigamiWarm -> R.drawable.app_icon_preview_origami_warm
+    KettuAppIcon.OrigamiOrange -> R.drawable.app_icon_preview_origami_orange
+    KettuAppIcon.OrigamiInk -> R.drawable.app_icon_preview_origami_ink
+    KettuAppIcon.OrigamiPaper -> R.drawable.app_icon_preview_origami_paper
+    KettuAppIcon.OrigamiNight -> R.drawable.app_icon_preview_origami_night
+    KettuAppIcon.OrigamiSage -> R.drawable.app_icon_preview_origami_sage
+    KettuAppIcon.OrigamiIndigo -> R.drawable.app_icon_preview_origami_indigo
+    KettuAppIcon.OrigamiRose -> R.drawable.app_icon_preview_origami_rose
 }
 
 /**
