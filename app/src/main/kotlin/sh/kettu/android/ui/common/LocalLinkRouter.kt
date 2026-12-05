@@ -165,6 +165,7 @@ internal fun createRemoteMediaViewerImage(
     title: String,
     sessionId: String?,
 ): ViewerImage = ViewerImage(
+    id = "media:${host.id}:$projectPath:$path",
     mimeType = inferImageMimeType(title),
     title = title,
     load = {

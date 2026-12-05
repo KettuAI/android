@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -85,6 +86,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
@@ -95,6 +97,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.SiteIconBadge
 import sh.kettu.kit.client.addCommunityWorkflow
 import sh.kettu.kit.client.addSkill
 import sh.kettu.kit.client.addWorkflow
@@ -150,7 +153,9 @@ import sh.kettu.kit.model.CommunityIds
 import sh.kettu.kit.model.CommunityItem
 import sh.kettu.kit.model.CommunityListing
 import sh.kettu.kit.model.ConnectStart
+import sh.kettu.kit.model.DiffLine
 import sh.kettu.kit.model.InstalledKettuPlugin
+import sh.kettu.kit.model.LineDiff
 import sh.kettu.kit.model.ListingChange
 import sh.kettu.kit.model.ListingVisibility
 import sh.kettu.kit.model.MarketCatalog
@@ -181,7 +186,10 @@ import sh.kettu.kit.model.WorkflowFile
 import sh.kettu.kit.model.WorkflowOrigin
 import sh.kettu.kit.model.WorkflowSource
 import sh.kettu.kit.model.WorkflowStep
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -601,6 +609,7 @@ fun MarketplaceScreen(
                                                 title = srv.title,
                                                 subtitle = srv.description.ifBlank { srv.publisher },
                                                 icon = KettuIcon.Mcp,
+                                                siteUrl = srv.website?.takeIf { it.isNotBlank() } ?: srv.spec.url,
                                                 tag = if (kept) KettuStrings.t("Installed") else if (srv.official) KettuStrings.t("Official") else null,
                                                 tagPositive = kept,
                                                 onClick = { detailTarget = MarketDetailTarget.Server(srv) },
@@ -917,7 +926,18 @@ fun MarketplaceScreen(
                                                     .background(colors.subtle),
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                KettuIconView(icon = KettuIcon.Mcp, size = 18.dp, tint = colors.ink2)
+                                                val remoteUrl = srv.spec.url
+                                                if (!remoteUrl.isNullOrBlank()) {
+                                                    SiteIconBadge(
+                                                        url = remoteUrl,
+                                                        size = 20.dp,
+                                                        cornerRadius = 5.dp,
+                                                        fallbackIcon = KettuIcon.Mcp,
+                                                        fallbackTint = colors.ink2,
+                                                    )
+                                                } else {
+                                                    KettuIconView(icon = KettuIcon.Mcp, size = 18.dp, tint = colors.ink2)
+                                                }
                                             }
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
@@ -2765,7 +2785,7 @@ fun WorkflowDetailScreen(
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var sourceExpanded by remember { mutableStateOf(false) }
+    var viewingFileSheet by remember { mutableStateOf(false) }
     var pinStepTarget by remember { mutableStateOf<WorkflowStep?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
 
@@ -2898,14 +2918,20 @@ fun WorkflowDetailScreen(
                         }
                     }
 
-                    // 2. 审批横幅（Pending / Changed 时一键批准）
+                    // 2. Approval banner (shows change timestamps, View changes diff action, and Approve button when Pending or Changed)
                     if (entry.approval == WorkflowApproval.PENDING || entry.approval == WorkflowApproval.CHANGED) {
+                        val effectiveApprovedAt = file?.approved?.approvedAt ?: entry.approvedAt
+                        val effectiveChangedAt = file?.approved?.changedAt ?: entry.changedAt
                         item {
                             KettuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.warning.copy(alpha = 0.35f)) {
                                 SelectionContainer {
                                     Text(
                                         text = if (entry.approval == WorkflowApproval.CHANGED) {
-                                            KettuStrings.t("This workflow changed since you last approved it.")
+                                            if (entry.origin is WorkflowOrigin.GitHub) {
+                                                KettuStrings.t("It changed on GitHub since you approved it. New tasks can't use it until you approve this version.")
+                                            } else {
+                                                KettuStrings.t("It changed since you approved it. New tasks can't use it until you approve this version.")
+                                            }
                                         } else {
                                             KettuStrings.t("Review the steps below before letting agents run this workflow.")
                                         },
@@ -2913,28 +2939,49 @@ fun WorkflowDetailScreen(
                                         color = colors.ink2,
                                     )
                                 }
+                                if (entry.approval == WorkflowApproval.CHANGED && (effectiveApprovedAt != null || effectiveChangedAt != null)) {
+                                    Spacer(Modifier.height(6.dp))
+                                    WorkflowChangedTimesRow(
+                                        approvedAt = effectiveApprovedAt,
+                                        changedAt = effectiveChangedAt,
+                                    )
+                                }
                                 Spacer(Modifier.height(10.dp))
-                                KettuButton(
-                                    text = if (busy) KettuStrings.t("Approving…") else KettuStrings.t("Approve & enable"),
-                                    icon = KettuIcon.CheckCircle,
-                                    enabled = !busy,
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = {
-                                        busy = true
-                                        error = null
-                                        scope.launch {
-                                            runCatching {
-                                                val approved = host.client.approveWorkflow(workflowId, entry.hash)
-                                                file = file?.copy(entry = approved)
-                                                app.showToast(KettuStrings.t("Workflow approved"))
-                                            }.onFailure {
-                                                error = it.message
-                                                reload()
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (entry.approval == WorkflowApproval.CHANGED && (!file?.text.isNullOrBlank() || entry.file != null)) {
+                                        KettuButton(
+                                            text = KettuStrings.t("View changes"),
+                                            icon = KettuIcon.GitCompare,
+                                            style = KettuButtonStyle.Subtle,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { viewingFileSheet = true },
+                                        )
+                                    }
+                                    KettuButton(
+                                        text = if (busy) KettuStrings.t("Approving…") else KettuStrings.t("Approve & enable"),
+                                        icon = KettuIcon.CheckCircle,
+                                        enabled = !busy,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            busy = true
+                                            error = null
+                                            scope.launch {
+                                                runCatching {
+                                                    val approved = host.client.approveWorkflow(workflowId, entry.hash)
+                                                    file = file?.copy(entry = approved, approved = null)
+                                                    app.showToast(KettuStrings.t("Workflow approved"))
+                                                }.onFailure {
+                                                    error = it.message
+                                                    reload()
+                                                }
+                                                busy = false
                                             }
-                                            busy = false
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -3142,20 +3189,47 @@ fun WorkflowDetailScreen(
                         }
                     }
 
-                    // 7. 源码折叠预览
+                    // 7. File / Changes sheet trigger (opens unified diff for changed workflows with approved snapshot)
                     val rawSource = file?.text
-                    if (!rawSource.isNullOrBlank()) {
+                    val filePath = entry.file
+                    if (!rawSource.isNullOrBlank() || !filePath.isNullOrBlank()) {
+                        val effectiveApprovedAt = file?.approved?.approvedAt ?: entry.approvedAt
+                        val effectiveChangedAt = file?.approved?.changedAt ?: entry.changedAt
                         item {
                             KettuCard(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { sourceExpanded = !sourceExpanded },
+                                        .clickable { viewingFileSheet = true },
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text(text = KettuStrings.t("Workflow source"), style = KettuType.rowTitle, color = colors.ink)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    KettuIconView(
+                                        icon = if (entry.approval == WorkflowApproval.CHANGED) KettuIcon.GitCompare else KettuIcon.Doc,
+                                        size = 18.dp,
+                                        tint = colors.ink2,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (entry.approval == WorkflowApproval.CHANGED) {
+                                                KettuStrings.t("Changes")
+                                            } else {
+                                                KettuStrings.t("File")
+                                            },
+                                            style = KettuType.rowTitle,
+                                            color = colors.ink,
+                                        )
+                                        if (!filePath.isNullOrBlank()) {
+                                            Text(
+                                                text = filePath.substringAfterLast('/'),
+                                                style = KettuType.code.copy(fontSize = 12.sp),
+                                                color = colors.ink3,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (!rawSource.isNullOrBlank()) {
                                         KettuButton(
                                             text = KettuStrings.t("Copy"),
                                             style = KettuButtonStyle.Ghost,
@@ -3165,25 +3239,21 @@ fun WorkflowDetailScreen(
                                                 app.showToast(KettuStrings.t("Source copied"))
                                             },
                                         )
-                                        KettuIconView(
-                                            icon = if (sourceExpanded) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
-                                            size = 16.dp,
-                                            tint = colors.ink3,
-                                        )
                                     }
+                                    KettuIconView(
+                                        icon = KettuIcon.ChevronRight,
+                                        size = 16.dp,
+                                        tint = colors.faint,
+                                    )
                                 }
-                                if (sourceExpanded) {
-                                    Spacer(Modifier.height(10.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(colors.codeBlock)
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(10.dp),
-                                    ) {
-                                        Text(text = rawSource, style = KettuType.code.copy(fontSize = 11.5.sp), color = colors.ink2)
-                                    }
+                                if (entry.approval == WorkflowApproval.CHANGED && workflow == null &&
+                                    (effectiveApprovedAt != null || effectiveChangedAt != null)
+                                ) {
+                                    Spacer(Modifier.height(8.dp))
+                                    WorkflowChangedTimesRow(
+                                        approvedAt = effectiveApprovedAt,
+                                        changedAt = effectiveChangedAt,
+                                    )
                                 }
                             }
                         }
@@ -3282,6 +3352,19 @@ fun WorkflowDetailScreen(
         }
     }
 
+    if (viewingFileSheet && entry != null) {
+        WorkflowFileSheet(
+            host = host,
+            entry = entry,
+            initialFile = file,
+            onCopy = { text ->
+                clipboard.setText(AnnotatedString(text))
+                app.showToast(KettuStrings.t("Source copied"))
+            },
+            onDismiss = { viewingFileSheet = false },
+        )
+    }
+
     if (confirmRemove && entry != null) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
@@ -3306,6 +3389,343 @@ fun WorkflowDetailScreen(
                 TextButton(onClick = { confirmRemove = false }) { Text(KettuStrings.t("Cancel"), color = colors.ink2) }
             },
         )
+    }
+}
+
+private enum class WorkflowFileSheetMode { CHANGES, FILE }
+
+/**
+ * Formats relative or exact timestamps for when a changed workflow was approved and modified.
+ * Matches iOS `WorkflowChangedTimes.line`.
+ */
+internal fun formatWorkflowChangedTimes(
+    approvedAt: Double?,
+    changedAt: Double?,
+    exact: Boolean = false,
+    nowMs: Double = System.currentTimeMillis().toDouble(),
+): String? {
+    fun fmt(ms: Double): String {
+        if (exact) {
+            return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.getDefault())
+                .format(Date(ms.toLong()))
+        }
+        val diffSec = ((nowMs - ms) / 1000.0).toLong()
+        val absSec = abs(diffSec)
+        val isZh = KettuStrings.isChinese()
+        return when {
+            absSec < 60L -> if (isZh) "刚刚" else "just now"
+            absSec < 3600L -> {
+                val m = absSec / 60L
+                if (isZh) "${m} 分钟前" else "$m min ago"
+            }
+            absSec < 86_400L -> {
+                val h = absSec / 3600L
+                if (isZh) "${h} 小时前" else "$h hr ago"
+            }
+            else -> {
+                val d = absSec / 86_400L
+                if (isZh) "${d} 天前" else "${d}d ago"
+            }
+        }
+    }
+
+    val parts = buildList {
+        if (approvedAt != null) add(KettuStrings.tf("Approved %@", fmt(approvedAt)))
+        if (changedAt != null) add(KettuStrings.tf("Changed %@", fmt(changedAt)))
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+@Composable
+private fun WorkflowChangedTimesRow(
+    approvedAt: Double?,
+    changedAt: Double?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    var exact by remember(approvedAt, changedAt) { mutableStateOf(false) }
+    val text = formatWorkflowChangedTimes(approvedAt = approvedAt, changedAt = changedAt, exact = exact) ?: return
+    Text(
+        text = text,
+        style = KettuType.tag,
+        color = colors.ink3,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { exact = !exact }
+            .padding(vertical = 2.dp),
+    )
+}
+
+/**
+ * Sheet displaying a workflow's YAML file and, for changed workflows with an approved snapshot,
+ * opening directly on a unified diff against the approved copy with a toggle to view the full file.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkflowFileSheet(
+    host: HostModel,
+    entry: WorkflowEntry,
+    initialFile: WorkflowFile?,
+    onCopy: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Palette.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var loaded by remember(entry.id, entry.hash, entry.approval) { mutableStateOf(initialFile) }
+    var loading by remember(entry.id, entry.hash, entry.approval) { mutableStateOf(initialFile == null) }
+    var failure by remember(entry.id, entry.hash, entry.approval) { mutableStateOf<String?>(null) }
+    var attempt by remember(entry.id, entry.hash, entry.approval) { mutableStateOf(0) }
+    var mode by remember(entry.id, entry.hash, entry.approval) { mutableStateOf(WorkflowFileSheetMode.CHANGES) }
+
+    LaunchedEffect(entry.id, entry.hash, entry.approval, attempt) {
+        if (attempt == 0 && loaded != null) return@LaunchedEffect
+        loading = true
+        failure = null
+        runCatching { host.client.workflow(entry.id) }
+            .onSuccess { loaded = it }
+            .onFailure { failure = it.message ?: KettuStrings.t("Couldn't read the file") }
+        loading = false
+    }
+
+    val currentEntry = loaded?.entry ?: entry
+    val isChanged = currentEntry.approval == WorkflowApproval.CHANGED
+    val approvedAt = loaded?.approved?.approvedAt ?: currentEntry.approvedAt
+    val changedAt = loaded?.approved?.changedAt ?: currentEntry.changedAt
+    val hasTimes = isChanged && (approvedAt != null || changedAt != null)
+    val diff = remember(loaded?.text, loaded?.approved?.text, isChanged) {
+        val oldText = loaded?.approved?.text
+        val newText = loaded?.text
+        if (isChanged && oldText != null && newText != null) {
+            LineDiff.compute(oldText, newText, context = 3)
+        } else {
+            null
+        }
+    }
+    val hasDiff = diff != null
+    val showingDiff = hasDiff && mode == WorkflowFileSheetMode.CHANGES
+    val fileTitle = currentEntry.file?.substringAfterLast('/')?.ifBlank { null } ?: currentEntry.name
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.card,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = fileTitle,
+                    style = KettuType.navTitle,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                val copySource = loaded?.text
+                if (!copySource.isNullOrBlank()) {
+                    KettuButton(
+                        text = KettuStrings.t("Copy"),
+                        style = KettuButtonStyle.Ghost,
+                        compact = true,
+                        onClick = { onCopy(copySource) },
+                    )
+                }
+            }
+
+            if (hasDiff) {
+                KettuSegmentedControl(
+                    options = listOf(
+                        WorkflowFileSheetMode.CHANGES to KettuStrings.t("Changes"),
+                        WorkflowFileSheetMode.FILE to KettuStrings.t("Full file"),
+                    ),
+                    selected = mode,
+                    onSelect = { mode = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (hasTimes || (showingDiff && (diff.insertions > 0 || diff.deletions > 0))) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (hasTimes) {
+                        WorkflowChangedTimesRow(
+                            approvedAt = approvedAt,
+                            changedAt = changedAt,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (showingDiff && (diff.insertions > 0 || diff.deletions > 0)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (diff.insertions > 0) {
+                                Text(
+                                    text = "+${diff.insertions}",
+                                    style = KettuType.code.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                    color = colors.success,
+                                )
+                            }
+                            if (diff.deletions > 0) {
+                                Text(
+                                    text = "-${diff.deletions}",
+                                    style = KettuType.code.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                    color = colors.dangerStrong,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 460.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.codeBlock)
+                    .border(0.5.dp, colors.line, RoundedCornerShape(12.dp)),
+            ) {
+                when {
+                    loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DotMatrix(size = 18.dp, color = colors.control, animated = true)
+                        }
+                    }
+                    failure != null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(text = KettuStrings.t("Couldn't read the file"), style = KettuType.rowTitle, color = colors.ink)
+                            Text(text = failure!!, style = KettuType.facts, color = colors.dangerStrong)
+                            KettuButton(
+                                text = KettuStrings.t("Try again"),
+                                style = KettuButtonStyle.Subtle,
+                                compact = true,
+                                onClick = { attempt++ },
+                            )
+                        }
+                    }
+                    showingDiff -> {
+                        if (diff.hunks.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("No differences"),
+                                    style = KettuType.facts,
+                                    color = colors.ink3,
+                                )
+                            }
+                        } else {
+                            SelectionContainer {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(vertical = 8.dp),
+                                ) {
+                                    diff.hunks.forEachIndexed { hunkIdx, hunk ->
+                                        if (hunkIdx > 0 || hunk.start > 0) {
+                                            Text(
+                                                text = hunk.header,
+                                                style = KettuType.code.copy(fontSize = 11.sp),
+                                                color = colors.ink3,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(colors.subtle)
+                                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                        for (i in hunk.range) {
+                                            val line = diff.lines[i]
+                                            val bg = when (line.kind) {
+                                                DiffLine.Kind.ADDED -> colors.successTint
+                                                DiffLine.Kind.REMOVED -> colors.dangerTint
+                                                DiffLine.Kind.CONTEXT -> Color.Transparent
+                                            }
+                                            val fg = when (line.kind) {
+                                                DiffLine.Kind.ADDED -> colors.success
+                                                DiffLine.Kind.REMOVED -> colors.dangerStrong
+                                                DiffLine.Kind.CONTEXT -> colors.ink2
+                                            }
+                                            val prefix = when (line.kind) {
+                                                DiffLine.Kind.ADDED -> "+"
+                                                DiffLine.Kind.REMOVED -> "-"
+                                                DiffLine.Kind.CONTEXT -> " "
+                                            }
+                                            val lineNo = (line.newNumber ?: line.oldNumber)?.toString()?.padStart(3, ' ') ?: "   "
+                                            Text(
+                                                text = "$lineNo $prefix ${line.text}",
+                                                style = KettuType.code.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
+                                                color = fg,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(bg)
+                                                    .padding(horizontal = 10.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    !loaded?.text.isNullOrEmpty() -> {
+                        SelectionContainer {
+                            Text(
+                                text = loaded!!.text!!,
+                                style = KettuType.code.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
+                                color = colors.ink2,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(12.dp),
+                            )
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = KettuStrings.t("The file is gone."),
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3483,6 +3903,7 @@ private fun MarketRowItem(
     title: String,
     subtitle: String,
     icon: KettuIcon,
+    siteUrl: String? = null,
     tag: String? = null,
     tagPositive: Boolean = false,
     onClick: () -> Unit,
@@ -3503,7 +3924,17 @@ private fun MarketRowItem(
                 .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            KettuIconView(icon = icon, size = 18.dp, tint = colors.primaryInk)
+            if (!siteUrl.isNullOrBlank()) {
+                SiteIconBadge(
+                    url = siteUrl,
+                    size = 20.dp,
+                    cornerRadius = 5.dp,
+                    fallbackIcon = icon,
+                    fallbackTint = colors.primaryInk,
+                )
+            } else {
+                KettuIconView(icon = icon, size = 18.dp, tint = colors.primaryInk)
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = KettuType.rowTitle, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)

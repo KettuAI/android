@@ -132,7 +132,9 @@ import sh.kettu.kit.account.SignedInAccount
 import sh.kettu.kit.account.SignedOutReason
 import sh.kettu.kit.client.routines
 import sh.kettu.kit.model.PlanLimit
+import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.Routine
+import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.OwnRelayStatus
@@ -745,7 +747,6 @@ fun YouScreen(
     var signInFailure by remember { mutableStateOf<SignInFailure?>(null) }
     var confirmingSignOut by remember { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
-    var editingDeviceName by remember { mutableStateOf(false) }
     var starThanked by remember { mutableStateOf(false) }
 
     var activeRoutinesCount by remember { mutableStateOf<Int?>(null) }
@@ -799,7 +800,9 @@ fun YouScreen(
     }
 
     // 统计全部主机中最满的套餐限额窗口（用于 Usage 行尾预览）
-    val fullestLimit = remember(hostPairs) { pickFullestPlanLimit(hostPairs) }
+    val fullestLimit = remember(hostPairs, ui.planLimitDisplayMode, langVersion) {
+        pickFullestPlanLimit(hostPairs, ui.planLimitDisplayMode)
+    }
 
     val signedInAccount = accountStatus.accountOrNull
     val isSigningIn = accountStatus is AccountStatus.SigningIn
@@ -1062,6 +1065,7 @@ fun YouScreen(
                                             ratios = listOf(info.ratio),
                                             size = 16.dp,
                                             strokeWidth = 2.4.dp,
+                                            showRemaining = info.showRemaining,
                                         )
                                         Text(
                                             text = info.label,
@@ -1097,7 +1101,15 @@ fun YouScreen(
                         icon = KettuIcon.Phone,
                         value = effectiveDeviceName(ui.chosenDeviceName),
                         showChevron = true,
-                        onClick = { editingDeviceName = true },
+                        onClick = { onNavigate(AppRoute.YouPage(YouSubPage.Name)) },
+                    )
+                    SettingsRowDivider()
+                    SettingsItemRow(
+                        title = KettuStrings.t("Input"),
+                        icon = KettuIcon.Keyboard,
+                        value = ui.runningSendMode.localizedLabel(),
+                        showChevron = true,
+                        onClick = { onNavigate(AppRoute.YouPage(YouSubPage.Input)) },
                     )
                     SettingsRowDivider()
                     SettingsItemRow(
@@ -1280,20 +1292,6 @@ fun YouScreen(
                 }
             }
         }
-    }
-
-    // 修改本机名称对话框
-    if (editingDeviceName) {
-        EditDeviceNameDialog(
-            currentName = effectiveDeviceName(ui.chosenDeviceName),
-            defaultName = Build.MODEL ?: "Android",
-            onConfirm = { next ->
-                app.setChosenDeviceName(if (next == (Build.MODEL ?: "Android")) null else next)
-                editingDeviceName = false
-                app.showToast(if (KettuStrings.isChinese()) "设备名称已更新" else "Device name updated")
-            },
-            onDismiss = { editingDeviceName = false },
-        )
     }
 
     // 退出登录二次确认弹窗
@@ -1630,9 +1628,16 @@ private fun YouGitHubStarCard(
     }
 }
 
-private data class FullestLimitInfo(val ratio: Float, val label: String)
+private data class FullestLimitInfo(
+    val ratio: Float,
+    val label: String,
+    val showRemaining: Boolean,
+)
 
-private fun pickFullestPlanLimit(hostPairs: List<Pair<HostModel, HostUiState>>): FullestLimitInfo? {
+private fun pickFullestPlanLimit(
+    hostPairs: List<Pair<HostModel, HostUiState>>,
+    displayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
+): FullestLimitInfo? {
     var best: Pair<String, PlanLimit>? = null
     for ((_, st) in hostPairs) {
         for (agent in st.agents) {
@@ -1649,11 +1654,24 @@ private fun pickFullestPlanLimit(hostPairs: List<Pair<HostModel, HostUiState>>):
         }
     }
     val (name, limit) = best ?: return null
-    val pct = (if (limit.state == PlanLimit.State.REACHED) 100.0 else (limit.usedPercent ?: 0.0)).coerceIn(0.0, 100.0)
+    val usedPct = (if (limit.state == PlanLimit.State.REACHED) 100.0 else (limit.usedPercent ?: 0.0)).coerceIn(0.0, 100.0)
+    val usedInt = usedPct.roundToInt()
+    val shownInt = displayMode.shownPercent(usedInt)
+    val label = if (displayMode == PlanLimitDisplayMode.LEFT) {
+        KettuStrings.tf("%lld%% left · %@", shownInt, name)
+    } else {
+        "$shownInt% · $name"
+    }
     return FullestLimitInfo(
-        ratio = (pct / 100.0).toFloat(),
-        label = "${pct.roundToInt()}% · $name",
+        ratio = (usedPct / 100.0).toFloat(),
+        label = label,
+        showRemaining = displayMode.showsRemaining,
     )
+}
+
+internal fun RunningSendMode.localizedLabel(): String = when (this) {
+    RunningSendMode.QUEUE -> KettuStrings.t("Queue")
+    RunningSendMode.STEER -> KettuStrings.t("Send now")
 }
 
 private fun formatHostReachShort(
@@ -1679,7 +1697,9 @@ fun YouSubPageScreen(
 
     when (page) {
         YouSubPage.Account -> AccountSettingsSubScreen(app = app, activity = activity, onBack = onBack)
+        YouSubPage.Name -> DeviceNameSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Connection -> ConnectionSettingsSubScreen(app = app, onBack = onBack, onNavigate = onNavigate)
+        YouSubPage.Input -> InputSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Notifications -> NotificationsSettingsSubScreen(
             app = app,
             activity = activity,
@@ -1692,7 +1712,212 @@ fun YouSubPageScreen(
         YouSubPage.Storage -> StorageSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Help -> HelpSettingsSubScreen(app = app, activity = activity, onBack = onBack, onNavigate = onNavigate)
         YouSubPage.WhatsNew -> WhatsNewSettingsSubScreen(app = app, activity = activity, onBack = onBack)
-        YouSubPage.About -> AboutSettingsSubScreen(app = app, activity = activity, onBack = onBack)
+        YouSubPage.About -> AboutSettingsSubScreen(app = app, activity = activity, onBack = onBack, onNavigate = onNavigate)
+        YouSubPage.Acknowledgements -> AcknowledgementsSettingsSubScreen(app = app, activity = activity, onBack = onBack)
+    }
+}
+
+// ============================================================================
+// Device Name sub-screen (1:1 parity with iOS DeviceNameSettingView)
+// ============================================================================
+
+@Composable
+private fun DeviceNameSettingsSubScreen(
+    app: AppModel,
+    onBack: () -> Unit,
+) {
+    val _lang = LocalLanguageVersion.current
+    val ui by app.state.collectAsState()
+    val colors = Palette.colors
+    val suggestedName = remember { Build.MODEL?.trim()?.takeIf { it.isNotEmpty() } ?: "Android" }
+    val currentEffective = effectiveDeviceName(ui.chosenDeviceName)
+    var draft by remember(ui.chosenDeviceName) { mutableStateOf(currentEffective) }
+    val cleaned = remember(draft) { draft.trim().replace(Regex("\\s+"), " ").takeIf { it.isNotEmpty() } }
+    val canSave = cleaned != null && cleaned != currentEffective
+    val deviceWord = if (KettuStrings.isChinese()) "设备" else "device"
+
+    fun save() {
+        val value = cleaned ?: return
+        app.setChosenDeviceName(if (value == suggestedName) null else value)
+        app.showToast(if (KettuStrings.isChinese()) "设备名称已更新" else "Device name updated")
+        onBack()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.desk)
+            .navigationBarsPadding(),
+    ) {
+        SettingsTopBar(
+            title = KettuStrings.t("Name"),
+            onBack = onBack,
+            trailing = {
+                TextButton(
+                    onClick = ::save,
+                    enabled = canSave,
+                ) {
+                    Text(
+                        text = KettuStrings.t("Save"),
+                        style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (canSave) colors.control else colors.faint,
+                    )
+                }
+            },
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(key = "device_name_input") {
+                SettingsGroupSection(
+                    footer = KettuStrings.tf(
+                        "Computers you pair with from now on show this name. To change it on a computer this %@ already reaches, open that computer's page.",
+                        deviceWord,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = suggestedName,
+                                    style = KettuType.body,
+                                    color = colors.faint,
+                                )
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it.take(64) },
+                                singleLine = true,
+                                textStyle = KettuType.body.copy(color = colors.ink),
+                                cursorBrush = SolidColor(colors.control),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (draft.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.subtle)
+                                    .clickable { draft = "" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KettuIconView(icon = KettuIcon.Close, size = 13.dp, tint = colors.ink3)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (ui.chosenDeviceName != null) {
+                item(key = "device_name_reset") {
+                    SettingsGroupSection {
+                        SettingsItemRow(
+                            title = if (KettuStrings.isChinese()) "恢复默认名称" else "Reset to default",
+                            value = suggestedName,
+                            icon = KettuIcon.Refresh,
+                            onClick = {
+                                app.setChosenDeviceName(null)
+                                app.showToast(if (KettuStrings.isChinese()) "已恢复默认名称" else "Reset to default name")
+                                onBack()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Device-local Input & Send preferences (1:1 parity with iOS InputSettingsView)
+// ============================================================================
+
+@Composable
+private fun InputSettingsSubScreen(
+    app: AppModel,
+    onBack: () -> Unit,
+) {
+    val _lang = LocalLanguageVersion.current
+    val ui by app.state.collectAsState()
+    val colors = Palette.colors
+    val deviceWord = if (KettuStrings.isChinese()) "设备" else "device"
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.desk)
+            .navigationBarsPadding(),
+    ) {
+        SettingsTopBar(title = KettuStrings.t("Input"), onBack = onBack)
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item(key = "input_keyboard") {
+                SettingsGroupSection(
+                    header = KettuStrings.t("Keyboard"),
+                    footer = KettuStrings.t(
+                        "When on, the keyboard's Return key becomes Send and submits your message. With a hardware keyboard, press Return to send and Shift+Return for a new line. When off, Return inserts a new line.",
+                    ),
+                ) {
+                    SettingsItemRow(
+                        title = KettuStrings.t("Send with Return"),
+                        icon = KettuIcon.Send,
+                        trailing = {
+                            KettuSwitch(
+                                checked = ui.returnToSend,
+                                onCheckedChange = { app.setReturnToSend(it) },
+                            )
+                        },
+                        onClick = { app.setReturnToSend(!ui.returnToSend) },
+                    )
+                }
+            }
+
+            item(key = "input_running_send") {
+                SettingsGroupSection(
+                    header = KettuStrings.t("While a turn is running"),
+                    footer = KettuStrings.tf(
+                        "Applies only on this %@. Hold the Send button to choose the other action for a single message. Agents that cannot steer still queue.",
+                        deviceWord,
+                    ),
+                ) {
+                    SettingsItemRow(
+                        title = KettuStrings.t("Queue"),
+                        subtitle = KettuStrings.t("Waits in the queue until this turn ends."),
+                        trailing = {
+                            if (ui.runningSendMode == RunningSendMode.QUEUE) {
+                                KettuIconView(icon = KettuIcon.Check, size = 18.dp, tint = colors.control)
+                            }
+                        },
+                        onClick = { app.setRunningSendMode(RunningSendMode.QUEUE) },
+                    )
+                    SettingsRowDivider()
+                    SettingsItemRow(
+                        title = KettuStrings.t("Send now"),
+                        subtitle = KettuStrings.t("Sends into this turn right away when the agent supports it."),
+                        trailing = {
+                            if (ui.runningSendMode == RunningSendMode.STEER) {
+                                KettuIconView(icon = KettuIcon.Check, size = 18.dp, tint = colors.control)
+                            }
+                        },
+                        onClick = { app.setRunningSendMode(RunningSendMode.STEER) },
+                    )
+                }
+            }
+        }
     }
 }
 

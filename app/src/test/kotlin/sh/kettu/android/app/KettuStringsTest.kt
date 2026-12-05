@@ -251,6 +251,8 @@ class KettuStringsTest {
                 "Bots",
                 "CLI",
                 "Cloudflare Workers",
+                "Computer use",
+                "DevTools Protocol",
                 "Flow",
                 "Flowchart",
                 "Git",

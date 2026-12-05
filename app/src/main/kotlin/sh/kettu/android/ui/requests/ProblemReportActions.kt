@@ -294,7 +294,7 @@ fun EditProblemReportSheet(
     val scope = rememberCoroutineScope()
 
     var description by remember(draft.entryId) { mutableStateOf(draft.description) }
-    var range by remember(draft.entryId) { mutableStateOf(ReportRange.HOUR) }
+    var range by remember(draft.entryId) { mutableStateOf<ReportRange>(ReportRange.HOUR) }
     var includeTitles by remember(draft.entryId) { mutableStateOf(false) }
     var includeMessages by remember(draft.entryId) { mutableStateOf(false) }
     var includeVerbose by remember(draft.entryId) { mutableStateOf(false) }

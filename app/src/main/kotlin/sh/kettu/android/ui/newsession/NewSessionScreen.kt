@@ -31,6 +31,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +56,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -61,6 +72,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -140,6 +152,9 @@ import sh.kettu.kit.model.NewWorktree
 import sh.kettu.kit.model.Pace
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectWorktreeSettings
+import sh.kettu.kit.model.ReturnKeyAction
+import sh.kettu.kit.model.ReturnKeyModifiers
+import sh.kettu.kit.model.ReturnKeyPolicy
 import sh.kettu.kit.model.StepBy
 import sh.kettu.kit.model.StepPick
 import sh.kettu.kit.model.TaskStart
@@ -1092,6 +1107,13 @@ fun NewSessionScreen(
                             color = colors.faint,
                         )
                     }
+                    val canReturnSubmit = (draft.isNotBlank() || attachmentsState.isNotEmpty) &&
+                        !attachmentsState.isBusy && !submitting && isOnline &&
+                        selectedAgentId != null && branchError == null &&
+                        (
+                            composeKind == ComposeKind.Session ||
+                                (selectedWorkflow != null && selectedProjectPath != null && attachmentsState.isEmpty)
+                            )
                     BasicTextField(
                         value = draft,
                         onValueChange = {
@@ -1101,7 +1123,43 @@ fun NewSessionScreen(
                         textStyle = KettuType.body.copy(color = colors.ink),
                         cursorBrush = SolidColor(colors.control),
                         maxLines = 6,
-                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = if (ui.returnToSend) ImeAction.Send else ImeAction.Default,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (ui.returnToSend && canReturnSubmit) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    submit()
+                                }
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                if (keyEvent.key != Key.Enter && keyEvent.key != Key.NumPadEnter) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                val action = ReturnKeyPolicy.resolveHardwareReturn(
+                                    returnToSend = ui.returnToSend,
+                                    hasSubmitHandler = canReturnSubmit,
+                                    isComposing = false,
+                                    modifiers = ReturnKeyModifiers(
+                                        shift = keyEvent.isShiftPressed,
+                                        alt = keyEvent.isAltPressed,
+                                        meta = keyEvent.isMetaPressed,
+                                        ctrl = keyEvent.isCtrlPressed,
+                                    ),
+                                )
+                                if (action == ReturnKeyAction.SUBMIT) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    submit()
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                     )
                 }
 

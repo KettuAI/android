@@ -41,6 +41,8 @@ import sh.kettu.kit.client.detachBotSession
 import sh.kettu.kit.client.dismissUpdate
 import sh.kettu.kit.client.downloadUpdate
 import sh.kettu.kit.client.hostDetails
+import sh.kettu.kit.client.hostSettings
+import sh.kettu.kit.client.pluginRefs
 import sh.kettu.kit.client.readBotAvatar
 import sh.kettu.kit.client.restartToUpdate
 import sh.kettu.kit.client.retryPendingBotRequest
@@ -77,6 +79,7 @@ import sh.kettu.kit.model.FieldPatch
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.HostCache
 import sh.kettu.kit.model.HostDetails
+import sh.kettu.kit.model.HostDiagnosticsStatus
 import sh.kettu.kit.model.HostEventMessage
 import sh.kettu.kit.model.HostLoad
 import sh.kettu.kit.model.HostLoadProtocol
@@ -85,6 +88,8 @@ import sh.kettu.kit.model.HostUpdateTracker
 import sh.kettu.kit.model.LiveLoad
 import sh.kettu.kit.model.OpenRequests
 import sh.kettu.kit.model.PlanLimit
+import sh.kettu.kit.model.PluginMentionDecl
+import sh.kettu.kit.model.PluginRefSource
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.SessionDraft
@@ -164,6 +169,10 @@ data class HostUiState(
     val updateReadyVersion: String? = null,
     /** 主机 `host.info` 详情与能力标记（含 `updates`、`remoteUpdateFlow` 等）。 */
     val hostDetails: HostDetails? = null,
+    /** Whether Kettu Cloud features are enabled on this host (defaults to true until read). */
+    val cloudEnabled: Boolean = true,
+    /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
+    val diagnosticsStatus: HostDiagnosticsStatus? = null,
     /** 远程更新全生命周期客户端状态机（含瞬时操作态、跨断连重启会话与升级完成提示）。 */
     val updateTracker: HostUpdateTracker = HostUpdateTracker(),
     val load: HostLoad? = null,
@@ -183,9 +192,14 @@ data class HostUiState(
     val connectionEpoch: Long = 0L,
     val openRequests: List<OpenRequests> = emptyList(),
     val planLimits: List<PlanLimit> = emptyList(),
+    /** Installed plugin `@` mention & link-card sources returned by `plugins.refs`. */
+    val pluginRefSources: List<PluginRefSource> = emptyList(),
     val loaded: Boolean = false,
     val actionError: String? = null,
 ) {
+    /** Flattened list of `(plugin, mentionSource)` pairs available for composer `@` search. */
+    val pluginMentionSources: List<Pair<PluginRefSource, PluginMentionDecl>>
+        get() = pluginRefSources.flatMap { plugin -> plugin.mentions.map { plugin to it } }
     /** True when both an official Kettu relay and an owner-hosted relay are available for this host. */
     val hasDualRelay: Boolean
         get() = ownRelay != null && usesKettuRelay
@@ -981,10 +995,20 @@ class HostModel(
                     }
                     HostAttention.fromEvent(parsed.json)?.let { app?.onAttention(this@HostModel, it) }
                     val adminEvent = (parsed.json as? JsonObject)?.let { HostAdminEvent.fromJson(it) }
-                    if (adminEvent is HostAdminEvent.UpdatesChanged) {
-                        applyUpdateStatus(adminEvent.status)
-                    } else if (adminEvent is HostAdminEvent.Discovery || adminEvent is HostAdminEvent.DeviceJoined) {
-                        app?.onHostAdminPairingEvent(this@HostModel, adminEvent)
+                    when (adminEvent) {
+                        is HostAdminEvent.UpdatesChanged -> applyUpdateStatus(adminEvent.status)
+                        is HostAdminEvent.SettingsChanged -> applyCloudEnabled(adminEvent.settings.cloudEnabled)
+                        is HostAdminEvent.DiagnosticsChanged -> applyDiagnosticsStatus(adminEvent.status)
+                        is HostAdminEvent.Discovery,
+                        is HostAdminEvent.DeviceJoined,
+                        -> app?.onHostAdminPairingEvent(this@HostModel, adminEvent)
+                        else -> Unit
+                    }
+                    val otherEventName = (parsed.json as? JsonObject)
+                        ?.get("event")
+                        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                    if (otherEventName == "plugins.changed") {
+                        scope.launch { refreshPluginRefs() }
                     }
                 }
                 if (affectsLists) {
@@ -1452,6 +1476,32 @@ class HostModel(
         }
     }
 
+    /** Updates the cached host `cloud.enabled` flag in [HostUiState]. */
+    fun applyCloudEnabled(enabled: Boolean) {
+        _state.update { cur -> if (cur.cloudEnabled == enabled) cur else cur.copy(cloudEnabled = enabled) }
+    }
+
+    /** Updates the cached host diagnostics status in [HostUiState]. */
+    fun applyDiagnosticsStatus(status: HostDiagnosticsStatus) {
+        _state.update { cur -> cur.copy(diagnosticsStatus = status) }
+    }
+
+    /** Refreshes the host's `cloud.enabled` setting from `settings.get`. */
+    suspend fun refreshCloudEnabled(): Boolean {
+        if (!isOnline) return _state.value.cloudEnabled
+        val settings = runCatching { client.hostSettings() }.getOrNull() ?: return _state.value.cloudEnabled
+        applyCloudEnabled(settings.cloudEnabled)
+        return settings.cloudEnabled
+    }
+
+    /** Refreshes plugin `@` mention & link-card declarations from `plugins.refs` (ignored on older hosts). */
+    suspend fun refreshPluginRefs(): List<PluginRefSource> {
+        if (!isOnline) return _state.value.pluginRefSources
+        val refs = runCatching { client.pluginRefs() }.getOrNull() ?: return _state.value.pluginRefSources
+        _state.update { cur -> if (cur.pluginRefSources == refs) cur else cur.copy(pluginRefSources = refs) }
+        return refs
+    }
+
     /** 并发读取 `host.info` 与 `updates.status`，并对跨断连重启会话执行版本升级和解。 */
     suspend fun refreshUpdateAdminState() {
         val details = runCatching { client.hostDetails() }.getOrNull()
@@ -1463,6 +1513,8 @@ class HostModel(
                 )
             }
         }
+        runCatching { client.hostSettings() }.getOrNull()?.let { applyCloudEnabled(it.cloudEnabled) }
+        runCatching { refreshPluginRefs() }
         val supportsUpdates = details?.updates ?: _state.value.hostDetails?.updates ?: true
         val latest = if (supportsUpdates) {
             runCatching { client.updateStatus() }.getOrNull()

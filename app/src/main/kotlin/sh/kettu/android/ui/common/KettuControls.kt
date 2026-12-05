@@ -584,13 +584,20 @@ fun WorkflowSegmentedRing(
     }
 }
 
-/** 套餐限额单环或同心多环（外圈到内圈依次对应各窗口：<70% 蓝，70% 起琥珀，90% 起红）。 */
+/**
+ * Single or concentric plan-limit rings (outer to inner per window).
+ *
+ * [ratios] always carry used shares (`0f..1f`) so severity colors stay anchored to usage
+ * (`<70%` blue, `70..89%` amber, `>=90%` red). When [showRemaining] is true, the arc sweep
+ * reflects the remaining share (`1f - ratio`).
+ */
 @Composable
 fun ConcentricLimitRings(
     ratios: List<Float>,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
     strokeWidth: Dp = 4.5.dp,
+    showRemaining: Boolean = false,
 ) {
     val colors = Palette.colors
     val safeRatios = if (ratios.isEmpty()) listOf(0f) else ratios.take(4)
@@ -598,13 +605,14 @@ fun ConcentricLimitRings(
         val sw = strokeWidth.toPx()
         val gap = 2.5.dp.toPx()
         safeRatios.forEachIndexed { idx, raw ->
-            val r = raw.coerceIn(0f, 1f)
+            val used = raw.coerceIn(0f, 1f)
+            val display = if (showRemaining) (1f - used).coerceIn(0f, 1f) else used
             val inset = sw / 2f + idx * (sw + gap)
             val diameter = this.size.minDimension - inset * 2f
             if (diameter <= 4f) return@forEachIndexed
             val arcColor = when {
-                r >= 0.90f -> colors.limitBad
-                r >= 0.70f -> colors.limitWarn
+                used >= 0.90f -> colors.limitBad
+                used >= 0.70f -> colors.limitWarn
                 else -> colors.limitOk
             }
             drawArc(
@@ -616,11 +624,11 @@ fun ConcentricLimitRings(
                 size = Size(diameter, diameter),
                 style = Stroke(width = sw),
             )
-            if (r > 0f) {
+            if (display > 0f) {
                 drawArc(
                     color = arcColor,
                     startAngle = -90f,
-                    sweepAngle = 360f * r,
+                    sweepAngle = 360f * display,
                     useCenter = false,
                     topLeft = Offset(inset, inset),
                     size = Size(diameter, diameter),
@@ -930,7 +938,7 @@ fun KettuToastBar(
     }
 }
 
-/** 打开外部链接前的安全确认弹窗，显示完整地址（SEC-6）。 */
+/** External link confirmation dialog displaying the site's favicon, host, and full address. */
 @Composable
 fun LinkConfirmationDialog(
     url: String,
@@ -938,23 +946,81 @@ fun LinkConfirmationDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val parsed = remember(url) { runCatching { java.net.URI(url) }.getOrNull() }
+    val rawHost = parsed?.host?.takeIf { it.isNotBlank() }
+    val displaySite = remember(rawHost) {
+        rawHost?.let { if (it.startsWith("www.", ignoreCase = true)) it.drop(4) else it }
+    }
+    val lookalikeUser = parsed?.userInfo?.takeIf { it.isNotBlank() }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
         title = {
-            Text(
-                text = KettuStrings.t("Open link?"),
-                style = KettuType.navTitle,
-                color = colors.ink,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(colors.codeBlock),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SiteIconBadge(
+                        url = url,
+                        size = 20.dp,
+                        cornerRadius = 4.dp,
+                        fallbackIcon = KettuIcon.Globe,
+                        fallbackTint = colors.ink2,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displaySite ?: KettuStrings.t("Open this link?"),
+                        style = KettuType.navTitle,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (displaySite != null) {
+                        Text(
+                            text = KettuStrings.t("Open this link?"),
+                            style = KettuType.facts,
+                            color = colors.ink3,
+                        )
+                    }
+                }
+            }
         },
         text = {
-            SelectionContainer {
-                Text(
-                    text = url,
-                    style = KettuType.code,
-                    color = colors.ink2,
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SelectionContainer {
+                    Text(
+                        text = url,
+                        style = KettuType.code,
+                        color = colors.ink2,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.codeBlock)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
+                if (lookalikeUser != null && displaySite != null) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        KettuIconView(icon = KettuIcon.AlertCircle, size = 14.dp, tint = colors.warning)
+                        Text(
+                            text = KettuStrings.tf("This link goes to %@, not %@.", displaySite, lookalikeUser),
+                            style = KettuType.facts,
+                            color = colors.warning,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {

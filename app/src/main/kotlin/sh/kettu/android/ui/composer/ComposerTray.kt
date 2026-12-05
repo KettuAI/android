@@ -30,6 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
@@ -54,6 +56,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -65,12 +76,16 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +111,7 @@ import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.rememberBottomCornerMetrics
 import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
+import sh.kettu.kit.client.searchMentions
 import sh.kettu.kit.model.ActiveSpeed
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
@@ -104,6 +120,18 @@ import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.OutputSpeed
 import sh.kettu.kit.model.PastedText
 import sh.kettu.kit.model.PathFilter
+import sh.kettu.kit.model.PlanLimitDisplayMode
+import sh.kettu.kit.model.PluginMention
+import sh.kettu.kit.model.PluginMentionDecl
+import sh.kettu.kit.model.PluginMentionItem
+import sh.kettu.kit.model.PluginMentionRef
+import sh.kettu.kit.model.PluginMentionResult
+import sh.kettu.kit.model.PluginRefSource
+import sh.kettu.kit.model.PluginText
+import sh.kettu.kit.model.ReturnKeyAction
+import sh.kettu.kit.model.ReturnKeyModifiers
+import sh.kettu.kit.model.ReturnKeyPolicy
+import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.QueuePresentationState
 import sh.kettu.kit.model.ReplyAnnotation
@@ -113,6 +141,7 @@ import sh.kettu.kit.model.UnsentMessage
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.activeSpeed
 import sh.kettu.kit.model.cardWindows
+import sh.kettu.kit.model.holding
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import sh.kettu.kit.model.shownEffortLabel
@@ -150,6 +179,10 @@ fun ComposerTray(
 
     val sessionState by sessionModel.state.collectAsState()
     val hostState by host.state.collectAsState()
+    val appState = host.app?.state?.collectAsState()?.value
+    val planDisplayMode = appState?.planLimitDisplayMode ?: PlanLimitDisplayMode.USED
+    val returnToSend = appState?.returnToSend ?: false
+    val runningSendMode = appState?.runningSendMode ?: RunningSendMode.QUEUE
 
     val view = sessionState.sessionView
     val summary = sessionState.summary
@@ -252,8 +285,64 @@ fun ComposerTray(
     }
 
     val inlineAtToken = remember(draft) { extractTrailingAtQuery(draft) }
-    LaunchedEffect(inlineAtToken) {
-        if (inlineAtToken != null) ensureProjectFilesLoaded()
+    val pluginMentionSources = hostState.pluginMentionSources
+    var pluginMentionGroups by remember(host.id) { mutableStateOf<List<PluginMentionGroup>>(emptyList()) }
+    var loadingPluginMentions by remember(host.id) { mutableStateOf(false) }
+
+    LaunchedEffect(inlineAtToken, isOnline) {
+        if (inlineAtToken != null) {
+            ensureProjectFilesLoaded()
+            if (isOnline && hostState.pluginRefSources.isEmpty()) {
+                host.refreshPluginRefs()
+            }
+        }
+    }
+
+    LaunchedEffect(inlineAtToken, isOnline, pluginMentionSources) {
+        val query = inlineAtToken
+        if (query == null || !isOnline || pluginMentionSources.isEmpty()) {
+            pluginMentionGroups = emptyList()
+            loadingPluginMentions = false
+            return@LaunchedEffect
+        }
+        loadingPluginMentions = true
+        delay(180L)
+        val results = coroutineScope {
+            pluginMentionSources.map { (plugin, source) ->
+                async {
+                    try {
+                        when (val res = host.client.searchMentions(plugin.pluginId, source.id, query)) {
+                            is PluginMentionResult.Found -> PluginMentionGroup(
+                                plugin = plugin,
+                                source = source,
+                                items = res.items,
+                            )
+                            is PluginMentionResult.Failed -> PluginMentionGroup(
+                                plugin = plugin,
+                                source = source,
+                                items = emptyList(),
+                                failure = res.error.code,
+                            )
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        PluginMentionGroup(
+                            plugin = plugin,
+                            source = source,
+                            items = emptyList(),
+                            failure = "unavailable",
+                        )
+                    }
+                }
+            }.awaitAll()
+        }
+        pluginMentionGroups = results
+        loadingPluginMentions = false
+    }
+
+    val visiblePluginGroups = remember(pluginMentionGroups) {
+        pluginMentionGroups.filter { it.items.isNotEmpty() || it.failure != null }
     }
     val inlineMentionFiles = remember(inlineAtToken, projectFiles) {
         val q = inlineAtToken ?: return@remember emptyList()
@@ -274,19 +363,45 @@ fun ComposerTray(
     // 计算当前是否可发送
     val hasPayload = sessionState.hasDraftPayload
     val uploading = sessionState.uploading > 0
+    val supportsSteering = remember(agentId, hostState.agents) {
+        hostState.agents.firstOrNull { it.id == agentId }?.capabilities?.steering == true
+    }
+    val effectiveRunningMode = runningSendMode.effectiveMode(supportsSteering = supportsSteering)
+    val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
 
     fun dispatchSend(steerNow: Boolean = false) {
         if (!hasPayload || isArchived || uploading) return
         sessionModel.send(steerNow = steerNow)
     }
 
-    // 提取当前 Agent 的限额环比例
+    fun dispatchDefaultSend() {
+        if (!hasPayload || isArchived || uploading) return
+        if (isRunning) {
+            sessionModel.send(runningMode = runningSendMode)
+        } else {
+            sessionModel.send(steerNow = false)
+        }
+    }
+
+    // Resolve plan limits isolated to the active model pool (matches iOS PlanLimit.holding)
     val currentAgent = remember(agentId, hostState.agents) {
         hostState.agents.firstOrNull { it.id == agentId }
     }
-    val limitRatios = remember(currentAgent) {
+    val activeModelForLimits = remember(modelOption, sessionState.pendingSwitchAgentId, summary?.model) {
+        modelOption
+            ?: if (sessionState.pendingSwitchAgentId == null) {
+                ConfigOption.modelOption(null, summary?.model)
+            } else {
+                null
+            }
+    }
+    val limitRatios = remember(currentAgent, activeModelForLimits) {
         val nowMs = System.currentTimeMillis().toDouble()
-        currentAgent?.limits?.cardWindows(nowMs)?.map { it.percent / 100f } ?: emptyList()
+        currentAgent?.limits
+            ?.holding(activeModelForLimits)
+            ?.cardWindows(nowMs)
+            ?.map { it.percent / 100f }
+            ?: emptyList()
     }
     val usage = sessionState.sessionUsage
 
@@ -425,19 +540,28 @@ fun ComposerTray(
             )
         }
 
-        // 6. 内联 `@` 文件模糊提及浮层
+        // 6. Inline `@` mention popup (project files + installed plugin mention sources)
         AnimatedVisibility(
-            visible = inlineAtToken != null && (inlineMentionFiles.isNotEmpty() || loadingProjectFiles),
+            visible = inlineAtToken != null &&
+                (inlineMentionFiles.isNotEmpty() || visiblePluginGroups.isNotEmpty() || loadingProjectFiles || loadingPluginMentions),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
             InlineMentionFilesPopup(
                 paths = inlineMentionFiles,
-                loading = loadingProjectFiles,
-                onPick = { path ->
+                pluginGroups = visiblePluginGroups,
+                loading = loadingProjectFiles || loadingPluginMentions,
+                onPickFile = { path ->
                     val replaced = replaceTrailingAtQuery(draft, "@$path ")
                     sessionModel.updateDraft(replaced)
                     sessionModel.addSharedFile(path)
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                },
+                onPickPlugin = { group, item ->
+                    val ref = group.toRef(item)
+                    val replaced = replaceTrailingAtQuery(draft, "@${ref.word} ")
+                    sessionModel.updateDraft(replaced)
+                    sessionModel.addPluginMention(ref)
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 },
             )
@@ -464,9 +588,10 @@ fun ComposerTray(
                 onDismissErrors = { sessionModel.dismissAttachmentErrors() },
             )
 
-            // 7.1b Annotations, collapsed long pastes, and mentioned project files
+            // 7.1b Annotations, collapsed long pastes, mentioned project files, and plugin mentions
             val hasSecondaryChips = sessionState.annotations.isNotEmpty() ||
                 sessionState.pendingFiles.isNotEmpty() ||
+                sessionState.pendingPluginMentions.isNotEmpty() ||
                 sessionState.pasted.isNotEmpty()
 
             if (hasSecondaryChips) {
@@ -497,6 +622,13 @@ fun ComposerTray(
                             onRemove = { sessionModel.removeSharedFile(path) },
                         )
                     }
+                    sessionState.pendingPluginMentions.forEach { mention ->
+                        AttachmentChip(
+                            icon = KettuIcon.Puzzle,
+                            label = "@${mention.word}",
+                            onRemove = { sessionModel.removePluginMention(mention) },
+                        )
+                    }
                 }
             }
 
@@ -512,6 +644,7 @@ fun ComposerTray(
                         isArchived -> KettuStrings.t("Session is archived")
                         !isOnline -> KettuStrings.t("Offline — messages queue until reconnected")
                         switchTargetId != null -> KettuStrings.t("Message for new agent…")
+                        isRunning && steersByDefault -> KettuStrings.t("Send into this turn…")
                         isRunning -> KettuStrings.t("Queue a follow-up…")
                         else -> KettuStrings.t("Message…")
                     }
@@ -523,6 +656,7 @@ fun ComposerTray(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val canReturnSubmit = hasPayload && !isArchived && !uploading
                 BasicTextField(
                     value = draft,
                     onValueChange = { incoming ->
@@ -541,7 +675,43 @@ fun ComposerTray(
                     textStyle = KettuType.body.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.control),
                     maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = if (returnToSend) ImeAction.Send else ImeAction.Default,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (returnToSend && canReturnSubmit) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                dispatchDefaultSend()
+                            }
+                        },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            if (keyEvent.key != Key.Enter && keyEvent.key != Key.NumPadEnter) {
+                                return@onPreviewKeyEvent false
+                            }
+                            val action = ReturnKeyPolicy.resolveHardwareReturn(
+                                returnToSend = returnToSend,
+                                hasSubmitHandler = canReturnSubmit,
+                                isComposing = false,
+                                modifiers = ReturnKeyModifiers(
+                                    shift = keyEvent.isShiftPressed,
+                                    alt = keyEvent.isAltPressed,
+                                    meta = keyEvent.isMetaPressed,
+                                    ctrl = keyEvent.isCtrlPressed,
+                                ),
+                            )
+                            if (action == ReturnKeyAction.SUBMIT) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                dispatchDefaultSend()
+                                true
+                            } else {
+                                false
+                            }
+                        },
                 )
             }
 
@@ -645,22 +815,29 @@ fun ComposerTray(
 
                 // 右侧发送 / 排队 / 停止按钮组
                 if (isRunning) {
-                    // 运行态若有输入内容：左侧排队钮（短按 Queue next，长按弹 Steer now 菜单，48dp 热区 + 语义标签）
+                    // Running state with draft: primary tap uses device runningSendMode (falling back to Queue when
+                    // the agent cannot steer); long press opens the menu to pick the other action for a single message.
                     if (hasPayload && !isArchived) {
-                        val queueLabel = KettuStrings.t("Queue next")
+                        val primaryLabel = if (steersByDefault) {
+                            KettuStrings.t("Send now")
+                        } else {
+                            KettuStrings.t("Queue next")
+                        }
+                        val primaryIcon = if (steersByDefault) KettuIcon.Bolt else KettuIcon.Queue
+                        val primaryBg = if (steersByDefault) colors.fox else colors.control
                         Box {
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .semantics {
-                                        contentDescription = queueLabel
+                                        contentDescription = primaryLabel
                                         role = Role.Button
                                     }
                                     .clip(CircleShape)
                                     .combinedClickable(
                                         onClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            dispatchSend(steerNow = false)
+                                            dispatchDefaultSend()
                                         },
                                         onLongClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -673,10 +850,10 @@ fun ComposerTray(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(colors.control),
+                                        .background(primaryBg),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = Color.White)
+                                    KettuIconView(icon = primaryIcon, size = 16.dp, tint = Color.White)
                                 }
                             }
                             DropdownMenu(
@@ -684,48 +861,58 @@ fun ComposerTray(
                                 onDismissRequest = { showSteerMenu = false },
                                 modifier = Modifier.background(colors.raised),
                             ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(
-                                                text = KettuStrings.t("Queue next"),
-                                                style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                                color = colors.ink,
-                                            )
-                                            Text(
-                                                text = KettuStrings.t("Send after current turn finishes"),
-                                                style = KettuType.tag,
-                                                color = colors.ink3,
-                                            )
-                                        }
-                                    },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = colors.control) },
-                                    onClick = {
-                                        showSteerMenu = false
-                                        dispatchSend(steerNow = false)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(
-                                                text = KettuStrings.t("Steer now"),
-                                                style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                                color = colors.fox,
-                                            )
-                                            Text(
-                                                text = KettuStrings.t("Interrupt and redirect this turn"),
-                                                style = KettuType.tag,
-                                                color = colors.ink3,
-                                            )
-                                        }
-                                    },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Bolt, size = 16.dp, tint = colors.fox) },
-                                    onClick = {
-                                        showSteerMenu = false
-                                        dispatchSend(steerNow = true)
-                                    },
-                                )
+                                val menuOrder = if (steersByDefault) {
+                                    listOf(RunningSendMode.STEER, RunningSendMode.QUEUE)
+                                } else {
+                                    listOf(RunningSendMode.QUEUE, RunningSendMode.STEER)
+                                }
+                                menuOrder.forEach { mode ->
+                                    if (mode == RunningSendMode.STEER) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(
+                                                        text = KettuStrings.t("Send now"),
+                                                        style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                                        color = colors.fox,
+                                                    )
+                                                    Text(
+                                                        text = KettuStrings.t("Sends it into this turn straight away"),
+                                                        style = KettuType.tag,
+                                                        color = colors.ink3,
+                                                    )
+                                                }
+                                            },
+                                            leadingIcon = { KettuIconView(icon = KettuIcon.Bolt, size = 16.dp, tint = colors.fox) },
+                                            onClick = {
+                                                showSteerMenu = false
+                                                dispatchSend(steerNow = true)
+                                            },
+                                        )
+                                    } else {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(
+                                                        text = KettuStrings.t("Queue it"),
+                                                        style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                                        color = colors.ink,
+                                                    )
+                                                    Text(
+                                                        text = KettuStrings.t("Sends when this turn ends"),
+                                                        style = KettuType.tag,
+                                                        color = colors.ink3,
+                                                    )
+                                                }
+                                            },
+                                            leadingIcon = { KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = colors.control) },
+                                            onClick = {
+                                                showSteerMenu = false
+                                                dispatchSend(steerNow = false)
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -844,6 +1031,7 @@ fun ComposerTray(
             resolvedProjectName,
             isScratch,
             limitRatios,
+            planDisplayMode,
             usage,
             sessionState.outputSpeed,
             promptCacheIndicator,
@@ -854,6 +1042,7 @@ fun ComposerTray(
                 projectName = resolvedProjectName,
                 isScratch = isScratch,
                 limitRatios = limitRatios,
+                showRemainingLimits = planDisplayMode.showsRemaining,
                 usage = usage,
                 outputSpeed = sessionState.outputSpeed,
                 promptCache = promptCacheIndicator,
@@ -1275,13 +1464,34 @@ private fun InlineSlashCommandPopup(
     }
 }
 
+/** One plugin mention source's search results for the composer's `@` menu. */
+internal data class PluginMentionGroup(
+    val plugin: PluginRefSource,
+    val source: PluginMentionDecl,
+    val items: List<PluginMentionItem>,
+    val failure: String? = null,
+) {
+    val id: String get() = "${plugin.pluginId}:${source.id}"
+
+    fun toRef(item: PluginMentionItem): PluginMentionRef = PluginMentionRef(
+        pluginId = plugin.pluginId,
+        source = source.id,
+        item = item.id,
+        word = PluginMention.wordFor(item),
+        name = item.title,
+    )
+}
+
 @Composable
 private fun InlineMentionFilesPopup(
     paths: List<String>,
+    pluginGroups: List<PluginMentionGroup>,
     loading: Boolean,
-    onPick: (String) -> Unit,
+    onPickFile: (String) -> Unit,
+    onPickPlugin: (PluginMentionGroup, PluginMentionItem) -> Unit,
 ) {
     val colors = Palette.colors
+    val locale = if (KettuStrings.isChinese()) "zh-CN" else "en"
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1290,10 +1500,10 @@ private fun InlineMentionFilesPopup(
             .clip(RoundedCornerShape(14.dp))
             .background(colors.raised)
             .border(0.5.dp, colors.lineStrong, RoundedCornerShape(14.dp))
-            .heightIn(max = 200.dp)
+            .heightIn(max = 240.dp)
             .verticalScroll(rememberScrollState()),
     ) {
-        if (loading && paths.isEmpty()) {
+        if (loading && paths.isEmpty() && pluginGroups.isEmpty()) {
             Text(
                 text = KettuStrings.t("Loading project files…"),
                 style = KettuType.facts,
@@ -1306,7 +1516,7 @@ private fun InlineMentionFilesPopup(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onPick(path) }
+                        .clickable { onPickFile(path) }
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1329,6 +1539,85 @@ private fun InlineMentionFilesPopup(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                    }
+                }
+            }
+
+            pluginGroups.forEachIndexed { groupIdx, group ->
+                if (paths.isNotEmpty() || groupIdx > 0) {
+                    HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(colors.primaryBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Puzzle, size = 11.dp, tint = colors.primaryInk)
+                    }
+                    Text(
+                        text = PluginText.pick(group.source.title, group.source.id, locale),
+                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (group.items.isEmpty()) {
+                    Text(
+                        text = KettuStrings.tf("%@ couldn't answer", group.plugin.title),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    )
+                } else {
+                    group.items.take(6).forEachIndexed { itemIdx, item ->
+                        if (itemIdx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPickPlugin(group, item) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub = item.subtitle?.takeIf { it.isNotBlank() }
+                                if (sub != null) {
+                                    Text(
+                                        text = sub,
+                                        style = KettuType.tag,
+                                        color = colors.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            val end = item.end?.takeIf { it.isNotBlank() }
+                            if (end != null) {
+                                Text(
+                                    text = end,
+                                    style = KettuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -1655,7 +1944,10 @@ internal val COMPOSER_FOOTER_SLOT_ORDER: List<ComposerFooterSlot> = listOf(
 /** Ordered usage indicators displayed on the trailing side of the composer footer. */
 internal sealed interface ComposerFooterMetric {
     data class Speed(val tokensPerSecond: Int) : ComposerFooterMetric
-    data class Limits(val ratios: List<Float>) : ComposerFooterMetric
+    data class Limits(
+        val ratios: List<Float>,
+        val showRemaining: Boolean = false,
+    ) : ComposerFooterMetric
     data class Cache(val indicator: PromptCacheFooterIndicator) : ComposerFooterMetric
     data class Context(val share: Float, val percent: Int) : ComposerFooterMetric
     data object Info : ComposerFooterMetric
@@ -1705,6 +1997,7 @@ internal fun buildComposerFooterModel(
     projectName: String? = null,
     isScratch: Boolean = false,
     limitRatios: List<Float>,
+    showRemainingLimits: Boolean = false,
     usage: SessionUsage?,
     outputSpeed: OutputSpeed?,
     promptCache: PromptCacheFooterIndicator? = null,
@@ -1734,7 +2027,7 @@ internal fun buildComposerFooterModel(
             add(ComposerFooterMetric.Speed(rate))
         }
         if (limitRatios.isNotEmpty()) {
-            add(ComposerFooterMetric.Limits(limitRatios))
+            add(ComposerFooterMetric.Limits(limitRatios, showRemaining = showRemainingLimits))
         }
         if (promptCache != null) {
             add(ComposerFooterMetric.Cache(promptCache))
@@ -2038,6 +2331,7 @@ private fun ComposerFooterMetricsRow(
                         ratios = metric.ratios,
                         size = 18.dp,
                         strokeWidth = 2.dp,
+                        showRemaining = metric.showRemaining,
                     )
                 }
 

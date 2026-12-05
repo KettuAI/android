@@ -41,10 +41,12 @@ import sh.kettu.kit.model.OutputSpeed
 import sh.kettu.kit.model.PatchBatch
 import sh.kettu.kit.model.PastedText
 import sh.kettu.kit.model.PlanEntry
+import sh.kettu.kit.model.PluginMentionRef
 import sh.kettu.kit.model.PromptCacheDrop
 import sh.kettu.kit.model.QueuedPrompt
 import sh.kettu.kit.model.ReplyAnnotation
 import sh.kettu.kit.model.RewoundView
+import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.extractContentDraftPayload
 import sh.kettu.kit.model.extractDraftPayload
 import sh.kettu.kit.model.SessionDraft
@@ -90,6 +92,7 @@ data class SessionUiState(
     /** Validation or upload errors from the latest attachment batch. */
     val attachmentErrors: List<String> = emptyList(),
     val pendingFiles: List<String> = emptyList(),
+    val pendingPluginMentions: List<PluginMentionRef> = emptyList(),
     val annotations: List<ReplyAnnotation> = emptyList(),
     val unsent: List<UnsentMessage> = emptyList(),
     val sentHistory: List<String> = emptyList(),
@@ -103,6 +106,10 @@ data class SessionUiState(
     val openedElsewhere: List<String> = emptyList(),
     /** Optimistic config-option picks applied immediately while `sessions.setConfigOption` settles. */
     val pendingConfigPicks: Map<String, ConfigValue> = emptyMap(),
+    /** Cached per-model effort options for optimistic `showing(...)` while model switches settle. */
+    val pendingAgentLevels: Map<String, ConfigOption> = emptyMap(),
+    /** Cached model IDs that expose no reasoning effort level for optimistic `showing(...)`. */
+    val pendingAgentNoLevels: List<String> = emptyList(),
     val answers: SessionAnswers = SessionAnswers(),
     /** Queued prompt id currently in flight for `sessions.sendNow`, preventing duplicate taps. */
     val sendingQueuedPromptId: String? = null,
@@ -114,7 +121,7 @@ data class SessionUiState(
     /** The composer holds something to send. */
     val hasDraftPayload: Boolean
         get() = draft.isNotBlank() || pasted.isNotEmpty() || attachments.isNotEmpty() ||
-            pendingFiles.isNotEmpty() || annotations.isNotEmpty()
+            pendingFiles.isNotEmpty() || pendingPluginMentions.isNotEmpty() || annotations.isNotEmpty()
 
     /** Active set-aside turns from Edit from here until the next send or Put back. */
     val rewound: RewoundView?
@@ -124,7 +131,15 @@ data class SessionUiState(
     val configOptions: List<ConfigOption>
         get() {
             val base = sessionView?.config ?: emptyList()
-            return if (pendingConfigPicks.isEmpty()) base else base.showing(pendingConfigPicks)
+            return if (pendingConfigPicks.isEmpty()) {
+                base
+            } else {
+                base.showing(
+                    picks = pendingConfigPicks,
+                    levels = pendingAgentLevels,
+                    noLevels = pendingAgentNoLevels,
+                )
+            }
         }
 
     /** 当前会话中待发送排队消息列表。 */
@@ -750,6 +765,24 @@ class SessionModel(
         editDraft { it.copy(pendingFiles = it.pendingFiles.filterNot { f -> f == path }) }
     }
 
+    fun addPluginMention(ref: PluginMentionRef) {
+        editDraft { cur ->
+            val next = cur.pendingPluginMentions
+                .filterNot { it.pluginId == ref.pluginId && it.source == ref.source && it.item == ref.item } + ref
+            cur.copy(pendingPluginMentions = next)
+        }
+    }
+
+    fun removePluginMention(ref: PluginMentionRef) {
+        editDraft { cur ->
+            cur.copy(
+                pendingPluginMentions = cur.pendingPluginMentions.filterNot {
+                    it.pluginId == ref.pluginId && it.source == ref.source && it.item == ref.item
+                },
+            )
+        }
+    }
+
     fun addPaste(text: String) {
         editDraft { it.copy(pasted = it.pasted + PastedText(text = text)) }
     }
@@ -940,6 +973,19 @@ class SessionModel(
         _state.update { it.copy(findQuery = query) }
     }
 
+    /** Whether the session's active agent supports steering messages into a running turn. */
+    val supportsSteering: Boolean
+        get() {
+            val agentId = _state.value.sessionView?.agentId ?: _state.value.summary?.agentId ?: return false
+            return host.state.value.agents.firstOrNull { it.id == agentId }?.capabilities?.steering == true
+        }
+
+    /** Sends the current draft, honoring [runningMode] when a turn is already running. */
+    fun send(runningMode: RunningSendMode) {
+        val effective = runningMode.effectiveMode(supportsSteering = supportsSteering)
+        send(steerNow = effective == RunningSendMode.STEER)
+    }
+
     /**
      * 发送输入框当前内容：支持切换 Agent、运行中排队/插话、立即发送以及离线暂存。
      * 在线立即发送时马上在对话流末尾插入乐观 `.User` 气泡（前缀 `optimistic:`），
@@ -953,12 +999,16 @@ class SessionModel(
         val savedAttachments = cur.attachments
         val savedAnnotations = cur.annotations
         val savedPendingFiles = cur.pendingFiles
+        val savedPluginMentions = cur.pendingPluginMentions
         val text = buildPromptText(composedBody(cur), cur.annotations)
         val content = buildList {
             if (text.isNotEmpty()) add(UserContent.Text(text))
             cur.attachments.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
             cur.pendingFiles.forEach { filePath ->
                 add(UserContent.Ref(ContentRef.Link(uri = filePath, name = filePath.substringAfterLast('/'))))
+            }
+            cur.pendingPluginMentions.forEach { mention ->
+                add(UserContent.Ref(ContentRef.Plugin(mention)))
             }
         }
         val sentAt = nowMs()
@@ -979,6 +1029,7 @@ class SessionModel(
                 attachmentErrors = emptyList(),
                 annotations = emptyList(),
                 pendingFiles = emptyList(),
+                pendingPluginMentions = emptyList(),
                 replyInsteadMode = false,
                 pendingSwitchAgentId = null,
                 sentHistory = if (text.isEmpty()) it.sentHistory else (listOf(text) + it.sentHistory).distinct().take(40),
@@ -1043,6 +1094,7 @@ class SessionModel(
                                     attachments = savedAttachments,
                                     annotations = savedAnnotations,
                                     pendingFiles = savedPendingFiles,
+                                    pendingPluginMentions = savedPluginMentions,
                                 )
                             }
                         } else {
@@ -1108,6 +1160,7 @@ class SessionModel(
         val refs = message.content.mapNotNull { (it as? UserContent.Ref)?.ref }
         val records = refs.mapNotNull { (it as? ContentRef.AttachmentRef)?.attachment }
         val files = refs.mapNotNull { (it as? ContentRef.Link)?.uri }
+        val plugins = refs.mapNotNull { (it as? ContentRef.Plugin)?.mention }
         editDraft { cur ->
             val restoresSwitch = cur.pendingSwitchAgentId == null && message.switchAgentId != null
             cur.copy(
@@ -1119,6 +1172,9 @@ class SessionModel(
                 },
                 attachments = (records + cur.attachments).distinctBy { it.id },
                 pendingFiles = (files + cur.pendingFiles).distinct(),
+                pendingPluginMentions = (plugins + cur.pendingPluginMentions).distinctBy {
+                    Triple(it.pluginId, it.source, it.item)
+                },
                 pendingSwitchAgentId = if (restoresSwitch) message.switchAgentId else cur.pendingSwitchAgentId,
                 summarizeBeforeSwitch = if (restoresSwitch) message.summarize else cur.summarizeBeforeSwitch,
             )
@@ -1213,6 +1269,9 @@ class SessionModel(
                         draft = mergedDraft,
                         attachments = (payload.attachments + latest.attachments).distinctBy { it.id },
                         pendingFiles = (payload.links + latest.pendingFiles).distinct(),
+                        pendingPluginMentions = (payload.pluginMentions + latest.pendingPluginMentions).distinctBy {
+                            Triple(it.pluginId, it.source, it.item)
+                        },
                         replyInsteadMode = false,
                     )
                 }
@@ -1247,6 +1306,7 @@ class SessionModel(
                         annotations = emptyList(),
                         attachments = payload.attachments,
                         pendingFiles = payload.links,
+                        pendingPluginMentions = payload.pluginMentions,
                     )
                 }
             } catch (e: CancellationException) {
@@ -1262,18 +1322,25 @@ class SessionModel(
 
     fun setConfigOption(optionId: String, value: ConfigValue) {
         val agentId = _state.value.sessionView?.agentId ?: _state.value.summary?.agentId
-        val agentLevels = agentId?.let { id ->
-            host.state.value.agentOptions.firstOrNull { it.agentId == id }?.levels
-        }.orEmpty()
+        val agentEntry = agentId?.let { id ->
+            host.state.value.agentOptions.firstOrNull { it.agentId == id }
+        }
+        val agentLevels = agentEntry?.levels.orEmpty()
+        val agentNoLevels = agentEntry?.noLevels.orEmpty()
         _state.update { cur ->
             val nextPending = applyConfigOptionPick(
                 picks = cur.pendingConfigPicks,
                 options = cur.configOptions,
                 levels = agentLevels,
+                noLevels = agentNoLevels,
                 optionId = optionId,
                 value = value,
             )
-            cur.copy(pendingConfigPicks = nextPending)
+            cur.copy(
+                pendingConfigPicks = nextPending,
+                pendingAgentLevels = agentLevels,
+                pendingAgentNoLevels = agentNoLevels,
+            )
         }
         scope.launch {
             configOptionMutex.withLock {
@@ -1396,6 +1463,9 @@ class SessionModel(
                             },
                             attachments = (payload.attachments + cur.attachments).distinctBy { it.id },
                             pendingFiles = (payload.links + cur.pendingFiles).distinct(),
+                            pendingPluginMentions = (payload.pluginMentions + cur.pendingPluginMentions).distinctBy {
+                                Triple(it.pluginId, it.source, it.item)
+                            },
                         )
                     }
                 }
@@ -1495,6 +1565,9 @@ class SessionModel(
             state.attachments.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
             state.pendingFiles.forEach { filePath ->
                 add(UserContent.Ref(ContentRef.Link(uri = filePath, name = filePath.substringAfterLast('/'))))
+            }
+            state.pendingPluginMentions.forEach { mention ->
+                add(UserContent.Ref(ContentRef.Plugin(mention)))
             }
         }
     }

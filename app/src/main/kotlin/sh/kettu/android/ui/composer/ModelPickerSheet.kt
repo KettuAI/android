@@ -102,6 +102,7 @@ import sh.kettu.kit.model.ModelRating
 import sh.kettu.kit.model.ModelRequestsOverview
 import sh.kettu.kit.model.OutputSpeed
 import sh.kettu.kit.model.PlanLimit
+import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.PlanLimitLevel
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.cardGroups
@@ -1225,6 +1226,7 @@ fun SessionInfoSheet(
     val colors = Palette.colors
     val sessionState by sessionModel.state.collectAsState()
     val hostState by host.state.collectAsState()
+    val planDisplayMode = host.app?.state?.collectAsState()?.value?.planLimitDisplayMode ?: PlanLimitDisplayMode.USED
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val view = sessionState.sessionView
@@ -1533,6 +1535,7 @@ fun SessionInfoSheet(
                                 ratios = windows.map { it.percent / 100f },
                                 size = 16.dp,
                                 strokeWidth = 2.dp,
+                                showRemaining = planDisplayMode.showsRemaining,
                             )
                         },
                     ) {
@@ -1551,7 +1554,11 @@ fun SessionInfoSheet(
                                         if (idx > 0) {
                                             HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
                                         }
-                                        SessionPlanLimitWindowRow(row = row, nowMs = nowMs)
+                                        SessionPlanLimitWindowRow(
+                                            row = row,
+                                            nowMs = nowMs,
+                                            displayMode = planDisplayMode,
+                                        )
                                     }
                                 }
                                 is SessionPlanLimitsPresentation.Grouped -> {
@@ -1580,7 +1587,11 @@ fun SessionInfoSheet(
                                             if (rowIdx > 0) {
                                                 HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
                                             }
-                                            SessionPlanLimitWindowRow(row = row, nowMs = nowMs)
+                                            SessionPlanLimitWindowRow(
+                                                row = row,
+                                                nowMs = nowMs,
+                                                displayMode = planDisplayMode,
+                                            )
                                         }
                                     }
                                 }
@@ -2348,6 +2359,7 @@ internal fun buildSessionPlanLimitsPresentation(
 private fun SessionPlanLimitWindowRow(
     row: SessionPlanLimitRow,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
 ) {
     val colors = Palette.colors
     val w = row.window
@@ -2362,6 +2374,7 @@ private fun SessionPlanLimitWindowRow(
             ratios = listOf(w.percent / 100f),
             size = 20.dp,
             strokeWidth = 2.5.dp,
+            showRemaining = displayMode.showsRemaining,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(row.label, style = KettuType.facts.copy(fontSize = 14.sp), color = colors.ink)
@@ -2375,7 +2388,7 @@ private fun SessionPlanLimitWindowRow(
             }
         }
         Text(
-            text = "${w.percent}%",
+            text = w.formattedPercent(displayMode),
             style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
             color = when (w.level) {
                 PlanLimitLevel.BAD -> colors.planBadText

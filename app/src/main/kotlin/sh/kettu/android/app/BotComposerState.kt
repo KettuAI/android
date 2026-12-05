@@ -63,7 +63,8 @@ internal fun resolveBotComposerOptions(
     val baseEffortOption = entry.config.firstOrNull {
         it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean
     }
-    val modelEffortOption = effectiveModel?.let { entry.levels?.get(it) } ?: baseEffortOption
+    val modelEffortOption = entry.effortOption(effectiveModel)
+    val thoughtLevelIds = entry.thoughtLevelIds
 
     val botEffort = bot.effort?.takeIf { it.isNotBlank() }
     if (botEffort != null && modelEffortOption != null) {
@@ -77,8 +78,8 @@ internal fun resolveBotComposerOptions(
     }
 
     for ((id, value) in preSessionPicks) {
-        val isEffortPick = id == baseEffortOption?.id || id == modelEffortOption?.id
-        if (isEffortPick && modelEffortOption != null && !modelEffortOption.takes(value)) {
+        val isEffortPick = id in thoughtLevelIds
+        if (isEffortPick && (modelEffortOption == null || !modelEffortOption.takes(value))) {
             continue
         }
         picks[id] = value
@@ -175,14 +176,10 @@ class BotComposerController(
                 it.category == ConfigOption.Category.MODEL && !it.isBoolean
             }
             if (modelOpt != null && optionId == modelOpt.id && value is ConfigValue.Text) {
-                val baseEffort = entry.config.firstOrNull {
-                    it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean
-                }
-                val nextEffort = entry.levels?.get(value.value) ?: baseEffort
-                val effortIds = setOfNotNull(baseEffort?.id, nextEffort?.id)
-                for (eid in effortIds) {
+                val nextEffort = entry.effortOption(value.value)
+                for (eid in entry.thoughtLevelIds) {
                     val existing = next[eid] ?: continue
-                    if (nextEffort != null && !nextEffort.takes(existing)) {
+                    if (nextEffort == null || !nextEffort.takes(existing)) {
                         next.remove(eid)
                     }
                 }

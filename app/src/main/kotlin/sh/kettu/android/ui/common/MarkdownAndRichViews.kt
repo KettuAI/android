@@ -48,7 +48,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1817,7 +1816,7 @@ private fun RenderBundleWebView(
                 svg{max-width:100%;height:auto;}</style>
                 </head><body><div id="g"></div><script>
                 (async()=>{try{
-                  mermaid.initialize({startOnLoad:false,theme:'base',themeVariables:$mermaidVarsJson,themeCSS:'.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',flowchart:{htmlLabels:false,padding:14},securityLevel:'strict',suppressErrorRendering:true});
+                  mermaid.initialize({startOnLoad:false,htmlLabels:false,theme:'base',themeVariables:$mermaidVarsJson,themeCSS:'.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',flowchart:{htmlLabels:false,padding:14,useMaxWidth:false},securityLevel:'strict',suppressErrorRendering:true});
                   const r=await mermaid.render('kettu-m',`$escaped`);
                   document.getElementById('g').innerHTML=r.svg;
                 }catch(e){document.getElementById('g').textContent=`$escaped`;}})();
@@ -1989,12 +1988,49 @@ internal fun viewerPagesToKeep(currentPage: Int, pageCount: Int, radius: Int = V
     return (safePage - radius).coerceAtLeast(0)..(safePage + radius).coerceAtMost(pageCount - 1)
 }
 
+/** Returns the stable image IDs kept loaded in memory around [currentPage]. */
+internal fun viewerImageIdsToKeep(
+    images: List<ViewerImage>,
+    currentPage: Int,
+    radius: Int = VIEWER_NEIGHBOR_CACHE_RADIUS,
+): Set<String> {
+    val range = viewerPagesToKeep(currentPage, images.size, radius)
+    if (range.isEmpty()) return emptySet()
+    return range.mapNotNull { images.getOrNull(it)?.id }.toSet()
+}
+
+/**
+ * Resolves the index of [anchoredImageId] inside [images] when the gallery changes in the background
+ * (for example, as new messages arrive or unavailable entries are pruned) so active zoom stays locked
+ * to the same image instead of jumping pages.
+ */
+internal fun resolveStableViewerPage(
+    images: List<ViewerImage>,
+    anchoredImageId: String?,
+    fallbackIndex: Int,
+): Int {
+    if (images.isEmpty()) return 0
+    if (anchoredImageId != null) {
+        val found = images.indexOfFirst { it.id == anchoredImageId }
+        if (found >= 0) return found
+    }
+    return fallbackIndex.coerceIn(0, images.lastIndex)
+}
+
+/**
+ * Returns true only when the active viewer page switched to a genuinely different image ID,
+ * never when the backing list changes length while showing the same image.
+ */
+internal fun shouldResetViewerPageState(previousImageId: String?, nextImageId: String?): Boolean =
+    previousImageId != null && nextImageId != null && previousImageId != nextImageId
+
 /** A picture in the viewer; [load] reads full bytes when its page comes into view, unless [bytes] already hold it. */
 class ViewerImage(
     val mimeType: String?,
     val bytes: ByteArray? = null,
     val title: String? = null,
     val previewBytes: ByteArray? = null,
+    val id: String = title?.takeIf { it.isNotBlank() } ?: "img:${mimeType.orEmpty()}:${bytes?.size ?: previewBytes?.size ?: 0}",
     val load: suspend () -> ByteArray,
 )
 
@@ -2053,18 +2089,42 @@ fun ImageViewerDialog(
     onDismiss: () -> Unit,
 ) {
     if (images.isEmpty()) return
-    val pager = rememberPagerState(initialPage = startIndex.coerceIn(0, images.lastIndex)) { images.size }
-    val loaded = remember { mutableStateMapOf<Int, ByteArray>() }
+    val safeStart = startIndex.coerceIn(0, images.lastIndex)
+    val pager = rememberPagerState(initialPage = safeStart) { images.size }
+    val loaded = remember { mutableStateMapOf<String, ByteArray>() }
+    var anchoredImageId by remember { mutableStateOf<String?>(images.getOrNull(safeStart)?.id) }
+    var previousImageId by remember { mutableStateOf<String?>(images.getOrNull(safeStart)?.id) }
     val current = images.getOrNull(pager.currentPage)
+    val currentImageId = current?.id
     var currentPageZoomed by remember { mutableStateOf(false) }
     var dismissProgress by remember { mutableFloatStateOf(0f) }
 
-    // Keep only nearby pages in memory so swiping back is instant without risking OOM.
-    LaunchedEffect(pager.currentPage, images.size) {
-        currentPageZoomed = false
-        dismissProgress = 0f
-        val kept = viewerPagesToKeep(pager.currentPage, images.size)
-        loaded.keys.filter { it !in kept }.forEach { loaded.remove(it) }
+    // Keep the pager anchored to the same stable image ID when background thread updates alter the list.
+    val imageIds = remember(images) { images.map { it.id } }
+    LaunchedEffect(imageIds) {
+        val targetIndex = resolveStableViewerPage(images, anchoredImageId, pager.currentPage)
+        if (targetIndex != pager.currentPage && targetIndex in images.indices) {
+            pager.scrollToPage(targetIndex)
+        }
+    }
+
+    // Reset zoom/dismiss UI chrome only when switching to a genuinely different image, never when
+    // background thread updates change `images.size` while the user is zoomed in on the same image.
+    LaunchedEffect(currentImageId) {
+        if (shouldResetViewerPageState(previousImageId, currentImageId)) {
+            currentPageZoomed = false
+            dismissProgress = 0f
+        }
+        previousImageId = currentImageId
+        if (currentImageId != null) {
+            anchoredImageId = currentImageId
+        }
+    }
+
+    // Keep only nearby images in memory so swiping back is instant without risking OOM.
+    LaunchedEffect(currentImageId, images.size) {
+        val keptIds = viewerImageIdsToKeep(images, pager.currentPage)
+        loaded.keys.filter { it !in keptIds }.forEach { loaded.remove(it) }
     }
 
     Dialog(
@@ -2082,17 +2142,18 @@ fun ImageViewerDialog(
         ) {
             HorizontalPager(
                 state = pager,
+                key = { page -> images.getOrNull(page)?.id ?: page },
                 userScrollEnabled = !currentPageZoomed,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val pageImage = images[page]
-                val isCurrentPage = page == pager.currentPage
+                val isCurrentPage = pageImage.id == currentImageId
                 ViewerPage(
                     image = pageImage,
-                    bytes = loaded[page],
+                    bytes = loaded[pageImage.id],
                     title = pageImage.title?.takeIf { it.isNotBlank() } ?: title,
                     isCurrentPage = isCurrentPage,
-                    onLoaded = { loaded[page] = it },
+                    onLoaded = { loaded[pageImage.id] = it },
                     onZoomedChange = { zoomed ->
                         if (isCurrentPage) currentPageZoomed = zoomed
                     },
@@ -2143,7 +2204,7 @@ fun ImageViewerDialog(
                         )
                     }
                 }
-                val shown = loaded[pager.currentPage]
+                val shown = current?.id?.let { loaded[it] }
                 if (onShare != null && current != null && shown != null) {
                     Box(
                         modifier = Modifier
@@ -2192,9 +2253,9 @@ private fun ViewerPage(
     onDismissDragProgress: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var failed by remember(image) { mutableStateOf(false) }
-    var attempt by remember(image) { mutableIntStateOf(0) }
-    LaunchedEffect(image, attempt) {
+    var failed by remember(image.id) { mutableStateOf(false) }
+    var attempt by remember(image.id) { mutableIntStateOf(0) }
+    LaunchedEffect(image.id, attempt) {
         if (bytes != null) return@LaunchedEffect
         failed = false
         try {
@@ -2209,6 +2270,7 @@ private fun ViewerPage(
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (displayedBytes != null) {
             ZoomableImage(
+                imageId = image.id,
                 bytes = displayedBytes,
                 contentDescription = title,
                 isCurrentPage = isCurrentPage,
@@ -2217,9 +2279,8 @@ private fun ViewerPage(
                 onDismiss = onDismiss,
             )
             if (bytes == null && !failed) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp,
+                DotMatrix(
+                    size = 20.dp,
                     color = Color.White.copy(alpha = 0.85f),
                 )
             } else if (bytes == null && failed) {
@@ -2262,9 +2323,8 @@ private fun ViewerPage(
                 )
             }
         } else {
-            CircularProgressIndicator(
-                modifier = Modifier.size(24.dp),
-                strokeWidth = 2.dp,
+            DotMatrix(
+                size = 22.dp,
                 color = Color.White,
             )
         }
@@ -2274,9 +2334,13 @@ private fun ViewerPage(
 /**
  * Full-screen zoomable picture: double-tap or pinch to zoom with clamped pan, horizontal one-finger swipe
  * passes through to the pager at 1x, and downward one-finger pull at 1x dismisses the viewer.
+ *
+ * Zoom and pan state are keyed on stable [imageId] so background thread updates or preview-to-full
+ * byte upgrades never reset active pinch-zoom back to 1x.
  */
 @Composable
 private fun ZoomableImage(
+    imageId: String,
     bytes: ByteArray,
     contentDescription: String?,
     isCurrentPage: Boolean,
@@ -2289,11 +2353,11 @@ private fun ZoomableImage(
     val dismissThresholdPx = with(density) { 120.dp.toPx() }
     val touchSlopPx = with(density) { 12.dp.toPx() }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    var scale by remember { mutableFloatStateOf(VIEWER_MIN_SCALE) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    var dismissDragY by remember { mutableFloatStateOf(0f) }
+    var scale by remember(imageId) { mutableFloatStateOf(VIEWER_MIN_SCALE) }
+    var offset by remember(imageId) { mutableStateOf(Offset.Zero) }
+    var dismissDragY by remember(imageId) { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(isCurrentPage) {
+    LaunchedEffect(imageId, isCurrentPage) {
         if (!isCurrentPage) {
             scale = VIEWER_MIN_SCALE
             offset = Offset.Zero
@@ -2301,7 +2365,7 @@ private fun ZoomableImage(
         }
     }
 
-    LaunchedEffect(scale, isCurrentPage) {
+    LaunchedEffect(imageId, scale, isCurrentPage) {
         if (isCurrentPage) {
             onZoomedChange(scale > VIEWER_MIN_SCALE + 0.01f)
         }

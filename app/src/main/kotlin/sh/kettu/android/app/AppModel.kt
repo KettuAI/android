@@ -1,6 +1,7 @@
 package sh.kettu.android.app
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -46,6 +47,7 @@ import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.ui.common.KettuToast
+import sh.kettu.android.ui.common.SiteIconRegistry
 import sh.kettu.android.ui.files.FilePreviewKind
 import sh.kettu.android.ui.files.FilePreviewPreferencesBackend
 import sh.kettu.android.ui.files.FilePreviewPreferencesStore
@@ -70,12 +72,17 @@ import sh.kettu.kit.client.accountAttach
 import sh.kettu.kit.client.outline
 import sh.kettu.kit.client.removeDevice
 import sh.kettu.kit.client.sessionOutputs
+import sh.kettu.kit.model.ComposerPreferences
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.KettuLink
+import sh.kettu.kit.model.PlanLimit
+import sh.kettu.kit.model.PlanLimitDisplayMode
+import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SiteIconStore
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.remote.ACCOUNT_ATTACH_FEATURE
 import sh.kettu.kit.remote.AccountComputer
@@ -130,6 +137,9 @@ data class AppUiState(
     val languageVersion: Int = 0,
     val appIcon: KettuAppIcon = KettuAppIcon.Default,
     val chosenDeviceName: String? = null,
+    val planLimitDisplayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
+    val returnToSend: Boolean = false,
+    val runningSendMode: RunningSendMode = RunningSendMode.QUEUE,
     val toast: KettuToast? = null,
     val starDismissed: Boolean = false,
     val pendingAuthConfirmUrl: String? = null,
@@ -201,6 +211,22 @@ class AppModel(val context: Context) {
     val knownHostStore = KnownHostStore(File(context.filesDir, "known_hosts.json"))
     val deviceCache = DeviceCache(File(context.cacheDir, "kettu_device_cache"))
     val drafts = DraftStore(File(context.filesDir, "drafts"))
+    val siteIcons: SiteIconStore = run {
+        val validator: (ByteArray) -> Boolean = { bytes ->
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                opts.outWidth > 0 && opts.outHeight > 0
+            }.getOrDefault(false)
+        }
+        val httpClient = SiteIconStore.defaultHttpClient()
+        SiteIconStore(
+            folder = File(context.cacheDir, "favicons"),
+            validate = validator,
+            scope = scope,
+            fetch = SiteIconStore.okHttpFetcher(client = httpClient, validate = validator),
+        )
+    }
     val lock = AppLockController(context)
     val notifications = KettuNotificationManager(context)
     val liveUpdates = LiveUpdatesController(
@@ -288,6 +314,7 @@ class AppModel(val context: Context) {
 
     init {
         KettuStrings.currentLocale = _state.value.language
+        SiteIconRegistry.attach(siteIcons)
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
@@ -325,6 +352,13 @@ class AppModel(val context: Context) {
             language = prefs.getString("language", "system") ?: "system",
             appIcon = AppIconSwitcher.current(context),
             chosenDeviceName = prefs.getString("chosenDeviceName", null),
+            planLimitDisplayMode = PlanLimitDisplayMode.resolve(
+                prefs.getString(PlanLimitDisplayMode.STORAGE_KEY, null),
+            ),
+            returnToSend = prefs.getBoolean(ComposerPreferences.RETURN_TO_SEND_KEY, false),
+            runningSendMode = RunningSendMode.resolve(
+                prefs.getString(RunningSendMode.STORAGE_KEY, null),
+            ),
             starDismissed = prefs.getBoolean("starDismissed", false),
         )
     }
@@ -780,6 +814,30 @@ class AppModel(val context: Context) {
         val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
         prefs.edit().putString("chosenDeviceName", trimmed).apply()
         _state.update { it.copy(chosenDeviceName = trimmed) }
+    }
+
+    /** Persists whether plan limit percentages and rings show Used or Left across app and widgets. */
+    fun setPlanLimitDisplayMode(mode: PlanLimitDisplayMode) {
+        if (_state.value.planLimitDisplayMode == mode &&
+            prefs.getString(PlanLimitDisplayMode.STORAGE_KEY, null) == mode.rawValue
+        ) {
+            return
+        }
+        prefs.edit().putString(PlanLimitDisplayMode.STORAGE_KEY, mode.rawValue).apply()
+        _state.update { it.copy(planLimitDisplayMode = mode) }
+        syncWidgetsAndLiveNotifications()
+    }
+
+    /** Persists device-local Return-key send behavior for message composers. */
+    fun setReturnToSend(enabled: Boolean) {
+        prefs.edit().putBoolean(ComposerPreferences.RETURN_TO_SEND_KEY, enabled).apply()
+        _state.update { it.copy(returnToSend = enabled) }
+    }
+
+    /** Persists device-local default action when sending while a turn is already running. */
+    fun setRunningSendMode(mode: RunningSendMode) {
+        prefs.edit().putString(RunningSendMode.STORAGE_KEY, mode.rawValue).apply()
+        _state.update { it.copy(runningSendMode = mode) }
     }
 
     fun dismissStar() {
@@ -1423,15 +1481,23 @@ class AppModel(val context: Context) {
             .filter { it.limits.isNotEmpty() }
             .take(4)
             .map { agent ->
-                val tightest = agent.limits.maxByOrNull { it.usedPercent ?: 0.0 }
+                val tightest = agent.limits.maxByOrNull {
+                    if (it.state == PlanLimit.State.REACHED) 100.0 else (it.usedPercent ?: 0.0)
+                }
+                val usedPct = when {
+                    tightest == null -> 0
+                    tightest.state == PlanLimit.State.REACHED -> 100
+                    else -> (tightest.usedPercent ?: 0.0).toInt().coerceIn(0, 100)
+                }
                 WidgetPlanAccount(
                     name = agent.name,
                     plan = agent.account?.tier ?: agent.account?.label.orEmpty(),
                     windowLabel = tightest?.label ?: "Weekly",
-                    percent = tightest?.usedPercent?.toInt() ?: 0,
+                    percent = usedPct,
                     resetText = tightest?.resetsAt?.let { formatResetCountdown(it) }.orEmpty(),
                 )
             }
+        val planDisplayMode = _state.value.planLimitDisplayMode.rawValue
         scope.launch(Dispatchers.IO) {
             WidgetSnapshotStore.saveSessions(
                 context,
@@ -1444,7 +1510,10 @@ class AppModel(val context: Context) {
             if (planAccounts.isNotEmpty()) {
                 WidgetSnapshotStore.savePlan(
                     context,
-                    WidgetPlanSnapshot(accounts = planAccounts),
+                    WidgetPlanSnapshot(
+                        accounts = planAccounts,
+                        displayMode = planDisplayMode,
+                    ),
                 )
             }
         }
@@ -1575,17 +1644,25 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** 清理本机缓存目录（仅删本机副本，不影响电脑上的会话与设置）。 */
+    /** Clears a local cache bucket (only local copies; never affects remote sessions or settings). */
     fun clearCache(kind: String) {
         when (kind) {
             "sessions" -> deviceCache.removeAll()
             "artifacts" -> File(context.cacheDir, "artifacts").deleteRecursively()
-            "favicons" -> File(context.cacheDir, "image_cache").deleteRecursively()
+            "favicons" -> {
+                File(context.cacheDir, "image_cache").deleteRecursively()
+                File(context.cacheDir, "favicons").deleteRecursively()
+                scope.launch { SiteIconRegistry.clear() }
+            }
         }
         showToast(KettuStrings.t("Cleared"))
     }
 
     fun cacheSizeBytes(kind: String): Long {
+        if (kind == "favicons") {
+            return directoryBytes(File(context.cacheDir, "image_cache")) +
+                directoryBytes(File(context.cacheDir, "favicons"))
+        }
         val target = when (kind) {
             "sessions" -> File(context.cacheDir, "kettu_device_cache")
             "artifacts" -> File(context.cacheDir, "artifacts")

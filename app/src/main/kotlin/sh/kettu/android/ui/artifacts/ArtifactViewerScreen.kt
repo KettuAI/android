@@ -3420,10 +3420,16 @@ private fun ShareBottomSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val hostUi by host.state.collectAsState()
+    val cloudEnabled = hostUi.cloudEnabled
+
+    LaunchedEffect(host.id, host.isOnline) {
+        if (host.isOnline) host.refreshCloudEnabled()
+    }
 
     val page: PublishedArtifact? = sharing?.page(artifactId)
     val availableTargets = buildList {
-        if (sharing?.kettu?.account != null) add(SharingTarget.KETTU)
+        if (cloudEnabled && sharing?.kettu?.account != null) add(SharingTarget.KETTU)
         if (sharing?.cloudflare != null) add(SharingTarget.CLOUDFLARE)
     }
     var chosenTarget by remember(availableTargets) { mutableStateOf(availableTargets.firstOrNull() ?: SharingTarget.KETTU) }
@@ -3433,8 +3439,10 @@ private fun ShareBottomSheet(
     var visitors by remember { mutableStateOf<Int?>(null) }
     var confirmUnpublish by remember { mutableStateOf(false) }
 
-    LaunchedEffect(page?.id, page?.access) {
-        if (page != null && page.access != ShareAccess.PRIVATE) {
+    LaunchedEffect(page?.id, page?.access, cloudEnabled) {
+        if (page != null && page.access != ShareAccess.PRIVATE &&
+            (page.target != SharingTarget.KETTU || cloudEnabled)
+        ) {
             visitors = runCatching { host.client.shareVisitors(page.id) }.getOrNull()
         } else {
             visitors = null
@@ -3471,7 +3479,18 @@ private fun ShareBottomSheet(
             Text(text = title, style = KettuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
             if (page != null) {
-                val locked = busy || page.otherAccount
+                val cloudLocked = page.target == SharingTarget.KETTU && !cloudEnabled
+                val locked = busy || page.otherAccount || cloudLocked
+                if (cloudLocked) {
+                    Text(
+                        text = KettuStrings.tf(
+                            "Kettu cloud is off on %@, so pages on Kettu cannot be changed here.",
+                            hostUi.name,
+                        ),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                    )
+                }
                 if (page.target == SharingTarget.KETTU) {
                     Text(text = KettuStrings.t("Who can open"), style = KettuType.section, color = colors.ink3)
                     ShareAccessCards(
@@ -3529,7 +3548,11 @@ private fun ShareBottomSheet(
                         modifier = Modifier
                             .clickable {
                                 scope.launch {
-                                    val targetUrl = runCatching { host.client.openSharedLink(artifactId) }.getOrNull() ?: page.url
+                                    val targetUrl = if (!cloudLocked && page.target == SharingTarget.KETTU) {
+                                        runCatching { host.client.openSharedLink(artifactId) }.getOrNull() ?: page.url
+                                    } else {
+                                        page.url
+                                    }
                                     onRequestOpenExternal(targetUrl)
                                 }
                             }
@@ -3633,7 +3656,14 @@ private fun ShareBottomSheet(
                 )
             } else if (availableTargets.isEmpty()) {
                 Text(
-                    text = KettuStrings.tf("Publishing to Kettu needs a Kettu account signed in on %@.", host.state.value.name),
+                    text = if (!cloudEnabled) {
+                        KettuStrings.tf(
+                            "Kettu cloud is off on %@. Connect a Cloudflare account in Settings › Sharing to publish.",
+                            hostUi.name,
+                        )
+                    } else {
+                        KettuStrings.tf("Publishing to Kettu needs a Kettu account signed in on %@.", hostUi.name)
+                    },
                     style = KettuType.body,
                     color = colors.ink3,
                 )

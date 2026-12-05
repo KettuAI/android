@@ -34,6 +34,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
+import sh.kettu.kit.model.PlanLimitDisplayMode
 import java.io.File
 
 /** 写入本地供桌面小组件读取的轻量快照（对应 iOS AppGroup UsageSnapshot / SessionsSnapshot）。 */
@@ -41,6 +42,7 @@ import java.io.File
 data class WidgetPlanSnapshot(
     val updatedAt: String = "",
     val accounts: List<WidgetPlanAccount> = emptyList(),
+    val displayMode: String = PlanLimitDisplayMode.USED.rawValue,
 )
 
 @Serializable
@@ -139,10 +141,13 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                 )
             }
         } else {
+            val mode = PlanLimitDisplayMode.resolve(snapshot.displayMode)
             snapshot.accounts.take(3).forEach { acct ->
+                val usedPct = acct.percent.coerceIn(0, 100)
+                val shownPct = mode.shownPercent(usedPct)
                 val pctColor = when {
-                    acct.percent >= 90 -> Color(0xFFDC3F3A)
-                    acct.percent >= 70 -> Color(0xFFD4A017)
+                    usedPct >= 90 -> Color(0xFFDC3F3A)
+                    usedPct >= 70 -> Color(0xFFD4A017)
                     else -> Color(0xFF2A78D6)
                 }
                 Row(
@@ -163,7 +168,7 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                     }
                     Spacer(GlanceModifier.width(8.dp))
                     Text(
-                        text = "${acct.percent}%",
+                        text = "$shownPct%",
                         style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold, color = ColorProvider(pctColor)),
                     )
                 }

@@ -217,6 +217,7 @@ internal fun buildViewerGallery(
     val startIndex = match.coerceAtLeast(0)
     val viewerImages = shown.map { item ->
         ViewerImage(
+            id = item.stableKey,
             mimeType = item.mimeType,
             title = item.title,
             bytes = if (item.stableKey == picked.stableKey) preloadedFullBytes else null,
