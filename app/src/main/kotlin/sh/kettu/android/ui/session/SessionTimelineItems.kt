@@ -564,6 +564,7 @@ internal fun WorkGroupRow(
     onOpenFile: (String, Int?) -> Unit,
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     onUndoMemory: (String) -> Unit,
+    onOpenBotMemory: ((MemoryWriteEntry) -> Unit)? = null,
     toolStartMillis: (String) -> Long? = { null },
     toolDurationMillis: (String) -> Long? = { null },
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
@@ -589,6 +590,7 @@ internal fun WorkGroupRow(
                 onOpenFile = onOpenFile,
                 onOpenImage = onOpenImage,
                 onUndoMemory = onUndoMemory,
+                onOpenBotMemory = onOpenBotMemory,
                 toolStartMillis = toolStartMillis,
                 toolDurationMillis = toolDurationMillis,
                 disclosures = disclosures,
@@ -771,6 +773,7 @@ internal fun WorkGroupRow(
                         onOpenFile = onOpenFile,
                         onOpenImage = onOpenImage,
                         onUndoMemory = onUndoMemory,
+                        onOpenBotMemory = onOpenBotMemory,
                         toolStartMillis = toolStartMillis,
                         toolDurationMillis = toolDurationMillis,
                         disclosures = disclosures,
@@ -838,6 +841,7 @@ private fun WorkStepItemRow(
     onOpenFile: (String, Int?) -> Unit,
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     onUndoMemory: (String) -> Unit,
+    onOpenBotMemory: ((MemoryWriteEntry) -> Unit)? = null,
     toolStartMillis: (String) -> Long? = { null },
     toolDurationMillis: (String) -> Long? = { null },
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
@@ -939,6 +943,11 @@ private fun WorkStepItemRow(
                 entry = step.entry,
                 lone = lone,
                 onUndo = { onUndoMemory(step.entry.id) },
+                onOpenBotMemory = if (step.entry.layer == MemoryWriteEntry.Layer.BOT && onOpenBotMemory != null) {
+                    { onOpenBotMemory(step.entry) }
+                } else {
+                    null
+                },
             )
             else -> Unit
         }
@@ -1527,12 +1536,15 @@ private fun MemoryWorkStepItem(
     entry: MemoryWriteEntry,
     lone: Boolean = false,
     onUndo: () -> Unit,
+    onOpenBotMemory: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .then(if (onOpenBotMemory != null) Modifier.clickable(onClick = onOpenBotMemory) else Modifier)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1563,6 +1575,9 @@ private fun MemoryWorkStepItem(
                     .clickable(onClick = onUndo)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
+        }
+        if (onOpenBotMemory != null) {
+            KettuIconView(icon = KettuIcon.ChevronRight, size = 12.dp, tint = colors.threadFaint)
         }
     }
 }
@@ -3338,10 +3353,18 @@ internal fun ThreadRequestTimelineCard(
                 MemoryWriteEntry.Status.DECLINED -> KettuStrings.t("Skipped") to HistoryTone.Neutral
                 MemoryWriteEntry.Status.UNDONE -> KettuStrings.t("Undone") to HistoryTone.Neutral
             }
+            val detailParts = buildList {
+                if (e.layer == MemoryWriteEntry.Layer.GLOBAL && e.status == MemoryWriteEntry.Status.PROPOSED) {
+                    add(KettuStrings.t("Global memory always asks"))
+                } else if (e.layer == MemoryWriteEntry.Layer.BOT && e.status == MemoryWriteEntry.Status.PROPOSED) {
+                    add(KettuStrings.t("Bot memory · proposed from an outside chat"))
+                }
+                e.draft?.description?.takeIf { it.isNotBlank() }?.let(::add)
+            }
             RequestTimelineCardFrame(
                 icon = KettuIcon.Brain,
                 title = e.title,
-                detail = e.draft?.description.orEmpty(),
+                detail = detailParts.joinToString("\n"),
                 statusText = label,
                 tone = tone,
                 device = e.device,

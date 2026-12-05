@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,10 +31,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -80,7 +84,9 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.bots.BotAvatarView
-import sh.kettu.android.ui.bots.BotEditorSheet
+import sh.kettu.android.ui.bots.BotPanelSection
+import sh.kettu.android.ui.bots.BotSettingsTab
+import sh.kettu.android.ui.bots.BotV2Labels
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.ConnectionStatusDot
@@ -182,7 +188,7 @@ fun HomeScreen(
     var projectsMenuOpen by remember { mutableStateOf(false) }
     var archivedPickerOpen by remember { mutableStateOf(false) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
-    var botEditorHost by remember { mutableStateOf<HostModel?>(null) }
+    var idleCleanupOpen by remember { mutableStateOf(false) }
     var customizingProject by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var removingProject by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
 
@@ -229,6 +235,23 @@ fun HomeScreen(
 
     val listState = rememberLazyListState()
     val bottomPad = 110.dp + requestState.barHeightDp.dp
+    val idleBots = remember(visibleBots, requestState.routinesByHost, nowMs) {
+        visibleBots.filter { item ->
+            if (item.hostState.effectiveLinkVisual(nowMs) != HostLinkVisual.Online) return@filter false
+            val isChannelDefault = item.hostState.botChannels.any {
+                it.config.defaultBotId == item.bot.id || it.connection(item.bot.id) != null
+            }
+            val hostRoutines = requestState.routinesByHost[item.host.id].orEmpty()
+            val hasRoutine = hostRoutines.any {
+                it.enabled && (it.agentId == item.bot.id || it.agentId == "bot:${item.bot.id}")
+            }
+            item.bot.isIdleEligible(
+                now = nowMs.toDouble(),
+                hasRoutine = hasRoutine,
+                isChannelDefault = isChannelDefault,
+            )
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -286,7 +309,7 @@ fun HomeScreen(
             }
         }
 
-        // 2. Horizontal scrolling Bots strip
+        // 2. Horizontal scrolling Bots strip + 30-day idle Bots banner
         val onlineCreator = visiblePairs.firstOrNull {
             it.second.effectiveLinkVisual() == HostLinkVisual.Online
         }?.first
@@ -294,11 +317,28 @@ fun HomeScreen(
             item(key = "home_bots_strip") {
                 HomeBotsStrip(
                     bots = visibleBots,
+                    idleBots = idleBots,
                     allHostStates = allHostStates,
                     onlineCreator = onlineCreator,
                     editing = editing,
-                    onOpenBot = { hostId, botId -> onNavigate(AppRoute.BotChat(hostId, botId)) },
-                    onNewBot = { host -> botEditorHost = host },
+                    onOpenBot = { hostId, botId -> onNavigate(AppRoute.BotPage(hostId, botId)) },
+                    onNewBot = { host -> onNavigate(AppRoute.NewBot(hostId = host.id)) },
+                    onNewBotChat = { item ->
+                        scope.launch {
+                            val result = item.host.newBotChat(item.bot.id).getOrNull()
+                            if (result != null) {
+                                onNavigate(AppRoute.BotChat(item.host.id, item.bot.id, chatId = result.chatId))
+                            } else {
+                                onNavigate(AppRoute.BotPage(item.host.id, item.bot.id))
+                            }
+                        }
+                    },
+                    onOpenBotTasks = { hostId, botId ->
+                        onNavigate(AppRoute.BotPanel(hostId, botId, BotPanelSection.Tasks))
+                    },
+                    onOpenBotSettings = { hostId, botId ->
+                        onNavigate(AppRoute.BotSettings(hostId, botId, BotSettingsTab.Role))
+                    },
                     onTogglePause = { item -> item.host.setBotPaused(item.bot.id, !item.bot.paused) },
                     onMoveBot = { movingKey, targetKey ->
                         val next = HomeBotOrder.move(
@@ -308,6 +348,15 @@ fun HomeScreen(
                             savedOrder = appState.homeBotOrder,
                         )
                         if (next != null) app.setHomeBotOrder(next)
+                    },
+                    onReviewIdleBots = { idleCleanupOpen = true },
+                    onDismissIdleBots = { items ->
+                        val grouped = items.groupBy { it.host.id }
+                        grouped.values.forEach { group ->
+                            val targetHost = group.firstOrNull()?.host ?: return@forEach
+                            val ids = group.map { it.bot.id }
+                            scope.launch { targetHost.dismissIdleBots(ids) }
+                        }
                     },
                 )
             }
@@ -583,18 +632,32 @@ fun HomeScreen(
         )
     }
 
-    // New Bot editor sheet
-    botEditorHost?.let { targetHost ->
-        BotEditorSheet(
-            app = app,
-            initialHost = targetHost,
-            editingBot = null,
-            onDismiss = { botEditorHost = null },
-            onSaved = { savedHost, created ->
-                botEditorHost = null
-                onNavigate(AppRoute.BotChat(savedHost.id, created.id))
-            },
-        )
+    // 30-day idle Bots cleanup sheet
+    if (idleCleanupOpen) {
+        val liveIdleBots = visibleBots.filter { item ->
+            if (item.hostState.effectiveLinkVisual(nowMs) != HostLinkVisual.Online) return@filter false
+            val isChannelDefault = item.hostState.botChannels.any {
+                it.config.defaultBotId == item.bot.id || it.connection(item.bot.id) != null
+            }
+            val hostRoutines = requestState.routinesByHost[item.host.id].orEmpty()
+            val hasRoutine = hostRoutines.any {
+                it.enabled && (it.agentId == item.bot.id || it.agentId == "bot:${item.bot.id}")
+            }
+            item.bot.isIdleEligible(
+                now = nowMs.toDouble(),
+                hasRoutine = hasRoutine,
+                isChannelDefault = isChannelDefault,
+            )
+        }
+        if (liveIdleBots.isEmpty()) {
+            idleCleanupOpen = false
+        } else {
+            IdleBotsCleanupSheet(
+                items = liveIdleBots,
+                onToast = { app.showToast(it) },
+                onDismiss = { idleCleanupOpen = false },
+            )
+        }
     }
 
     // Customize project icon sheet
@@ -841,13 +904,19 @@ private fun RestartingHostBanner(
 @Composable
 private fun HomeBotsStrip(
     bots: List<HomeBotItem>,
+    idleBots: List<HomeBotItem>,
     allHostStates: Map<String, HostUiState>,
     onlineCreator: HostModel?,
     editing: Boolean,
     onOpenBot: (hostId: String, botId: String) -> Unit,
     onNewBot: (HostModel) -> Unit,
+    onNewBotChat: (HomeBotItem) -> Unit,
+    onOpenBotTasks: (hostId: String, botId: String) -> Unit,
+    onOpenBotSettings: (hostId: String, botId: String) -> Unit,
     onTogglePause: (HomeBotItem) -> Unit,
     onMoveBot: (movingKey: String, targetKey: String) -> Unit,
+    onReviewIdleBots: () -> Unit,
+    onDismissIdleBots: (List<HomeBotItem>) -> Unit,
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
@@ -900,7 +969,7 @@ private fun HomeBotsStrip(
                 val hostState = item.hostState
                 val offline = hostState.effectiveLinkVisual() == HostLinkVisual.Offline
                 val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
-                val asks = bot.needsYouCount > 0 ||
+                val asks = bot.totalWaitingCount > 0 ||
                     bot.effectiveStatus == BotStatus.NEEDS_YOU ||
                     hostState.waitingBotWorkCount(bot.id) > 0
                 val runs = bot.activeCount > 0 || bot.effectiveStatus == BotStatus.RUNNING
@@ -912,6 +981,16 @@ private fun HomeBotsStrip(
                 val waitingHostPlatform = waitingHostId?.let { allHostStates[it]?.platform }
                 val hasWaitingHost = bot.pendingHostCount > 0
                 val faded = bot.paused || offline || (hasWaitingHost && !runs)
+                val botUnread = bot.unread ||
+                    bot.allChats.any { chat ->
+                        chat.unread == true ||
+                            chat.sessionId?.let { sid ->
+                                item.hostState.sessions.firstOrNull { it.id == sid }?.attention == SessionAttention.UNREAD
+                            } == true
+                    } ||
+                    bot.mainSessionId?.let { mid ->
+                        item.hostState.sessions.firstOrNull { it.id == mid }?.attention == SessionAttention.UNREAD
+                    } == true
 
                 Box {
                     Column(
@@ -941,6 +1020,11 @@ private fun HomeBotsStrip(
                                     size = 54.dp,
                                     botId = bot.id,
                                     host = item.host,
+                                    status = bot.effectiveStatus,
+                                    unread = botUnread,
+                                    isPrivate = bot.isPrivate,
+                                    offline = offline,
+                                    ground = colors.app,
                                 )
                             }
                             if (asks) {
@@ -956,9 +1040,6 @@ private fun HomeBotsStrip(
                                     AttentionDot(size = 10.dp)
                                 }
                             }
-                            val botUnread = bot.mainSessionId?.let { mid ->
-                                item.hostState.sessions.firstOrNull { it.id == mid }?.attention == SessionAttention.UNREAD
-                            } == true
                             if (runs) {
                                 TypingDotsCapsule(
                                     modifier = Modifier
@@ -1047,7 +1128,7 @@ private fun HomeBotsStrip(
                         }
                     }
 
-                    // Long-press quick menu for Bot tile
+                    // Long-press quick menu matching iOS HomeBotsSection
                     DropdownMenu(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false },
@@ -1066,7 +1147,15 @@ private fun HomeBotsStrip(
                             enabled = online,
                             onClick = {
                                 menuOpen = false
-                                onOpenBot(item.host.id, bot.id)
+                                onNewBotChat(item)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(KettuStrings.t("Tasks"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                            leadingIcon = { KettuIconView(icon = KettuIcon.TaskDaily, size = 16.dp, tint = colors.ink) },
+                            onClick = {
+                                menuOpen = false
+                                onOpenBotTasks(item.host.id, bot.id)
                             },
                         )
                         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1089,6 +1178,15 @@ private fun HomeBotsStrip(
                             onClick = {
                                 menuOpen = false
                                 onTogglePause(item)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(KettuStrings.t("Bot settings"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                            leadingIcon = { KettuIconView(icon = KettuIcon.Settings, size = 16.dp, tint = colors.ink) },
+                            enabled = online,
+                            onClick = {
+                                menuOpen = false
+                                onOpenBotSettings(item.host.id, bot.id)
                             },
                         )
                     }
@@ -1132,6 +1230,247 @@ private fun HomeBotsStrip(
                     )
                 }
             }
+        }
+
+        // 30-day idle Bots suggestion banner
+        if (idleBots.isNotEmpty() && !editing) {
+            val idleLabel = if (idleBots.size == 1) {
+                KettuStrings.t("1 Bot idle for 30+ days")
+            } else {
+                KettuStrings.tf("%d Bots idle for 30+ days", idleBots.size)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KettuIconView(icon = KettuIcon.Clock, size = 14.dp, tint = colors.ink3)
+                Text(
+                    text = idleLabel,
+                    style = KettuType.facts,
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = KettuStrings.t("Review"),
+                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.primaryInk,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onReviewIdleBots)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable { onDismissIdleBots(idleBots) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(icon = KettuIcon.Close, size = 13.dp, tint = colors.ink3)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun IdleBotsCleanupSheet(
+    items: List<HomeBotItem>,
+    onToast: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Palette.colors
+    val scope = rememberCoroutineScope()
+    var selectedKeys by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
+    var working by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!working) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.desk,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = KettuStrings.t("Clean up idle Bots"),
+                    style = KettuType.navTitle,
+                    color = colors.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(enabled = !working, onClick = onDismiss) {
+                    Text(KettuStrings.t("Close"), color = colors.ink2)
+                }
+            }
+
+            Text(
+                text = KettuStrings.t("Idle for 30+ days"),
+                style = KettuType.section,
+                color = colors.ink3,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            KettuCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 16.dp,
+                padding = PaddingValues(0.dp),
+            ) {
+                items.forEachIndexed { idx, item ->
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = colors.lineSubtle,
+                            modifier = Modifier.padding(start = 52.dp),
+                        )
+                    }
+                    val picked = item.key in selectedKeys
+                    val lastActive = item.bot.lastWorkTimestamp?.let { ts ->
+                        KettuStrings.tf("Last active %@", BotV2Labels.formatRelativeTime(ts))
+                    } ?: KettuStrings.t("Never active")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !working) {
+                                selectedKeys = if (picked) selectedKeys - item.key else selectedKeys + item.key
+                            }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        KettuIconView(
+                            icon = if (picked) KettuIcon.CheckCircle else KettuIcon.Circle,
+                            size = 19.dp,
+                            tint = if (picked) colors.danger else colors.ink3,
+                        )
+                        BotAvatarView(
+                            avatar = item.bot.avatar,
+                            name = item.bot.name,
+                            size = 36.dp,
+                            botId = item.bot.id,
+                            host = item.host,
+                            isPrivate = item.bot.isPrivate,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = item.bot.name,
+                                style = KettuType.rowTitle.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.hostState.name} · $lastActive",
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = KettuStrings.t("Deleting removes the Bot and its Space files while keeping historical work sessions."),
+                style = KettuType.facts,
+                color = colors.ink3,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            val deleteCount = selectedKeys.size
+            val deleteLabel = if (deleteCount == 1) {
+                KettuStrings.t("Delete 1 selected Bot")
+            } else {
+                KettuStrings.tf("Delete %d selected Bots", deleteCount)
+            }
+            val deleteInteractive = deleteCount > 0 && !working
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = deleteInteractive) {
+                        val targets = items.filter { it.key in selectedKeys }
+                        if (targets.isEmpty()) return@clickable
+                        working = true
+                        scope.launch {
+                            try {
+                                for (target in targets) {
+                                    val res = target.host.deleteBot(target.bot.id, keepSessions = true)
+                                    if (res.isFailure) {
+                                        onToast(res.exceptionOrNull()?.message ?: KettuStrings.t("Couldn’t clean up Bots"))
+                                        return@launch
+                                    }
+                                }
+                                onDismiss()
+                            } finally {
+                                working = false
+                            }
+                        }
+                    },
+                shape = RoundedCornerShape(12.dp),
+                color = colors.danger.copy(alpha = if (deleteInteractive || working) 1f else 0.42f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (working) {
+                        DotMatrix(size = 14.dp, color = Color.White, animated = true)
+                    } else {
+                        Text(
+                            text = deleteLabel,
+                            style = KettuType.button.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+
+            KettuButton(
+                text = KettuStrings.t("Keep all & dismiss reminder"),
+                style = KettuButtonStyle.Subtle,
+                enabled = !working,
+                onClick = {
+                    working = true
+                    scope.launch {
+                        try {
+                            val grouped = items.groupBy { it.host.id }
+                            grouped.values.forEach { group ->
+                                val host = group.firstOrNull()?.host ?: return@forEach
+                                host.dismissIdleBots(group.map { it.bot.id })
+                            }
+                            onDismiss()
+                        } finally {
+                            working = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
         }
     }
 }

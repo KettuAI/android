@@ -1440,11 +1440,12 @@ private fun AvatarPresetTile(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Image(
-                painter = painterResource(id = preset.drawableRes()),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+            BotOrigamiFigureView(
+                preset = preset,
+                palette = palette,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp),
             )
         }
     }

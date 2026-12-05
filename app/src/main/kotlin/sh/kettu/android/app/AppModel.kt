@@ -2047,6 +2047,7 @@ private fun AppRoute.toExternalRoute(): ExternalNavRoute = when (this) {
     is AppRoute.NoProject -> ExternalNavRoute.NoProject(hostId)
     is AppRoute.Session -> ExternalNavRoute.Session(ref.hostId, ref.sessionId)
     is AppRoute.Task -> ExternalNavRoute.Task(ref.hostId, ref.taskId)
+    is AppRoute.BotPage -> ExternalNavRoute.Bot(hostId, botId)
     is AppRoute.BotChat -> ExternalNavRoute.Bot(hostId, botId)
     is AppRoute.RoutineDetail -> ExternalNavRoute.Routine(hostId, routineId)
     is AppRoute.RoutineRun -> ExternalNavRoute.RoutineRun(runRef.hostId, runRef.sessionId)
@@ -2061,7 +2062,7 @@ private fun ExternalNavRoute.toAppRoute(
     is ExternalNavRoute.NoProject -> AppRoute.NoProject(hostId)
     is ExternalNavRoute.Session -> AppRoute.Session(SessionRef(hostId, sessionId))
     is ExternalNavRoute.Task -> AppRoute.Task(TaskRef(hostId, taskId))
-    is ExternalNavRoute.Bot -> AppRoute.BotChat(hostId, botId)
+    is ExternalNavRoute.Bot -> AppRoute.BotPage(hostId, botId)
     is ExternalNavRoute.Routine -> AppRoute.RoutineDetail(hostId, routineId)
     is ExternalNavRoute.RoutineRun -> {
         val routines = hostModels[hostId]?.app?.requests?.state?.value?.routinesByHost?.get(hostId).orEmpty()

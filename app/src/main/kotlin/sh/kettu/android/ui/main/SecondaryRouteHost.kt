@@ -47,8 +47,17 @@ import sh.kettu.android.ui.board.BoardPanelScreen
 import sh.kettu.android.ui.board.ModelRequestsPanelScreen
 import sh.kettu.android.ui.board.NewSubSessionScreen
 import sh.kettu.android.ui.board.SubSessionsPanelScreen
+import sh.kettu.android.ui.bots.BotChannelEntryScreen
 import sh.kettu.android.ui.bots.BotChatScreen
+import sh.kettu.android.ui.bots.BotDoneIssuesScreen
+import sh.kettu.android.ui.bots.BotPageScreen
+import sh.kettu.android.ui.bots.BotPanelScreen
+import sh.kettu.android.ui.bots.BotSettingsScreen
+import sh.kettu.android.ui.bots.BotTaskDetailScreen
+import sh.kettu.android.ui.bots.BotWebhookDetailScreen
+import sh.kettu.android.ui.bots.BotWorkRecordScreen
 import sh.kettu.android.ui.bots.BotsListScreen
+import sh.kettu.android.ui.bots.NewBotScreen
 import sh.kettu.android.ui.changes.ChangesPanelScreen
 import sh.kettu.android.ui.changes.DiffViewerScreen
 import sh.kettu.android.ui.common.KettuButton
@@ -615,6 +624,21 @@ fun SecondaryRouteHost(
             onNavigate = onNavigate,
         )
 
+        is AppRoute.BotPage -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                BotPageScreen(
+                    app = app,
+                    host = host,
+                    botId = route.botId,
+                    onNavigate = onNavigate,
+                    onBack = onBack,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
         is AppRoute.BotChat -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
@@ -622,6 +646,8 @@ fun SecondaryRouteHost(
                     app = app,
                     host = host,
                     botId = route.botId,
+                    chatId = route.chatId,
+                    draftQuote = route.draftQuote,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )
@@ -629,6 +655,126 @@ fun SecondaryRouteHost(
                 HostMissingFallback(onBack = onBack)
             }
         }
+
+        is AppRoute.BotPanel -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                BotPanelScreen(
+                    app = app,
+                    host = host,
+                    botId = route.botId,
+                    section = route.section,
+                    onNavigate = onNavigate,
+                    onBack = onBack,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.BotWorkRecord -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                BotWorkRecordScreen(
+                    app = app,
+                    host = host,
+                    botId = route.botId,
+                    onNavigate = onNavigate,
+                    onBack = onBack,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.BotDoneIssues -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                BotDoneIssuesScreen(
+                    app = app,
+                    host = host,
+                    botId = route.botId,
+                    onNavigate = onNavigate,
+                    onBack = onBack,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.BotTaskDetail -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                BotTaskDetailScreen(
+                    app = app,
+                    host = host,
+                    botId = route.botId,
+                    requestId = route.requestId,
+                    onNavigate = onNavigate,
+                    onBack = onBack,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.BotSettings -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                BotSettingsScreen(
+                    app = app,
+                    host = host,
+                    botId = route.botId,
+                    initialTab = route.tab,
+                    onNavigate = onNavigate,
+                    onBack = onBack,
+                    onDeleted = onBack,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.BotChannelEntry -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                BotChannelEntryScreen(
+                    app = app,
+                    host = host,
+                    botId = route.botId,
+                    channelKey = route.channelKey,
+                    onBack = onBack,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.BotWebhookDetail -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                BotWebhookDetailScreen(
+                    app = app,
+                    host = host,
+                    botId = route.botId,
+                    webhookId = route.webhookId,
+                    onBack = onBack,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.NewBot -> NewBotScreen(
+            app = app,
+            initialHostId = route.hostId,
+            prefill = route.prefill,
+            onCreated = { hostId, botId ->
+                onBack()
+                onNavigate(AppRoute.BotPage(hostId, botId))
+            },
+            onBack = onBack,
+        )
 
         // 以下主路由已由 KettuAppRoot.RouteDispatcher 优先处理，此处保底返回
         is AppRoute.Session,

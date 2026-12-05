@@ -620,7 +620,7 @@ fun ProjectPageScreen(
             },
             onOpenBot = { botHostId, botId ->
                 activeBotsOpen = false
-                onNavigate(AppRoute.BotChat(botHostId, botId))
+                onNavigate(AppRoute.BotPage(botHostId, botId))
             },
         )
     }

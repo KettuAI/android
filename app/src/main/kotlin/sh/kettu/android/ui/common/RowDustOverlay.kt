@@ -57,6 +57,7 @@ import kotlin.math.roundToInt
 object DustKey {
     fun session(hostId: String, sessionId: String): String = "session:$hostId/$sessionId"
     fun task(hostId: String, taskId: String): String = "task:$hostId/$taskId"
+    fun botChat(hostId: String, botId: String, chatId: String): String = "bot_chat:$hostId/$botId/$chatId"
 }
 
 /** Ordering role for pieces belonging to one dissolving item (parent row first, expanded children next). */
@@ -178,6 +179,45 @@ class DustCoordinator(
             } finally {
                 inFlight.remove(key)
                 onFinished()
+            }
+        }
+    }
+
+    /** Deletes a Bot chat row with dust-dissolve playback (or quiet immediate delete under Reduce Motion). */
+    fun deleteBotChat(
+        host: HostModel,
+        botId: String,
+        chatId: String,
+        context: Context,
+        onError: (String) -> Unit = {},
+        onFinished: (Boolean) -> Unit = {},
+    ) {
+        val key = DustKey.botChat(host.id, botId, chatId)
+        if (!inFlight.add(key)) return
+
+        scope.launch {
+            var succeeded = false
+            try {
+                performDelete(
+                    key = key,
+                    context = context,
+                    hold = { 0.0 },
+                    commit = {},
+                    deleteImmediate = { 0.0 },
+                    performRpc = {
+                        host.deleteBotChat(botId, chatId).getOrThrow()
+                        succeeded = true
+                    },
+                    settle = { _, _ -> },
+                    onError = { err ->
+                        val msg = err.message ?: "Failed to delete chat"
+                        host.reportActionError(msg)
+                        onError(msg)
+                    },
+                )
+            } finally {
+                inFlight.remove(key)
+                onFinished(succeeded)
             }
         }
     }

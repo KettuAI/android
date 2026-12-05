@@ -888,53 +888,41 @@ fun SessionScreen(
 
         // Archived sessions show ArchivedBar in place of the bottom composer (matching iOS ArchivedBar.swift).
 
-        // D9/D10: Show Bot attribution strip and quick Detach action for bot_work sessions.
+        // Bot attribution strip (clicking opens BotPage; actions live in BotWorkReadOnlyBar at bottom)
         val botSessionRef = summary?.bot ?: view?.bot
-        if (summary?.isBotWork == true && botSessionRef != null) {
+        val isBotWorkSession = summary?.isBotWork == true ||
+            view?.origin == sh.kettu.kit.model.SessionOrigin.BOT_WORK
+        val botHomeHostId = botSessionRef?.homeHostId ?: host.id
+        val botHomeHost = remember(botHomeHostId, host.id) {
+            app.hostById(botHomeHostId) ?: host
+        }
+        val botHomeState by botHomeHost.state.collectAsState()
+        val owningBot = remember(botHomeState.bots, botSessionRef?.botId) {
+            botSessionRef?.botId?.let { bid -> botHomeState.bot(bid) }
+        }
+        if (isBotWorkSession && botSessionRef != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.subtle)
+                    .clickable { onNavigate(AppRoute.BotPage(botHomeHostId, botSessionRef.botId)) }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onNavigate(AppRoute.BotChat(host.id, botSessionRef.botId)) }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    BotWorkAttributionChip(
-                        ref = botSessionRef,
-                        sourceBadgeLabel = resolveBotSessionSourceLabel(botSessionRef, hostState.botRequests),
-                    )
-                    Text(
-                        text = KettuStrings.t("Bot work session"),
-                        style = KettuType.tag,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (isOnline && !isArchived) {
-                    Text(
-                        text = KettuStrings.t("Detach"),
-                        style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.control,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                host.detachBotSession(sessionRef.sessionId) {
-                                    app.showToast(KettuStrings.t("Detached to normal session"))
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
+                BotWorkAttributionChip(
+                    ref = botSessionRef,
+                    sourceBadgeLabel = resolveBotSessionSourceLabel(botSessionRef, botHomeState.botRequests),
+                )
+                Text(
+                    text = KettuStrings.t("Bot work session"),
+                    style = KettuType.tag,
+                    color = colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         }
@@ -1106,6 +1094,17 @@ fun SessionScreen(
                                         scope.launch {
                                             runCatching { host.client.undoMemory(sessionRef.sessionId, memId) }
                                                 .onFailure { app.showToast(it.message ?: KettuStrings.t("Undo failed")) }
+                                        }
+                                    },
+                                    onOpenBotMemory = botSessionRef?.let { ref ->
+                                        {
+                                            onNavigate(
+                                                AppRoute.BotPanel(
+                                                    hostId = botHomeHostId,
+                                                    botId = ref.botId,
+                                                    section = sh.kettu.android.ui.bots.BotPanelSection.Memory,
+                                                ),
+                                            )
                                         }
                                     },
                                     toolStartMillis = { sessionModel.toolStartMillis(it) },
@@ -1290,18 +1289,85 @@ fun SessionScreen(
                                     is ThreadEntry.BotHandoff -> BotHandoffRow(
                                         entry = entry.entry,
                                         onOpenBot = entry.entry.botId.takeIf { it.isNotBlank() }?.let { bid ->
-                                            { onNavigate(AppRoute.BotChat(host.id, bid)) }
+                                            { onNavigate(AppRoute.BotPage(host.id, bid)) }
                                         },
                                     )
 
                                     is ThreadEntry.BotChange -> BotChangeTimelineCard(
                                         entry = entry.entry,
+                                        sessionId = sessionRef.sessionId,
+                                        onEditFirst = { prefill ->
+                                            onNavigate(AppRoute.NewBot(host.id, prefill))
+                                        },
                                         onJumpToPending = {
                                             val idx = pendingRequests.indexOfFirst { it.id == entry.id }
                                             if (idx >= 0) {
                                                 sessionModel.setActiveRequestIndex(idx)
                                                 sessionModel.setReplyInstead(false)
                                             }
+                                        },
+                                    )
+
+                                    is ThreadEntry.BotReceipt -> sh.kettu.android.ui.bots.BotReceiptCard(
+                                        entry = entry.entry,
+                                        host = host,
+                                        hostState = hostState,
+                                        onOpenWorkSession = { thid, sid ->
+                                            onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                        },
+                                        onOpenTask = { bid, rid ->
+                                            onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                        },
+                                    )
+
+                                    is ThreadEntry.BotDelivery -> sh.kettu.android.ui.bots.BotDeliveryCard(
+                                        entry = entry.entry,
+                                        host = host,
+                                        hostState = hostState,
+                                        onOpenWorkSession = { thid, sid ->
+                                            onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                        },
+                                        onOpenTask = { bid, rid ->
+                                            onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                        },
+                                    )
+
+                                    is ThreadEntry.BotNotice -> sh.kettu.android.ui.bots.BotNoticeCard(
+                                        entry = entry.entry,
+                                        hostState = hostState,
+                                        onOpenWorkSession = { thid, sid ->
+                                            onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                        },
+                                        onOpenTask = { bid, rid ->
+                                            onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                        },
+                                    )
+
+                                    is ThreadEntry.BotEvent -> sh.kettu.android.ui.bots.BotEventLine(entry = entry.entry)
+
+                                    is ThreadEntry.BotTargetAccess -> sh.kettu.android.ui.bots.BotTargetAccessCard(
+                                        entry = entry.entry,
+                                        sessionId = sessionRef.sessionId,
+                                        host = host,
+                                    )
+
+                                    is ThreadEntry.BotSshAccess -> sh.kettu.android.ui.bots.BotSshAccessCard(
+                                        entry = entry.entry,
+                                        sessionId = sessionRef.sessionId,
+                                        host = host,
+                                    )
+
+                                    is ThreadEntry.BotChannelReply -> sh.kettu.android.ui.bots.BotChannelReplyCard(
+                                        entry = entry.entry,
+                                        host = host,
+                                    )
+
+                                    is ThreadEntry.BotWorkRequest -> sh.kettu.android.ui.bots.BotWorkRequestCard(
+                                        entry = entry.entry,
+                                        app = app,
+                                        host = host,
+                                        onOpenWorkSession = { thid, sid ->
+                                            onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
                                         },
                                     )
 
@@ -1364,14 +1430,6 @@ fun SessionScreen(
                                     is ThreadEntry.MarketPublish,
                                     is ThreadEntry.SettingsChange,
                                     is ThreadEntry.SurfaceAccess,
-                                    is ThreadEntry.BotTargetAccess,
-                                    is ThreadEntry.BotSshAccess,
-                                    is ThreadEntry.BotWorkRequest,
-                                    is ThreadEntry.BotChannelReply,
-                                    is ThreadEntry.BotReceipt,
-                                    is ThreadEntry.BotNotice,
-                                    is ThreadEntry.BotEvent,
-                                    is ThreadEntry.BotDelivery,
                                     -> ThreadRequestTimelineCard(
                                         entry = entry,
                                         onJumpToPendingRequest = { reqId ->
@@ -1558,6 +1616,10 @@ fun SessionScreen(
                     onOpenRoutine = { routineId ->
                         onNavigate(AppRoute.RoutineDetail(host.id, routineId))
                     },
+                    onEditBotChange = { prefill ->
+                        onNavigate(AppRoute.NewBot(host.id, prefill))
+                    },
+                    sessionId = sessionRef.sessionId,
                 )
             }
         } else if (openFailure == null && isArchived) {
@@ -1565,6 +1627,21 @@ fun SessionScreen(
                 connected = isOnline,
                 onDelete = { showDeleteConfirm = true },
                 onRestore = { host.unarchiveSession(sessionRef.sessionId) },
+            )
+        } else if (openFailure == null && isBotWorkSession && botSessionRef != null) {
+            sh.kettu.android.ui.bots.BotWorkReadOnlyBar(
+                sessionId = sessionRef.sessionId,
+                sessionTitle = title,
+                botRef = botSessionRef,
+                bot = owningBot,
+                homeHostId = botHomeHostId,
+                homeHost = botHomeHost,
+                host = host,
+                isRunning = sessionState.isRunning,
+                isOnline = isOnline,
+                onStop = { sessionModel.stopTurn() },
+                onNavigate = onNavigate,
+                onToast = { app.showToast(it) },
             )
         } else if (openFailure == null) {
             ComposerTray(
