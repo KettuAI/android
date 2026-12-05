@@ -139,6 +139,8 @@ fun RequestDock(
     onJumpToEntry: ((String) -> Unit)? = null,
     hostState: HostUiState? = null,
     onOpenRoutine: ((String) -> Unit)? = null,
+    onEditBotChange: ((sh.kettu.android.ui.bots.NewBotPrefill) -> Unit)? = null,
+    sessionId: String? = null,
 ) {
     if (requests.isEmpty()) return
     val colors = Palette.colors
@@ -297,6 +299,8 @@ fun RequestDock(
                     onJumpToEntry = onJumpToEntry,
                     hostState = hostState,
                     onOpenRoutine = onOpenRoutine,
+                    onEditBotChange = onEditBotChange,
+                    sessionId = sessionId,
                 )
             }
 
@@ -318,6 +322,8 @@ fun InlinePendingRequestCard(
     modifier: Modifier = Modifier,
     hostState: HostUiState? = null,
     onOpenRoutine: ((String) -> Unit)? = null,
+    onEditBotChange: ((sh.kettu.android.ui.bots.NewBotPrefill) -> Unit)? = null,
+    sessionId: String? = null,
 ) {
     val colors = Palette.colors
     Column(
@@ -395,6 +401,8 @@ internal fun RequestInteractiveContent(
     onJumpToEntry: ((String) -> Unit)? = null,
     hostState: HostUiState? = null,
     onOpenRoutine: ((String) -> Unit)? = null,
+    onEditBotChange: ((sh.kettu.android.ui.bots.NewBotPrefill) -> Unit)? = null,
+    sessionId: String? = null,
 ) {
     when (request) {
         is ThreadRequest.Permission -> PermissionRequestBody(request, compact, onAnswer)
@@ -425,7 +433,13 @@ internal fun RequestInteractiveContent(
         is ThreadRequest.SettingsChange -> SettingsChangeRequestBody(request, compact, onAnswer)
         is ThreadRequest.SurfaceAccess -> SurfaceAccessRequestBody(request, compact, onAnswer)
         is ThreadRequest.WorkflowProposal -> WorkflowProposalRequestBody(request, compact, onAnswer)
-        is ThreadRequest.BotChange -> BotChangeRequestBody(request, compact, onAnswer)
+        is ThreadRequest.BotChange -> BotChangeRequestBody(
+            request = request,
+            compact = compact,
+            onAnswer = onAnswer,
+            onEditFirst = onEditBotChange,
+            sessionId = sessionId,
+        )
         is ThreadRequest.BotTargetAccess -> BotTargetAccessRequestBody(request, compact, onAnswer)
         is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, onAnswer)
         is ThreadRequest.BotChannelReply -> BotChannelReplyRequestBody(request, compact, onAnswer)
@@ -3487,10 +3501,14 @@ private fun BotChangeRequestBody(
     request: ThreadRequest.BotChange,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    onEditFirst: ((sh.kettu.android.ui.bots.NewBotPrefill) -> Unit)? = null,
+    sessionId: String? = null,
 ) {
     val colors = Palette.colors
     val entry = request.entry
     val fields = entry.bot
+    val grants = fields.grants.orEmpty()
+    val widerIndices = entry.proposer?.widerGrantIndices.orEmpty().toSet()
     var keepSessions by remember(request.id) { mutableStateOf(fields.keepSessions ?: true) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3500,16 +3518,40 @@ private fun BotChangeRequestBody(
                 append(" (@${fields.handle})")
             }
         }
-        RequestResourceRow(
-            icon = KettuIcon.Bot,
-            title = targetLabel,
-            subtitle = when (entry.action) {
-                BotChangeEntry.Action.CREATE -> KettuStrings.t("New")
-                BotChangeEntry.Action.UPDATE -> KettuStrings.t("Update")
-                BotChangeEntry.Action.DELETE -> KettuStrings.t("Delete")
-                BotChangeEntry.Action.ROLE_EDIT -> "ROLE.md"
-            },
-        )
+        val subtitleParts = buildList {
+            add(
+                when (entry.action) {
+                    BotChangeEntry.Action.CREATE -> KettuStrings.t("New")
+                    BotChangeEntry.Action.UPDATE -> KettuStrings.t("Update")
+                    BotChangeEntry.Action.DELETE -> KettuStrings.t("Delete")
+                    BotChangeEntry.Action.ROLE_EDIT -> "ROLE.md"
+                },
+            )
+            entry.proposer?.botName?.takeIf { it.isNotBlank() }?.let { proposer ->
+                add(KettuStrings.tf("Proposed by %@", proposer))
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                RequestResourceRow(
+                    icon = KettuIcon.Bot,
+                    title = targetLabel,
+                    subtitle = subtitleParts.joinToString(" · "),
+                )
+            }
+            if (widerIndices.isNotEmpty()) {
+                sh.kettu.android.ui.bots.BotMiniTag(
+                    text = KettuStrings.t("Wider than proposer"),
+                    fg = colors.att,
+                    bg = colors.attTint,
+                    border = colors.attRing,
+                )
+            }
+        }
         val preview = when {
             entry.action == BotChangeEntry.Action.ROLE_EDIT && !fields.roleMarkdown.isNullOrBlank() -> fields.roleMarkdown
             fields.description.isNotBlank() -> fields.description
@@ -3517,6 +3559,51 @@ private fun BotChangeRequestBody(
         }
         if (!preview.isNullOrBlank()) {
             RequestReasonQuote(preview)
+        }
+        if (grants.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                grants.take(4).forEachIndexed { idx, grant ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        KettuIconView(
+                            icon = sh.kettu.android.ui.bots.BotV2Labels.grantKindIcon(grant),
+                            size = 13.dp,
+                            tint = if (idx in widerIndices) colors.att else colors.ink2,
+                        )
+                        Text(
+                            text = sh.kettu.android.ui.bots.BotV2Labels.grantTitle(grant),
+                            style = KettuType.facts,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        when (grant) {
+                            is sh.kettu.kit.model.BotGrant.Ssh -> sh.kettu.android.ui.bots.BotSshLevelPill(grant.level)
+                            is sh.kettu.kit.model.BotGrant.Project -> sh.kettu.android.ui.bots.BotGrantLevelPill(grant.level)
+                            is sh.kettu.kit.model.BotGrant.Folder -> sh.kettu.android.ui.bots.BotGrantLevelPill(grant.level)
+                            is sh.kettu.kit.model.BotGrant.Computer -> sh.kettu.android.ui.bots.BotGrantLevelPill(grant.level)
+                        }
+                    }
+                }
+                if (grants.size > 4) {
+                    Text(
+                        text = KettuStrings.tf("+%lld more", (grants.size - 4).toLong()),
+                        style = KettuType.tag,
+                        color = colors.ink3,
+                    )
+                }
+            }
         }
         if (entry.action == BotChangeEntry.Action.DELETE) {
             Row(
@@ -3565,6 +3652,32 @@ private fun BotChangeRequestBody(
                 modifier = Modifier.weight(1f),
                 compact = compact,
             )
+            if (entry.action == BotChangeEntry.Action.CREATE && onEditFirst != null) {
+                KettuButton(
+                    text = KettuStrings.t("Edit first"),
+                    onClick = {
+                        onEditFirst(
+                            sh.kettu.android.ui.bots.NewBotPrefill(
+                                name = fields.name,
+                                handle = fields.handle,
+                                description = fields.description,
+                                avatar = fields.avatar,
+                                agentId = fields.agentId,
+                                model = fields.model,
+                                effort = fields.effort,
+                                roleMarkdown = fields.roleMarkdown.orEmpty(),
+                                grants = grants,
+                                changeRequestId = entry.id,
+                                changeSessionId = sessionId,
+                            ),
+                        )
+                    },
+                    style = KettuButtonStyle.Subtle,
+                    icon = KettuIcon.Edit,
+                    modifier = Modifier.weight(1.1f),
+                    compact = compact,
+                )
+            }
             KettuButton(
                 text = confirmText,
                 onClick = {
@@ -3577,7 +3690,7 @@ private fun BotChangeRequestBody(
                 },
                 style = confirmStyle,
                 icon = KettuIcon.Check,
-                modifier = Modifier.weight(1.4f),
+                modifier = Modifier.weight(1.3f),
                 compact = compact,
             )
         }

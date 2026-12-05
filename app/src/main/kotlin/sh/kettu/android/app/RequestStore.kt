@@ -122,7 +122,7 @@ internal data class NeedItem(
         is Kind.Session -> {
             val needBot = bot(hostStatesById)
             if (needBot != null && hostStatesById.containsKey(needBot.hostId)) {
-                AppRoute.BotChat(needBot.hostId, needBot.botId)
+                AppRoute.BotPage(needBot.hostId, needBot.botId)
             } else {
                 AppRoute.Session(SessionRef(host.id, kind.summary.id))
             }

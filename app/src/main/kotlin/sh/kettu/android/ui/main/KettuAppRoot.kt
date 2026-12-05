@@ -831,7 +831,16 @@ private fun TabletMainShell(
     val colors = Palette.colors
     val isDetailRoute = activeRoute is AppRoute.Session ||
         activeRoute is AppRoute.RoutineRun ||
+        activeRoute is AppRoute.BotPage ||
         activeRoute is AppRoute.BotChat ||
+        activeRoute is AppRoute.BotPanel ||
+        activeRoute is AppRoute.BotWorkRecord ||
+        activeRoute is AppRoute.BotDoneIssues ||
+        activeRoute is AppRoute.BotTaskDetail ||
+        activeRoute is AppRoute.BotSettings ||
+        activeRoute is AppRoute.BotChannelEntry ||
+        activeRoute is AppRoute.BotWebhookDetail ||
+        activeRoute is AppRoute.NewBot ||
         activeRoute is AppRoute.Task ||
         activeRoute is AppRoute.OverviewDetail ||
         activeRoute is AppRoute.Artifact ||

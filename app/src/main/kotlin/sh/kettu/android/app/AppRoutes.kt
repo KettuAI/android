@@ -1,6 +1,9 @@
 package sh.kettu.android.app
 
 import kotlinx.serialization.Serializable
+import sh.kettu.android.ui.bots.BotPanelSection
+import sh.kettu.android.ui.bots.BotSettingsTab
+import sh.kettu.android.ui.bots.NewBotPrefill
 import sh.kettu.kit.model.PermissionScope
 
 /** Top-level navigation tabs matching iOS AppSection order. */
@@ -163,5 +166,42 @@ sealed interface AppRoute {
     @Serializable data class YouPage(val page: YouSubPage) : AppRoute
     @Serializable data object Language : AppRoute
     @Serializable data object Bots : AppRoute
-    @Serializable data class BotChat(val hostId: String, val botId: String) : AppRoute
+    @Serializable data class BotPage(val hostId: String, val botId: String) : AppRoute
+    @Serializable data class BotChat(
+        val hostId: String,
+        val botId: String,
+        val chatId: String = "main",
+        val draftQuote: String? = null,
+    ) : AppRoute
+    @Serializable data class BotPanel(
+        val hostId: String,
+        val botId: String,
+        val section: BotPanelSection = BotPanelSection.Tasks,
+    ) : AppRoute
+    @Serializable data class BotWorkRecord(val hostId: String, val botId: String) : AppRoute
+    @Serializable data class BotDoneIssues(val hostId: String, val botId: String) : AppRoute
+    @Serializable data class BotTaskDetail(
+        val hostId: String,
+        val botId: String,
+        val requestId: String,
+    ) : AppRoute
+    @Serializable data class BotSettings(
+        val hostId: String,
+        val botId: String,
+        val tab: BotSettingsTab = BotSettingsTab.Role,
+    ) : AppRoute
+    @Serializable data class BotChannelEntry(
+        val hostId: String,
+        val botId: String,
+        val channelKey: String,
+    ) : AppRoute
+    @Serializable data class BotWebhookDetail(
+        val hostId: String,
+        val botId: String,
+        val webhookId: String,
+    ) : AppRoute
+    @Serializable data class NewBot(
+        val hostId: String? = null,
+        val prefill: NewBotPrefill? = null,
+    ) : AppRoute
 }
