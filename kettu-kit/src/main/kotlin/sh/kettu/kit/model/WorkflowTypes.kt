@@ -392,6 +392,10 @@ data class WorkflowEntry(
     /** When an approved workflow's file changed; null while unchanged, unapproved, or on an older host. */
     val changedAt: Double? = null,
     val pins: Map<String, StepPick> = emptyMap(),
+    /** 工作流是否启用；旧版主机省略时默认为 true。 */
+    val enabled: Boolean = true,
+    /** 若由插件附带安装，记录来源插件 ID 或名称。 */
+    val plugin: String? = null,
 ) {
     val usable: Boolean
         get() = workflow != null && problems.isEmpty() &&

@@ -120,6 +120,7 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SiteIconBadge
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.rememberBottomCornerMetrics
+import sh.kettu.android.ui.marketplace.MarketIconTile
 import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.client.searchMentions
@@ -1838,15 +1839,15 @@ private fun InlineMentionFilesPopup(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(colors.primaryBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KettuIconView(icon = KettuIcon.Puzzle, size = 11.dp, tint = colors.primaryInk)
-                    }
+                    MarketIconTile(
+                        title = group.plugin.title,
+                        iconUrl = group.source.icon ?: group.plugin.icon,
+                        fallbackIcon = KettuIcon.Puzzle,
+                        size = 18.dp,
+                        cornerRadius = 5.dp,
+                        accentBackground = colors.primaryBg,
+                        accentTint = colors.primaryInk,
+                    )
                     Text(
                         text = PluginText.pick(group.source.title, group.source.id, locale),
                         style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
@@ -1873,6 +1874,16 @@ private fun InlineMentionFilesPopup(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            val itemIcon = item.icon?.takeIf { it.isNotBlank() }
+                            if (itemIcon != null) {
+                                MarketIconTile(
+                                    title = item.title,
+                                    iconUrl = itemIcon,
+                                    fallbackIcon = KettuIcon.Puzzle,
+                                    size = 20.dp,
+                                    cornerRadius = 5.dp,
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,
