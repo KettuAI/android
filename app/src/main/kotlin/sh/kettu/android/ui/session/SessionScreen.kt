@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -261,6 +262,15 @@ fun SessionScreen(
 
     val summary = sessionState.summary ?: host.sessionSummary(sessionRef.sessionId)
     val view = sessionState.sessionView
+    LaunchedEffect(view?.id, summary?.id) {
+        if (view != null || summary != null) {
+            app.backfillExternalSessionIfNeeded(
+                hostId = host.id,
+                sessionId = sessionRef.sessionId,
+                view = view,
+            )
+        }
+    }
     val agentId = view?.agentId ?: summary?.agentId ?: "claude-code"
     val projectFolder = summary?.folder ?: view?.projectPath ?: ""
     val title = sessionTitle(summary, view)?.takeIf { it.isNotBlank() } ?: KettuStrings.t("New session")
@@ -876,16 +886,7 @@ fun SessionScreen(
             )
         }
 
-        if (isArchived) {
-            StatusStripBanner(
-                icon = KettuIcon.Archive,
-                message = KettuStrings.t("This session is archived"),
-                bg = colors.subtle,
-                fg = colors.ink2,
-                actionLabel = KettuStrings.t("Unarchive"),
-                onAction = { host.unarchiveSession(sessionRef.sessionId) },
-            )
-        }
+        // Archived sessions show ArchivedBar in place of the bottom composer (matching iOS ArchivedBar.swift).
 
         // D9/D10: Show Bot attribution strip and quick Detach action for bot_work sessions.
         val botSessionRef = summary?.bot ?: view?.bot
@@ -1551,6 +1552,12 @@ fun SessionScreen(
                     },
                 )
             }
+        } else if (openFailure == null && isArchived) {
+            ArchivedSessionBottomBar(
+                connected = isOnline,
+                onDelete = { showDeleteConfirm = true },
+                onRestore = { host.unarchiveSession(sessionRef.sessionId) },
+            )
         } else if (openFailure == null) {
             ComposerTray(
                 sessionModel = sessionModel,
@@ -3058,4 +3065,68 @@ private fun formatRoutineBannerTime(epochMs: Double): String {
         cal.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)
     val pattern = if (sameDay) "HH:mm" else if (KettuStrings.isChinese()) "M月d日 HH:mm" else "MMM d, HH:mm"
     return java.text.SimpleDateFormat(pattern, locale).format(java.util.Date(epochMs.toLong()))
+}
+
+/**
+ * Read-only bottom bar shown in place of the composer when viewing an archived session
+ * (matches iOS `ArchivedBar.swift`).
+ */
+@Composable
+private fun ArchivedSessionBottomBar(
+    connected: Boolean,
+    onDelete: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    val colors = Palette.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.app),
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            KettuIconView(icon = KettuIcon.Archive, size = 15.dp, tint = colors.ink3)
+            Text(
+                text = KettuStrings.t("Archived · read-only"),
+                style = KettuType.facts,
+                color = colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            val trashShape = RoundedCornerShape(9.dp)
+            Box(
+                modifier = Modifier
+                    .size(width = 34.dp, height = 32.dp)
+                    .clip(trashShape)
+                    .background(colors.dangerTint)
+                    .border(0.5.dp, colors.dangerBorder, trashShape)
+                    .clickable(enabled = connected, onClick = onDelete)
+                    .semantics {
+                        contentDescription = KettuStrings.t("Delete")
+                        role = Role.Button
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = KettuIcon.Trash,
+                    size = 15.dp,
+                    tint = if (connected) colors.danger else colors.danger.copy(alpha = 0.45f),
+                )
+            }
+            KettuButton(
+                text = KettuStrings.t("Restore"),
+                style = KettuButtonStyle.Primary,
+                enabled = connected,
+                onClick = onRestore,
+            )
+        }
+    }
 }

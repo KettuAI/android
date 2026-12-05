@@ -6,8 +6,8 @@ import sh.kettu.kit.model.PermissionScope
 /** Top-level navigation tabs matching iOS AppSection order. */
 enum class AppSection {
     Sessions,
-    Bots,
     Artifacts,
+    Routines,
     Usage,
 }
 
@@ -44,6 +44,7 @@ data class NewSessionTarget(
     val agentId: String? = null,
     val draft: String = "",
     val sharedFiles: List<SharedFile> = emptyList(),
+    val noProject: Boolean = false,
 )
 
 /** A file shared from another app, copied into the app's cache while the grant to read it lasted. */
@@ -126,7 +127,11 @@ sealed interface AppRoute {
     @Serializable data class HostProjects(val hostId: String) : AppRoute
     @Serializable data class HostSessions(val hostId: String, val filter: String = "all") : AppRoute
     @Serializable data class HostSettings(val hostId: String) : AppRoute
-    @Serializable data class ArchivedSessions(val hostId: String, val projectPath: String? = null) : AppRoute
+    @Serializable data class ArchivedSessions(
+        val hostId: String,
+        val projectPath: String? = null,
+        val noProject: Boolean = false,
+    ) : AppRoute
     @Serializable data class HostManage(
         val hostId: String,
         val page: HostManagePage,
@@ -137,6 +142,9 @@ sealed interface AppRoute {
     @Serializable data class HostNotifications(val hostId: String) : AppRoute
     @Serializable data class HostLoad(val hostId: String) : AppRoute
     @Serializable data class Project(val hostId: String, val path: String) : AppRoute
+    @Serializable data class NoProject(val hostId: String) : AppRoute
+    @Serializable data class ProjectWorktreeSettings(val hostId: String, val path: String) : AppRoute
+    @Serializable data class ProjectWorktrees(val hostId: String, val path: String) : AppRoute
     @Serializable data class Routines(val hostId: String? = null) : AppRoute
     @Serializable data class RoutineDetail(val hostId: String, val routineId: String) : AppRoute
     @Serializable data class RoutineRun(val runRef: RoutineRunRef) : AppRoute

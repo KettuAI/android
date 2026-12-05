@@ -213,9 +213,10 @@ fun NewSessionScreen(
     val isOnline = selectedHostState?.linkVisual == HostLinkVisual.Online
 
     // 选中的项目（null 表示 Scratch 无项目）
-    var selectedProjectPath by remember(target.projectPath, selectedHostId) {
+    var selectedProjectPath by remember(target.projectPath, target.noProject, selectedHostId) {
         val projects = selectedHostState?.projects?.filterNot { it.missing }.orEmpty()
         val initial = when {
+            target.noProject -> null
             target.projectPath != null -> target.projectPath
             projects.isNotEmpty() -> projects.maxByOrNull { it.lastOpenedAt }?.path
             else -> null

@@ -260,7 +260,7 @@ internal fun SessionTopBar(
 }
 
 @Composable
-private fun SessionBackButton(
+internal fun SessionBackButton(
     otherWaitingCount: Int,
     onClick: () -> Unit,
 ) {

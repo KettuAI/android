@@ -381,7 +381,7 @@ private fun answersOnCard(request: ThreadRequest): Boolean = when (request) {
 // ============================================================================
 
 @Composable
-private fun RequestInteractiveContent(
+internal fun RequestInteractiveContent(
     request: ThreadRequest,
     compact: Boolean,
     onAnswer: (decision: String, payload: Map<String, Any?>) -> Unit,
@@ -2222,7 +2222,7 @@ enum class RequestStatusTone { Waiting, Allowed, Declined, Failed }
 // ============================================================================
 
 @Composable
-private fun RequestPagerBar(
+internal fun RequestPagerBar(
     index: Int,
     count: Int,
     onPrev: () -> Unit,
@@ -3074,7 +3074,7 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     -> false
 }
 
-private fun requestExpiresAt(request: ThreadRequest): Double? = when (request) {
+internal fun requestExpiresAt(request: ThreadRequest): Double? = when (request) {
     is ThreadRequest.DeviceAccess -> request.entry.expiresAt
     is ThreadRequest.HostAccess -> request.entry.expiresAt
     is ThreadRequest.SettingsChange -> request.entry.expiresAt

@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -100,10 +101,15 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuToastBar
+import sh.kettu.android.ui.common.LocalDustCoordinator
+import sh.kettu.android.ui.common.RowDustHostOverlay
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
+import sh.kettu.android.ui.common.rememberDustCoordinator
 import sh.kettu.android.ui.home.HomeScreen
 import sh.kettu.android.ui.hosts.PairingRequestSheetHost
-import sh.kettu.kit.remote.RelayRegionService
+import sh.kettu.android.ui.requests.FloatingRequestBar
+import sh.kettu.android.ui.requests.RequestSheetHost
+import sh.kettu.android.ui.requests.RequestStoreObserver
 import sh.kettu.android.ui.newsession.NewSessionScreen
 import sh.kettu.android.ui.overview.OverviewDetailScreen
 import sh.kettu.android.ui.overview.OverviewScreen
@@ -147,6 +153,9 @@ fun KettuAppRoot(
     val locked by app.lock.locked.collectAsState()
     val crashNotice by app.crashReports.notice.collectAsState()
     val pendingRoute by app.pendingRoute.collectAsState()
+    val pendingExternalNav by app.pendingExternalNav.collectAsState()
+    val requestState by app.requests.state.collectAsState()
+    val dustCoordinator = rememberDustCoordinator()
     val colors = Palette.colors
 
     // 为 4 个主 Tab 各自维护独立的返回栈
@@ -154,6 +163,27 @@ fun KettuAppRoot(
 
     val currentStack = backStacks[ui.section].orEmpty()
     val activeRoute = currentStack.lastOrNull()
+    val tabRootInFront = ui.phase == AppPhase.Main && activeRoute == null
+
+    // Keep AppModel synchronized with current back stacks for ExternalNavigationPlanner warm-launch preservation.
+    LaunchedEffect(
+        ui.section,
+        backStacks[AppSection.Sessions],
+        backStacks[AppSection.Artifacts],
+        backStacks[AppSection.Routines],
+        backStacks[AppSection.Usage],
+    ) {
+        app.updateActiveNavigationSnapshot(backStacks.toMap())
+    }
+
+    // Observe all paired hosts for global RequestStore (routines, pending requests, waiting task views).
+    val readingRequests = ui.phase == AppPhase.Main && (
+        tabRootInFront ||
+            requestState.sheetOpen ||
+            activeRoute is AppRoute.Project ||
+            activeRoute is AppRoute.NoProject
+        )
+    RequestStoreObserver(app = app, readingRequests = readingRequests)
 
     fun pushRoute(route: AppRoute) {
         app.setComputerMenuOpen(false)
@@ -179,6 +209,17 @@ fun KettuAppRoot(
         }
     }
 
+    // Handle contextual external navigation stacks planned by ExternalNavigationPlanner.
+    LaunchedEffect(pendingExternalNav?.id) {
+        val cmd = pendingExternalNav ?: return@LaunchedEffect
+        if (ui.phase == AppPhase.Welcome) {
+            app.finishWelcome()
+        }
+        app.setSection(cmd.section)
+        backStacks[cmd.section] = cmd.stack
+        app.consumePendingExternalNav()
+    }
+
     // 响应外部深链或通知快捷跳转
     LaunchedEffect(pendingRoute) {
         val target = pendingRoute ?: return@LaunchedEffect
@@ -186,13 +227,16 @@ fun KettuAppRoot(
             app.finishWelcome()
         }
         if (target is AppRoute.Session) {
-            // A session opened from a notification or the share sheet opens over the session list, as
-            // on iPhone, so Back lands there.
-            app.setSection(AppSection.Sessions)
-            backStacks[AppSection.Sessions] = listOf(target)
-        } else {
-            pushRoute(target)
+            app.consumePendingRoute()
+            app.openExternalSession(target.ref.hostId, target.ref.sessionId)
+            return@LaunchedEffect
         }
+        if (target is AppRoute.Task) {
+            app.consumePendingRoute()
+            app.openExternalTask(target.ref.hostId, target.ref.taskId)
+            return@LaunchedEffect
+        }
+        pushRoute(target)
         app.consumePendingRoute()
     }
 
@@ -211,7 +255,7 @@ fun KettuAppRoot(
     var backSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
 
     PredictiveBackHandler(
-        enabled = ui.phase == AppPhase.Main && !ui.computerMenuOpen && currentStack.isNotEmpty(),
+        enabled = ui.phase == AppPhase.Main && currentStack.isNotEmpty(),
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
@@ -226,25 +270,19 @@ fun KettuAppRoot(
         }
     }
 
-    // 电脑切换弹窗与非首页根 Tab 的常规返回键处理
-    BackHandler(enabled = ui.phase == AppPhase.Main && (ui.computerMenuOpen || (currentStack.isEmpty() && ui.section != AppSection.Sessions))) {
-        when {
-            ui.computerMenuOpen -> app.setComputerMenuOpen(false)
-            ui.section != AppSection.Sessions -> app.setSection(AppSection.Sessions)
-        }
+    // 非首页根 Tab 的常规返回键处理
+    BackHandler(enabled = ui.phase == AppPhase.Main && currentStack.isEmpty() && ui.section != AppSection.Sessions) {
+        app.setSection(AppSection.Sessions)
     }
 
-    // 采集全部主机状态，供顶栏、底栏角标、电脑菜单与错误弹窗复用
+    // 采集全部主机状态，供顶栏、平板侧栏与错误弹窗复用
     val hostPairs: List<Pair<HostModel, HostUiState>> = ui.hosts.map { it to it.state.collectAsState().value }
-    val totalWaiting = remember(hostPairs) { hostPairs.sumOf { it.second.waitingCount } }
-    val totalBotWaiting = remember(hostPairs) {
-        hostPairs.sumOf { pair -> pair.second.bots.sumOf { it.needsYouCount } }
-    }
     val overviewAttention = remember(hostPairs) { computeOverviewAttentionCount(hostPairs) }
     val firstActionError = remember(hostPairs) {
         hostPairs.firstOrNull { !it.second.actionError.isNullOrBlank() }
     }
 
+    CompositionLocalProvider(LocalDustCoordinator provides dustCoordinator) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -265,13 +303,11 @@ fun KettuAppRoot(
                         hostFilter = ui.hostFilter,
                         hostPairs = hostPairs,
                         profile = accountStatus.accountOrNull?.profile,
-                        totalWaiting = totalWaiting,
-                        totalBotWaiting = totalBotWaiting,
                         overviewAttention = overviewAttention,
                         activeRoute = activeRoute,
                         wideSplit = isWideSplit,
                         onSelectSection = ::selectSection,
-                        onSelectHost = { app.setHostFilter(it) },
+                        onSelectHost = { app.pickComputer(it) },
                         onNavigate = ::pushRoute,
                         onBack = ::popRoute,
                     )
@@ -281,18 +317,13 @@ fun KettuAppRoot(
                         activity = activity,
                         section = ui.section,
                         hostFilter = ui.hostFilter,
-                        computerMenuOpen = ui.computerMenuOpen,
                         showTabBarLabels = ui.showTabBarLabels,
-                        hostPairs = hostPairs,
                         profile = accountStatus.accountOrNull?.profile,
-                        totalWaiting = totalWaiting,
-                        totalBotWaiting = totalBotWaiting,
                         overviewAttention = overviewAttention,
                         activeRoute = activeRoute,
                         predictiveBackProgress = backProgress,
                         predictiveBackSwipeEdge = backSwipeEdge,
                         onSelectSection = ::selectSection,
-                        onOpenComputerMenu = { app.setComputerMenuOpen(true) },
                         onNavigate = ::pushRoute,
                         onBack = ::popRoute,
                     )
@@ -300,27 +331,12 @@ fun KettuAppRoot(
             }
         }
 
-        // 电脑切换弹窗遮罩（实色 ComputerMenuCard + 半透明压暗背景）
-        AnimatedVisibility(
-            visible = ui.phase == AppPhase.Main && ui.computerMenuOpen,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            ComputerMenuOverlay(
-                hostPairs = hostPairs,
-                selectedHostId = ui.hostFilter,
-                regionSnapshot = regionSnapshot,
-                relayMain = app.regions.main,
-                onSelectHost = { app.setHostFilter(it) },
-                onManageComputers = {
-                    app.setComputerMenuOpen(false)
-                    pushRoute(AppRoute.Hosts)
-                },
-                onAddComputer = {
-                    app.setComputerMenuOpen(false)
-                    pushRoute(AppRoute.AddComputer)
-                },
-                onDismiss = { app.setComputerMenuOpen(false) },
+        // Global swipeable RequestSheet pager answering pending requests from every paired computer.
+        if (ui.phase == AppPhase.Main) {
+            RequestSheetHost(
+                app = app,
+                tabRootInFront = tabRootInFront,
+                onNavigate = ::pushRoute,
             )
         }
 
@@ -348,13 +364,14 @@ fun KettuAppRoot(
             }
         }
 
-        // 崩溃报告提示横幅（仅在主页根视图底部胶囊上方展示，避免遮挡二级页操作按钮）
+        // 崩溃报告提示横幅（自动上浮在 RequestBar 与底部胶囊栏之上，避免互相遮挡）
+        val requestBarLift = if (tabRootInFront) requestState.barHeightDp.dp else 0.dp
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 86.dp),
+                .padding(bottom = 86.dp + requestBarLift),
             contentAlignment = Alignment.BottomCenter,
         ) {
             AnimatedVisibility(
@@ -405,7 +422,9 @@ fun KettuAppRoot(
             )
         }
 
-        // 生物识别锁由 MainActivity 统一挂载 LockCoverScreen 与 20dp 高斯模糊保护，避免重复弹窗
+        // Full-screen touch-passthrough dust particle dissolve overlay.
+        RowDustHostOverlay(coordinator = dustCoordinator)
+    }
     }
 }
 
@@ -419,18 +438,13 @@ private fun PhoneMainShell(
     activity: AppCompatActivity,
     section: AppSection,
     hostFilter: String?,
-    computerMenuOpen: Boolean,
     showTabBarLabels: Boolean,
-    hostPairs: List<Pair<HostModel, HostUiState>>,
     profile: AccountProfile?,
-    totalWaiting: Int,
-    totalBotWaiting: Int,
     overviewAttention: Int,
     activeRoute: AppRoute?,
     predictiveBackProgress: Float,
     predictiveBackSwipeEdge: Int,
     onSelectSection: (AppSection) -> Unit,
-    onOpenComputerMenu: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -471,15 +485,14 @@ private fun PhoneMainShell(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             PhoneUnifiedTopBar(
-                hostFilter = hostFilter,
-                computerMenuOpen = computerMenuOpen,
-                hostPairs = hostPairs,
+                app = app,
+                section = section,
                 profile = profile,
                 overviewAttention = overviewAttention,
                 onOpenYou = { onNavigate(AppRoute.You) },
-                onOpenComputerMenu = onOpenComputerMenu,
                 onOpenOverview = { onNavigate(AppRoute.Overview) },
                 onOpenSearch = { onNavigate(AppRoute.Search) },
+                onNavigate = onNavigate,
             )
             Box(modifier = Modifier.weight(1f)) {
                 PrimarySectionContent(
@@ -490,38 +503,41 @@ private fun PhoneMainShell(
             }
         }
 
-        // 底部悬浮毛玻璃胶囊栏（默认纯图标，可在外观设置中开启文字标签）+ 右侧同材质圆形新建按钮
-        PhoneFloatingBottomBar(
-            section = section,
-            waitingBadge = totalWaiting,
-            botWaitingBadge = totalBotWaiting,
-            showLabels = showTabBarLabels,
-            onSelectSection = onSelectSection,
-            onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
+        // Bottom overlay stack: floating RequestBar directly above the 4-Tab capsule + Compose button
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        )
+                .fillMaxWidth()
+                .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FloatingRequestBar(
+                app = app,
+                visible = true,
+            )
+            PhoneFloatingBottomBar(
+                section = section,
+                showLabels = showTabBarLabels,
+                onSelectSection = onSelectSection,
+                onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
     }
 }
 
 @Composable
 private fun PhoneUnifiedTopBar(
-    hostFilter: String?,
-    computerMenuOpen: Boolean,
-    hostPairs: List<Pair<HostModel, HostUiState>>,
+    app: AppModel,
+    section: AppSection,
     profile: AccountProfile?,
     overviewAttention: Int,
     onOpenYou: () -> Unit,
-    onOpenComputerMenu: () -> Unit,
     onOpenOverview: () -> Unit,
     onOpenSearch: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
-    val selectedPair = remember(hostFilter, hostPairs) {
-        hostFilter?.let { id -> hostPairs.firstOrNull { it.first.id == id } }
-    }
 
     Row(
         modifier = Modifier
@@ -536,90 +552,77 @@ private fun PhoneUnifiedTopBar(
         // 左侧用户头像按钮（进 AppRoute.You）
         UserAvatarButton(profile = profile, onClick = onOpenYou)
 
-        // 紧邻头像的电脑范围选择胶囊（1:1 复刻 iOS TabTopBar.ComputerScope：默认始终显示「所有电脑」）
-        Row(
-            modifier = Modifier
-                .height(38.dp)
-                .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                .clip(CircleShape)
-                .background(colors.card.copy(alpha = 0.94f))
-                .border(0.5.dp, colors.line, CircleShape)
-                .clickable(onClick = onOpenComputerMenu)
-                .padding(start = 10.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            if (selectedPair != null) {
-                HostSystemIcon(
-                    system = selectedPair.second.platform,
-                    size = 15.dp,
-                    tint = colors.ink.copy(alpha = if (selectedPair.second.linkVisual == HostLinkVisual.Offline) 0.45f else 1f),
-                )
-                Text(
-                    text = selectedPair.second.name,
-                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 126.dp),
-                )
-                ConnectionStatusDot(state = selectedPair.second.linkVisual, size = 7.dp)
-            } else {
-                KettuIconView(icon = KettuIcon.Layers, size = 16.dp, tint = colors.ink)
-                Text(
-                    text = KettuStrings.t("All computers"),
-                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 140.dp),
-                )
-            }
-            KettuIconView(
-                icon = if (computerMenuOpen) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
-                size = 13.dp,
-                tint = colors.ink3,
-            )
-        }
+        // 紧邻头像的电脑范围选择胶囊（轻点弹 ModalBottomSheet，长按弹原生快捷切换菜单）
+        ComputerScopeCapsule(
+            app = app,
+            onNavigate = onNavigate,
+        )
 
         Spacer(Modifier.weight(1f))
 
-        // 右侧 Overview 总览圆钮（含待办角标）+ Search 搜索圆钮（48dp 触控热区 + TalkBack 语义）
+        // 右侧 Overview 总览圆钮（仅 Sessions 展示，或按 Tab 展示专属动作）+ Search 搜索圆钮
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            val overviewLabel = KettuStrings.t("Overview")
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics {
-                        contentDescription = overviewLabel
-                        role = Role.Button
-                    }
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenOverview),
-                contentAlignment = Alignment.Center,
-            ) {
+            if (section == AppSection.Sessions) {
+                val overviewLabel = KettuStrings.t("Overview")
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
+                        .size(48.dp)
+                        .semantics {
+                            contentDescription = overviewLabel
+                            role = Role.Button
+                        }
                         .clip(CircleShape)
-                        .background(colors.card.copy(alpha = 0.94f))
-                        .border(0.5.dp, colors.line, CircleShape),
+                        .clickable(onClick = onOpenOverview),
                     contentAlignment = Alignment.Center,
                 ) {
-                    KettuIconView(icon = KettuIcon.Overview, size = 17.dp, tint = colors.ink)
-                    if (overviewAttention > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 6.dp, end = 6.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(colors.attDot),
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
+                            .clip(CircleShape)
+                            .background(colors.card.copy(alpha = 0.94f))
+                            .border(0.5.dp, colors.line, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Overview, size = 17.dp, tint = colors.ink)
+                        if (overviewAttention > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 6.dp, end = 6.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.attDot),
+                            )
+                        }
+                    }
+                }
+            } else if (section == AppSection.Routines) {
+                val newRoutineLabel = KettuStrings.t("New routine")
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics {
+                            contentDescription = newRoutineLabel
+                            role = Role.Button
+                        }
+                        .clip(CircleShape)
+                        .clickable { onNavigate(AppRoute.NewRoutine(app.state.value.hostFilter)) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
+                            .clip(CircleShape)
+                            .background(colors.card.copy(alpha = 0.94f))
+                            .border(0.5.dp, colors.line, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Plus, size = 17.dp, tint = colors.ink)
                     }
                 }
             }
@@ -699,12 +702,10 @@ private fun UserAvatarButton(
     }
 }
 
-/** 底部悬浮毛玻璃 4-Tab 胶囊栏（默认纯图标，支持设置项开启文字）+ 右侧同材质圆形 `+` 新建按钮（1:1 复刻 iOS 浮动底栏）。 */
+/** 底部悬浮毛玻璃 4-Tab 胶囊栏（Sessions / Artifacts / Routines / Usage，去角标点由 RequestBar 统一承接）+ 右侧同材质圆形 `+` 新建按钮。 */
 @Composable
 private fun PhoneFloatingBottomBar(
     section: AppSection,
-    waitingBadge: Int,
-    botWaitingBadge: Int,
     showLabels: Boolean,
     onSelectSection: (AppSection) -> Unit,
     onNewSession: () -> Unit,
@@ -713,8 +714,8 @@ private fun PhoneFloatingBottomBar(
     val colors = Palette.colors
     val tabs = listOf(
         Triple(AppSection.Sessions, KettuStrings.t("Sessions"), KettuIcon.Sessions),
-        Triple(AppSection.Bots, KettuStrings.t("Bots"), KettuIcon.Bot),
         Triple(AppSection.Artifacts, KettuStrings.t("Artifacts"), KettuIcon.Artifacts),
+        Triple(AppSection.Routines, KettuStrings.t("Routines"), KettuIcon.Routines),
         Triple(AppSection.Usage, KettuStrings.t("Usage"), KettuIcon.Usage),
     )
     val dockHeight = if (showLabels) 58.dp else 54.dp
@@ -761,26 +762,11 @@ private fun PhoneFloatingBottomBar(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            Box(contentAlignment = Alignment.TopEnd) {
-                                KettuIconView(
-                                    icon = icon,
-                                    size = if (showLabels) 19.dp else 21.dp,
-                                    tint = if (selected) colors.ink else colors.ink3,
-                                )
-                                val showBadgeDot = when (tabSection) {
-                                    AppSection.Sessions -> waitingBadge > 0
-                                    AppSection.Bots -> botWaitingBadge > 0
-                                    else -> false
-                                }
-                                if (showBadgeDot) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.attDot),
-                                    )
-                                }
-                            }
+                            KettuIconView(
+                                icon = icon,
+                                size = if (showLabels) 19.dp else 21.dp,
+                                tint = if (selected) colors.ink else colors.ink3,
+                            )
                             if (showLabels) {
                                 Spacer(Modifier.height(2.dp))
                                 Text(
@@ -834,8 +820,6 @@ private fun TabletMainShell(
     hostFilter: String?,
     hostPairs: List<Pair<HostModel, HostUiState>>,
     profile: AccountProfile?,
-    totalWaiting: Int,
-    totalBotWaiting: Int,
     overviewAttention: Int,
     activeRoute: AppRoute?,
     wideSplit: Boolean,
@@ -899,22 +883,17 @@ private fun TabletMainShell(
             // 4 个主 Tab + Overview / Search
             val navItems = listOf(
                 Triple(AppSection.Sessions, KettuStrings.t("Sessions"), KettuIcon.Sessions),
-                Triple(AppSection.Bots, KettuStrings.t("Bots"), KettuIcon.Bot),
                 Triple(AppSection.Artifacts, KettuStrings.t("Artifacts"), KettuIcon.Artifacts),
+                Triple(AppSection.Routines, KettuStrings.t("Routines"), KettuIcon.Routines),
                 Triple(AppSection.Usage, KettuStrings.t("Usage"), KettuIcon.Usage),
             )
             navItems.forEach { (tabSection, label, icon) ->
                 val selected = section == tabSection && activeRoute == null
-                val tabBadge = when (tabSection) {
-                    AppSection.Sessions -> totalWaiting
-                    AppSection.Bots -> totalBotWaiting
-                    else -> 0
-                }
                 TabletNavRow(
                     label = label,
                     icon = icon,
                     selected = selected,
-                    badge = tabBadge,
+                    badge = 0,
                     onClick = { onSelectSection(tabSection) },
                 )
             }
@@ -999,7 +978,7 @@ private fun TabletMainShell(
                         if (st.waitingCount > 0) {
                             AttentionCountBadge(count = st.waitingCount)
                         }
-                        ConnectionStatusDot(state = st.linkVisual, size = 6.5.dp)
+                        ComputerDot(hostState = st, size = 6.5.dp)
                     }
                 }
             }
@@ -1062,6 +1041,15 @@ private fun TabletMainShell(
                     )
                 } else {
                     PrimarySectionContent(section = section, app = app, onNavigate = onNavigate)
+                    FloatingRequestBar(
+                        app = app,
+                        visible = true,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 14.dp)
+                            .widthIn(max = 520.dp),
+                    )
                 }
             }
         }
@@ -1107,292 +1095,6 @@ private fun TabletNavRow(
 }
 
 // ============================================================================
-// 实色 ComputerMenuCard 弹窗菜单（1:1 复刻 iOS ComputerMenu.swift）
-// ============================================================================
-
-@Composable
-private fun ComputerMenuOverlay(
-    hostPairs: List<Pair<HostModel, HostUiState>>,
-    selectedHostId: String?,
-    regionSnapshot: RelayRegionService.Snapshot,
-    relayMain: String,
-    onSelectHost: (String?) -> Unit,
-    onManageComputers: () -> Unit,
-    onAddComputer: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = Palette.colors
-    val interaction = remember { MutableInteractionSource() }
-    val onlineCount = hostPairs.count { it.second.linkVisual == HostLinkVisual.Online }
-    val totalWait = hostPairs.sumOf { it.second.waitingCount }
-    val totalRun = hostPairs.sumOf { it.second.runningCount }
-    val cardShape = RoundedCornerShape(22.dp)
-    val rowShape = RoundedCornerShape(15.dp)
-    val tileShape = RoundedCornerShape(10.dp)
-    val footBtnShape = RoundedCornerShape(13.dp)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = if (colors.isDark) 0.42f else 0.14f))
-            .clickable(interactionSource = interaction, indication = null, onClick = onDismiss),
-        contentAlignment = Alignment.TopStart,
-    ) {
-        Surface(
-            modifier = Modifier
-                .statusBarsPadding()
-                .padding(top = 56.dp, start = 16.dp, end = 16.dp)
-                .widthIn(max = 420.dp)
-                .fillMaxWidth()
-                .shadow(elevation = 20.dp, shape = cardShape, ambientColor = Color.Black.copy(alpha = 0.2f))
-                .border(0.5.dp, colors.line, cardShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-            shape = cardShape,
-            color = colors.raised,
-        ) {
-            Column(
-                modifier = Modifier.padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                // 首行始终展示「所有电脑」（1:1 对齐 iOS ComputerMenuCard，即使仅绑定 1 台电脑也保留）
-                val allSelected = selectedHostId == null
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(rowShape)
-                        .background(if (allSelected) colors.hover else Color.Transparent)
-                        .clickable { onSelectHost(null) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(tileShape)
-                            .background(colors.subtle)
-                            .border(0.5.dp, colors.lineSubtle, tileShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KettuIconView(icon = KettuIcon.Layers, size = 18.dp, tint = colors.ink)
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = KettuStrings.t("All computers"),
-                            style = KettuType.rowTitle.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (hostPairs.isNotEmpty()) {
-                            Text(
-                                text = KettuStrings.tf("%lld of %lld online", onlineCount, hostPairs.size),
-                                style = KettuType.tag,
-                                color = colors.ink3,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    if (totalWait > 0 || totalRun > 0) {
-                        Column(
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            if (totalWait > 0) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.attDot),
-                                    )
-                                    Text(
-                                        text = KettuStrings.tf("%lld need you", totalWait),
-                                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.att,
-                                    )
-                                }
-                            }
-                            if (totalRun > 0) {
-                                Text(
-                                    text = KettuStrings.tf("%lld running", totalRun),
-                                    style = KettuType.tag,
-                                    color = colors.ink3,
-                                )
-                            }
-                        }
-                    }
-                    Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.Center) {
-                        if (allSelected) {
-                            KettuIconView(icon = KettuIcon.Check, size = 17.dp, tint = colors.control)
-                        }
-                    }
-                }
-
-                // 每台已绑定电脑行（36dp 圆角磁贴 + 连接状态 + 待办/运行计数 + 蓝勾）
-                hostPairs.forEach { (host, st) ->
-                    val chosen = selectedHostId == host.id
-                    val offline = st.linkVisual == HostLinkVisual.Offline
-                    val contentAlpha = if (offline) 0.5f else 1f
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(rowShape)
-                            .background(if (chosen) colors.hover else Color.Transparent)
-                            .clickable { onSelectHost(host.id) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(tileShape)
-                                .background(colors.subtle)
-                                .border(0.5.dp, colors.lineSubtle, tileShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            HostSystemIcon(
-                                system = st.platform,
-                                size = 18.dp,
-                                tint = colors.ink.copy(alpha = contentAlpha),
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = st.name,
-                                style = KettuType.rowTitle.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink.copy(alpha = contentAlpha),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                ConnectionStatusDot(state = st.linkVisual, size = 6.5.dp)
-                                Text(
-                                    text = st.displayReachLabel(regionSnapshot, relayMain).ifBlank { st.linkVisual.name },
-                                    style = KettuType.tag,
-                                    color = colors.ink3.copy(alpha = contentAlpha),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (st.waitingCount > 0 || st.runningCount > 0) {
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                if (st.waitingCount > 0) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.attDot),
-                                        )
-                                        Text(
-                                            text = KettuStrings.tf("%lld need you", st.waitingCount),
-                                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.att,
-                                        )
-                                    }
-                                }
-                                if (st.runningCount > 0) {
-                                    Text(
-                                        text = KettuStrings.tf("%lld running", st.runningCount),
-                                        style = KettuType.tag,
-                                        color = colors.ink3,
-                                    )
-                                }
-                            }
-                        }
-                        Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.Center) {
-                            if (chosen) {
-                                KettuIconView(icon = KettuIcon.Check, size = 17.dp, tint = colors.control)
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    thickness = 0.5.dp,
-                    color = colors.line,
-                )
-
-                // 底部并排圆角操作按钮：管理 + 添加电脑（1:1 复刻 iOS ComputerMenuFootButton）
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(footBtnShape)
-                            .background(colors.subtle)
-                            .clickable(onClick = onManageComputers)
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    ) {
-                        KettuIconView(icon = KettuIcon.Computer, size = 16.dp, tint = colors.iconInk)
-                        Text(
-                            text = KettuStrings.t("Manage"),
-                            style = KettuType.buttonSmall.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(footBtnShape)
-                            .background(colors.subtle)
-                            .clickable(onClick = onAddComputer)
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    ) {
-                        KettuIconView(icon = KettuIcon.Plus, size = 16.dp, tint = colors.iconInk)
-                        Text(
-                            text = KettuStrings.t("Add a computer"),
-                            style = KettuType.buttonSmall.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ============================================================================
 // 主内容区与全量路由分发
 // ============================================================================
 
@@ -1404,8 +1106,8 @@ private fun PrimarySectionContent(
 ) {
     when (section) {
         AppSection.Sessions -> HomeScreen(app = app, onNavigate = onNavigate)
-        AppSection.Bots,
         AppSection.Artifacts,
+        AppSection.Routines,
         AppSection.Usage -> SecondaryTabPlaceholder(
             section = section,
             app = app,
