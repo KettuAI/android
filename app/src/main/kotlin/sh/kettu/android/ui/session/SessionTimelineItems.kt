@@ -153,6 +153,8 @@ import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ToolContent
 import sh.kettu.kit.model.ToolEntry
 import sh.kettu.kit.model.TurnEndEntry
+import sh.kettu.kit.model.TurnRunState
+import sh.kettu.kit.model.TurnSettlement
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.UserEntry
 import sh.kettu.kit.model.WorkflowSuggestion
@@ -193,6 +195,15 @@ internal sealed interface SessionTimelineItem {
         override val contentType: String get() = "workflow_suggestion"
     }
 
+    /** Per-turn file changes summary card rendered once the turn settles. */
+    data class Changes(
+        val id: String,
+        val files: List<TurnFileChange>,
+    ) : SessionTimelineItem {
+        override val stableKey: String get() = "changes:$id"
+        override val contentType: String get() = "turn_changes"
+    }
+
     /** 整轮回复结束后的极简唯一底栏（1:1 对齐 iOS TurnFooter：用时 + 轻量复制/更多图标，绝不每条消息重复堆按钮）。 */
     data class TurnFooter(
         val id: String,
@@ -224,9 +235,19 @@ internal data class TimelineGroupResult(
 internal fun groupSessionTimeline(
     entries: List<ThreadEntry>,
     suggestions: List<WorkflowSuggestion>,
+    lastTurnRunState: TurnRunState = TurnRunState.IDLE,
 ): List<SessionTimelineItem> {
     val result = ArrayList<SessionTimelineItem>(entries.size + suggestions.size)
-    groupTimelineRange(entries, start = 0, end = entries.size, into = result)
+    var segStart = 0
+    while (segStart < entries.size) {
+        var segEnd = segStart + 1
+        while (segEnd < entries.size && !isTurnBoundaryUser(entries[segEnd])) {
+            segEnd++
+        }
+        val runState = if (segEnd == entries.size) lastTurnRunState else TurnRunState.IDLE
+        groupTimelineRange(entries, start = segStart, end = segEnd, runState = runState, into = result)
+        segStart = segEnd
+    }
     for (suggestion in suggestions) {
         result.add(SessionTimelineItem.WorkflowCard(suggestion))
     }
@@ -242,6 +263,7 @@ internal class IncrementalTimelineGrouper {
     private data class TurnSlice(
         val entryStart: Int,
         val entryEnd: Int,
+        val runState: TurnRunState,
         val items: List<SessionTimelineItem>,
         val outlines: List<OutlineEntry>,
     )
@@ -249,6 +271,7 @@ internal class IncrementalTimelineGrouper {
     private var lastEntries: List<ThreadEntry> = emptyList()
     private var lastEntryItems: List<SessionTimelineItem> = emptyList()
     private var lastSuggestions: List<WorkflowSuggestion> = emptyList()
+    private var lastRunState: TurnRunState = TurnRunState.IDLE
     private var lastResult: TimelineGroupResult = TimelineGroupResult(emptyList(), emptyList())
     private var slices: List<TurnSlice> = emptyList()
 
@@ -259,8 +282,9 @@ internal class IncrementalTimelineGrouper {
     fun group(
         entries: List<ThreadEntry>,
         suggestions: List<WorkflowSuggestion>,
+        lastTurnRunState: TurnRunState = TurnRunState.IDLE,
     ): TimelineGroupResult {
-        if (entries === lastEntries) {
+        if (entries === lastEntries && lastTurnRunState == lastRunState) {
             lastRecomputedEntries = 0
             if (suggestions == lastSuggestions) return lastResult
             val combined = appendSuggestions(lastEntryItems, suggestions)
@@ -274,6 +298,7 @@ internal class IncrementalTimelineGrouper {
             lastEntries = entries
             lastEntryItems = emptyList()
             lastSuggestions = suggestions
+            lastRunState = lastTurnRunState
             slices = emptyList()
             lastRecomputedEntries = 0
             val combined = appendSuggestions(emptyList(), suggestions)
@@ -291,6 +316,8 @@ internal class IncrementalTimelineGrouper {
             if (slice.entryEnd > entries.size) break
             // 仅当该段末尾正好到达列表结尾，或紧接着一条轮次边界 User 时，段边界才不受尾部追加影响
             if (slice.entryEnd < entries.size && !isTurnBoundaryUser(entries[slice.entryEnd])) break
+            val expectedRunState = if (slice.entryEnd == entries.size) lastTurnRunState else TurnRunState.IDLE
+            if (slice.runState != expectedRunState) break
             var same = true
             var idx = slice.entryStart
             while (idx < slice.entryEnd) {
@@ -314,12 +341,14 @@ internal class IncrementalTimelineGrouper {
             while (segEnd < entries.size && !isTurnBoundaryUser(entries[segEnd])) {
                 segEnd++
             }
+            val segRunState = if (segEnd == entries.size) lastTurnRunState else TurnRunState.IDLE
             val sliceItems = ArrayList<SessionTimelineItem>(segEnd - segStart)
-            groupTimelineRange(entries, start = segStart, end = segEnd, into = sliceItems)
+            groupTimelineRange(entries, start = segStart, end = segEnd, runState = segRunState, into = sliceItems)
             val sliceOutlines = extractOutlines(entries, start = segStart, end = segEnd)
             val slice = TurnSlice(
                 entryStart = segStart,
                 entryEnd = segEnd,
+                runState = segRunState,
                 items = sliceItems,
                 outlines = sliceOutlines,
             )
@@ -334,6 +363,7 @@ internal class IncrementalTimelineGrouper {
         lastEntries = entries
         lastEntryItems = nextEntryItems
         lastSuggestions = suggestions
+        lastRunState = lastTurnRunState
         slices = nextSlices
         lastResult = updated
         return updated
@@ -383,11 +413,17 @@ private fun groupTimelineRange(
     entries: List<ThreadEntry>,
     start: Int,
     end: Int,
+    runState: TurnRunState,
     into: MutableList<SessionTimelineItem>,
 ) {
+    val turnSlice = entries.subList(start, end)
+    val allowsClosing = TurnSettlement.allowsClosingItems(turnSlice, runState)
     val buffer = ArrayList<ThreadEntry>()
+    val turnTools = ArrayList<ToolEntry>()
     var lastTurnAgentReply: AgentEntry? = null
-    var turnStartIndex = into.size
+    var accumulatedDurationMs = 0.0
+    var lastTurnEndEntry: ThreadEntry.TurnEnd? = null
+    val turnStartIndex = into.size
 
     fun flushWork() {
         if (buffer.isEmpty()) return
@@ -398,6 +434,9 @@ private fun groupTimelineRange(
 
     for (idx in start until end) {
         val entry = entries[idx]
+        if (entry is ThreadEntry.Tool) {
+            turnTools.add(entry.entry)
+        }
         if (isCollapsibleWorkStep(entry)) {
             buffer.add(entry)
             continue
@@ -412,7 +451,6 @@ private fun groupTimelineRange(
             is ThreadEntry.User -> {
                 lastTurnAgentReply = null
                 into.add(SessionTimelineItem.Entry(entry))
-                turnStartIndex = into.size
             }
             is ThreadEntry.Agent -> {
                 if (!entry.entry.streaming && entry.entry.markdown.isNotBlank()) {
@@ -429,35 +467,52 @@ private fun groupTimelineRange(
                 into.add(SessionTimelineItem.Entry(entry))
             }
             is ThreadEntry.TurnEnd -> {
-                // 同一轮若此前已有 TurnFooter（例如后台任务唤醒继续工作），累加耗时并替换为末尾唯一底栏
-                var earlierMs = 0.0
-                var i = into.lastIndex
-                while (i >= turnStartIndex) {
-                    val existing = into[i]
-                    if (existing is SessionTimelineItem.TurnFooter) {
-                        earlierMs += existing.durationMs
-                        into.removeAt(i)
-                    }
-                    i--
-                }
-                val reply = lastTurnAgentReply
-                if (reply != null) {
-                    into.add(
-                        SessionTimelineItem.TurnFooter(
-                            id = entry.id,
-                            reply = reply,
-                            durationMs = earlierMs + entry.entry.durationMs,
-                            stopReason = entry.entry.stopReason,
-                        ),
-                    )
-                } else {
-                    into.add(SessionTimelineItem.Entry(entry))
-                }
+                // Defer closing items until TurnSettlement.allowsClosingItems is true,
+                // merging duration across any multiple TurnEnds in the same user turn.
+                accumulatedDurationMs += entry.entry.durationMs
+                lastTurnEndEntry = entry
             }
             else -> into.add(SessionTimelineItem.Entry(entry))
         }
     }
     flushWork()
+
+    val settledEnd = lastTurnEndEntry
+    if (allowsClosing && settledEnd != null) {
+        val fileChanges = collectTurnFileChanges(turnTools)
+        if (fileChanges.isNotEmpty()) {
+            // Insert ChangesCard before any trailing Git row in this turn (matching iOS ConversationItems).
+            var insertAt = into.size
+            while (insertAt > turnStartIndex) {
+                val prev = (into[insertAt - 1] as? SessionTimelineItem.Entry)?.entry
+                if (prev is ThreadEntry.Git) {
+                    insertAt -= 1
+                } else {
+                    break
+                }
+            }
+            into.add(
+                insertAt,
+                SessionTimelineItem.Changes(
+                    id = settledEnd.id,
+                    files = fileChanges,
+                ),
+            )
+        }
+        val reply = lastTurnAgentReply
+        if (reply != null) {
+            into.add(
+                SessionTimelineItem.TurnFooter(
+                    id = settledEnd.id,
+                    reply = reply,
+                    durationMs = accumulatedDurationMs,
+                    stopReason = settledEnd.entry.stopReason,
+                ),
+            )
+        } else {
+            into.add(SessionTimelineItem.Entry(settledEnd))
+        }
+    }
 }
 
 /** 不会在对话流渲染的隐形条目：跳过且不截断连续工作组。 */
@@ -505,6 +560,7 @@ internal fun WorkGroupRow(
     onUndoMemory: (String) -> Unit,
     toolStartMillis: (String) -> Long? = { null },
     toolDurationMillis: (String) -> Long? = { null },
+    disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
 ) {
     // 单步直出：对齐 iOS WorkLine，只有 1 步时不包外层“1 次工具调用”套娃壳，直接渲染干净单行
     if (group.steps.size == 1) {
@@ -529,6 +585,7 @@ internal fun WorkGroupRow(
                 onUndoMemory = onUndoMemory,
                 toolStartMillis = toolStartMillis,
                 toolDurationMillis = toolDurationMillis,
+                disclosures = disclosures,
             )
         }
         return
@@ -536,13 +593,8 @@ internal fun WorkGroupRow(
 
     val colors = Palette.colors
     val langVersion = LocalLanguageVersion.current
-    // 使用 rememberSaveable 按工作组 ID 记住展开/折叠偏好，不因流式刷新或滚动复用而重置
-    var expanded by rememberSaveable(group.id) { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "work_chevron",
-    )
+    // Per-ID instant disclosure store: toggling this group only recomposes this row, never siblings.
+    val expanded = disclosures.isWorkGroupExpanded(group.id, defaultExpanded = false)
 
     val liveTool = remember(group.steps) {
         group.steps
@@ -611,7 +663,7 @@ internal fun WorkGroupRow(
                 .fillMaxWidth()
                 .heightIn(min = 34.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { expanded = !expanded }
+                .clickable { disclosures.toggleWorkGroup(group.id, defaultExpanded = false) }
                 .padding(vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -621,10 +673,9 @@ internal fun WorkGroupRow(
                 contentAlignment = Alignment.Center,
             ) {
                 KettuIconView(
-                    icon = KettuIcon.ChevronRight,
+                    icon = if (expanded) KettuIcon.ChevronDown else KettuIcon.ChevronRight,
                     size = 13.dp,
                     tint = if (expanded) colors.threadMuted else colors.threadFaint,
-                    modifier = Modifier.rotate(chevronRotation),
                 )
             }
 
@@ -685,19 +736,15 @@ internal fun WorkGroupRow(
         if (!expanded && liveTailPreview.isNotEmpty()) {
             RunningToolTailPreviewBlock(
                 lines = liveTailPreview,
-                onClick = { expanded = true },
+                onClick = { disclosures.setWorkGroupExpanded(group.id, true) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 22.dp, bottom = 4.dp),
             )
         }
 
-        // 展开后的连续轨道时间线（对齐 iOS TrackNode + StepRow：每步无外框，点击才原地抬升为详情卡）
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
+        // Instant per-ID disclosure without AnimatedVisibility to prevent scroll jitter & relayout thrash.
+        if (expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -720,6 +767,7 @@ internal fun WorkGroupRow(
                         onUndoMemory = onUndoMemory,
                         toolStartMillis = toolStartMillis,
                         toolDurationMillis = toolDurationMillis,
+                        disclosures = disclosures,
                     )
                 }
             }
@@ -786,6 +834,7 @@ private fun WorkStepItemRow(
     onUndoMemory: (String) -> Unit,
     toolStartMillis: (String) -> Long? = { null },
     toolDurationMillis: (String) -> Long? = { null },
+    disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
 ) {
     val colors = Palette.colors
     val active = when (step) {
@@ -854,7 +903,11 @@ private fun WorkStepItemRow(
             ),
     ) {
         when (step) {
-            is ThreadEntry.Thought -> ThoughtStepItem(thought = step.entry, lone = lone)
+            is ThreadEntry.Thought -> ThoughtStepItem(
+                thought = step.entry,
+                lone = lone,
+                disclosures = disclosures,
+            )
             is ThreadEntry.Tool -> {
                 val resolvedTool = if (step.entry.isDigested) {
                     expandedTools[step.entry.id] ?: step.entry
@@ -873,6 +926,7 @@ private fun WorkStepItemRow(
                     onOpenImage = onOpenImage,
                     observedStartMs = toolStartMillis(step.entry.id),
                     observedDurationMs = toolDurationMillis(step.entry.id),
+                    disclosures = disclosures,
                 )
             }
             is ThreadEntry.Memory -> MemoryWorkStepItem(
@@ -889,17 +943,13 @@ private fun WorkStepItemRow(
 private fun ThoughtStepItem(
     thought: ThoughtEntry,
     lone: Boolean = false,
+    disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
 ) {
     val colors = Palette.colors
-    var showFull by remember(thought.id) { mutableStateOf(thought.streaming) }
+    val showFull = disclosures.isEntryExpanded(thought.id, defaultExpanded = thought.streaming)
     val hasBody = thought.markdown.isNotBlank()
     val duration = thought.durationMs?.takeIf { it >= 1000.0 }?.let { formatShortDuration(it) }
     val firstLine = remember(thought.markdown) { extractThoughtHeading(thought.markdown) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (showFull) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "thought_chevron",
-    )
     val cardShape = RoundedCornerShape(14.dp)
 
     Column(
@@ -921,7 +971,9 @@ private fun ThoughtStepItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 34.dp)
-                .clickable(enabled = hasBody) { showFull = !showFull }
+                .clickable(enabled = hasBody) {
+                    disclosures.toggleEntry(thought.id, defaultExpanded = thought.streaming)
+                }
                 .padding(horizontal = if (showFull) 10.dp else 0.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -930,10 +982,9 @@ private fun ThoughtStepItem(
                 Box(modifier = Modifier.width(14.dp), contentAlignment = Alignment.Center) {
                     if (hasBody) {
                         KettuIconView(
-                            icon = KettuIcon.ChevronRight,
+                            icon = if (showFull) KettuIcon.ChevronDown else KettuIcon.ChevronRight,
                             size = 13.dp,
                             tint = colors.threadFaint,
-                            modifier = Modifier.rotate(chevronRotation),
                         )
                     }
                 }
@@ -973,7 +1024,7 @@ private fun ThoughtStepItem(
                 KettuIconView(icon = KettuIcon.ChevronDown, size = 13.dp, tint = colors.threadFaint)
             }
         }
-        AnimatedVisibility(visible = showFull && hasBody) {
+        if (showFull && hasBody) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1059,6 +1110,7 @@ internal fun ToolCallCard(
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     observedStartMs: Long? = null,
     observedDurationMs: Long? = null,
+    disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
 ) {
     val colors = Palette.colors
     val hasExpandableDetails = !tool.rawInput.isNullOrBlank() ||
@@ -1066,15 +1118,8 @@ internal fun ToolCallCard(
         tool.content.isNotEmpty() ||
         tool.locations.isNotEmpty()
     val isRunning = tool.status == ToolEntry.Status.IN_PROGRESS || tool.status == ToolEntry.Status.PENDING
-    // 运行中工具默认折叠为精炼摘要；按 tool.id 记住用户的展开/折叠偏好，不因后续 entry.appendOutput 重置
-    var expanded by rememberSaveable(tool.id) {
-        mutableStateOf(tool.status == ToolEntry.Status.FAILED && hasExpandableDetails)
-    }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "tool_chevron",
-    )
+    val defaultExpanded = tool.status == ToolEntry.Status.FAILED && hasExpandableDetails
+    val expanded = disclosures.isEntryExpanded(tool.id, defaultExpanded = defaultExpanded)
 
     val displayName = remember(tool.title, tool.label) { humanizeToolTitle(tool) }
     val targetPreview = remember(tool, projectFolder) { toolTargetSummary(tool, projectFolder) }
@@ -1116,7 +1161,9 @@ internal fun ToolCallCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 34.dp)
-                .clickable(enabled = hasExpandableDetails) { expanded = !expanded }
+                .clickable(enabled = hasExpandableDetails) {
+                    disclosures.toggleEntry(tool.id, defaultExpanded = defaultExpanded)
+                }
                 .padding(horizontal = if (showCardChrome) 10.dp else 0.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1125,10 +1172,9 @@ internal fun ToolCallCard(
                 Box(modifier = Modifier.width(14.dp), contentAlignment = Alignment.Center) {
                     if (hasExpandableDetails) {
                         KettuIconView(
-                            icon = KettuIcon.ChevronRight,
+                            icon = if (expanded) KettuIcon.ChevronDown else KettuIcon.ChevronRight,
                             size = 13.dp,
                             tint = colors.threadFaint,
-                            modifier = Modifier.rotate(chevronRotation),
                         )
                     }
                 }
@@ -1237,15 +1283,15 @@ internal fun ToolCallCard(
         if (isRunning && !expanded && tailPreviewLines.isNotEmpty()) {
             RunningToolTailPreviewBlock(
                 lines = tailPreviewLines,
-                onClick = { expanded = true },
+                onClick = { disclosures.setEntryExpanded(tool.id, true) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
             )
         }
 
-        // 展开后的详细输入、输出、Diff、图片及摘要按需拉取按钮
-        AnimatedVisibility(visible = expanded) {
+        // Instant per-ID tool detail disclosure without AnimatedVisibility to prevent LazyColumn jitter.
+        if (expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -42,7 +42,13 @@ import sh.kettu.kit.client.dismissUpdate
 import sh.kettu.kit.client.downloadUpdate
 import sh.kettu.kit.client.hostDetails
 import sh.kettu.kit.client.hostSettings
+import sh.kettu.kit.client.issue
 import sh.kettu.kit.client.pluginRefs
+import sh.kettu.kit.model.IssueLookup
+import sh.kettu.kit.model.SessionBrowserTab
+import sh.kettu.kit.model.SessionBrowserTabsTracker
+import sh.kettu.kit.model.SessionViewer
+import sh.kettu.kit.model.browserTabs
 import sh.kettu.kit.client.readBotAvatar
 import sh.kettu.kit.client.restartToUpdate
 import sh.kettu.kit.client.retryPendingBotRequest
@@ -194,6 +200,10 @@ data class HostUiState(
     val planLimits: List<PlanLimit> = emptyList(),
     /** Installed plugin `@` mention & link-card sources returned by `plugins.refs`. */
     val pluginRefSources: List<PluginRefSource> = emptyList(),
+    /** Open desktop browser tabs attached to each session (from `browser.tabs` RPC and events). */
+    val browserTabsBySession: Map<String, List<SessionBrowserTab>> = emptyMap(),
+    /** Other connected windows/devices currently viewing each session (from `session.viewers` events). */
+    val sessionViewers: Map<String, List<SessionViewer>> = emptyMap(),
     val loaded: Boolean = false,
     val actionError: String? = null,
 ) {
@@ -455,6 +465,8 @@ class HostModel(
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val hostCache = HostCache()
+    private val browserTabsTracker = SessionBrowserTabsTracker()
+    private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
     private val shownSessionIds = LinkedHashSet<String>()
     private var lastReportedShownIds: List<String>? = null
@@ -739,7 +751,15 @@ class HostModel(
             if (shouldRefreshIfOnline) {
                 preparedKey = null
                 hostCache.clearPrepared()
-                _state.update { it.copy(prepared = null, connectionEpoch = it.connectionEpoch + 1L) }
+                browserTabsTracker.resetForConnectionChange()
+                _state.update {
+                    it.copy(
+                        prepared = null,
+                        browserTabsBySession = emptyMap(),
+                        sessionViewers = emptyMap(),
+                        connectionEpoch = it.connectionEpoch + 1L,
+                    )
+                }
                 lastReportedShownIds = null
                 scheduleRefresh()
                 scheduleUpdateAdminRefresh()
@@ -765,7 +785,14 @@ class HostModel(
             stayedOnlineSinceSync = false
             preparedKey = null
             hostCache.clearPrepared()
-            _state.update { it.copy(prepared = null) }
+            browserTabsTracker.resetForConnectionChange()
+            _state.update {
+                it.copy(
+                    prepared = null,
+                    browserTabsBySession = emptyMap(),
+                    sessionViewers = emptyMap(),
+                )
+            }
             updateTrackerState { it.connectionChanged(connected = false, nowMs = nowMs()) }
             app?.onHostDisconnectedForPairing(id)
         }
@@ -911,12 +938,14 @@ class HostModel(
                     val modelReason = sh.kettu.kit.model.ClosingReason.fromRaw(msg.reason.rawValue)
                         ?: sh.kettu.kit.model.ClosingReason.REMOVED
                     hostCache.closed(modelReason)
+                    browserTabsTracker.resetForConnectionChange()
                     sessionsRevision = null
                     hasLiveLists = false
                     stayedOnlineSinceSync = false
                     shownSessionIds.clear()
                     lastReportedShownIds = null
                     sessionModels.clear()
+                    _state.update { it.copy(browserTabsBySession = emptyMap(), sessionViewers = emptyMap()) }
                     publishCache()
                     deviceCache?.remove(id)
                     stopSavingDrafts()
@@ -954,8 +983,13 @@ class HostModel(
                     is HostEventMessage.BotChannelsChanged,
                     -> true
                     is HostEventMessage.SessionPatches,
+                    is HostEventMessage.BrowserTabs,
                     is HostEventMessage.Other,
                     -> false
+                }
+                if (parsed is HostEventMessage.BrowserTabs) {
+                    browserTabsTracker.applyEvent(parsed.sessionId, parsed.tabs)
+                    _state.update { it.copy(browserTabsBySession = browserTabsTracker.snapshot()) }
                 }
                 if (affectsLists) {
                     listEventRevision += 1L
@@ -979,6 +1013,13 @@ class HostModel(
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
                     sessionModels.remove(parsed.sessionId)
+                    browserTabsTracker.removeSession(parsed.sessionId)
+                    _state.update { cur ->
+                        cur.copy(
+                            browserTabsBySession = browserTabsTracker.snapshot(),
+                            sessionViewers = cur.sessionViewers - parsed.sessionId,
+                        )
+                    }
                     if (shownSessionIds.remove(parsed.sessionId)) {
                         syncShownSessions()
                     }
@@ -1009,6 +1050,12 @@ class HostModel(
                         ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                     if (otherEventName == "plugins.changed") {
                         scope.launch { refreshPluginRefs() }
+                    }
+                    SessionViewer.fromEvent(parsed.json)?.let { (sid, viewers) ->
+                        _state.update { cur ->
+                            val next = if (viewers.isEmpty()) cur.sessionViewers - sid else cur.sessionViewers + (sid to viewers)
+                            cur.copy(sessionViewers = next)
+                        }
                     }
                 }
                 if (affectsLists) {
@@ -1500,6 +1547,54 @@ class HostModel(
         val refs = runCatching { client.pluginRefs() }.getOrNull() ?: return _state.value.pluginRefSources
         _state.update { cur -> if (cur.pluginRefSources == refs) cur else cur.copy(pluginRefSources = refs) }
         return refs
+    }
+
+    /** Returns the cached open desktop browser tabs for [sessionId]. */
+    fun browserTabs(sessionId: String): List<SessionBrowserTab> = browserTabsTracker.tabs(sessionId)
+
+    /** Ensures open browser tabs for [sessionId] have been fetched at least once on the current connection. */
+    fun ensureBrowserTabs(sessionId: String) {
+        if (!isOnline || !browserTabsTracker.isSupported || browserTabsTracker.isLoaded(sessionId)) return
+        refreshBrowserTabs(sessionId)
+    }
+
+    /** Refreshes open desktop browser tabs for [sessionId] via `browser.tabs`, degrading silently on older hosts. */
+    fun refreshBrowserTabs(sessionId: String) {
+        if (!isOnline) return
+        val token = browserTabsTracker.beginFetch(sessionId) ?: return
+        scope.launch {
+            try {
+                val tabs = client.browserTabs(sessionId)
+                if (browserTabsTracker.applyFetchSuccess(sessionId, token, tabs)) {
+                    _state.update { it.copy(browserTabsBySession = browserTabsTracker.snapshot()) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                browserTabsTracker.applyFetchFailure(token, err)
+                if (!browserTabsTracker.isSupported) {
+                    _state.update { it.copy(browserTabsBySession = emptyMap()) }
+                }
+            }
+        }
+    }
+
+    /** Cached lookup of a GitHub PR or Issue URL via `git.issue`, avoiding repeated RPCs while editing. */
+    suspend fun lookupGitHubIssue(url: String): IssueLookup? {
+        val key = url.trim().lowercase()
+        synchronized(gitHubIssueCache) {
+            gitHubIssueCache[key]?.let { return it }
+        }
+        if (!isOnline) return null
+        val fetched = runCatching { client.issue(url) }.getOrNull() ?: return null
+        synchronized(gitHubIssueCache) {
+            if (gitHubIssueCache.size >= 120) {
+                val oldest = gitHubIssueCache.keys.firstOrNull()
+                if (oldest != null) gitHubIssueCache.remove(oldest)
+            }
+            gitHubIssueCache[key] = fetched
+        }
+        return fetched
     }
 
     /** 并发读取 `host.info` 与 `updates.status`，并对跨断连重启会话执行版本升级和解。 */

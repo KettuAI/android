@@ -103,6 +103,7 @@ import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
+import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.kit.client.addTaskNote
 import sh.kettu.kit.client.answerStep
@@ -1523,55 +1524,63 @@ private fun TaskTimelineContent(
             item { Spacer(Modifier.height(12.dp)) }
         }
 
-        // 底部追加 Note 输入条（运行中任务可随时补充备注；已结束任务同样支持追加备忘或展示结束提示）
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.tray)
-                .border(0.5.dp, colors.line)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+        // Bottom task note bar over shared bottom gradient fade backdrop
+        ComposerBottomBackdrop(
+            fadeHeight = 16.dp,
+            surfaceColor = colors.app,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            androidx.compose.material3.Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .padding(top = 4.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = colors.composerCard,
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.line),
+                shadowElevation = if (colors.isDark) 2.dp else 5.dp,
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.composerCard)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (noteDraft.isEmpty()) {
-                        Text(
-                            text = KettuStrings.t("Add a note to this task…"),
-                            style = KettuType.body,
-                            color = colors.faint,
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    ) {
+                        if (noteDraft.isEmpty()) {
+                            Text(
+                                text = KettuStrings.t("Add a note to this task…"),
+                                style = KettuType.body,
+                                color = colors.faint,
+                            )
+                        }
+                        BasicTextField(
+                            value = noteDraft,
+                            onValueChange = onNoteDraftChange,
+                            textStyle = KettuType.body.copy(color = colors.ink),
+                            cursorBrush = SolidColor(colors.control),
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    BasicTextField(
-                        value = noteDraft,
-                        onValueChange = onNoteDraftChange,
-                        textStyle = KettuType.body.copy(color = colors.ink),
-                        cursorBrush = SolidColor(colors.control),
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(if (noteDraft.isNotBlank() && !busy) colors.control else colors.subtle)
-                        .clickable(enabled = noteDraft.isNotBlank() && !busy, onClick = onSendNote),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(
-                        icon = KettuIcon.Send,
-                        size = 18.dp,
-                        tint = if (noteDraft.isNotBlank() && !busy) Color.White else colors.faint,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (noteDraft.isNotBlank() && !busy) colors.control else colors.subtle)
+                            .clickable(enabled = noteDraft.isNotBlank() && !busy, onClick = onSendNote),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(
+                            icon = KettuIcon.Send,
+                            size = 16.dp,
+                            tint = if (noteDraft.isNotBlank() && !busy) Color.White else colors.faint,
+                        )
+                    }
                 }
             }
         }

@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -178,6 +179,8 @@ import sh.kettu.kit.client.undoSettingsChange
 import sh.kettu.kit.client.worktreeSetupLog
 import sh.kettu.kit.model.EditFromFacts
 import sh.kettu.kit.model.OutlineEntry
+import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.ThreadScrollSettlePlan
 import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
@@ -299,17 +302,74 @@ fun SessionScreen(
     val pendingRequests = sessionState.pendingRequests
     val activeRequestIndex = sessionState.activeRequestIndex.coerceIn(0, (pendingRequests.size - 1).coerceAtLeast(0))
 
-    // 其他会话的待办数角标（显示在返回按钮旁）
-    val otherWaitingCount = remember(hostState.sessions, sessionRef.sessionId) {
-        hostState.sessions
-            .filter { it.id != sessionRef.sessionId && it.prepared == null && !hostState.isSessionArchived(it.id) }
-            .sumOf { it.permissionCount }
+    // Waiting permission badge count across ALL paired hosts (excluding the current session).
+    val allHostStates = appState.hosts.map { it.state.collectAsState().value }
+    val otherWaitingCount = remember(allHostStates, host.id, sessionRef.sessionId) {
+        computeWaitingElsewhereCount(
+            allHostStates = allHostStates,
+            currentHostId = host.id,
+            currentSessionId = sessionRef.sessionId,
+        )
     }
+
+    // Track brief "Back online" transition in the top bar subtitle after reconnecting.
+    var prevLinkVisual by remember(sessionRef) { mutableStateOf(hostState.linkVisual) }
+    var justReconnected by remember(sessionRef) { mutableStateOf(false) }
+    LaunchedEffect(hostState.linkVisual) {
+        val current = hostState.linkVisual
+        if (current == HostLinkVisual.Online &&
+            (prevLinkVisual == HostLinkVisual.Connecting || prevLinkVisual == HostLinkVisual.Reconnecting)
+        ) {
+            justReconnected = true
+            prevLinkVisual = current
+            delay(1800L)
+            justReconnected = false
+        } else {
+            if (current != HostLinkVisual.Online) justReconnected = false
+            prevLinkVisual = current
+        }
+    }
+
+    val parentId = summary?.parentId ?: view?.parentId
+    val isSubagent = summary?.origin == SessionOrigin.SUBAGENT || view?.origin == SessionOrigin.SUBAGENT || view?.subagent != null
+    val parentTitle = remember(parentId, hostState.sessions) {
+        parentId?.let { pid -> hostState.sessions.firstOrNull { it.id == pid }?.title }
+    }
+    val sessionViewers = hostState.sessionViewers[sessionRef.sessionId].orEmpty()
+    val openOnCount = if (sessionViewers.isNotEmpty()) sessionViewers.size + 1 else 1
+    val projectPath = summary?.projectPath ?: view?.projectPath ?: ""
+    val isScratch = summary?.scratch == true
+    val resolvedProject = remember(isScratch, projectPath, hostState.projects) {
+        if (isScratch) null else hostState.projects.firstOrNull { it.path == projectPath }
+    }
+    val topBarSubtitle = resolveSessionTitleSubtitle(
+        linkVisual = hostState.linkVisual,
+        justReconnected = justReconnected,
+        isSubagent = isSubagent,
+        parentId = parentId,
+        parentTitle = parentTitle,
+        branch = summary?.branch ?: summary?.worktree?.branch,
+        pr = summary?.pr,
+        projectIcon = resolvedProject?.icon,
+        projectName = if (isScratch) {
+            KettuStrings.t("No project")
+        } else {
+            resolvedProject?.name ?: projectFolder.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+        },
+        hostName = hostState.name,
+        openOn = openOnCount,
+    )
 
     // 分组后的对话时间线与本地兜底大纲（按用户轮次增量复用，避免流式期间全表重建）
     val timelineGrouper = remember(sessionRef) { IncrementalTimelineGrouper() }
-    val timelineGroupResult = remember(sessionState.entries, sessionState.suggestions) {
-        Traces.section(Traces.BUILD_ROWS) { timelineGrouper.group(sessionState.entries, sessionState.suggestions) }
+    val timelineGroupResult = remember(sessionState.entries, sessionState.suggestions, sessionState.turnRunState) {
+        Traces.section(Traces.BUILD_ROWS) {
+            timelineGrouper.group(
+                entries = sessionState.entries,
+                suggestions = sessionState.suggestions,
+                lastTurnRunState = sessionState.turnRunState,
+            )
+        }
     }
     val timelineItems = timelineGroupResult.items
     val localOutline = timelineGroupResult.localOutline
@@ -334,16 +394,71 @@ fun SessionScreen(
         }
     }
 
-    // 对话流滚动状态与智能跟底
+    // Conversation scroll state with deterministic follow-bottom and settling jump-to-bottom.
     val listState = rememberLazyListState()
     var initialScrollDone by remember(sessionRef) { mutableStateOf(false) }
+    var followBottom by remember(sessionRef) { mutableStateOf(true) }
+    var hasNewBelow by remember(sessionRef) { mutableStateOf(false) }
+    var jumpJob by remember(sessionRef) { mutableStateOf<Job?>(null) }
+
+    val followSlop = with(LocalDensity.current) { 24.dp.toPx() }
+    val readerScroll = remember { ReaderScroll() }
 
     val isNearBottom by remember {
         derivedStateOf {
-            val total = listState.layoutInfo.totalItemsCount
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
             if (total == 0) return@derivedStateOf true
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible >= total - 3
+            info.distanceToEnd() <= followSlop * 2f
+        }
+    }
+
+    fun tailMetrics(): ThreadScrollSettlePlan.TailMetrics {
+        val info = listState.layoutInfo
+        val last = info.visibleItemsInfo.lastOrNull()
+        return ThreadScrollSettlePlan.TailMetrics(
+            totalItemCount = info.totalItemsCount,
+            lastVisibleIndex = last?.index ?: -1,
+            lastVisibleEndPx = if (last != null) last.offset + last.size else 0,
+            viewportEndPx = info.viewportEndOffset - info.afterContentPadding,
+        )
+    }
+
+    // Deterministic multi-pass jump-to-bottom: re-latches followBottom, settles across async
+    // markdown/diagram re-measurement passes, and cancels immediately on user drag.
+    fun jumpToBottom(animated: Boolean = true) {
+        jumpJob?.cancel()
+        readerScroll.clear()
+        followBottom = true
+        hasNewBelow = false
+        jumpJob = scope.launch {
+            listState.scrollToEnd(animated = animated)
+            var stablePasses = 0
+            for (pass in 0 until ThreadScrollSettlePlan.MAX_SETTLE_PASSES) {
+                delay(ThreadScrollSettlePlan.SETTLE_FRAME_DELAY_MS)
+                val dragging = readerScroll.peekMoved()
+                when (
+                    ThreadScrollSettlePlan.nextAction(
+                        metrics = tailMetrics(),
+                        userDragging = dragging,
+                        pass = pass,
+                        consecutiveStablePasses = stablePasses,
+                    )
+                ) {
+                    ThreadScrollSettlePlan.Action.DONE -> break
+                    ThreadScrollSettlePlan.Action.CANCELLED -> {
+                        followBottom = false
+                        break
+                    }
+                    ThreadScrollSettlePlan.Action.VERIFY_STABLE -> {
+                        stablePasses += 1
+                    }
+                    ThreadScrollSettlePlan.Action.SCROLL_TO_TAIL -> {
+                        stablePasses = 0
+                        listState.scrollToEnd(animated = false)
+                    }
+                }
+            }
         }
     }
 
@@ -354,22 +469,36 @@ fun SessionScreen(
         listState.scrollToItem(targetIndex.coerceAtLeast(0))
         listState.scrollToEnd()
         initialScrollDone = true
+        followBottom = true
+    }
+
+    // Mark new unseen tail activity whenever new entries arrive while the reader scrolled up.
+    LaunchedEffect(sessionState.threadRevision) {
+        if (initialScrollDone && !followBottom && !isNearBottom && timelineItems.isNotEmpty()) {
+            hasNewBelow = true
+        }
     }
 
     // Follows the end while the reader is at it, as rows come in and as a reply grows; scrolling
-    // away from it stops that until the reader comes back.
-    val followSlop = with(LocalDensity.current) { 24.dp.toPx() }
-    val readerScroll = remember { ReaderScroll() }
+    // away from it stops that until the reader comes back or taps Jump to bottom.
     LaunchedEffect(listState) {
-        var atEnd = true
         snapshotFlow { listState.layoutInfo }.collect {
-            // A slow phone can finish a whole drag before this runs, so the reader's scroll is noted as it happens.
             val readerMoved = readerScroll.take()
-            if (atEnd && !readerMoved && !listState.isScrollInProgress) {
-                // Launched, so a drag that takes the list over ends this scroll and not the watch.
-                launch { listState.scrollToEnd() }
+            if (readerMoved) {
+                jumpJob?.cancel()
+                val atBottomNow = listState.layoutInfo.distanceToEnd() <= followSlop
+                followBottom = atBottomNow
+                if (atBottomNow) hasNewBelow = false
+            } else if (followBottom && !listState.isScrollInProgress) {
+                if (listState.layoutInfo.distanceToEnd() > ThreadScrollSettlePlan.BOTTOM_TOLERANCE_PX) {
+                    launch { listState.scrollToEnd() }
+                }
             } else {
-                atEnd = listState.layoutInfo.distanceToEnd() <= followSlop
+                val atBottomNow = listState.layoutInfo.distanceToEnd() <= followSlop
+                if (atBottomNow) {
+                    followBottom = true
+                    hasNewBelow = false
+                }
             }
         }
     }
@@ -429,6 +558,7 @@ fun SessionScreen(
                 is SessionTimelineItem.Entry -> item.entry.id == entryId
                 is SessionTimelineItem.WorkGroup -> item.steps.any { it.id == entryId }
                 is SessionTimelineItem.WorkflowCard -> item.suggestion.id == entryId
+                is SessionTimelineItem.Changes -> item.id == entryId
                 is SessionTimelineItem.TurnFooter -> item.id == entryId || item.reply.id == entryId
             }
         }
@@ -703,14 +833,12 @@ fun SessionScreen(
             .fillMaxSize()
             .background(colors.app),
     ) {
-        // 1. 顶部导航栏
+        // 1. Symmetric top navigation bar with corner waiting badge & stable dual-line title
         SessionTopBar(
-            agentId = agentId,
             title = title,
-            branch = summary?.branch ?: summary?.worktree?.branch,
-            prNumber = summary?.pr?.number,
+            subtitle = topBarSubtitle,
+            isSubSession = !parentId.isNullOrBlank(),
             otherWaitingCount = otherWaitingCount,
-            isRunning = sessionState.isRunning,
             onBack = onBack,
             onTitleClick = { showTitleMenu = true },
             onPanelsClick = { showPanelsSheet = true },
@@ -724,11 +852,12 @@ fun SessionScreen(
             )
         }
 
-        // 2. 顶部状态条组合：PlanBanner / FindBar / 已归档 / 主机离线 / 其他设备打开 / Worktree 状态卡
+        // 2. Top banners (PlanStrip now floats inside the conversation viewport below)
         val plan = sessionState.plan
-        if (plan != null && plan.items.isNotEmpty()) {
-            PlanBanner(plan = plan)
-        }
+        val showFloatingPlanStrip = plan != null &&
+            plan.items.isNotEmpty() &&
+            !sessionState.findOpen &&
+            (sessionState.isRunning || plan.items.any { it.status != PlanItem.Status.COMPLETED })
 
         AnimatedVisibility(
             visible = sessionState.findOpen,
@@ -917,7 +1046,10 @@ fun SessionScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("thread"),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
+                    contentPadding = PaddingValues(
+                        top = if (showFloatingPlanStrip) 50.dp else 8.dp,
+                        bottom = 18.dp,
+                    ),
                 ) {
                     // 顶部加载更早历史按钮
                     if (sessionState.hasOlder) {
@@ -977,6 +1109,21 @@ fun SessionScreen(
                                     },
                                     toolStartMillis = { sessionModel.toolStartMillis(it) },
                                     toolDurationMillis = { sessionModel.toolDurationMillis(it) },
+                                    disclosures = sessionModel.disclosures,
+                                )
+                            }
+
+                            is SessionTimelineItem.Changes -> {
+                                ChangesCard(
+                                    item = item,
+                                    projectFolder = projectFolder,
+                                    disclosures = sessionModel.disclosures,
+                                    expandedTools = expandedTools,
+                                    loadingToolIds = loadingToolIds,
+                                    onFetchFullTool = ::fetchFullTool,
+                                    onOpenFile = { relPath, line ->
+                                        onNavigate(AppRoute.FileViewer(host.id, projectFolder, relPath, line))
+                                    },
                                 )
                             }
 
@@ -1292,7 +1439,18 @@ fun SessionScreen(
                 )
             }
 
-            // 远离底部时右下角浮显跳转到底部胶囊
+            // Floating centered PlanStrip overlaid over the top of the conversation viewport
+            if (showFloatingPlanStrip) {
+                FloatingPlanStrip(
+                    plan = plan,
+                    isRunning = sessionState.isRunning,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp, start = 16.dp, end = 16.dp),
+                )
+            }
+
+            // Floating jump-to-bottom pill when scrolled up (triggers multi-pass settle & re-latches followBottom)
             androidx.compose.animation.AnimatedVisibility(
                 visible = !isNearBottom && timelineItems.isNotEmpty(),
                 enter = fadeIn(),
@@ -1301,26 +1459,45 @@ fun SessionScreen(
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 12.dp),
             ) {
+                val waitingBelow = pendingRequests.isNotEmpty()
+                val chipBg = when {
+                    waitingBelow -> colors.attDot
+                    hasNewBelow -> colors.control
+                    else -> colors.raised
+                }
+                val chipFg = if (waitingBelow || hasNewBelow) Color.White else colors.ink
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (pendingRequests.isNotEmpty()) colors.attDot else colors.raised,
-                    border = if (pendingRequests.isNotEmpty()) null else BorderStroke(0.5.dp, colors.lineStrong),
+                    color = chipBg,
+                    border = if (waitingBelow || hasNewBelow) null else BorderStroke(0.5.dp, colors.lineStrong),
                     shadowElevation = 4.dp,
-                    modifier = Modifier.clickable { scope.launch { listState.scrollToEnd(animated = true) } },
+                    modifier = Modifier.clickable { jumpToBottom(animated = true) },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(
+                            horizontal = if (waitingBelow || hasNewBelow) 12.dp else 10.dp,
+                            vertical = 8.dp,
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
+                        if (sessionState.isRunning && !waitingBelow && !hasNewBelow) {
+                            DotMatrix(size = 11.dp, color = colors.fox, animated = true)
+                        }
                         KettuIconView(
                             icon = KettuIcon.ArrowDown,
                             size = 14.dp,
-                            tint = if (pendingRequests.isNotEmpty()) Color.White else colors.ink,
+                            tint = chipFg,
                         )
-                        if (pendingRequests.isNotEmpty()) {
+                        if (waitingBelow) {
                             Text(
                                 text = KettuStrings.t("Waiting below"),
+                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                            )
+                        } else if (hasNewBelow) {
+                            Text(
+                                text = KettuStrings.t("New messages"),
                                 style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                             )
@@ -1383,6 +1560,7 @@ fun SessionScreen(
                     sideChatInitialQuote = quote
                     showSideChat = true
                 },
+                onOpenLink = { url -> handleMarkdownLink(url) },
             )
         }
     }
@@ -1479,6 +1657,7 @@ fun SessionScreen(
         SessionPanelsGridSheet(
             subSessionCount = subSessionCount,
             pendingRequestCount = pendingRequests.size,
+            browserTabCount = hostState.browserTabsBySession[sessionRef.sessionId]?.size ?: 0,
             onSelect = { kind ->
                 showPanelsSheet = false
                 onNavigate(AppRoute.SessionPanel(sessionRef, kind))
@@ -1673,196 +1852,8 @@ fun SessionScreen(
 }
 
 // ============================================================================
-// 顶部导航栏
+// Top utility strips: SessionFindBar / StatusStripBanner
 // ============================================================================
-
-@Composable
-private fun SessionTopBar(
-    agentId: String,
-    title: String,
-    branch: String?,
-    prNumber: Int?,
-    otherWaitingCount: Int,
-    isRunning: Boolean,
-    onBack: () -> Unit,
-    onTitleClick: () -> Unit,
-    onPanelsClick: () -> Unit,
-) {
-    val colors = Palette.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.app)
-            .statusBarsPadding(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // 返回按钮 + 其他会话待办数角标（保障 48dp 无障碍触控热区与 TalkBack 语义）
-            val backLabel = KettuStrings.t("Back")
-            Row(
-                modifier = Modifier
-                    .height(48.dp)
-                    .semantics {
-                        contentDescription = backLabel
-                        role = Role.Button
-                    }
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onBack)
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                KettuIconView(icon = KettuIcon.Back, size = 20.dp, tint = colors.ink)
-                if (otherWaitingCount > 0) {
-                    AttentionCountBadge(count = otherWaitingCount)
-                }
-            }
-
-            // 中间标题区（点击弹出标题操作菜单）
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onTitleClick)
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AgentMark(agentId = agentId, size = 20.dp)
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = title,
-                            style = KettuType.navTitle.copy(fontSize = 16.sp),
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (isRunning) {
-                            DotMatrix(size = 10.dp, color = colors.fox, animated = true)
-                        }
-                        KettuIconView(icon = KettuIcon.ChevronDown, size = 13.dp, tint = colors.faint)
-                    }
-                    if (!branch.isNullOrBlank() || prNumber != null) {
-                        val sub = listOfNotNull(
-                            branch?.takeIf { it.isNotBlank() },
-                            prNumber?.let { "PR #$it" },
-                        ).joinToString(" · ")
-                        Text(
-                            text = sub,
-                            style = KettuType.tag,
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            // 右侧面板菜单按钮（48dp 无障碍触控热区 + TalkBack 语义）
-            val panelsLabel = KettuStrings.t("Panels")
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics {
-                        contentDescription = panelsLabel
-                        role = Role.Button
-                    }
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onPanelsClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(icon = KettuIcon.Board, size = 20.dp, tint = colors.ink2)
-            }
-        }
-        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-    }
-}
-
-// ============================================================================
-// 顶部状态条：PlanBanner / SessionFindBar / 通用状态横条
-// ============================================================================
-
-@Composable
-private fun PlanBanner(plan: PlanEntry) {
-    val colors = Palette.colors
-    var expanded by remember(plan.id) { mutableStateOf(false) }
-    val done = plan.items.count { it.status == PlanItem.Status.COMPLETED }
-    val total = plan.items.size
-    val active = plan.items.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }
-        ?: plan.items.firstOrNull { it.status == PlanItem.Status.PENDING }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.planPaper)
-            .clickable { expanded = !expanded },
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PlanProgressRing(completed = done, total = total, size = 15.dp, showLabel = true)
-            Text(
-                text = active?.content?.lineSequence()?.firstOrNull()
-                    ?: KettuStrings.t("Plan complete"),
-                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            KettuIconView(
-                icon = if (expanded) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
-                size = 14.dp,
-                tint = colors.ink3,
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .padding(bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                plan.items.forEach { step ->
-                    val (icon, tint) = when (step.status) {
-                        PlanItem.Status.COMPLETED -> KettuIcon.CheckCircle to colors.ok
-                        PlanItem.Status.IN_PROGRESS -> KettuIcon.Clock to colors.control
-                        PlanItem.Status.PENDING -> KettuIcon.Circle to colors.faint
-                    }
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        KettuIconView(icon = icon, size = 14.dp, tint = tint, modifier = Modifier.padding(top = 2.dp))
-                        Text(
-                            text = step.content,
-                            style = KettuType.facts,
-                            color = if (step.status == PlanItem.Status.COMPLETED) colors.ink3 else colors.ink,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-        }
-        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-    }
-}
 
 @Composable
 private fun SessionFindBar(
@@ -2063,6 +2054,12 @@ private class ReaderScroll : NestedScrollConnection {
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
         if (consumed.y != 0f) moved = true
         return Offset.Zero
+    }
+
+    fun peekMoved(): Boolean = moved
+
+    fun clear() {
+        moved = false
     }
 
     fun take(): Boolean = moved.also { moved = false }
@@ -2405,6 +2402,7 @@ private fun MenuSheetRow(
 private fun SessionPanelsGridSheet(
     subSessionCount: Int,
     pendingRequestCount: Int,
+    browserTabCount: Int = 0,
     onSelect: (SessionPanelKind) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2414,7 +2412,7 @@ private fun SessionPanelsGridSheet(
     val tiles = listOf(
         PanelTile(SessionPanelKind.Files, KettuIcon.Folder, KettuStrings.t("Files")),
         PanelTile(SessionPanelKind.Changes, KettuIcon.GitCompare, KettuStrings.t("Changes")),
-        PanelTile(SessionPanelKind.Terminal, KettuIcon.Terminal, KettuStrings.t("Terminal")),
+        PanelTile(SessionPanelKind.Terminal, KettuIcon.Terminal, KettuStrings.t("Terminal"), browserTabCount),
         PanelTile(SessionPanelKind.Devices, KettuIcon.Devices, KettuStrings.t("Devices")),
         PanelTile(SessionPanelKind.Board, KettuIcon.Board, KettuStrings.t("Board")),
         PanelTile(SessionPanelKind.SubSessions, KettuIcon.Subsession, KettuStrings.t("Sub-sessions"), subSessionCount),

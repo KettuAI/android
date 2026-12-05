@@ -315,6 +315,7 @@ class HostCache {
                 _botChannels = event.channels
             }
             is HostEventMessage.SessionPatches,
+            is HostEventMessage.BrowserTabs,
             is HostEventMessage.Other,
             -> Unit
         }

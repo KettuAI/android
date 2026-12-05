@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -45,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -65,9 +71,11 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -75,8 +83,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -107,16 +117,23 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.common.SiteIconBadge
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.rememberBottomCornerMetrics
 import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.client.searchMentions
 import sh.kettu.kit.model.ActiveSpeed
+import sh.kettu.kit.model.ComposerChipExtractor
+import sh.kettu.kit.model.ComposerGitHubChip
+import sh.kettu.kit.model.ComposerTrayFoldPolicy
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.ContentRef
+import sh.kettu.kit.model.GitHubIssue
+import sh.kettu.kit.model.GitHubReference
+import sh.kettu.kit.model.IssueLookup
 import sh.kettu.kit.model.OutputSpeed
 import sh.kettu.kit.model.PastedText
 import sh.kettu.kit.model.PathFilter
@@ -128,10 +145,13 @@ import sh.kettu.kit.model.PluginMentionRef
 import sh.kettu.kit.model.PluginMentionResult
 import sh.kettu.kit.model.PluginRefSource
 import sh.kettu.kit.model.PluginText
+import sh.kettu.kit.model.PromptSuggestion
+import sh.kettu.kit.model.PullRequest
 import sh.kettu.kit.model.ReturnKeyAction
 import sh.kettu.kit.model.ReturnKeyModifiers
 import sh.kettu.kit.model.ReturnKeyPolicy
 import sh.kettu.kit.model.RunningSendMode
+import sh.kettu.kit.model.SessionBrowserTab
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.QueuePresentationState
 import sh.kettu.kit.model.ReplyAnnotation
@@ -171,6 +191,7 @@ fun ComposerTray(
     onNavigate: (AppRoute) -> Unit,
     onOpenSideChat: (initialQuote: String?) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenLink: (String) -> Unit = {},
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -286,14 +307,18 @@ fun ComposerTray(
 
     val inlineAtToken = remember(draft) { extractTrailingAtQuery(draft) }
     val pluginMentionSources = hostState.pluginMentionSources
+    val sessionBrowserTabs = hostState.browserTabsBySession[sessionState.ref.sessionId].orEmpty()
     var pluginMentionGroups by remember(host.id) { mutableStateOf<List<PluginMentionGroup>>(emptyList()) }
     var loadingPluginMentions by remember(host.id) { mutableStateOf(false) }
 
     LaunchedEffect(inlineAtToken, isOnline) {
         if (inlineAtToken != null) {
             ensureProjectFilesLoaded()
-            if (isOnline && hostState.pluginRefSources.isEmpty()) {
-                host.refreshPluginRefs()
+            if (isOnline) {
+                host.refreshBrowserTabs(sessionState.ref.sessionId)
+                if (hostState.pluginRefSources.isEmpty()) {
+                    host.refreshPluginRefs()
+                }
             }
         }
     }
@@ -344,11 +369,42 @@ fun ComposerTray(
     val visiblePluginGroups = remember(pluginMentionGroups) {
         pluginMentionGroups.filter { it.items.isNotEmpty() || it.failure != null }
     }
+    val inlineBrowserTabs = remember(inlineAtToken, sessionBrowserTabs) {
+        val q = inlineAtToken ?: return@remember emptyList()
+        sessionBrowserTabs.filter { it.matches(q) }.take(6)
+    }
     val inlineMentionFiles = remember(inlineAtToken, projectFiles) {
         val q = inlineAtToken ?: return@remember emptyList()
         if (projectFiles.isEmpty()) emptyList()
         else if (q.isEmpty()) projectFiles.take(8)
         else PathFilter.filter(q, projectFiles, 8).matches.map { it.path }
+    }
+
+    // Extract inline GitHub PR/Issue URLs from the draft and lazily resolve titles/states.
+    val draftGitHubChips = remember(draft) { ComposerChipExtractor.extractGitHubLinks(draft) }
+    val gitHubLookups = remember(host.id) { mutableStateMapOf<String, IssueLookup>() }
+    LaunchedEffect(draftGitHubChips, isOnline) {
+        if (!isOnline || draftGitHubChips.isEmpty()) return@LaunchedEffect
+        draftGitHubChips.forEach { chip ->
+            if (chip.key !in gitHubLookups) {
+                launch {
+                    host.lookupGitHubIssue(chip.rawUrl)?.let { resolved ->
+                        gitHubLookups[chip.key] = resolved
+                    }
+                }
+            }
+        }
+    }
+
+    // Track TextFieldValue with explicit cursor placement (e.g. caret at end after accepting a suggestion).
+    val editorFocusRequester = remember { FocusRequester() }
+    var textFieldValue by remember(sessionState.ref.sessionId) {
+        mutableStateOf(TextFieldValue(text = draft, selection = TextRange(draft.length)))
+    }
+    LaunchedEffect(draft) {
+        if (textFieldValue.text != draft) {
+            textFieldValue = TextFieldValue(text = draft, selection = TextRange(draft.length))
+        }
     }
 
     // 合并历史发送记录（本机历史 + 会话已有用户消息）
@@ -406,14 +462,16 @@ fun ComposerTray(
     val usage = sessionState.sessionUsage
 
     val cornerMetrics = rememberBottomCornerMetrics(minBottomWhenNoNavBar = 14.dp, baseHorizontal = 18.dp)
+    val foldFooterForSoftIme = ComposerTrayFoldPolicy.shouldFoldFooter(softImeVisible = cornerMetrics.imeVisible)
+    val density = LocalDensity.current
 
-    Column(
+    ComposerBottomBackdrop(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.tray)
             .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp),
+        fadeHeight = 16.dp,
+        surfaceColor = colors.app,
     ) {
-        HorizontalDivider(color = colors.line, thickness = 0.5.dp)
 
         // 1. 「Reply instead」返回请求卡片提示条
         AnimatedVisibility(
@@ -540,19 +598,28 @@ fun ComposerTray(
             )
         }
 
-        // 6. Inline `@` mention popup (project files + installed plugin mention sources)
+        // 6. Inline `@` mention popup (browser tabs + project files + installed plugin mention sources)
         AnimatedVisibility(
             visible = inlineAtToken != null &&
-                (inlineMentionFiles.isNotEmpty() || visiblePluginGroups.isNotEmpty() || loadingProjectFiles || loadingPluginMentions),
+                (inlineBrowserTabs.isNotEmpty() || inlineMentionFiles.isNotEmpty() || visiblePluginGroups.isNotEmpty() || loadingProjectFiles || loadingPluginMentions),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
             InlineMentionFilesPopup(
+                browserTabs = inlineBrowserTabs,
                 paths = inlineMentionFiles,
                 pluginGroups = visiblePluginGroups,
                 loading = loadingProjectFiles || loadingPluginMentions,
+                onPickBrowserTab = { tab ->
+                    val replaced = replaceTrailingAtQuery(draft, "${tab.mentionToken} ")
+                    textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
+                    sessionModel.updateDraft(replaced)
+                    sessionModel.addPageMention(tab)
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                },
                 onPickFile = { path ->
                     val replaced = replaceTrailingAtQuery(draft, "@$path ")
+                    textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
                     sessionModel.updateDraft(replaced)
                     sessionModel.addSharedFile(path)
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -560,6 +627,7 @@ fun ComposerTray(
                 onPickPlugin = { group, item ->
                     val ref = group.toRef(item)
                     val replaced = replaceTrailingAtQuery(draft, "@${ref.word} ")
+                    textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
                     sessionModel.updateDraft(replaced)
                     sessionModel.addPluginMention(ref)
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -567,15 +635,20 @@ fun ComposerTray(
             )
         }
 
-        // 7. 白色圆角卡片输入区
-        Column(
+        // 7. Floating rounded composer card (unclipped shadow over gradient fade backdrop)
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp)
-                .padding(top = 8.dp, bottom = 4.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(colors.composerCard)
-                .border(0.5.dp, colors.line, RoundedCornerShape(18.dp))
+                .padding(top = 4.dp, bottom = if (foldFooterForSoftIme) 6.dp else 4.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = colors.composerCard,
+            border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.line),
+            shadowElevation = if (colors.isDark) 2.dp else 5.dp,
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -588,78 +661,151 @@ fun ComposerTray(
                 onDismissErrors = { sessionModel.dismissAttachmentErrors() },
             )
 
-            // 7.1b Annotations, collapsed long pastes, mentioned project files, and plugin mentions
+            // 7.1b Annotations, collapsed long pastes, mentioned files, plugin mentions, browser pages, and GitHub PR/Issue chips
             val hasSecondaryChips = sessionState.annotations.isNotEmpty() ||
                 sessionState.pendingFiles.isNotEmpty() ||
                 sessionState.pendingPluginMentions.isNotEmpty() ||
-                sessionState.pasted.isNotEmpty()
+                sessionState.pendingPages.isNotEmpty() ||
+                sessionState.pasted.isNotEmpty() ||
+                draftGitHubChips.isNotEmpty()
 
             if (hasSecondaryChips) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    sessionState.annotations.forEach { ann ->
-                        AnnotationChip(
-                            annotation = ann,
-                            onRemove = { sessionModel.removeAnnotation(ann.id) },
-                        )
-                    }
-                    sessionState.pasted.forEach { block ->
-                        PastedBlockChip(
-                            block = block,
-                            onPreview = { previewingPaste = block },
-                            onRemove = { sessionModel.removePaste(block.id) },
-                        )
-                    }
-                    sessionState.pendingFiles.forEach { path ->
-                        AttachmentChip(
-                            icon = KettuIcon.File,
-                            label = path.substringAfterLast('/'),
-                            onRemove = { sessionModel.removeSharedFile(path) },
-                        )
-                    }
-                    sessionState.pendingPluginMentions.forEach { mention ->
-                        AttachmentChip(
-                            icon = KettuIcon.Puzzle,
-                            label = "@${mention.word}",
-                            onRemove = { sessionModel.removePluginMention(mention) },
-                        )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val maxChipWidth = ComposerChipExtractor.clampedChipMaxWidthDp(maxWidth.value).dp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        sessionState.annotations.forEach { ann ->
+                            AnnotationChip(
+                                annotation = ann,
+                                onRemove = { sessionModel.removeAnnotation(ann.id) },
+                            )
+                        }
+                        sessionState.pasted.forEach { block ->
+                            PastedBlockChip(
+                                block = block,
+                                onPreview = { previewingPaste = block },
+                                onRemove = { sessionModel.removePaste(block.id) },
+                            )
+                        }
+                        sessionState.pendingPages.forEach { page ->
+                            AttachmentChip(
+                                icon = KettuIcon.Browser,
+                                label = page.name,
+                                onRemove = { sessionModel.removePageRef(page.tabId) },
+                            )
+                        }
+                        sessionState.pendingFiles.forEach { path ->
+                            AttachmentChip(
+                                icon = KettuIcon.File,
+                                label = path.substringAfterLast('/'),
+                                onRemove = { sessionModel.removeSharedFile(path) },
+                            )
+                        }
+                        sessionState.pendingPluginMentions.forEach { mention ->
+                            AttachmentChip(
+                                icon = KettuIcon.Puzzle,
+                                label = "@${mention.word}",
+                                onRemove = { sessionModel.removePluginMention(mention) },
+                            )
+                        }
+                        draftGitHubChips.forEach { chip ->
+                            ComposerGitHubLinkChip(
+                                chip = chip,
+                                lookup = gitHubLookups[chip.key],
+                                maxWidth = maxChipWidth,
+                                onOpen = { onOpenLink(chip.rawUrl) },
+                                onRemove = {
+                                    val cleaned = ComposerChipExtractor.removeLinkFromDraft(draft, chip.rawUrl)
+                                    textFieldValue = TextFieldValue(cleaned, TextRange(cleaned.length))
+                                    sessionModel.updateDraft(cleaned)
+                                },
+                            )
+                        }
                     }
                 }
             }
 
-            // 7.2 多行自适应输入框（拦截 > 10,000 字符大段粘贴自动收纳）
+            // 7.2 Multi-line auto-sizing input box with Plan B1 inline next-message suggestion (`→|`)
+            val visibleSuggestion = remember(
+                sessionState.activeSuggestion,
+                draft,
+                hasSecondaryChips,
+                sessionState.attachments.size,
+                isRunning,
+                isArchived,
+                isOnline,
+                sessionState.pendingRequests.size,
+                sessionState.replyInsteadMode,
+                view?.heldOutside,
+                switchTargetId,
+                sessionState.rewound,
+                sessionState.suggestionHoldingSend,
+                textFieldValue.composition,
+            ) {
+                val input = PromptSuggestion.VisibilityInput(
+                    suggestion = sessionState.activeSuggestion,
+                    draftText = draft,
+                    hasAttachments = sessionState.attachments.isNotEmpty() || hasSecondaryChips,
+                    isRunning = isRunning,
+                    isDisabled = isArchived || !isOnline,
+                    hasPendingRequests = sessionState.pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode,
+                    isHeldOut = view?.heldOutside == true,
+                    isSwitchingAgent = switchTargetId != null,
+                    isRewound = sessionState.rewound != null,
+                    isInFlightSend = sessionState.suggestionHoldingSend,
+                    isComposingMarkedText = textFieldValue.composition != null,
+                )
+                if (PromptSuggestion.canDisplay(input)) sessionState.activeSuggestion else null
+            }
+
+            fun acceptVisibleSuggestion() {
+                val accepted = PromptSuggestion.acceptedText(visibleSuggestion) ?: return
+                textFieldValue = TextFieldValue(text = accepted, selection = TextRange(accepted.length))
+                sessionModel.updateDraft(accepted)
+                runCatching { editorFocusRequester.requestFocus() }
+            }
+
+            val swipeAcceptThresholdPx = with(density) { 36.dp.toPx() }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 26.dp, max = 148.dp),
-                contentAlignment = Alignment.CenterStart,
+                    .heightIn(min = 26.dp, max = 148.dp)
+                    .then(
+                        if (visibleSuggestion != null) {
+                            Modifier.pointerInput(visibleSuggestion, swipeAcceptThresholdPx) {
+                                var totalDragX = 0f
+                                var triggered = false
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        totalDragX = 0f
+                                        triggered = false
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        totalDragX += dragAmount
+                                        if (!triggered && totalDragX >= swipeAcceptThresholdPx) {
+                                            triggered = true
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            acceptVisibleSuggestion()
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.TopStart,
             ) {
-                if (draft.isEmpty()) {
-                    val hint = when {
-                        isArchived -> KettuStrings.t("Session is archived")
-                        !isOnline -> KettuStrings.t("Offline — messages queue until reconnected")
-                        switchTargetId != null -> KettuStrings.t("Message for new agent…")
-                        isRunning && steersByDefault -> KettuStrings.t("Send into this turn…")
-                        isRunning -> KettuStrings.t("Queue a follow-up…")
-                        else -> KettuStrings.t("Message…")
-                    }
-                    Text(
-                        text = hint,
-                        style = KettuType.body,
-                        color = colors.faint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 val canReturnSubmit = hasPayload && !isArchived && !uploading
                 BasicTextField(
-                    value = draft,
-                    onValueChange = { incoming ->
+                    value = textFieldValue,
+                    onValueChange = { incomingValue ->
+                        val incoming = incomingValue.text
                         val delta = incoming.length - draft.length
                         if (delta > PASTE_COLLAPSE_THRESHOLD) {
                             val pastedText = extractInsertedSegment(draft, incoming)
@@ -669,7 +815,10 @@ fun ComposerTray(
                                 return@BasicTextField
                             }
                         }
-                        sessionModel.updateDraft(incoming)
+                        textFieldValue = incomingValue
+                        if (incoming != draft) {
+                            sessionModel.updateDraft(incoming)
+                        }
                     },
                     enabled = !isArchived,
                     textStyle = KettuType.body.copy(color = colors.ink),
@@ -688,15 +837,28 @@ fun ComposerTray(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(editorFocusRequester)
                         .onPreviewKeyEvent { keyEvent ->
                             if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            if (
+                                keyEvent.key == Key.Tab &&
+                                visibleSuggestion != null &&
+                                !keyEvent.isShiftPressed &&
+                                !keyEvent.isCtrlPressed &&
+                                !keyEvent.isMetaPressed &&
+                                !keyEvent.isAltPressed
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                acceptVisibleSuggestion()
+                                return@onPreviewKeyEvent true
+                            }
                             if (keyEvent.key != Key.Enter && keyEvent.key != Key.NumPadEnter) {
                                 return@onPreviewKeyEvent false
                             }
                             val action = ReturnKeyPolicy.resolveHardwareReturn(
                                 returnToSend = returnToSend,
                                 hasSubmitHandler = canReturnSubmit,
-                                isComposing = false,
+                                isComposing = textFieldValue.composition != null,
                                 modifiers = ReturnKeyModifiers(
                                     shift = keyEvent.isShiftPressed,
                                     alt = keyEvent.isAltPressed,
@@ -713,6 +875,38 @@ fun ComposerTray(
                             }
                         },
                 )
+
+                if (visibleSuggestion != null) {
+                    SuggestionInlineOverlay(
+                        rawSuggestion = visibleSuggestion,
+                        textStyle = KettuType.body,
+                        onAccept = { acceptVisibleSuggestion() },
+                        onSendNow = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            sessionModel.sendSuggestion(visibleSuggestion, runningMode = runningSendMode)
+                        },
+                        onDismiss = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            sessionModel.dismissSuggestion()
+                        },
+                    )
+                } else if (draft.isEmpty()) {
+                    val hint = when {
+                        isArchived -> KettuStrings.t("Session is archived")
+                        !isOnline -> KettuStrings.t("Offline — messages queue until reconnected")
+                        switchTargetId != null -> KettuStrings.t("Message for new agent…")
+                        isRunning && steersByDefault -> KettuStrings.t("Send into this turn…")
+                        isRunning -> KettuStrings.t("Queue a follow-up…")
+                        else -> KettuStrings.t("Message…")
+                    }
+                    Text(
+                        text = hint,
+                        style = KettuType.body,
+                        color = colors.faint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             // 7.3 操作控制行：+ 按钮 + 权限模式胶囊 + 模型胶囊 + 发送/排队/停止圆钮
@@ -983,78 +1177,79 @@ fun ComposerTray(
                 }
             }
         }
+        }
 
-        // 8. Footer info row: host status and project on the left, usage metrics on the right
-        // (matching desktop and iOS); taps anywhere on the row open SessionInfoSheet.
-        // Horizontal padding adapts to bottom display corner curvature so nothing clips in gestureless mode.
-        val projectPath = summary?.projectPath ?: view?.projectPath ?: ""
-        val isScratch = summary?.scratch == true
-        val resolvedProject = remember(isScratch, projectPath, hostState.projects) {
-            if (isScratch) null else hostState.projects.firstOrNull { it.path == projectPath }
-        }
-        val resolvedProjectName = resolvedProject?.name
-        val resolvedProjectIcon = resolvedProject?.icon
-        val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
-            resolvePromptCacheSnapshot(
-                session = view,
-                summary = summary,
-                account = currentAgent?.account,
-            )
-        }
-        var cacheNowMs by remember(promptCacheSnapshot.expiry) {
-            mutableLongStateOf(System.currentTimeMillis())
-        }
-        LaunchedEffect(promptCacheSnapshot.expiry) {
-            val expiry = promptCacheSnapshot.expiry ?: return@LaunchedEffect
-            while (true) {
-                val now = System.currentTimeMillis()
-                cacheNowMs = now
-                val waitMs = nextPromptCacheTickDelayMs(expiry, now) ?: break
-                delay(waitMs)
+        // 8. Footer info row: folds away only when a docked soft IME is actually visible (never for hardware keyboard).
+        if (!foldFooterForSoftIme) {
+            val projectPath = summary?.projectPath ?: view?.projectPath ?: ""
+            val isScratch = summary?.scratch == true
+            val resolvedProject = remember(isScratch, projectPath, hostState.projects) {
+                if (isScratch) null else hostState.projects.firstOrNull { it.path == projectPath }
             }
-        }
-        val promptCacheIndicator = remember(
-            promptCacheSnapshot,
-            isRunning,
-            cacheNowMs,
-            KettuStrings.currentLocale,
-        ) {
-            buildPromptCacheFooterIndicator(
-                snapshot = promptCacheSnapshot,
-                running = isRunning,
-                nowMs = cacheNowMs,
+            val resolvedProjectName = resolvedProject?.name
+            val resolvedProjectIcon = resolvedProject?.icon
+            val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
+                resolvePromptCacheSnapshot(
+                    session = view,
+                    summary = summary,
+                    account = currentAgent?.account,
+                )
+            }
+            var cacheNowMs by remember(promptCacheSnapshot.expiry) {
+                mutableLongStateOf(System.currentTimeMillis())
+            }
+            LaunchedEffect(promptCacheSnapshot.expiry) {
+                val expiry = promptCacheSnapshot.expiry ?: return@LaunchedEffect
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    cacheNowMs = now
+                    val waitMs = nextPromptCacheTickDelayMs(expiry, now) ?: break
+                    delay(waitMs)
+                }
+            }
+            val promptCacheIndicator = remember(
+                promptCacheSnapshot,
+                isRunning,
+                cacheNowMs,
+                KettuStrings.currentLocale,
+            ) {
+                buildPromptCacheFooterIndicator(
+                    snapshot = promptCacheSnapshot,
+                    running = isRunning,
+                    nowMs = cacheNowMs,
+                )
+            }
+            val footerModel = remember(
+                hostState.name,
+                projectFolder,
+                resolvedProjectName,
+                isScratch,
+                limitRatios,
+                planDisplayMode,
+                usage,
+                sessionState.outputSpeed,
+                promptCacheIndicator,
+            ) {
+                buildComposerFooterModel(
+                    hostName = hostState.name,
+                    projectFolder = projectFolder,
+                    projectName = resolvedProjectName,
+                    isScratch = isScratch,
+                    limitRatios = limitRatios,
+                    showRemainingLimits = planDisplayMode.showsRemaining,
+                    usage = usage,
+                    outputSpeed = sessionState.outputSpeed,
+                    promptCache = promptCacheIndicator,
+                )
+            }
+            ComposerFooterRow(
+                model = footerModel,
+                linkVisual = hostState.linkVisual,
+                projectIcon = resolvedProjectIcon,
+                horizontalPadding = cornerMetrics.bottomRowHorizontalPadding,
+                onClick = { showSessionInfo = true },
             )
         }
-        val footerModel = remember(
-            hostState.name,
-            projectFolder,
-            resolvedProjectName,
-            isScratch,
-            limitRatios,
-            planDisplayMode,
-            usage,
-            sessionState.outputSpeed,
-            promptCacheIndicator,
-        ) {
-            buildComposerFooterModel(
-                hostName = hostState.name,
-                projectFolder = projectFolder,
-                projectName = resolvedProjectName,
-                isScratch = isScratch,
-                limitRatios = limitRatios,
-                showRemainingLimits = planDisplayMode.showsRemaining,
-                usage = usage,
-                outputSpeed = sessionState.outputSpeed,
-                promptCache = promptCacheIndicator,
-            )
-        }
-        ComposerFooterRow(
-            model = footerModel,
-            linkVisual = hostState.linkVisual,
-            projectIcon = resolvedProjectIcon,
-            horizontalPadding = cornerMetrics.bottomRowHorizontalPadding,
-            onClick = { showSessionInfo = true },
-        )
     }
 
     // ------------------------------------------------------------------------
@@ -1484,9 +1679,11 @@ internal data class PluginMentionGroup(
 
 @Composable
 private fun InlineMentionFilesPopup(
+    browserTabs: List<SessionBrowserTab>,
     paths: List<String>,
     pluginGroups: List<PluginMentionGroup>,
     loading: Boolean,
+    onPickBrowserTab: (SessionBrowserTab) -> Unit,
     onPickFile: (String) -> Unit,
     onPickPlugin: (PluginMentionGroup, PluginMentionItem) -> Unit,
 ) {
@@ -1500,10 +1697,10 @@ private fun InlineMentionFilesPopup(
             .clip(RoundedCornerShape(14.dp))
             .background(colors.raised)
             .border(0.5.dp, colors.lineStrong, RoundedCornerShape(14.dp))
-            .heightIn(max = 240.dp)
+            .heightIn(max = 260.dp)
             .verticalScroll(rememberScrollState()),
     ) {
-        if (loading && paths.isEmpty() && pluginGroups.isEmpty()) {
+        if (loading && browserTabs.isEmpty() && paths.isEmpty() && pluginGroups.isEmpty()) {
             Text(
                 text = KettuStrings.t("Loading project files…"),
                 style = KettuType.facts,
@@ -1511,6 +1708,92 @@ private fun InlineMentionFilesPopup(
                 modifier = Modifier.padding(12.dp),
             )
         } else {
+            if (browserTabs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(colors.subtle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Browser, size = 11.dp, tint = colors.ink2)
+                    }
+                    Text(
+                        text = KettuStrings.t("Browser tabs"),
+                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink3,
+                        maxLines = 1,
+                    )
+                }
+                browserTabs.forEachIndexed { idx, tab ->
+                    if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPickBrowserTab(tab) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SiteIconBadge(
+                            url = tab.webUrl,
+                            size = 16.dp,
+                            cornerRadius = 4.dp,
+                            fallbackIcon = KettuIcon.Browser,
+                            fallbackTint = colors.ink2,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = tab.displayName,
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (tab.active) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.online),
+                                    )
+                                }
+                            }
+                            tab.subtitle?.let { sub ->
+                                Text(
+                                    text = sub,
+                                    style = KettuType.tag,
+                                    color = colors.faint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Text(
+                            text = tab.mentionToken,
+                            style = KettuType.code.copy(fontSize = 11.sp),
+                            color = colors.ink3,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (paths.isNotEmpty() || pluginGroups.isNotEmpty()) {
+                    HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                }
+            }
+
             paths.forEachIndexed { idx, path ->
                 if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
                 Row(
@@ -1719,6 +2002,93 @@ private fun AttachmentChip(
             color = colors.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+        KettuIconView(
+            icon = KettuIcon.Close,
+            size = 12.dp,
+            tint = colors.ink3,
+            modifier = Modifier.clickable(onClick = onRemove),
+        )
+    }
+}
+
+/**
+ * Compact inline chip for a GitHub PR or Issue URL pasted/typed into the composer,
+ * clamped to [maxWidth] so narrow viewports never clip or overlap adjacent chips.
+ */
+@Composable
+private fun ComposerGitHubLinkChip(
+    chip: ComposerGitHubChip,
+    lookup: IssueLookup?,
+    maxWidth: Dp,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val colors = Palette.colors
+    val icon: KettuIcon
+    val accent: Color
+    val resolvedTitle: String?
+    when (lookup) {
+        is IssueLookup.Pull -> {
+            val st = lookup.pullRequest.state
+            icon = when (st) {
+                PullRequest.State.MERGED -> KettuIcon.Merge
+                PullRequest.State.CLOSED -> KettuIcon.PrClosed
+                PullRequest.State.DRAFT -> KettuIcon.PrDraft
+                else -> KettuIcon.Pr
+            }
+            accent = when (st) {
+                PullRequest.State.OPEN -> colors.ghOpen
+                PullRequest.State.MERGED -> colors.ghMerged
+                PullRequest.State.CLOSED -> colors.ghClosed
+                PullRequest.State.DRAFT -> colors.ghDraft
+                PullRequest.State.OTHER -> colors.ink2
+            }
+            resolvedTitle = lookup.pullRequest.title
+        }
+        is IssueLookup.Issue -> {
+            icon = KettuIcon.Github
+            accent = when (lookup.issue.state) {
+                GitHubIssue.State.OPEN -> colors.ghOpen
+                GitHubIssue.State.COMPLETED -> colors.ghMerged
+                GitHubIssue.State.NOT_PLANNED -> colors.ghClosed
+            }
+            resolvedTitle = lookup.issue.title
+        }
+        null -> {
+            icon = if (chip.reference.kind == GitHubReference.Kind.PULL) KettuIcon.Pr else KettuIcon.Github
+            accent = colors.ink2
+            resolvedTitle = null
+        }
+    }
+    val detail = resolvedTitle?.takeIf { it.isNotBlank() } ?: "${chip.reference.owner}/${chip.reference.repo}"
+
+    Row(
+        modifier = Modifier
+            .widthIn(max = maxWidth)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.subtle)
+            .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        KettuIconView(icon = icon, size = 13.dp, tint = accent)
+        Text(
+            text = chip.numberLabel,
+            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+            color = accent,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            text = detail,
+            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         KettuIconView(
             icon = KettuIcon.Close,

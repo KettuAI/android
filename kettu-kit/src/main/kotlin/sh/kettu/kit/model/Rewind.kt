@@ -43,6 +43,7 @@ data class ContentDraftPayload(
     val attachments: List<Attachment>,
     val links: List<String>,
     val pluginMentions: List<PluginMentionRef> = emptyList(),
+    val pages: List<ContentRef.Page> = emptyList(),
 )
 
 /**
@@ -206,10 +207,12 @@ fun extractContentDraftPayload(content: List<UserContent>): ContentDraftPayload 
     val attachments = refs.mapNotNull { (it as? ContentRef.AttachmentRef)?.attachment }
     val links = refs.mapNotNull { (it as? ContentRef.Link)?.uri?.takeIf { uri -> uri.isNotBlank() } }
     val pluginMentions = refs.mapNotNull { (it as? ContentRef.Plugin)?.mention }
+    val pages = refs.mapNotNull { it as? ContentRef.Page }
     return ContentDraftPayload(
         text = text,
         attachments = attachments,
         links = links,
         pluginMentions = pluginMentions,
+        pages = pages,
     )
 }
