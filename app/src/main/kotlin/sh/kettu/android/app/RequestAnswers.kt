@@ -16,6 +16,7 @@ import sh.kettu.kit.client.answerBotSshAccess
 import sh.kettu.kit.client.answerBotTargetAccess
 import sh.kettu.kit.client.answerComputerApp
 import sh.kettu.kit.client.answerControlAsk
+import sh.kettu.kit.client.answerMcpChange
 import sh.kettu.kit.client.answerMemory
 import sh.kettu.kit.client.answerProjectHooks
 import sh.kettu.kit.client.answerPublish
@@ -41,6 +42,7 @@ import sh.kettu.kit.model.DeviceAccessEntry
 import sh.kettu.kit.model.FormValue
 import sh.kettu.kit.model.HostRequestEntry
 import sh.kettu.kit.model.MarketPublishEntry
+import sh.kettu.kit.model.McpChangeEntry
 import sh.kettu.kit.model.PendingPermission
 import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.ProblemReportEntry
@@ -209,6 +211,10 @@ internal fun answerCall(
     is ThreadRequest.ProjectMcp -> {
         val choice = projectMcpChoice(decision)
         ({ client -> client.answerProjectMcp(sessionId, request.entry.id, choice) })
+    }
+    is ThreadRequest.McpChange -> {
+        val mcpDecision = mcpChangeDecision(decision)
+        ({ client -> client.answerMcpChange(sessionId, request.entry.id, mcpDecision) })
     }
     is ThreadRequest.HostAccess -> when (request.entry.subject) {
         is HostRequestEntry.Subject.Site -> {
@@ -397,6 +403,7 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
                 optionAllows(request.permission.options, permissionOptionId(request.permission.options, decision, payload))
         is ThreadRequest.DeviceAccess -> deviceAccessChoice(decision) != DeviceAccessEntry.Choice.DENY
         is ThreadRequest.ProjectMcp -> projectMcpChoice(decision) != ProjectMcpEntry.Choice.SKIP
+        is ThreadRequest.McpChange -> mcpChangeDecision(decision) == McpChangeEntry.Decision.CONFIRM
         is ThreadRequest.ProjectHooks -> projectHooksChoice(decision) != ProjectHooksEntry.Choice.SKIP
         is ThreadRequest.HostAccess -> when (request.entry.subject) {
             is HostRequestEntry.Subject.Site -> siteChoice(decision) != HostRequestEntry.SiteChoice.DENY
@@ -485,4 +492,11 @@ internal fun routineChangeDecision(decision: String): RoutineChangeEntry.Decisio
         RoutineChangeEntry.Decision.CONFIRM
     } else {
         RoutineChangeEntry.Decision.DECLINE
+    }
+
+internal fun mcpChangeDecision(decision: String): McpChangeEntry.Decision =
+    if (decision == "confirm" || decision == "allow") {
+        McpChangeEntry.Decision.CONFIRM
+    } else {
+        McpChangeEntry.Decision.DECLINE
     }

@@ -100,6 +100,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.BotComposerController
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.resolveBotActiveModelLabel
@@ -162,7 +163,9 @@ import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.session.AgentReplyBlock
 import sh.kettu.android.ui.session.ChangesCard
 import sh.kettu.android.ui.session.GitEventRow
+import sh.kettu.android.ui.session.McpChangeTimelineItem
 import sh.kettu.android.ui.session.NoticeCard
+import sh.kettu.android.ui.session.mcpChangeHeadline
 import sh.kettu.android.ui.session.PluginDenialCard
 import sh.kettu.android.ui.session.SessionTimelineItem
 import sh.kettu.android.ui.session.SubagentCard
@@ -1045,6 +1048,30 @@ fun BotChatScreen(
                                             },
                                         )
 
+                                        is ThreadEntry.McpChange -> McpChangeTimelineItem(
+                                            entry = entry.entry,
+                                            agentName = hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+                                                ?: activeAgentId,
+                                            hostState = hostState,
+                                            connected = host.isOnline,
+                                            answersInDock = true,
+                                            onJumpToPending = if (entry.entry.outcome == null) {
+                                                {
+                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    if (idx >= 0) {
+                                                        sessionModel.setActiveRequestIndex(idx)
+                                                        sessionModel.setReplyInstead(false)
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onUndo = { sessionModel.undoMcpChange(entry.id) },
+                                            onOpenMarketplace = {
+                                                onNavigate(AppRoute.Marketplace(host.id, MarketTabKind.Installed))
+                                            },
+                                        )
+
                                         is ThreadEntry.Subagent -> SubagentCard(
                                             entry = entry.entry,
                                             host = host,
@@ -1916,6 +1943,7 @@ private fun BotWorkApprovalDock(
         is ThreadRequest.Questions -> req.questions.firstOrNull()?.question
         is ThreadRequest.PlanApproval -> KettuStrings.t("Plan waiting for approval")
         is ThreadRequest.RoutineChange -> routineChangeTargetSummary(req.entry.action, req.entry.routine.name)
+        is ThreadRequest.McpChange -> mcpChangeHeadline(req.entry, item.targetHost?.state?.value?.name)
         is ThreadRequest.GenUi -> req.entry.title.ifBlank { KettuStrings.t("Interactive UI waiting") }
         else -> item.summary
     }

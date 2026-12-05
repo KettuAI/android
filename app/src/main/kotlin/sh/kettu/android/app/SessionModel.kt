@@ -21,6 +21,7 @@ import sh.kettu.android.ui.composer.planAttachmentBatch
 import sh.kettu.android.ui.session.ComposeSessionDisclosures
 import sh.kettu.android.ui.session.createImageThumbnailDataUrl
 import sh.kettu.kit.client.addAttachment
+import sh.kettu.kit.client.applySessionMcp
 import sh.kettu.kit.client.context
 import sh.kettu.kit.client.heldAttachments
 import sh.kettu.kit.client.removeAttachment
@@ -28,6 +29,7 @@ import sh.kettu.kit.client.runCommand
 import sh.kettu.kit.client.sideAsk
 import sh.kettu.kit.client.sideClear
 import sh.kettu.kit.client.sideStop
+import sh.kettu.kit.client.undoMcpChange
 import sh.kettu.kit.client.workflowSuggestions
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.Attachment
@@ -129,6 +131,8 @@ data class SessionUiState(
     val rewinding: Boolean = false,
     /** True while `sessions.putBack` is in flight, disabling the Put back button. */
     val puttingBack: Boolean = false,
+    /** Increments whenever an MCP check, tool-change, or connection event arrives from the host. */
+    val mcpEventRevision: Long = 0L,
 ) {
     /** The composer holds something to send. */
     val hasDraftPayload: Boolean
@@ -503,6 +507,12 @@ class SessionModel(
                 if (event.batch.sessionId == ref.sessionId) {
                     enqueuePatchBatch(event.batch)
                 }
+            }
+            is HostEventMessage.McpCheckChanged,
+            is HostEventMessage.McpToolsChanged,
+            is HostEventMessage.MarketConnectionChanged,
+            -> {
+                _state.update { it.copy(mcpEventRevision = it.mcpEventRevision + 1L) }
             }
             is HostEventMessage.Other -> {
                 val suggestion = WorkflowSuggestion.fromEvent(event.json)
@@ -1748,6 +1758,21 @@ class SessionModel(
                 reloadSnapshot()
             }
         }
+    }
+
+    /** Applies updated library MCP servers immediately so the next turn attaches with them. */
+    suspend fun applySessionMcp(): Result<Unit> = runCatching {
+        host.client.applySessionMcp(ref.sessionId)
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+    }
+
+    /** Undoes a completed `mcp_change` switch entry unless a switched target changed since. */
+    suspend fun undoMcpChange(entryId: String): Result<Unit> = runCatching {
+        host.client.undoMcpChange(ref.sessionId, entryId)
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        host.reportActionError(failureWords(err, host.state.value.name))
     }
 
     private fun buildDraftContent(state: SessionUiState): List<UserContent> {

@@ -2650,6 +2650,8 @@ data class SessionView(
     val waitingBackground: Boolean? = null,
     /** Predicted next user message from the host; null when absent or disabled. */
     val suggestion: String? = null,
+    /** Library MCP servers added or changed since the agent attached, by display name. */
+    val mcpChanged: List<String>? = null,
 ) {
     /** Waiting only on a background task rather than actively generating. */
     val isWaitingBackground: Boolean
@@ -2732,6 +2734,7 @@ private object SessionViewSerializer : KSerializer<SessionView> {
         value.cacheDrop?.let { map["cacheDrop"] = ModelJson.encodeToJsonElement(it) }
         value.waitingBackground?.let { map["waitingBackground"] = JsonPrimitive(it) }
         value.suggestion?.let { map["suggestion"] = JsonPrimitive(it) }
+        value.mcpChanged?.let { map["mcpChanged"] = JsonArray(it.map { name -> JsonPrimitive(name) }) }
         jsonEncoder.encodeJsonElement(JsonObject(map))
     }
 
@@ -2776,6 +2779,7 @@ private object SessionViewSerializer : KSerializer<SessionView> {
             cacheDrop = decodeOptional(obj, "cacheDrop"),
             waitingBackground = obj.bool("waitingBackground"),
             suggestion = obj.str("suggestion"),
+            mcpChanged = decodeNullableListLenient(obj, "mcpChanged"),
         )
     }
 }
@@ -3467,6 +3471,12 @@ sealed class HostEventMessage {
     data class SshVaultChanged(val snapshot: SshVaultSnapshot) : HostEventMessage()
     /** Open browser tabs attached to a session changed on the desktop host. */
     data class BrowserTabs(val sessionId: String, val tabs: List<SessionBrowserTab>) : HostEventMessage()
+    /** A library MCP server's health check updated on the host (`market.mcpCheckChanged`). */
+    data class McpCheckChanged(val serverId: String, val check: SessionMcpCheckState?) : HostEventMessage()
+    /** An MCP server's held or changed tool list updated (`market.mcpToolsChanged`). */
+    data class McpToolsChanged(val serverId: String, val changes: SessionMcpToolChanges?) : HostEventMessage()
+    /** An MCP server's OAuth connection state changed (`market.connectionChanged`). */
+    data class MarketConnectionChanged(val change: MarketConnectionChange) : HostEventMessage()
     data class Other(val type: String, val json: JsonElement?) : HostEventMessage()
 
     companion object {
@@ -3540,6 +3550,29 @@ sealed class HostEventMessage {
                         runCatching { ModelJson.decodeFromJsonElement<SessionBrowserTab>(item) }.getOrNull()
                     }
                     BrowserTabs(sessionId = sid, tabs = tabs)
+                }
+                "market.mcpCheckChanged" -> {
+                    val serverId = obj.str("serverId") ?: ""
+                    val check = obj?.get("check")?.takeIf { it !is JsonNull }?.let {
+                        runCatching { ModelJson.decodeFromJsonElement<SessionMcpCheckState>(it) }.getOrNull()
+                    }
+                    McpCheckChanged(serverId = serverId, check = check)
+                }
+                "market.mcpToolsChanged" -> {
+                    val parsed = SessionMcpToolsChange.fromEvent(obj)
+                    if (parsed != null) {
+                        McpToolsChanged(serverId = parsed.serverId, changes = parsed.changes)
+                    } else {
+                        Other(type, json)
+                    }
+                }
+                "market.connectionChanged" -> {
+                    val parsed = obj?.let { MarketConnectionChange.fromEvent(it) }
+                    if (parsed != null) {
+                        MarketConnectionChanged(parsed)
+                    } else {
+                        Other(type, json)
+                    }
                 }
                 else -> Other(type, json)
             }
