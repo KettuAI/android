@@ -1190,14 +1190,17 @@ sealed class PluginSettingValue {
     }
 }
 
-/** 插件声明的单个配置项。 */
+/** Single configuration setting declared by a plugin manifest. */
 @Serializable
 data class PluginSetting(
     val key: String,
-    /** `boolean`、`string`、`select` 或 `secret`。 */
+    /** `boolean`, `string`, `select`, `secret`, or `url`. */
     val type: String,
     val title: String,
+    val titles: Map<String, String>? = null,
     val description: String? = null,
+    val descriptions: Map<String, String>? = null,
+    val required: Boolean? = null,
     val default: JsonElement? = null,
     val options: List<Option>? = null,
 ) {
@@ -1205,11 +1208,29 @@ data class PluginSetting(
     data class Option(
         val value: String,
         val title: String,
-    )
+        val titles: Map<String, String>? = null,
+    ) {
+        /** Returns the localized option title for [locale], falling back to [title]. */
+        fun shownTitle(locale: String): String =
+            titles?.takeIf { it.isNotEmpty() }?.let { PluginText.pick(it, title, locale) } ?: title
+    }
 
     val id: String get() = key
     val isSecret: Boolean get() = type == "secret"
     val defaultValue: PluginSettingValue? get() = PluginSettingValue.fromJson(default)
+
+    /** Returns the localized setting title for [locale], falling back to [title]. */
+    fun shownTitle(locale: String): String =
+        titles?.takeIf { it.isNotEmpty() }?.let { PluginText.pick(it, title, locale) } ?: title
+
+    /** Returns the localized setting description for [locale], or null if unset. */
+    fun shownDescription(locale: String): String? {
+        val fallback = description.orEmpty()
+        val picked = descriptions?.takeIf { it.isNotEmpty() }
+            ?.let { PluginText.pick(it, fallback, locale) }
+            ?: fallback
+        return picked.takeIf { it.isNotEmpty() }
+    }
 }
 
 @Serializable
@@ -1244,11 +1265,17 @@ data class PluginLinkDecl(
     fun matches(url: String): Boolean = patterns.any { PluginLinkPattern.parse(it)?.match(url) != null }
 }
 
-/** 多语言文案选择器（精确语言 -> 主语言 -> 英文 -> 默认原文）。 */
+/** Multi-language text picker (exact locale -> base language -> zh fallback -> English -> default). */
 object PluginText {
     fun pick(texts: Map<String, String>, own: String, locale: String): String {
-        val short = locale.substringBefore('-')
-        return texts[locale] ?: texts[short] ?: texts["en"] ?: own
+        if (texts.isEmpty()) return own
+        val normalized = locale.replace('_', '-')
+        val short = normalized.substringBefore('-')
+        return texts[normalized]
+            ?: texts[short]
+            ?: (if (short.equals("zh", ignoreCase = true)) texts["zh-CN"] ?: texts["zh-Hans"] else null)
+            ?: texts["en"]
+            ?: own
     }
 }
 

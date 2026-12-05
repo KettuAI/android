@@ -21,25 +21,67 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.kit.account.DaemonDelegationMode
+import sh.kettu.kit.client.BotScreens
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.MobileDeviceClient
 import sh.kettu.kit.client.SessionListDelta
 import sh.kettu.kit.client.TerminalClient
+import sh.kettu.kit.client.answerBotChannelGroup
+import sh.kettu.kit.client.answerBotChannelReply
+import sh.kettu.kit.client.answerBotMemoryProposal
+import sh.kettu.kit.client.archiveBotChat
+import sh.kettu.kit.client.archiveBotRequests
 import sh.kettu.kit.client.archiveDoneBotRequests
 import sh.kettu.kit.client.bindBotChannel
+import sh.kettu.kit.client.bot
 import sh.kettu.kit.client.botChannelsList
+import sh.kettu.kit.client.botDeliveryAction
+import sh.kettu.kit.client.botMemoryProposals
+import sh.kettu.kit.client.botSpaceAdd
+import sh.kettu.kit.client.botSpaceList
 import sh.kettu.kit.client.botTargets
+import sh.kettu.kit.client.botWorkspaceClean
+import sh.kettu.kit.client.botWorkspaceList
+import sh.kettu.kit.client.botWorkspaceRead
+import sh.kettu.kit.client.botWorkspaceReveal
 import sh.kettu.kit.client.bots
 import sh.kettu.kit.client.cancelBotRequest
 import sh.kettu.kit.client.cancelUpdate
+import sh.kettu.kit.client.checkBotFolder
 import sh.kettu.kit.client.checkForUpdate
 import sh.kettu.kit.client.configureBotChannel
 import sh.kettu.kit.client.confirmUpdate
+import sh.kettu.kit.client.connectBotChannel
+import sh.kettu.kit.client.copyBotWorkAsMySession
 import sh.kettu.kit.client.createBot
+import sh.kettu.kit.client.createBotWebhook
 import sh.kettu.kit.client.deleteBot
+import sh.kettu.kit.client.deleteBotChat
 import sh.kettu.kit.client.detachBotSession
+import sh.kettu.kit.client.disconnectBotChannel
+import sh.kettu.kit.client.dismissIdleBots
 import sh.kettu.kit.client.dismissUpdate
+import sh.kettu.kit.client.dispatchBot
 import sh.kettu.kit.client.downloadUpdate
+import sh.kettu.kit.client.exportBot
+import sh.kettu.kit.client.moveBotHome
+import sh.kettu.kit.client.moveBotRequest
+import sh.kettu.kit.client.moveBotRequestToFront
+import sh.kettu.kit.client.newBotChat
+import sh.kettu.kit.client.removeBotChannelGroup
+import sh.kettu.kit.client.removeBotWebhook
+import sh.kettu.kit.client.renameBotChat
+import sh.kettu.kit.client.resetBotMain
+import sh.kettu.kit.client.restoreBotChat
+import sh.kettu.kit.client.rotateBotWebhook
+import sh.kettu.kit.client.sendBotChat
+import sh.kettu.kit.client.setBotChatLevel
+import sh.kettu.kit.client.setBotDefaultChat
+import sh.kettu.kit.client.sshVault
+import sh.kettu.kit.client.unarchiveBotRequests
+import sh.kettu.kit.client.unbindBotChannelOwner
+import sh.kettu.kit.client.updateBotWebhook
+import sh.kettu.kit.client.uploadBotAvatar
 import sh.kettu.kit.client.deleteTask as rpcDeleteTask
 import sh.kettu.kit.client.hostDetails
 import sh.kettu.kit.client.hostSettings
@@ -72,17 +114,36 @@ import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentStatus
+import sh.kettu.kit.model.BotAvatar
 import sh.kettu.kit.model.BotChanges
 import sh.kettu.kit.model.BotChannelBinding
+import sh.kettu.kit.model.BotChannelBindingPatch
+import sh.kettu.kit.model.BotChannelConfigPatch
 import sh.kettu.kit.model.BotChannelTestResult
 import sh.kettu.kit.model.BotChannelView
+import sh.kettu.kit.model.BotChatStart
+import sh.kettu.kit.model.BotCheckFolderResult
+import sh.kettu.kit.model.BotCopiedSessionResult
+import sh.kettu.kit.model.BotDeliveryAction
+import sh.kettu.kit.model.BotDispatchParams
 import sh.kettu.kit.model.BotDraft
+import sh.kettu.kit.model.BotExportResult
+import sh.kettu.kit.model.BotGrantLevel
 import sh.kettu.kit.model.BotHostTarget
 import sh.kettu.kit.model.BotList
+import sh.kettu.kit.model.BotMemoryProposal
+import sh.kettu.kit.model.BotNewChatResult
 import sh.kettu.kit.model.BotPairingCode
 import sh.kettu.kit.model.BotRequest
 import sh.kettu.kit.model.BotSendMainResult
+import sh.kettu.kit.model.BotSpaceList
 import sh.kettu.kit.model.BotView
+import sh.kettu.kit.model.BotWebhookInput
+import sh.kettu.kit.model.BotWebhookSecretResult
+import sh.kettu.kit.model.BotWorkspaceEntry
+import sh.kettu.kit.model.BotWorkspaceFileContent
+import sh.kettu.kit.model.BotWorkspaceList
+import sh.kettu.kit.model.ManagedSshServer
 import sh.kettu.kit.model.CachedThread
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
@@ -198,6 +259,8 @@ data class HostUiState(
     val botRequests: List<BotRequest> = emptyList(),
     val botChannels: List<BotChannelView> = emptyList(),
     val botTargets: List<BotHostTarget> = emptyList(),
+    val sshServers: List<ManagedSshServer> = emptyList(),
+    val botMemoryProposals: Map<String, List<BotMemoryProposal>> = emptyMap(),
     val projects: List<Project> = emptyList(),
     /** Desktop sort orders for the No project and Pinned sidebar groups. */
     val noProject: NoProject? = null,
@@ -248,6 +311,10 @@ data class HostUiState(
     /** Looks up an agent's display name, falling back to "the agent". */
     fun agentName(agentId: String?): String =
         agents.firstOrNull { it.id == agentId }?.name ?: KettuStrings.t("the agent")
+
+    /** Agents eligible to power a Bot (requires MCP-over-HTTP support when declared). */
+    val botAgentChoices: List<AgentStatus>
+        get() = agents.filter { it.capabilities?.mcpHttp != false }
 
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
@@ -525,6 +592,7 @@ class HostModel(
     val devices = MobileDeviceClient(channel)
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    val botScreens = BotScreens(client, scope)
     private val hostCache = HostCache()
     private val browserTabsTracker = SessionBrowserTabsTracker()
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
@@ -659,6 +727,7 @@ class HostModel(
         if (remote != null) {
             observeRemote(remote)
         } else {
+            botScreens.reconnected()
             scheduleRefresh()
             scheduleUpdateAdminRefresh()
             app?.onHostConnectedForPairing(this)
@@ -831,10 +900,16 @@ class HostModel(
                     )
                 }
                 lastReportedShownIds = null
+                botScreens.reconnected()
+                clearUnreadForVisibleBots()
                 scheduleRefresh()
                 scheduleUpdateAdminRefresh()
-            } else if (_state.value.updateStatus != null || _state.value.isRestartingForUpdate) {
-                scope.launch { refreshUpdateStatus() }
+            } else {
+                botScreens.resumed()
+                clearUnreadForVisibleBots()
+                if (_state.value.updateStatus != null || _state.value.isRestartingForUpdate) {
+                    scope.launch { refreshUpdateStatus() }
+                }
             }
             if (shownSessionIds.isNotEmpty() || lastReportedShownIds == null) {
                 syncShownSessions()
@@ -850,6 +925,7 @@ class HostModel(
             preloadNotificationChoicesIfNeeded()
             app?.onHostConnectedForPairing(this)
         } else {
+            botScreens.disconnected()
             daemonBackfillJob?.cancel()
             daemonBackfillJob = null
             stayedOnlineSinceSync = false
@@ -1015,7 +1091,13 @@ class HostModel(
                     shownSessionIds.clear()
                     lastReportedShownIds = null
                     sessionModels.clear()
-                    _state.update { it.copy(browserTabsBySession = emptyMap(), sessionViewers = emptyMap()) }
+                    _state.update {
+                        it.copy(
+                            browserTabsBySession = emptyMap(),
+                            sessionViewers = emptyMap(),
+                            sshServers = emptyList(),
+                        )
+                    }
                     publishCache()
                     deviceCache?.remove(id)
                     stopSavingDrafts()
@@ -1051,7 +1133,11 @@ class HostModel(
                     is HostEventMessage.BotRemoved,
                     is HostEventMessage.BotRequestUpdated,
                     is HostEventMessage.BotChannelsChanged,
+                    is HostEventMessage.BotMemoryProposals,
                     -> true
+                    is HostEventMessage.BotTargetsChanged,
+                    is HostEventMessage.BotHostOnline,
+                    is HostEventMessage.SshVaultChanged,
                     is HostEventMessage.SessionPatches,
                     is HostEventMessage.BrowserTabs,
                     is HostEventMessage.Other,
@@ -1061,9 +1147,25 @@ class HostModel(
                     browserTabsTracker.applyEvent(parsed.sessionId, parsed.tabs)
                     _state.update { it.copy(browserTabsBySession = browserTabsTracker.snapshot()) }
                 }
+                if (parsed is HostEventMessage.SshVaultChanged) {
+                    _state.update { it.copy(sshServers = parsed.snapshot.activeServers) }
+                }
+                if (parsed is HostEventMessage.BotTargetsChanged || parsed is HostEventMessage.BotHostOnline) {
+                    scope.launch { refreshBotTargets() }
+                }
                 if (affectsLists) {
                     listEventRevision += 1L
-                    hostCache.apply(parsed)
+                    val effectiveEvent = if (
+                        parsed is HostEventMessage.BotChanged &&
+                        isOnline &&
+                        parsed.bot.unread &&
+                        botScreens.isShowing(parsed.bot.id)
+                    ) {
+                        HostEventMessage.BotChanged(parsed.bot.copy(unread = false))
+                    } else {
+                        parsed
+                    }
+                    hostCache.apply(effectiveEvent)
                     publishCache()
                     persistLists()
                 }
@@ -1245,7 +1347,14 @@ class HostModel(
         fetched.agents.onSuccess { hostCache.loadAgents(it) }
         fetched.options.onSuccess { hostCache.loadAgentOptions(it) }
         fetched.tasks.onSuccess { hostCache.loadTasks(it) }
-        fetched.bots.onSuccess { hostCache.loadBots(it) }
+        fetched.bots.onSuccess {
+            hostCache.loadBots(it)
+            if (isOnline) {
+                for (botId in botScreens.shownBotIds) {
+                    hostCache.clearBotUnread(botId)
+                }
+            }
+        }
 
         hasLiveLists = true
         lastListsSyncAtMs = nowMs()
@@ -1280,6 +1389,7 @@ class HostModel(
                 bots = BotView.homeOrdered(hostCache.bots.values.toList()),
                 botRequests = hostCache.botRequests.values.sortedByDescending { req -> req.updatedAt },
                 botChannels = hostCache.botChannels,
+                botMemoryProposals = hostCache.botMemoryProposals,
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
@@ -2261,21 +2371,482 @@ class HostModel(
         }
 
     /** Runs the plugin's `botChannel.test` hook to validate configured credentials. */
-    suspend fun testBotChannel(channelKey: String): Result<BotChannelTestResult> =
-        runCatching { client.testBotChannel(channelKey) }
+    suspend fun testBotChannel(
+        channelKey: String,
+        botId: String? = null,
+    ): Result<BotChannelTestResult> =
+        runCatching { client.testBotChannel(channelKey, botId = botId) }
 
-    /** Generates a 6-digit `/pair <code>` token shared across all Bots using this channel plugin. */
-    suspend fun startBotChannelPairing(channelKey: String): Result<BotPairingCode> =
+    /** Generates a 6-digit `/pair <code>` token (pass [botId] for 1:1 external channels). */
+    suspend fun startBotChannelPairing(
+        channelKey: String,
+        botId: String? = null,
+    ): Result<BotPairingCode> =
         runCatching {
-            val code = client.startBotChannelPairing(channelKey)
-            val existing = hostCache.botChannels.firstOrNull { it.channelKey == channelKey }
-            if (existing != null) {
-                hostCache.upsertBotChannel(existing.copy(pairingCode = code))
-                publishCache()
-                persistLists()
+            val code = client.startBotChannelPairing(channelKey, botId = botId)
+            if (botId == null) {
+                val existing = hostCache.botChannels.firstOrNull { it.channelKey == channelKey }
+                if (existing != null) {
+                    hostCache.upsertBotChannel(existing.copy(pairingCode = code))
+                    publishCache()
+                    persistLists()
+                }
+            } else {
+                runCatching { refreshBotChannels() }
             }
             code
         }
+
+    // ------------------------------------------------------------------------
+    // Bots v2 visibility, multi-chat, delivery, space, channels, webhooks, SSH
+    // ------------------------------------------------------------------------
+
+    /** Registers a foreground Bot screen claim and optimistically clears unread when online. */
+    fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String? = null) {
+        botScreens.appear(screen, botId = botId, chatSessionId = chatSessionId)
+        if (isOnline && hostCache.clearBotUnread(botId)) {
+            publishCache()
+            persistLists()
+        }
+    }
+
+    /** Releases a foreground Bot screen claim. */
+    fun botDisappear(screen: java.util.UUID) {
+        botScreens.disappear(screen)
+    }
+
+    private fun clearUnreadForVisibleBots() {
+        var changed = false
+        for (botId in botScreens.shownBotIds) {
+            if (hostCache.clearBotUnread(botId)) changed = true
+        }
+        if (changed) {
+            publishCache()
+            persistLists()
+        }
+    }
+
+    /** Refreshes the full Bot list, requests, and installed channel plugins (`bots.list`). */
+    suspend fun refreshBots(): Result<BotList> = runCatching {
+        val list = client.bots()
+        hostCache.loadBots(list)
+        if (isOnline) {
+            for (botId in botScreens.shownBotIds) {
+                hostCache.clearBotUnread(botId)
+            }
+        }
+        publishCache()
+        persistLists()
+        list
+    }
+
+    /** Refreshes a single Bot snapshot (`bots.get`). */
+    suspend fun refreshBot(botId: String): Result<BotView> = runCatching {
+        val fresh = client.bot(botId)
+        val shown = if (isOnline && fresh.unread && botScreens.isShowing(botId)) {
+            fresh.copy(unread = false)
+        } else {
+            fresh
+        }
+        hostCache.apply(HostEventMessage.BotChanged(shown))
+        publishCache()
+        persistLists()
+        shown
+    }
+
+    /** Refreshes the safe read-only managed SSH server list (`sshVault.get`). */
+    suspend fun refreshSshServers(): Result<List<ManagedSshServer>> = runCatching {
+        val servers = client.sshVault().activeServers
+        _state.update { it.copy(sshServers = servers) }
+        servers
+    }
+
+    /** Exports a Bot `.zip` archive (`bots.export`). */
+    suspend fun exportBot(botId: String): Result<BotExportResult> =
+        runCatching { client.exportBot(botId) }
+
+    /** Moves an idle Bot to another paired computer (`bots.moveHome`). */
+    suspend fun moveBotHome(botId: String, hostId: String): Result<Unit> = runCatching {
+        client.moveBotHome(botId, hostId)
+        hostCache.apply(HostEventMessage.BotRemoved(botId))
+        publishCache()
+        persistLists()
+    }
+
+    /** Dismisses idle cleanup prompts for a batch of Bots (`bots.dismissIdle`). */
+    suspend fun dismissIdleBots(botIds: List<String>): Result<Int> = runCatching {
+        val dismissed = client.dismissIdleBots(botIds)
+        refreshBots()
+        dismissed
+    }
+
+    /** Resets a Bot's main conversation thread (`bots.resetMain`). */
+    suspend fun resetBotMain(botId: String): Result<BotView> = runCatching {
+        val updated = client.resetBotMain(botId)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Uploads a custom avatar image for a Bot (`bots.uploadAvatar`). */
+    suspend fun uploadBotAvatar(
+        botId: String,
+        mimeType: String,
+        dataBase64: String,
+        crop: BotAvatar.Crop? = null,
+    ): Result<BotView> = runCatching {
+        val updated = client.uploadBotAvatar(botId, mimeType, dataBase64, crop)
+        botAvatarCache.keys.removeAll { it.startsWith("$botId:") }
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Validates a local or remote non-project folder path (`bots.checkFolder`). */
+    suspend fun checkBotFolder(hostId: String?, path: String): Result<BotCheckFolderResult> =
+        runCatching { client.checkBotFolder(hostId, path) }
+
+    /** Opens a new parallel user conversation on a Bot (`bots.newChat`). */
+    suspend fun newBotChat(botId: String): Result<BotNewChatResult> = runCatching {
+        val result = client.newBotChat(botId)
+        hostCache.apply(HostEventMessage.BotChanged(result.bot))
+        publishCache()
+        persistLists()
+        result
+    }
+
+    /** Sends a message to a specific Bot conversation (`bots.sendChat`). */
+    suspend fun sendBotChat(
+        botId: String,
+        chatId: String,
+        text: String,
+        content: List<UserContent>? = null,
+        start: BotChatStart? = null,
+    ): Result<BotSendMainResult> = runCatching {
+        val result = client.sendBotChat(botId, chatId, text, content, start)
+        hostCache.apply(HostEventMessage.BotChanged(result.bot))
+        publishCache()
+        persistLists()
+        result
+    }
+
+    /** Archives a Bot conversation (`bots.archiveChat`). */
+    suspend fun archiveBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+        val updated = client.archiveBotChat(botId, chatId)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Restores an archived Bot conversation (`bots.restoreChat`). */
+    suspend fun restoreBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+        val updated = client.restoreBotChat(botId, chatId)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Permanently deletes a Bot conversation (`bots.deleteChat`). */
+    suspend fun deleteBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+        val updated = client.deleteBotChat(botId, chatId)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Renames a Bot conversation (`bots.renameChat`). */
+    suspend fun renameBotChat(botId: String, chatId: String, title: String): Result<BotView> = runCatching {
+        val updated = client.renameBotChat(botId, chatId, title)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Sets a personal Bot conversation as the Bot's default chat (`bots.setDefaultChat`). */
+    suspend fun setBotDefaultChat(botId: String, chatId: String): Result<BotView> = runCatching {
+        val updated = client.setBotDefaultChat(botId, chatId)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Sets a per-chat permission level override (`bots.setChatLevel`). */
+    suspend fun setBotChatLevel(
+        botId: String,
+        chatId: String,
+        level: BotGrantLevel,
+    ): Result<BotView> = runCatching {
+        val updated = client.setBotChatLevel(botId, chatId, level)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Dispatches a new Bot work session (`bots.dispatch`). */
+    suspend fun dispatchBot(params: BotDispatchParams): Result<BotRequest> = runCatching {
+        val created = client.dispatchBot(params)
+        hostCache.apply(HostEventMessage.BotRequestUpdated(created))
+        publishCache()
+        persistLists()
+        created
+    }
+
+    /** Runs a code delivery action on a Bot request (`bots.deliveryAction`). */
+    suspend fun botDeliveryAction(
+        requestId: String,
+        action: BotDeliveryAction,
+    ): Result<BotRequest> = runCatching {
+        val updated = client.botDeliveryAction(requestId, action)
+        hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Reassigns an offline-waiting Bot request to another computer (`bots.moveRequest`). */
+    suspend fun moveBotRequest(requestId: String, hostId: String?): Result<BotRequest> = runCatching {
+        val updated = client.moveBotRequest(requestId, hostId)
+        hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Moves a queued Bot request to the front of its queue (`bots.moveToFront`). */
+    suspend fun moveBotRequestToFront(requestId: String): Result<BotRequest> = runCatching {
+        val updated = client.moveBotRequestToFront(requestId)
+        hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Dismisses specific finished or timed-out Bot requests from the Tasks list (`bots.archiveRequests`). */
+    suspend fun archiveBotRequests(requestIds: List<String>): Result<List<BotRequest>> = runCatching {
+        val updated = client.archiveBotRequests(requestIds)
+        for (req in updated) hostCache.apply(HostEventMessage.BotRequestUpdated(req))
+        if (updated.isNotEmpty()) {
+            publishCache()
+            persistLists()
+        }
+        updated
+    }
+
+    /** Restores previously dismissed Bot requests back to the Tasks list (`bots.unarchiveRequests`). */
+    suspend fun unarchiveBotRequests(requestIds: List<String>): Result<List<BotRequest>> = runCatching {
+        val updated = client.unarchiveBotRequests(requestIds)
+        for (req in updated) hostCache.apply(HostEventMessage.BotRequestUpdated(req))
+        if (updated.isNotEmpty()) {
+            publishCache()
+            persistLists()
+        }
+        updated
+    }
+
+    /** Copies a Bot work session into a regular user project session (`bots.copyAsMySession`). */
+    suspend fun copyBotWorkAsMySession(sessionId: String): Result<BotCopiedSessionResult> = runCatching {
+        val copied = client.copyBotWorkAsMySession(sessionId)
+        if (copied.hostId == null || copied.hostId == id) {
+            hostCache.apply(HostEventMessage.SessionSummaryUpdated(copied.session))
+            publishCache()
+            persistLists()
+        }
+        copied
+    }
+
+    /** Lists files across a Bot's three space partitions (`bots.spaceList`). */
+    suspend fun botSpaceList(botId: String): Result<BotSpaceList> =
+        runCatching { client.botSpaceList(botId) }
+
+    /** Uploads a file into a Bot's `inbox` space partition (`bots.spaceAdd`). */
+    suspend fun botSpaceAdd(botId: String, name: String, bytes: ByteArray): Result<BotWorkspaceEntry> =
+        runCatching { client.botSpaceAdd(botId, name, bytes) }
+
+    /** Lists entries in a Bot's workspace directory (`bots.workspaceList`). */
+    suspend fun botWorkspaceList(botId: String, path: String? = null): Result<BotWorkspaceList> =
+        runCatching { client.botWorkspaceList(botId, path) }
+
+    /** Reads a file preview from a Bot's workspace (`bots.workspaceRead`). */
+    suspend fun botWorkspaceRead(botId: String, path: String): Result<BotWorkspaceFileContent> =
+        runCatching { client.botWorkspaceRead(botId, path) }
+
+    /** Cleans temporary files or a subpath in a Bot's workspace (`bots.workspaceClean`). */
+    suspend fun botWorkspaceClean(botId: String, path: String? = null): Result<Int> =
+        runCatching { client.botWorkspaceClean(botId, path) }
+
+    /** Reveals a Bot's space or file in the host desktop file manager (`bots.workspaceReveal`). */
+    suspend fun botWorkspaceReveal(botId: String, path: String? = null): Result<Boolean> =
+        runCatching { client.botWorkspaceReveal(botId, path) }
+
+    /** Refreshes pending external-channel Bot memory proposals (`bots.memoryProposals`). */
+    suspend fun refreshBotMemoryProposals(botId: String): Result<List<BotMemoryProposal>> = runCatching {
+        val proposals = client.botMemoryProposals(botId)
+        hostCache.loadBotMemoryProposals(botId, proposals)
+        publishCache()
+        proposals
+    }
+
+    /** Accepts or skips an external Bot memory proposal (`bots.answerMemoryProposal`). */
+    suspend fun answerBotMemoryProposal(
+        botId: String,
+        sessionId: String,
+        entryId: String,
+        remember: Boolean,
+    ): Result<Unit> = runCatching {
+        client.answerBotMemoryProposal(botId, sessionId, entryId, remember)
+        val remaining = hostCache.botMemoryProposals[botId].orEmpty()
+            .filterNot { it.sessionId == sessionId && it.entryId == entryId }
+        hostCache.loadBotMemoryProposals(botId, remaining)
+        publishCache()
+    }
+
+    /** Updates host-level shared config for a plugin Bot channel using a [BotChannelConfigPatch]. */
+    suspend fun configureBotChannel(
+        channelKey: String,
+        config: BotChannelConfigPatch,
+    ): Result<BotChannelView> = runCatching {
+        val updated = client.configureBotChannel(channelKey, config)
+        hostCache.upsertBotChannel(updated)
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Applies a partial binding patch for a Bot on an external channel (`bots.channelBind`). */
+    suspend fun bindBotChannel(
+        botId: String,
+        channelKey: String,
+        binding: BotChannelBindingPatch,
+    ): Result<BotView> = runCatching {
+        val updated = client.bindBotChannel(botId, channelKey, binding)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Connects a Bot's 1:1 external channel credentials (`bots.channelConnect`). */
+    suspend fun connectBotChannel(
+        botId: String,
+        channelKey: String,
+        credentials: Map<String, String>,
+    ): Result<BotView> = runCatching {
+        val updated = client.connectBotChannel(botId, channelKey, credentials)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        runCatching { refreshBotChannels() }
+        updated
+    }
+
+    /** Disconnects a Bot's 1:1 external channel connection (`bots.channelDisconnect`). */
+    suspend fun disconnectBotChannel(botId: String, channelKey: String): Result<BotView> = runCatching {
+        val updated = client.disconnectBotChannel(botId, channelKey)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        runCatching { refreshBotChannels() }
+        updated
+    }
+
+    /** Unbinds a paired owner identity on a Bot's external channel (`bots.channelOwnerUnbind`). */
+    suspend fun unbindBotChannelOwner(
+        botId: String,
+        channelKey: String,
+        ownerId: String,
+    ): Result<Unit> = runCatching {
+        client.unbindBotChannelOwner(botId, channelKey, ownerId)
+        runCatching { refreshBotChannels() }
+    }
+
+    /** Approves or declines a group join request on a 1:1 channel (`bots.channelGroupAnswer`). */
+    suspend fun answerBotChannelGroup(
+        botId: String,
+        channelKey: String,
+        chatId: String,
+        join: Boolean,
+    ): Result<Unit> = runCatching {
+        client.answerBotChannelGroup(botId, channelKey, chatId, join)
+        runCatching { refreshBotChannels() }
+    }
+
+    /** Removes a joined group from a 1:1 channel (`bots.channelGroupRemove`). */
+    suspend fun removeBotChannelGroup(
+        botId: String,
+        channelKey: String,
+        chatId: String,
+    ): Result<Unit> = runCatching {
+        client.removeBotChannelGroup(botId, channelKey, chatId)
+        runCatching { refreshBotChannels() }
+    }
+
+    /** Sends or keeps internal a queued external group reply (`bots.channelReplyAnswer`). */
+    suspend fun answerBotChannelReply(
+        botId: String,
+        replyId: String,
+        sendToChannel: Boolean,
+        text: String? = null,
+    ): Result<BotView> = runCatching {
+        val updated = client.answerBotChannelReply(botId, replyId, sendToChannel, text)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Creates a Bot webhook and returns its one-time signing secret (`bots.webhookCreate`). */
+    suspend fun createBotWebhook(
+        botId: String,
+        webhook: BotWebhookInput,
+    ): Result<BotWebhookSecretResult> = runCatching {
+        val result = client.createBotWebhook(botId, webhook)
+        hostCache.apply(HostEventMessage.BotChanged(result.bot))
+        publishCache()
+        persistLists()
+        result
+    }
+
+    /** Updates a Bot webhook configuration (`bots.webhookUpdate`). */
+    suspend fun updateBotWebhook(
+        botId: String,
+        webhookId: String,
+        changes: BotWebhookInput,
+    ): Result<BotView> = runCatching {
+        val updated = client.updateBotWebhook(botId, webhookId, changes)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
+
+    /** Rotates a Bot webhook signing secret (`bots.webhookRotate`). */
+    suspend fun rotateBotWebhook(
+        botId: String,
+        webhookId: String,
+    ): Result<BotWebhookSecretResult> = runCatching {
+        val result = client.rotateBotWebhook(botId, webhookId)
+        hostCache.apply(HostEventMessage.BotChanged(result.bot))
+        publishCache()
+        persistLists()
+        result
+    }
+
+    /** Removes a Bot webhook (`bots.webhookRemove`). */
+    suspend fun removeBotWebhook(botId: String, webhookId: String): Result<BotView> = runCatching {
+        val updated = client.removeBotWebhook(botId, webhookId)
+        hostCache.apply(HostEventMessage.BotChanged(updated))
+        publishCache()
+        persistLists()
+        updated
+    }
 
     /** Updates a project's custom icon (or resets it to the default folder when [icon] is null). */
     suspend fun updateProjectIcon(projectPath: String, icon: ProjectIcon?): Result<Project> =

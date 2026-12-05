@@ -904,6 +904,14 @@ fun BotChatScreen(
                                         is ThreadEntry.MarketPublish,
                                         is ThreadEntry.SettingsChange,
                                         is ThreadEntry.SurfaceAccess,
+                                        is ThreadEntry.BotTargetAccess,
+                                        is ThreadEntry.BotSshAccess,
+                                        is ThreadEntry.BotWorkRequest,
+                                        is ThreadEntry.BotChannelReply,
+                                        is ThreadEntry.BotReceipt,
+                                        is ThreadEntry.BotNotice,
+                                        is ThreadEntry.BotEvent,
+                                        is ThreadEntry.BotDelivery,
                                         -> ThreadRequestTimelineCard(
                                             entry = entry,
                                             onJumpToPendingRequest = { reqId ->

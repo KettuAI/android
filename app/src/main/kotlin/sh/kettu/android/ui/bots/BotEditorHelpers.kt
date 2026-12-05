@@ -105,14 +105,18 @@ internal object BotStarterTemplates {
 
 /** Curated default background palette paired with each origami animal preset. */
 internal fun defaultPaletteForPreset(preset: BotAvatarPreset): BotAvatarPalette = when (preset) {
-    BotAvatarPreset.Architect -> BotAvatarPalette.FOX
+    BotAvatarPreset.Fox -> BotAvatarPalette.FOX
     BotAvatarPreset.Owl -> BotAvatarPalette.INDIGO
-    BotAvatarPreset.Sentinel -> BotAvatarPalette.AMBER
-    BotAvatarPreset.Scribe -> BotAvatarPalette.SAGE
-    BotAvatarPreset.Courier -> BotAvatarPalette.ROSE
-    BotAvatarPreset.Compass -> BotAvatarPalette.CYAN
-    BotAvatarPreset.Anvil -> BotAvatarPalette.SLATE
-    BotAvatarPreset.Spark -> BotAvatarPalette.PLUM
+    BotAvatarPreset.Penguin -> BotAvatarPalette.AMBER
+    BotAvatarPreset.Bear -> BotAvatarPalette.SAGE
+    BotAvatarPreset.Rabbit -> BotAvatarPalette.ROSE
+    BotAvatarPreset.Lion -> BotAvatarPalette.CYAN
+    BotAvatarPreset.Elephant -> BotAvatarPalette.SLATE
+    BotAvatarPreset.Whale -> BotAvatarPalette.PLUM
+    BotAvatarPreset.Turtle -> BotAvatarPalette.SAGE
+    BotAvatarPreset.Snail -> BotAvatarPalette.AMBER
+    BotAvatarPreset.Bat -> BotAvatarPalette.INDIGO
+    BotAvatarPreset.Lamb -> BotAvatarPalette.ROSE
     is BotAvatarPreset.Other -> BotAvatarPalette.FOX
 }
 

@@ -1364,6 +1364,14 @@ fun SessionScreen(
                                     is ThreadEntry.MarketPublish,
                                     is ThreadEntry.SettingsChange,
                                     is ThreadEntry.SurfaceAccess,
+                                    is ThreadEntry.BotTargetAccess,
+                                    is ThreadEntry.BotSshAccess,
+                                    is ThreadEntry.BotWorkRequest,
+                                    is ThreadEntry.BotChannelReply,
+                                    is ThreadEntry.BotReceipt,
+                                    is ThreadEntry.BotNotice,
+                                    is ThreadEntry.BotEvent,
+                                    is ThreadEntry.BotDelivery,
                                     -> ThreadRequestTimelineCard(
                                         entry = entry,
                                         onJumpToPendingRequest = { reqId ->
@@ -2979,6 +2987,28 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
         is ThreadEntry.BotChange -> entry.entry.bot.name.contains(query, ignoreCase = true) ||
             entry.entry.bot.handle.contains(query, ignoreCase = true) ||
             entry.entry.bot.description.contains(query, ignoreCase = true)
+        is ThreadEntry.BotTargetAccess -> entry.entry.hostName.contains(query, ignoreCase = true) ||
+            (entry.entry.requestedProjectName?.contains(query, ignoreCase = true) == true) ||
+            entry.entry.reason.contains(query, ignoreCase = true)
+        is ThreadEntry.BotSshAccess -> entry.entry.alias.contains(query, ignoreCase = true) ||
+            entry.entry.endpoint.contains(query, ignoreCase = true) ||
+            entry.entry.reason.contains(query, ignoreCase = true)
+        is ThreadEntry.BotWorkRequest -> entry.entry.toolTitle.contains(query, ignoreCase = true) ||
+            entry.entry.workSessionTitle.contains(query, ignoreCase = true) ||
+            (entry.entry.reason?.contains(query, ignoreCase = true) == true)
+        is ThreadEntry.BotChannelReply -> entry.entry.body.contains(query, ignoreCase = true) ||
+            entry.entry.channelTitle.contains(query, ignoreCase = true) ||
+            (entry.entry.chatTitle?.contains(query, ignoreCase = true) == true)
+        is ThreadEntry.BotReceipt -> entry.entry.jobs.any {
+            it.title.contains(query, ignoreCase = true) || it.projectName.contains(query, ignoreCase = true)
+        }
+        is ThreadEntry.BotNotice -> entry.entry.sourceLabel.contains(query, ignoreCase = true) ||
+            entry.entry.asked.contains(query, ignoreCase = true) ||
+            entry.entry.job.title.contains(query, ignoreCase = true)
+        is ThreadEntry.BotEvent -> entry.entry.botName.contains(query, ignoreCase = true)
+        is ThreadEntry.BotDelivery -> entry.entry.title.contains(query, ignoreCase = true) ||
+            entry.entry.projectName.contains(query, ignoreCase = true) ||
+            entry.entry.delivery.summary.contains(query, ignoreCase = true)
         is ThreadEntry.RoutineChange -> entry.entry.routine.name.contains(query, ignoreCase = true) ||
             entry.entry.routine.prompt.contains(query, ignoreCase = true) ||
             (entry.entry.before?.name?.contains(query, ignoreCase = true) == true) ||

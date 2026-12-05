@@ -536,9 +536,8 @@ private fun isCollapsibleWorkStep(entry: ThreadEntry): Boolean = when (entry) {
             t.planVersion != null
         !isInteractiveRequest
     }
-    is ThreadEntry.Memory -> entry.entry.layer == MemoryWriteEntry.Layer.PROJECT &&
-        (entry.entry.status == MemoryWriteEntry.Status.WRITTEN ||
-            entry.entry.status == MemoryWriteEntry.Status.UNDONE)
+    is ThreadEntry.Memory -> entry.entry.status == MemoryWriteEntry.Status.WRITTEN ||
+        entry.entry.status == MemoryWriteEntry.Status.UNDONE
     else -> false
 }
 
@@ -3205,6 +3204,148 @@ internal fun ThreadRequestTimelineCard(
                 statusText = label,
                 tone = tone,
                 device = e.device,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
+        is ThreadEntry.BotTargetAccess -> {
+            val e = entry.entry
+            val (label, tone) = when (e.outcome) {
+                is sh.kettu.kit.model.BotTargetAccessOutcome.Allowed -> KettuStrings.t("Allowed") to HistoryTone.Positive
+                sh.kettu.kit.model.BotTargetAccessOutcome.Declined -> KettuStrings.t("Declined") to HistoryTone.Negative
+                sh.kettu.kit.model.BotTargetAccessOutcome.Expired -> KettuStrings.t("Expired") to HistoryTone.Neutral
+                sh.kettu.kit.model.BotTargetAccessOutcome.Ended -> KettuStrings.t("Ended") to HistoryTone.Neutral
+                null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+            }
+            RequestTimelineCardFrame(
+                icon = KettuIcon.FolderOpen,
+                title = e.requestedProjectName?.takeIf { it.isNotBlank() } ?: e.hostName.ifBlank { KettuStrings.t("Target access") },
+                detail = e.reason,
+                statusText = label,
+                tone = tone,
+                device = e.device,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
+        is ThreadEntry.BotSshAccess -> {
+            val e = entry.entry
+            val (label, tone) = when (e.outcome) {
+                is sh.kettu.kit.model.BotSshAccessOutcome.Allowed -> KettuStrings.t("Allowed") to HistoryTone.Positive
+                sh.kettu.kit.model.BotSshAccessOutcome.Declined -> KettuStrings.t("Declined") to HistoryTone.Negative
+                sh.kettu.kit.model.BotSshAccessOutcome.Expired -> KettuStrings.t("Expired") to HistoryTone.Neutral
+                sh.kettu.kit.model.BotSshAccessOutcome.Ended -> KettuStrings.t("Ended") to HistoryTone.Neutral
+                null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+            }
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Terminal,
+                title = e.alias.ifBlank { e.endpoint.ifBlank { KettuStrings.t("SSH access") } },
+                detail = e.reason.ifBlank { e.endpoint },
+                statusText = label,
+                tone = tone,
+                device = e.device,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
+        is ThreadEntry.BotWorkRequest -> {
+            val e = entry.entry
+            val (label, tone) = when {
+                e.waits -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                e.permissionResult is PermissionResult.Answered -> KettuStrings.t("Allowed") to HistoryTone.Positive
+                else -> KettuStrings.t("Ended") to HistoryTone.Neutral
+            }
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Bot,
+                title = e.toolTitle.ifBlank { e.workSessionTitle.ifBlank { KettuStrings.t("Work approval") } },
+                detail = e.reason.orEmpty(),
+                statusText = label,
+                tone = tone,
+                device = null,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
+        is ThreadEntry.BotChannelReply -> {
+            val e = entry.entry
+            val (label, tone) = when (e.state) {
+                sh.kettu.kit.model.BotChannelReplyEntry.State.WAITING -> KettuStrings.t("Waiting for review") to HistoryTone.Waiting
+                sh.kettu.kit.model.BotChannelReplyEntry.State.SENT -> KettuStrings.t("Sent") to HistoryTone.Positive
+                sh.kettu.kit.model.BotChannelReplyEntry.State.KEPT -> KettuStrings.t("Kept") to HistoryTone.Neutral
+                sh.kettu.kit.model.BotChannelReplyEntry.State.FAILED -> KettuStrings.t("Failed") to HistoryTone.Negative
+            }
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Send,
+                title = e.chatTitle?.takeIf { it.isNotBlank() } ?: e.channelTitle.ifBlank { KettuStrings.t("Channel reply") },
+                detail = e.body,
+                statusText = label,
+                tone = tone,
+                device = null,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
+        is ThreadEntry.BotReceipt -> {
+            val e = entry.entry
+            val firstTitle = e.jobs.firstOrNull()?.title?.takeIf { it.isNotBlank() }
+                ?: KettuStrings.t("Dispatched")
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Bot,
+                title = firstTitle,
+                detail = e.jobs.joinToString(" · ") { it.projectName.ifBlank { it.title } },
+                statusText = KettuStrings.t("Dispatched"),
+                tone = HistoryTone.Neutral,
+                device = null,
+                onFocusPending = null,
+            )
+        }
+
+        is ThreadEntry.BotNotice -> {
+            val e = entry.entry
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Bot,
+                title = e.sourceLabel.ifBlank { KettuStrings.t("External notice") },
+                detail = e.asked.ifBlank { e.job.title },
+                statusText = e.job.status.rawValue,
+                tone = HistoryTone.Neutral,
+                device = null,
+                onFocusPending = null,
+            )
+        }
+
+        is ThreadEntry.BotEvent -> {
+            val e = entry.entry
+            val label = when (e.event) {
+                sh.kettu.kit.model.BotEventEntry.EventKind.PAUSED -> KettuStrings.t("Paused")
+                sh.kettu.kit.model.BotEventEntry.EventKind.RESUMED -> KettuStrings.t("Resumed")
+            }
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Bot,
+                title = e.botName.ifBlank { KettuStrings.t("Bot") },
+                detail = "",
+                statusText = label,
+                tone = HistoryTone.Neutral,
+                device = null,
+                onFocusPending = null,
+            )
+        }
+
+        is ThreadEntry.BotDelivery -> {
+            val e = entry.entry
+            val d = e.delivery
+            val (label, tone) = when {
+                d.awaitsChoice || d.isUnfinished -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                d.steps.any { it.state == sh.kettu.kit.model.BotDeliveryStepState.FAILED } ->
+                    KettuStrings.t("Failed") to HistoryTone.Negative
+                else -> KettuStrings.t("Done") to HistoryTone.Positive
+            }
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Bot,
+                title = e.title.ifBlank { e.projectName.ifBlank { KettuStrings.t("Code delivery") } },
+                detail = d.summary,
+                statusText = label,
+                tone = tone,
+                device = null,
                 onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
             )
         }

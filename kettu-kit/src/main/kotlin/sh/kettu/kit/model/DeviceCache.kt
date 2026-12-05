@@ -79,6 +79,7 @@ class HostCache {
     private val _bots = linkedMapOf<String, BotView>()
     private val _botRequests = linkedMapOf<String, BotRequest>()
     private var _botChannels: List<BotChannelView> = emptyList()
+    private val _botMemoryProposals = linkedMapOf<String, List<BotMemoryProposal>>()
     private val archiving = hashMapOf<String, Double>()
     private val leaving = hashMapOf<String, LeavingSubSession>()
     private val pendingDeletes = hashMapOf<String, PendingSessionDelete>()
@@ -120,6 +121,7 @@ class HostCache {
     val bots: Map<String, BotView> get() = _bots.toMap()
     val botRequests: Map<String, BotRequest> get() = _botRequests.toMap()
     val botChannels: List<BotChannelView> get() = _botChannels
+    val botMemoryProposals: Map<String, List<BotMemoryProposal>> get() = _botMemoryProposals.toMap()
     /** 当前连接专属的预热会话。 */
     var prepared: SessionSummary? = null
         private set
@@ -312,6 +314,26 @@ class HostCache {
         _botChannels = next
     }
 
+    /** Stores pending external-channel memory proposals for [botId]. */
+    fun loadBotMemoryProposals(botId: String, proposals: List<BotMemoryProposal>) {
+        if (proposals.isEmpty()) {
+            _botMemoryProposals.remove(botId)
+        } else {
+            _botMemoryProposals[botId] = proposals
+        }
+    }
+
+    /**
+     * Optimistically clears a Bot's `unread` indicator while the user is looking at it.
+     * Returns true if the cached Bot actually transitioned from unread to read.
+     */
+    fun clearBotUnread(botId: String): Boolean {
+        val bot = _bots[botId] ?: return false
+        if (!bot.unread) return false
+        _bots[botId] = bot.copy(unread = false)
+        return true
+    }
+
     /** 增量补充列表外的会话摘要（例如 Workflow 任务页加载的步骤会话）。 */
     fun addSessions(sessions: List<SessionSummary>) {
         for (session in sessions) _summaries[session.id] = session
@@ -389,6 +411,7 @@ class HostCache {
             is HostEventMessage.BotRemoved -> {
                 _bots.remove(event.botId)
                 _botRequests.entries.removeAll { it.value.botId == event.botId }
+                _botMemoryProposals.remove(event.botId)
             }
             is HostEventMessage.BotRequestUpdated -> {
                 _botRequests[event.request.id] = event.request
@@ -396,6 +419,12 @@ class HostCache {
             is HostEventMessage.BotChannelsChanged -> {
                 _botChannels = event.channels
             }
+            is HostEventMessage.BotMemoryProposals -> {
+                loadBotMemoryProposals(event.botId, event.proposals)
+            }
+            is HostEventMessage.BotTargetsChanged,
+            is HostEventMessage.BotHostOnline,
+            is HostEventMessage.SshVaultChanged,
             is HostEventMessage.SessionPatches,
             is HostEventMessage.BrowserTabs,
             is HostEventMessage.Other,
@@ -689,6 +718,7 @@ class HostCache {
         _bots.clear()
         _botRequests.clear()
         _botChannels = emptyList()
+        _botMemoryProposals.clear()
         archiving.clear()
         leaving.clear()
         pendingDeletes.clear()

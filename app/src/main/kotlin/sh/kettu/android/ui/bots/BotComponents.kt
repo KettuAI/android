@@ -100,9 +100,9 @@ fun BotAvatarPreset.drawableRes(): Int = when (animalName) {
     "penguin" -> R.drawable.bot_avatar_penguin
     "bear" -> R.drawable.bot_avatar_bear
     "rabbit" -> R.drawable.bot_avatar_rabbit
-    "shiba" -> R.drawable.bot_avatar_shiba
-    "cat" -> R.drawable.bot_avatar_cat
-    "koala" -> R.drawable.bot_avatar_koala
+    "lion" -> R.drawable.bot_avatar_shiba
+    "elephant" -> R.drawable.bot_avatar_cat
+    "whale" -> R.drawable.bot_avatar_koala
     else -> R.drawable.bot_avatar_fox
 }
 
@@ -339,6 +339,7 @@ fun botSourceShortLabel(kind: BotRequestSourceKind, label: String? = null): Stri
     return when (kind) {
         BotRequestSourceKind.Channel -> cleanLabel ?: KettuStrings.t("Channel")
         BotRequestSourceKind.Routine -> KettuStrings.t("Routine")
+        BotRequestSourceKind.Webhook -> cleanLabel ?: KettuStrings.t("Webhook")
         BotRequestSourceKind.Main -> KettuStrings.t("Main")
         BotRequestSourceKind.Mention -> "@Bot"
         BotRequestSourceKind.Handoff -> KettuStrings.t("Handoff")
@@ -508,6 +509,7 @@ fun botRequestStatusColors(status: BotRequestStatus): Triple<String, Color, Colo
         BotRequestStatus.Queued,
         -> Triple(KettuStrings.t("Queued"), colors.subtle, colors.ink2)
         BotRequestStatus.WaitingHost -> Triple(KettuStrings.t("Waiting host"), colors.warningTint, colors.warning)
+        BotRequestStatus.ApprovalTimeout -> Triple(KettuStrings.t("Approval timed out"), colors.warningTint, colors.warning)
         BotRequestStatus.Delivered -> Triple(KettuStrings.t("Done"), colors.successTint, colors.success)
         BotRequestStatus.Failed -> Triple(KettuStrings.t("Failed"), colors.dangerTint, colors.danger)
         BotRequestStatus.Cancelled -> Triple(KettuStrings.t("Cancelled"), colors.subtle, colors.ink3)

@@ -19,6 +19,11 @@ import sh.kettu.kit.core.bytes
 import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.BotGrantLevel
+import sh.kettu.kit.model.BotHostProjectMode
+import sh.kettu.kit.model.BotSshAccessDecision
+import sh.kettu.kit.model.BotSshGrantLevel
+import sh.kettu.kit.model.BotTargetAccessDecision
 import sh.kettu.kit.model.ContextEstimates
 import sh.kettu.kit.model.ControlAskEntry
 import sh.kettu.kit.model.ConversationSearch
@@ -251,6 +256,48 @@ suspend fun HostClient.answerSettingsChange(
         put("entryId", entryId)
         put("decision", decision.rawValue)
     })
+}
+
+/** Answers an in-session Bot target access card (`sessions.answerBotTargetAccess`). */
+suspend fun HostClient.answerBotTargetAccess(
+    sessionId: String,
+    entryId: String,
+    decision: BotTargetAccessDecision,
+    projectMode: BotHostProjectMode? = null,
+    projectPaths: List<String>? = null,
+    level: BotGrantLevel? = null,
+) {
+    send(
+        "sessions.answerBotTargetAccess",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("decision", decision.rawValue)
+            if (projectMode != null) put("projectMode", projectMode.rawValue)
+            if (projectPaths != null) {
+                put("projectPaths", JsonArray(projectPaths.map { JsonPrimitive(it) }))
+            }
+            if (level != null) put("level", level.rawValue)
+        },
+    )
+}
+
+/** Answers an in-session Bot managed SSH access card (`sessions.answerBotSshAccess`). */
+suspend fun HostClient.answerBotSshAccess(
+    sessionId: String,
+    entryId: String,
+    decision: BotSshAccessDecision,
+    level: BotSshGrantLevel? = null,
+) {
+    send(
+        "sessions.answerBotSshAccess",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("decision", decision.rawValue)
+            if (level != null) put("level", level.rawValue)
+        },
+    )
 }
 
 suspend fun HostClient.undoSettingsChange(sessionId: String, entryId: String) {

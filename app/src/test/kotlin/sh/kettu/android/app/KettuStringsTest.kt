@@ -270,6 +270,7 @@ class KettuStringsTest {
                 "SSH",
                 "Timeline",
                 "URL",
+                "Webhook",
                 "tokens",
             )
 

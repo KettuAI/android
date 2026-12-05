@@ -3735,6 +3735,7 @@ private fun HostMemoryPage(
             entries = when (target) {
                 MemoryScope.Global -> ov.global
                 is MemoryScope.Project -> host.client.memoryEntries(target)
+                is MemoryScope.Bot -> host.client.memoryEntries(target)
             }
         }.onFailure { error = memoryErrorText(it) }
         loading = false

@@ -57,9 +57,13 @@ class BotTypesTest {
             BotAvatarPreset.Sentinel to "penguin",
             BotAvatarPreset.Scribe to "bear",
             BotAvatarPreset.Courier to "rabbit",
-            BotAvatarPreset.Compass to "shiba",
-            BotAvatarPreset.Anvil to "cat",
-            BotAvatarPreset.Spark to "koala",
+            BotAvatarPreset.Compass to "lion",
+            BotAvatarPreset.Anvil to "elephant",
+            BotAvatarPreset.Spark to "whale",
+            BotAvatarPreset.Turtle to "turtle",
+            BotAvatarPreset.Snail to "snail",
+            BotAvatarPreset.Bat to "bat",
+            BotAvatarPreset.Lamb to "lamb",
             BotAvatarPreset.Other("future_preset") to "fox",
         )
         for ((preset, animal) in expectedAnimals) {
@@ -98,60 +102,56 @@ class BotTypesTest {
     }
 
     @Test
-    fun `ALL_PRESETS has eight non-null entries even after subclass initialization`() {
+    fun `ALL_PRESETS has twelve non-null entries even after subclass initialization`() {
         // Touch subclass singletons and BotAvatar.DEFAULT first to exercise class-init ordering.
-        assertEquals(BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX), BotAvatar.DEFAULT)
+        assertEquals(BotAvatar.Preset(BotAvatarPreset.Fox, BotAvatarPalette.FOX), BotAvatar.DEFAULT)
         assertNotNull(BotAvatarPreset.Architect)
 
         val rawList: List<Any?> = BotAvatarPreset.ALL_PRESETS
-        assertEquals(8, rawList.size)
+        assertEquals(12, rawList.size)
         assertTrue(rawList.all { it != null }, "ALL_PRESETS must never contain a null element: $rawList")
         assertEquals(
             listOf(
-                BotAvatarPreset.Architect,
+                BotAvatarPreset.Whale,
+                BotAvatarPreset.Fox,
+                BotAvatarPreset.Elephant,
+                BotAvatarPreset.Penguin,
+                BotAvatarPreset.Rabbit,
+                BotAvatarPreset.Bear,
                 BotAvatarPreset.Owl,
-                BotAvatarPreset.Sentinel,
-                BotAvatarPreset.Scribe,
-                BotAvatarPreset.Courier,
-                BotAvatarPreset.Compass,
-                BotAvatarPreset.Anvil,
-                BotAvatarPreset.Spark,
+                BotAvatarPreset.Lion,
+                BotAvatarPreset.Turtle,
+                BotAvatarPreset.Snail,
+                BotAvatarPreset.Bat,
+                BotAvatarPreset.Lamb,
             ),
             BotAvatarPreset.ALL_PRESETS,
         )
     }
 
     @Test
-    fun `decodes all twelve desktop origami presets, all legacy presets, and null or malformed avatars`() {
-        val desktopMapped = mapOf(
-            "fox" to (BotAvatarPreset.Architect to "fox"),
+    fun `decodes all twelve origami presets, all legacy presets, and null or malformed avatars`() {
+        val canonicalMapped = mapOf(
+            "whale" to (BotAvatarPreset.Whale to "whale"),
+            "fox" to (BotAvatarPreset.Fox to "fox"),
+            "elephant" to (BotAvatarPreset.Elephant to "elephant"),
+            "penguin" to (BotAvatarPreset.Penguin to "penguin"),
+            "rabbit" to (BotAvatarPreset.Rabbit to "rabbit"),
+            "bear" to (BotAvatarPreset.Bear to "bear"),
             "owl" to (BotAvatarPreset.Owl to "owl"),
-            "penguin" to (BotAvatarPreset.Sentinel to "penguin"),
-            "bear" to (BotAvatarPreset.Scribe to "bear"),
-            "rabbit" to (BotAvatarPreset.Courier to "rabbit"),
-            "lion" to (BotAvatarPreset.Compass to "shiba"),
-            "elephant" to (BotAvatarPreset.Anvil to "cat"),
-            "whale" to (BotAvatarPreset.Spark to "koala"),
+            "lion" to (BotAvatarPreset.Lion to "lion"),
+            "turtle" to (BotAvatarPreset.Turtle to "turtle"),
+            "snail" to (BotAvatarPreset.Snail to "snail"),
+            "bat" to (BotAvatarPreset.Bat to "bat"),
+            "lamb" to (BotAvatarPreset.Lamb to "lamb"),
         )
-        for ((id, expected) in desktopMapped) {
+        for ((id, expected) in canonicalMapped) {
             val decoded = ModelJson.decodeFromString<BotAvatar>(
                 """{"kind":"preset","preset":"$id","palette":"sage"}""",
             ) as BotAvatar.Preset
-            assertEquals(expected.first, decoded.preset, "desktop preset '$id'")
+            assertEquals(expected.first, decoded.preset, "preset '$id'")
             assertEquals(expected.second, decoded.preset.animalName, "animalName for '$id'")
             assertEquals(BotAvatarPalette.SAGE, decoded.palette)
-        }
-
-        // Desktop-only presets not in Android's 8 bundled drawables preserve their raw IDs and render safely.
-        val desktopExtra = listOf("turtle", "snail", "bat", "lamb")
-        for (id in desktopExtra) {
-            val decoded = ModelJson.decodeFromString<BotAvatar>(
-                """{"kind":"preset","preset":"$id","palette":"cyan"}""",
-            ) as BotAvatar.Preset
-            assertEquals(BotAvatarPreset.Other(id), decoded.preset)
-            assertEquals(id, decoded.preset.rawValue)
-            assertEquals("fox", decoded.preset.animalName)
-            assertEquals(BotAvatarPalette.CYAN, decoded.palette)
             val roundTripped = ModelJson.decodeFromString<BotAvatar>(ModelJson.encodeToString<BotAvatar>(decoded))
             assertEquals(decoded, roundTripped)
         }
@@ -176,9 +176,10 @@ class BotTypesTest {
         }
 
         // Trimmed / case-insensitive values normalize cleanly.
-        assertEquals(BotAvatarPreset.Architect, BotAvatarPreset.fromRaw(" Fox "))
-        assertEquals(BotAvatarPreset.Spark, BotAvatarPreset.fromRaw("WHALE"))
-        assertEquals(BotAvatarPreset.Other("turtle"), BotAvatarPreset.fromRaw("  turtle  "))
+        assertEquals(BotAvatarPreset.Fox, BotAvatarPreset.fromRaw(" Fox "))
+        assertEquals(BotAvatarPreset.Whale, BotAvatarPreset.fromRaw("WHALE"))
+        assertEquals(BotAvatarPreset.Turtle, BotAvatarPreset.fromRaw("  turtle  "))
+        assertEquals(BotAvatarPreset.Other("narwhal"), BotAvatarPreset.fromRaw("  narwhal  "))
 
         // Missing, empty, whitespace, null, and non-string values always fall back to non-null Architect / FOX.
         val fallbackPayloads = listOf(

@@ -373,6 +373,7 @@ private fun answersOnCard(request: ThreadRequest): Boolean = when (request) {
     is ThreadRequest.WorkflowProposal,
     is ThreadRequest.GenUi,
     -> false
+    is ThreadRequest.BotWorkRequest -> request.entry.workHostId == null
     else -> true
 }
 
@@ -425,6 +426,11 @@ internal fun RequestInteractiveContent(
         is ThreadRequest.SurfaceAccess -> SurfaceAccessRequestBody(request, compact, onAnswer)
         is ThreadRequest.WorkflowProposal -> WorkflowProposalRequestBody(request, compact, onAnswer)
         is ThreadRequest.BotChange -> BotChangeRequestBody(request, compact, onAnswer)
+        is ThreadRequest.BotTargetAccess -> BotTargetAccessRequestBody(request, compact, onAnswer)
+        is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, onAnswer)
+        is ThreadRequest.BotChannelReply -> BotChannelReplyRequestBody(request, compact, onAnswer)
+        is ThreadRequest.BotWorkRequest -> BotWorkRequestBody(request, compact, onAnswer, onOpenSession)
+        is ThreadRequest.BotDelivery -> BotDeliveryRequestBody(request, compact, onAnswer)
         is ThreadRequest.RoutineChange -> RoutineChangeRequestBody(
             entry = request.entry,
             compact = compact,
@@ -1575,6 +1581,16 @@ private fun MemoryProposalRequestBody(
     val body = entry.draft?.body
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val scopeBadge = if (entry.layer == MemoryWriteEntry.Layer.BOT) {
+            KettuStrings.t("Bot memory · proposed from an outside chat")
+        } else {
+            KettuStrings.t("Global memory always asks")
+        }
+        KettuTag(
+            text = scopeBadge,
+            color = colors.ink2,
+            background = colors.subtle,
+        )
         RequestResourceRow(icon = KettuIcon.Brain, title = title)
         if (!entry.draft?.description.isNullOrBlank()) {
             Text(entry.draft!!.description, style = KettuType.facts, color = colors.ink2)
@@ -3062,9 +3078,14 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     is ThreadRequest.SettingsChange,
     is ThreadRequest.SurfaceAccess,
     is ThreadRequest.BotChange,
+    is ThreadRequest.BotTargetAccess,
+    is ThreadRequest.BotSshAccess,
+    is ThreadRequest.BotWorkRequest,
     is ThreadRequest.RoutineChange,
     is ThreadRequest.GenUi,
     -> true
+    is ThreadRequest.BotChannelReply,
+    is ThreadRequest.BotDelivery,
     is ThreadRequest.Questions,
     is ThreadRequest.PlanApproval,
     is ThreadRequest.Elicitation,
@@ -3080,6 +3101,8 @@ internal fun requestExpiresAt(request: ThreadRequest): Double? = when (request) 
     is ThreadRequest.SettingsChange -> request.entry.expiresAt
     is ThreadRequest.SurfaceAccess -> request.entry.expiresAt
     is ThreadRequest.BotChange -> request.entry.expiresAt.takeIf { it > 0.0 }
+    is ThreadRequest.BotTargetAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
+    is ThreadRequest.BotSshAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.RoutineChange -> request.entry.expiresAt.takeIf { it > 0.0 }
     else -> null
 }
@@ -3105,6 +3128,11 @@ internal fun requestIcon(request: ThreadRequest): KettuIcon = when (request) {
     is ThreadRequest.SurfaceAccess -> if (request.entry.surface == SurfaceAccessEntry.Surface.TERMINAL) KettuIcon.Terminal else KettuIcon.Browser
     is ThreadRequest.WorkflowProposal -> KettuIcon.Workflow
     is ThreadRequest.BotChange -> KettuIcon.Bot
+    is ThreadRequest.BotTargetAccess -> KettuIcon.FolderOpen
+    is ThreadRequest.BotSshAccess -> KettuIcon.Terminal
+    is ThreadRequest.BotChannelReply -> KettuIcon.Send
+    is ThreadRequest.BotWorkRequest -> toolKindIcon(request.entry.toolKind)
+    is ThreadRequest.BotDelivery -> KettuIcon.Bot
     is ThreadRequest.RoutineChange -> KettuIcon.Routines
     is ThreadRequest.GenUi -> KettuIcon.Shapes
 }
@@ -3161,10 +3189,18 @@ internal fun requestHeadline(request: ThreadRequest): String = when (request) {
         is HostRequestEntry.Subject.App -> KettuStrings.tf("Use %@", s.name)
         HostRequestEntry.Subject.ComputerSetup -> KettuStrings.t("Set up computer use")
     }
-    is ThreadRequest.MemoryProposal -> when (request.entry.action) {
-        MemoryWriteEntry.Action.REMEMBER -> KettuStrings.t("Save to global memory")
-        MemoryWriteEntry.Action.UPDATE -> KettuStrings.t("Update global memory")
-        MemoryWriteEntry.Action.FORGET -> KettuStrings.t("Forget global memory")
+    is ThreadRequest.MemoryProposal -> if (request.entry.layer == MemoryWriteEntry.Layer.BOT) {
+        when (request.entry.action) {
+            MemoryWriteEntry.Action.REMEMBER -> KettuStrings.tf("Remember %@ in Bot memory", request.entry.title)
+            MemoryWriteEntry.Action.UPDATE -> KettuStrings.tf("Change %@ in Bot memory", request.entry.title)
+            MemoryWriteEntry.Action.FORGET -> KettuStrings.tf("Forget %@ from Bot memory", request.entry.title)
+        }
+    } else {
+        when (request.entry.action) {
+            MemoryWriteEntry.Action.REMEMBER -> KettuStrings.t("Save to global memory")
+            MemoryWriteEntry.Action.UPDATE -> KettuStrings.t("Update global memory")
+            MemoryWriteEntry.Action.FORGET -> KettuStrings.t("Forget global memory")
+        }
     }
     is ThreadRequest.ControlStep -> controlStepLabel(request.entry.step)
     is ThreadRequest.ProjectHooks -> KettuStrings.tf("%lld project hooks", request.entry.hooks.size)
@@ -3191,8 +3227,258 @@ internal fun requestHeadline(request: ThreadRequest): String = when (request) {
         BotChangeEntry.Action.DELETE -> KettuStrings.t("Delete Bot")
         BotChangeEntry.Action.ROLE_EDIT -> KettuStrings.t("Update Bot role")
     }
+    is ThreadRequest.BotTargetAccess -> request.entry.requestedProjectName?.takeIf { it.isNotBlank() }
+        ?: request.entry.hostName.ifBlank { KettuStrings.t("Target access") }
+    is ThreadRequest.BotSshAccess -> request.entry.alias.ifBlank {
+        request.entry.endpoint.ifBlank { KettuStrings.t("SSH access") }
+    }
+    is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
+        ?: request.entry.channelTitle.ifBlank { KettuStrings.t("Channel reply") }
+    is ThreadRequest.BotWorkRequest -> request.entry.toolTitle.ifBlank {
+        request.entry.workSessionTitle.ifBlank { KettuStrings.t("Work approval") }
+    }
+    is ThreadRequest.BotDelivery -> request.entry.title.ifBlank {
+        request.entry.projectName.ifBlank { KettuStrings.t("Code delivery") }
+    }
     is ThreadRequest.RoutineChange -> routineChangeActionTitle(request.entry.action)
     is ThreadRequest.GenUi -> request.entry.title.ifBlank { KettuStrings.t("Interactive UI") }
+}
+
+@Composable
+private fun BotTargetAccessRequestBody(
+    request: ThreadRequest.BotTargetAccess,
+    compact: Boolean,
+    onAnswer: (String, Map<String, Any?>) -> Unit,
+) {
+    val entry = request.entry
+    val targetTitle = entry.requestedProjectName?.takeIf { it.isNotBlank() }
+        ?: entry.requestedProjectPath?.takeIf { it.isNotBlank() }
+        ?: entry.hostName
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RequestResourceRow(
+            icon = KettuIcon.FolderOpen,
+            title = targetTitle.ifBlank { KettuStrings.t("Target access") },
+            subtitle = entry.hostName.takeIf { it.isNotBlank() && it != targetTitle },
+        )
+        if (entry.reason.isNotBlank()) RequestReasonQuote(entry.reason)
+        val payload = buildMap<String, Any?> {
+            entry.requestedProjectPath?.let { put("projectPaths", listOf(it)) }
+            put("level", entry.requestedLevel)
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KettuButton(
+                text = KettuStrings.t("Decline"),
+                onClick = { onAnswer("decline", emptyMap()) },
+                style = KettuButtonStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                compact = compact,
+            )
+            KettuButton(
+                text = KettuStrings.t("Allow once"),
+                onClick = { onAnswer("allow_once", payload) },
+                style = KettuButtonStyle.Primary,
+                modifier = Modifier.weight(1f),
+                compact = compact,
+            )
+            KettuButton(
+                text = KettuStrings.t("Always allow"),
+                onClick = { onAnswer("allow_permanent", payload) },
+                style = KettuButtonStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                compact = compact,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BotSshAccessRequestBody(
+    request: ThreadRequest.BotSshAccess,
+    compact: Boolean,
+    onAnswer: (String, Map<String, Any?>) -> Unit,
+) {
+    val entry = request.entry
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RequestResourceRow(
+            icon = KettuIcon.Terminal,
+            title = entry.alias.ifBlank { entry.endpoint },
+            subtitle = entry.endpoint.takeIf { it.isNotBlank() && it != entry.alias },
+        )
+        if (entry.reason.isNotBlank()) RequestReasonQuote(entry.reason)
+        val payload = mapOf<String, Any?>("level" to entry.level)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KettuButton(
+                text = KettuStrings.t("Decline"),
+                onClick = { onAnswer("decline", emptyMap()) },
+                style = KettuButtonStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                compact = compact,
+            )
+            KettuButton(
+                text = KettuStrings.t("Allow once"),
+                onClick = { onAnswer("allow_once", payload) },
+                style = KettuButtonStyle.Primary,
+                modifier = Modifier.weight(1f),
+                compact = compact,
+            )
+            KettuButton(
+                text = KettuStrings.t("Always allow"),
+                onClick = { onAnswer("allow_permanent", payload) },
+                style = KettuButtonStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                compact = compact,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BotChannelReplyRequestBody(
+    request: ThreadRequest.BotChannelReply,
+    compact: Boolean,
+    onAnswer: (String, Map<String, Any?>) -> Unit,
+) {
+    val colors = Palette.colors
+    val entry = request.entry
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RequestResourceRow(
+            icon = KettuIcon.Send,
+            title = entry.chatTitle?.takeIf { it.isNotBlank() } ?: entry.channelTitle,
+            subtitle = entry.sendAs,
+        )
+        if (entry.body.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = if (compact) 100.dp else 160.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .verticalScroll(rememberScrollState())
+                    .padding(10.dp),
+            ) {
+                Text(text = entry.body, style = KettuType.facts, color = colors.ink)
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KettuButton(
+                text = KettuStrings.t("Keep in Kettu"),
+                onClick = { onAnswer("keep", emptyMap()) },
+                style = KettuButtonStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                compact = compact,
+            )
+            KettuButton(
+                text = KettuStrings.t("Send"),
+                onClick = { onAnswer("send", emptyMap()) },
+                style = KettuButtonStyle.Primary,
+                icon = KettuIcon.Send,
+                modifier = Modifier.weight(1.2f),
+                compact = compact,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BotWorkRequestBody(
+    request: ThreadRequest.BotWorkRequest,
+    compact: Boolean,
+    onAnswer: (String, Map<String, Any?>) -> Unit,
+    onOpenSession: (() -> Unit)?,
+) {
+    val entry = request.entry
+    val options = entry.permission?.options.orEmpty()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RequestResourceRow(
+            icon = toolKindIcon(entry.toolKind),
+            title = entry.toolTitle.ifBlank { KettuStrings.t("Work approval") },
+            subtitle = entry.workSessionTitle.takeIf { it.isNotBlank() },
+        )
+        if (!entry.reason.isNullOrBlank()) RequestReasonQuote(entry.reason!!)
+        if (entry.workHostId == null && options.isNotEmpty()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val denyOpt = options.firstOrNull { !it.kind.allows }
+                val allowOpt = options.firstOrNull { it.kind.allows }
+                if (denyOpt != null) {
+                    KettuButton(
+                        text = denyOpt.name.ifBlank { KettuStrings.t("Decline") },
+                        onClick = { onAnswer(denyOpt.kind.rawValue, mapOf("optionId" to denyOpt.id)) },
+                        style = KettuButtonStyle.Subtle,
+                        modifier = Modifier.weight(1f),
+                        compact = compact,
+                    )
+                }
+                if (allowOpt != null) {
+                    KettuButton(
+                        text = allowOpt.name.ifBlank { KettuStrings.t("Allow once") },
+                        onClick = { onAnswer(allowOpt.kind.rawValue, mapOf("optionId" to allowOpt.id)) },
+                        style = KettuButtonStyle.Primary,
+                        modifier = Modifier.weight(1.2f),
+                        compact = compact,
+                    )
+                }
+            }
+        } else if (onOpenSession != null) {
+            KettuButton(
+                text = KettuStrings.t("Open session"),
+                onClick = onOpenSession,
+                style = KettuButtonStyle.Primary,
+                modifier = Modifier.fillMaxWidth(),
+                compact = compact,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BotDeliveryRequestBody(
+    request: ThreadRequest.BotDelivery,
+    compact: Boolean,
+    onAnswer: (String, Map<String, Any?>) -> Unit,
+) {
+    val entry = request.entry
+    val delivery = entry.delivery
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RequestResourceRow(
+            icon = KettuIcon.Bot,
+            title = entry.title.ifBlank { entry.projectName },
+            subtitle = entry.branch,
+        )
+        if (delivery.summary.isNotBlank()) RequestReasonQuote(delivery.summary)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KettuButton(
+                text = KettuStrings.t("Discard"),
+                onClick = { onAnswer("discard", emptyMap()) },
+                style = KettuButtonStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                compact = compact,
+            )
+            if (delivery.isUnfinished) {
+                KettuButton(
+                    text = KettuStrings.t("Continue"),
+                    onClick = { onAnswer("continue", emptyMap()) },
+                    style = KettuButtonStyle.Primary,
+                    modifier = Modifier.weight(1.2f),
+                    compact = compact,
+                )
+            } else {
+                KettuButton(
+                    text = KettuStrings.t("Push PR"),
+                    onClick = { onAnswer("push_pr", emptyMap()) },
+                    style = KettuButtonStyle.Primary,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+                KettuButton(
+                    text = KettuStrings.t("Merge"),
+                    onClick = { onAnswer("merge", emptyMap()) },
+                    style = KettuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+            }
+        }
+    }
 }
 
 /** Confirmation body for a Bot self-management proposal (create, update, delete, or role edit). */

@@ -2085,18 +2085,24 @@ data class HarnessUninstall(
 // 主机记忆系统（MemoryTypes.swift）
 // ============================================================================
 
-/** 记忆作用域：全局用户记忆，或指定项目目录记忆。 */
+/** Memory storage scope: user-wide global memory, a project directory, or a Bot's own memory. */
 sealed class MemoryScope {
     data object Global : MemoryScope()
     data class Project(val path: String) : MemoryScope()
+    data class Bot(override val botId: String) : MemoryScope()
 
     val project: String? get() = (this as? Project)?.path
+    open val botId: String? get() = null
 
     fun toJson(): JsonObject = when (this) {
         Global -> buildJsonObject { put("layer", "global") }
         is Project -> buildJsonObject {
             put("layer", "project")
             put("project", path)
+        }
+        is Bot -> buildJsonObject {
+            put("layer", "bot")
+            put("botId", botId)
         }
     }
 }

@@ -55,6 +55,7 @@ import sh.kettu.kit.model.ReportNotSubmittedException
 import sh.kettu.kit.model.ReportOrigin
 import sh.kettu.kit.model.ReportRange
 import sh.kettu.kit.model.ResetSpendCode
+import sh.kettu.kit.model.SshVaultSnapshot
 import sh.kettu.kit.model.SubmittedReport
 import sh.kettu.kit.model.UpdateConfirmationAction
 import sh.kettu.kit.model.UsageScope
@@ -656,4 +657,18 @@ suspend fun HostClient.watchLoad(): HostLoadWatch = call("host.load.watch")
 
 suspend fun HostClient.unwatchLoad() {
     send("host.load.unwatch")
+}
+
+// ----------------------------------------------------------------------------
+// Managed SSH Vault
+// ----------------------------------------------------------------------------
+
+/**
+ * Fetches the safe read-only snapshot of Kettu-managed SSH servers (`sshVault.get`).
+ * Degrades cleanly to [SshVaultSnapshot.EMPTY] on older hosts.
+ */
+suspend fun HostClient.sshVault(): SshVaultSnapshot = try {
+    call("sshVault.get")
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) SshVaultSnapshot.EMPTY else throw e
 }
