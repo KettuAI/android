@@ -372,24 +372,197 @@ data class LiveLoad(
 // 项目与 Worktree 分支配置（对照 ProjectTypes.swift / HostTypes.swift）
 // ============================================================================
 
-/** 主机上的一个项目目录。 */
+/** How a project or the No project group orders its sessions and tasks; `pin` is for Pinned alone. */
+@Serializable(with = SessionSortSerializer::class)
+enum class SessionSort(val rawValue: String) {
+    ACTIVITY("activity"),
+    CREATED("created"),
+    NAME("name"),
+    CUSTOM("custom"),
+    PIN("pin");
+
+    companion object {
+        fun fromRaw(raw: String?): SessionSort? =
+            entries.firstOrNull { it.rawValue == raw }
+    }
+}
+
+private object SessionSortSerializer : KSerializer<SessionSort> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("SessionSort", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: SessionSort) = encoder.encodeString(value.rawValue)
+    override fun deserialize(decoder: Decoder): SessionSort {
+        val raw = decoder.decodeString()
+        return SessionSort.fromRaw(raw)
+            ?: throw SerializationException("Unknown SessionSort: $raw")
+    }
+}
+
+/** One folder of a project's repository list: root folder, discovered repo, or added folder. */
 @Serializable
+data class ProjectRepository(
+    val path: String,
+    val name: String,
+    /** `"root"`, `"discovered"`, or `"added"`. */
+    val source: String,
+    /** False for a project folder or an added folder that is not a Git repository. */
+    val git: Boolean,
+    val missing: Boolean? = null,
+)
+
+/** A project folder registered on a host. */
+@Serializable(with = ProjectSerializer::class)
 data class Project(
     val path: String,
     val name: String,
     val missing: Boolean = false,
     val lastOpenedAt: Double = 0.0,
-    /** 项目置顶时间（毫秒）；旧主机或未置顶时为 null。 */
+    /** Project pin timestamp (ms); null when unpinned or on older hosts. */
     val pinnedAt: Double? = null,
-    /** 用户手动排序后的序号；未排序或旧主机为 null。 */
-    val order: Int? = null,
+    /** Desktop manual order position; null until moved (when host orders by latest opened). */
+    val order: Double? = null,
     /** True when the project uses a user-defined display name instead of the folder basename. */
     val customName: Boolean? = null,
     /** Custom sidebar icon (built-in icon with optional preset color, or emoji); null uses the default folder mark. */
-    @Serializable(with = LenientProjectIconSerializer::class)
     val icon: ProjectIcon? = null,
+    /** Every source folder (`path` first) when the project spans multiple folders. */
+    val folders: List<String>? = null,
+    /** Archive timestamp (ms) when archived on desktop; null while active. */
+    val archivedAt: Double? = null,
+    /** True when the host tracks project order (sent `"order"` key on wire, even if null). */
+    val movable: Boolean = order != null,
+    /** How its sessions and tasks are ordered; null on hosts without session sorting. */
+    val sessionSort: SessionSort? = null,
+    /** Session and task ids in user-defined order when `sessionSort == SessionSort.CUSTOM`. */
+    val sessionOrder: List<String>? = null,
+    /** The project folder, discovered repositories, and added folders; null on older hosts or before scan. */
+    val repositories: List<ProjectRepository>? = null,
 ) {
     val id: String get() = path
+
+    /** True when at least one scanned folder is a Git repository. */
+    val isRepository: Boolean get() = repositories?.any { it.git } == true
+
+    /** True when this project can be reordered on its host. */
+    val canMove: Boolean get() = movable || order != null
+}
+
+private object ProjectSerializer : KSerializer<Project> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("Project")
+
+    override fun serialize(encoder: Encoder, value: Project) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("Project only supports JSON encoding")
+        val obj = buildJsonObject {
+            put("path", value.path)
+            put("name", value.name)
+            value.customName?.let { put("customName", it) }
+            value.icon?.let { put("icon", it.toWireJson()) }
+            value.folders?.let { put("folders", JsonArray(it.map { f -> JsonPrimitive(f) })) }
+            put("missing", value.missing)
+            put("lastOpenedAt", value.lastOpenedAt)
+            value.pinnedAt?.let { put("pinnedAt", it) }
+            value.archivedAt?.let { put("archivedAt", it) }
+            if (value.order != null) {
+                put("order", value.order)
+            } else if (value.movable) {
+                put("order", JsonNull)
+            }
+            value.sessionSort?.let { put("sessionSort", it.rawValue) }
+            value.sessionOrder?.let { put("sessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+            value.repositories?.let { put("repositories", ModelJson.encodeToJsonElement(it)) }
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: Decoder): Project {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("Project only supports JSON decoding")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("Project must be a JSON object")
+        val path = obj.str("path") ?: throw SerializationException("Project missing path")
+        val name = obj.str("name") ?: throw SerializationException("Project missing name")
+        val customName = obj.bool("customName")
+        val icon = obj["icon"]?.takeIf { it !is JsonNull }?.let { ProjectIcon.parse(it) }
+        val folders = obj["folders"]?.takeIf { it !is JsonNull }
+            ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() }
+        val missing = obj.bool("missing") ?: false
+        val lastOpenedAt = obj.double("lastOpenedAt") ?: 0.0
+        val pinnedAt = obj.double("pinnedAt")
+        val archivedAt = obj.double("archivedAt")
+        val order = obj.double("order")
+        val movable = obj.containsKey("order")
+        val sessionSort = obj.str("sessionSort")?.let { SessionSort.fromRaw(it) }
+        val sessionOrder = obj["sessionOrder"]?.takeIf { it !is JsonNull }
+            ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() }
+        val repositories = obj["repositories"]?.takeIf { it !is JsonNull }
+            ?.let { runCatching { ModelJson.decodeFromJsonElement<List<ProjectRepository>>(it) }.getOrNull() }
+        return Project(
+            path = path,
+            name = name,
+            missing = missing,
+            lastOpenedAt = lastOpenedAt,
+            pinnedAt = pinnedAt,
+            order = order,
+            customName = customName,
+            icon = icon,
+            folders = folders,
+            archivedAt = archivedAt,
+            movable = movable,
+            sessionSort = sessionSort,
+            sessionOrder = sessionOrder,
+            repositories = repositories,
+        )
+    }
+}
+
+/**
+ * The sidebar's No project group holding sessions started without a project, along with
+ * desktop sort orders for No project and the Pinned group.
+ */
+@Serializable(with = NoProjectSerializer::class)
+data class NoProject(
+    val pinnedAt: Double? = null,
+    val sessionSort: SessionSort? = null,
+    val sessionOrder: List<String>? = null,
+    val pinnedSessionSort: SessionSort? = null,
+    val pinnedSessionOrder: List<String>? = null,
+    val pinnedProjectOrder: List<String>? = null,
+)
+
+private object NoProjectSerializer : KSerializer<NoProject> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("NoProject")
+
+    override fun serialize(encoder: Encoder, value: NoProject) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("NoProject only supports JSON encoding")
+        val obj = buildJsonObject {
+            value.pinnedAt?.let { put("pinnedAt", it) }
+            value.sessionSort?.let { put("sessionSort", it.rawValue) }
+            value.sessionOrder?.let { put("sessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+            value.pinnedSessionSort?.let { put("pinnedSessionSort", it.rawValue) }
+            value.pinnedSessionOrder?.let { put("pinnedSessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+            value.pinnedProjectOrder?.let { put("pinnedProjectOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: Decoder): NoProject {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("NoProject only supports JSON decoding")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("NoProject must be a JSON object")
+        return NoProject(
+            pinnedAt = obj.double("pinnedAt"),
+            sessionSort = obj.str("sessionSort")?.let { SessionSort.fromRaw(it) },
+            sessionOrder = obj["sessionOrder"]?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
+            pinnedSessionSort = obj.str("pinnedSessionSort")?.let { SessionSort.fromRaw(it) },
+            pinnedSessionOrder = obj["pinnedSessionOrder"]?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
+            pinnedProjectOrder = obj["pinnedProjectOrder"]?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
+        )
+    }
 }
 
 /** `Project` 的别名，便于跨模块统一使用。 */
@@ -3264,7 +3437,10 @@ sealed class HostEventMessage {
     data class AgentStatusUpdated(val status: AgentStatus) : HostEventMessage()
     data class AgentRemoved(val agentId: String) : HostEventMessage()
     data class AgentOptionsUpdated(val options: AgentOptions) : HostEventMessage()
-    data class ProjectsChanged(val projects: List<Project>) : HostEventMessage()
+    data class ProjectsChanged(
+        val projects: List<Project>,
+        val noProject: NoProject? = null,
+    ) : HostEventMessage()
     data class TaskChanged(val task: TaskSummary) : HostEventMessage()
     data class TaskRemoved(val taskId: String) : HostEventMessage()
     /** A Bot definition, role, channels, or aggregate status changed. */
@@ -3303,7 +3479,10 @@ sealed class HostEventMessage {
                     ModelJson.decodeFromJsonElement<AgentOptions>(obj?.get("options") ?: JsonNull),
                 )
                 "projects.changed" -> ProjectsChanged(
-                    ModelJson.decodeFromJsonElement<List<Project>>(obj?.get("projects") ?: JsonArray(emptyList())),
+                    projects = ModelJson.decodeFromJsonElement<List<Project>>(obj?.get("projects") ?: JsonArray(emptyList())),
+                    noProject = obj?.get("noProject")?.takeIf { it !is JsonNull }?.let {
+                        runCatching { ModelJson.decodeFromJsonElement<NoProject>(it) }.getOrNull()
+                    },
                 )
                 "task.changed" -> TaskChanged(
                     ModelJson.decodeFromJsonElement<TaskSummary>(obj?.get("task") ?: JsonNull),

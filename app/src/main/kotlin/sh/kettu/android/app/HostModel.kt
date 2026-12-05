@@ -40,10 +40,15 @@ import sh.kettu.kit.client.deleteBot
 import sh.kettu.kit.client.detachBotSession
 import sh.kettu.kit.client.dismissUpdate
 import sh.kettu.kit.client.downloadUpdate
+import sh.kettu.kit.client.deleteTask as rpcDeleteTask
 import sh.kettu.kit.client.hostDetails
 import sh.kettu.kit.client.hostSettings
 import sh.kettu.kit.client.issue
+import sh.kettu.kit.client.moveProject as rpcMoveProject
+import sh.kettu.kit.client.noProject as rpcNoProject
 import sh.kettu.kit.client.pluginRefs
+import sh.kettu.kit.client.removeProject as rpcRemoveProject
+import sh.kettu.kit.client.updateTask as rpcUpdateTask
 import sh.kettu.kit.model.IssueLookup
 import sh.kettu.kit.model.SessionBrowserTab
 import sh.kettu.kit.model.SessionBrowserTabsTracker
@@ -92,12 +97,14 @@ import sh.kettu.kit.model.HostLoadProtocol
 import sh.kettu.kit.model.HostUpdateStatus
 import sh.kettu.kit.model.HostUpdateTracker
 import sh.kettu.kit.model.LiveLoad
+import sh.kettu.kit.model.NoProject
 import sh.kettu.kit.model.OpenRequests
 import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PluginMentionDecl
 import sh.kettu.kit.model.PluginRefSource
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
+import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionDraft
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskSummary
@@ -169,6 +176,8 @@ data class HostUiState(
     /** 主机主动关闭连接时的终止原因（如已移除、需升级版本等）。 */
     val closingReason: ClosingReason? = null,
     val lastOnlineMs: Long? = null,
+    /** Timestamp (epoch ms) when this host last lost its connection, used for live reconnect elapsed minutes. */
+    val disconnectedAtMs: Long? = null,
     val retryAttempt: Int = 0,
     val retryUntilMs: Long = 0L,
     val terminalAllowed: Boolean = false,
@@ -190,6 +199,8 @@ data class HostUiState(
     val botChannels: List<BotChannelView> = emptyList(),
     val botTargets: List<BotHostTarget> = emptyList(),
     val projects: List<Project> = emptyList(),
+    /** Desktop sort orders for the No project and Pinned sidebar groups. */
+    val noProject: NoProject? = null,
     val agents: List<AgentStatus> = emptyList(),
     val agentOptions: List<AgentOptions> = emptyList(),
     /** Connection-scoped prepared session used by New Session to discover live model options. */
@@ -223,6 +234,56 @@ data class HostUiState(
         if (path.isNullOrBlank()) return null
         return projects.firstOrNull { it.path == path }?.icon
     }
+
+    /** Looks up a project by path. */
+    fun project(path: String): Project? = projects.firstOrNull { it.path == path }
+
+    /** Display name for a project path, falling back to basename or "No project". */
+    fun projectName(path: String?): String {
+        if (path.isNullOrBlank()) return KettuStrings.t("No project")
+        return projects.firstOrNull { it.path == path }?.name
+            ?: path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { path }
+    }
+
+    /** Looks up an agent's display name, falling back to "the agent". */
+    fun agentName(agentId: String?): String =
+        agents.firstOrNull { it.id == agentId }?.name ?: KettuStrings.t("the agent")
+
+    /** Looks up a Bot by id. */
+    fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
+
+    /** True when the host refused this device because its Kettu desktop version must be updated. */
+    val needsKettuUpdate: Boolean
+        get() = closingReason == ClosingReason.UPDATE_HOST && linkVisual != HostLinkVisual.Online
+
+    /** Active non-archived Bot work sessions waiting for user approval or input. */
+    val waitingBotWorkSessions: List<SessionSummary>
+        get() = sessions.filter {
+            it.isBotWork &&
+                it.prepared == null &&
+                !isSessionArchived(it.id) &&
+                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION)
+        }
+
+    /** Number of active waiting Bot work sessions owned by [botId] on this host. */
+    fun waitingBotWorkCount(botId: String): Int =
+        waitingBotWorkSessions.count { it.bot?.botId == botId }
+
+    /**
+     * Count of non-archived sessions waiting for user permission on this host, optionally
+     * scoped to a single project or to No project (scratch) sessions.
+     */
+    fun cachedPermissionCount(inProject: String? = null, noProjectOnly: Boolean = false): Int =
+        sessions.count { s ->
+            s.prepared == null &&
+                !isSessionArchived(s.id) &&
+                (s.permissionCount > 0 || s.attention == SessionAttention.PERMISSION) &&
+                when {
+                    noProjectOnly -> s.scratch
+                    inProject != null -> !s.scratch && s.projectPath == inProject
+                    else -> true
+                }
+        }
     /** 主机最近一次上报的更新状态。 */
     val updateStatus: HostUpdateStatus?
         get() = updateTracker.status
@@ -738,9 +799,18 @@ class HostModel(
                 is ConnectionState.Failed -> failedDetail
                 is ConnectionState.Reconnecting -> cur.failureReason
             }
+            val nextDisconnectedAt = when (st) {
+                is ConnectionState.Online -> null
+                is ConnectionState.Reconnecting -> cur.disconnectedAtMs ?: nowMs()
+                is ConnectionState.Offline -> offlineSince ?: cur.disconnectedAtMs ?: nowMs()
+                is ConnectionState.Connecting,
+                is ConnectionState.Failed,
+                -> cur.disconnectedAtMs
+            }
             val updated = cur.copy(
                 linkVisual = visual,
                 lastOnlineMs = offlineSince ?: cur.lastOnlineMs,
+                disconnectedAtMs = nextDisconnectedAt,
                 closingReason = nextClosing,
                 missedProblem = nextProblem,
                 failureReason = nextFailure,
@@ -1101,6 +1171,7 @@ class HostModel(
                 }
             }
             val projectsDeferred = async { runCatching { client.projects() } }
+            val noProjectDeferred = async { runCatching { client.rpcNoProject() } }
             val agentsDeferred = async { runCatching { client.agents() } }
             val optionsDeferred = async { runCatching { client.agentOptions() } }
             val tasksDeferred = async { runCatching { client.tasks() } }
@@ -1108,6 +1179,7 @@ class HostModel(
             FetchedLists(
                 sessions = sessionsDeferred.await(),
                 projects = projectsDeferred.await(),
+                noProject = noProjectDeferred.await(),
                 agents = agentsDeferred.await(),
                 options = optionsDeferred.await(),
                 tasks = tasksDeferred.await(),
@@ -1169,6 +1241,7 @@ class HostModel(
             }
         }
         fetched.projects.onSuccess { hostCache.loadProjects(it) }
+        fetched.noProject.onSuccess { hostCache.loadNoProject(it) }
         fetched.agents.onSuccess { hostCache.loadAgents(it) }
         fetched.options.onSuccess { hostCache.loadAgentOptions(it) }
         fetched.tasks.onSuccess { hostCache.loadTasks(it) }
@@ -1190,6 +1263,7 @@ class HostModel(
     private data class FetchedLists(
         val sessions: Result<SessionsFetchResult>,
         val projects: Result<List<Project>>,
+        val noProject: Result<NoProject>,
         val agents: Result<List<AgentStatus>>,
         val options: Result<List<AgentOptions>>,
         val tasks: Result<List<TaskSummary>>,
@@ -1207,6 +1281,7 @@ class HostModel(
                 botRequests = hostCache.botRequests.values.sortedByDescending { req -> req.updatedAt },
                 botChannels = hostCache.botChannels,
                 projects = hostCache.projects,
+                noProject = hostCache.noProject,
                 agents = visibleAgents,
                 agentOptions = hostCache.agentOptions,
                 prepared = hostCache.prepared,
@@ -1476,11 +1551,196 @@ class HostModel(
     }
 
     fun deleteSession(sessionId: String) {
+        val token = deleteSessionNow(sessionId)
+        deleteSessionWithToken(sessionId, token)
+    }
+
+    /** Holds a session tree in cache while its dust-dissolve sweep plays. */
+    fun holdDeleteSession(sessionId: String): Pair<Double, Set<String>> {
+        val token = System.nanoTime().toDouble()
+        val ids = hostCache.holdDelete(sessionId, at = token)
+        return token to ids
+    }
+
+    /** Commits removal of a held session tree once the dust sweep passes the row. */
+    fun commitDeleteSession(sessionId: String, token: Double) {
+        val removed = hostCache.commitDelete(sessionId, at = token)
+        if (removed.isEmpty()) return
+        for (sid in removed) {
+            sessionModels.remove(sid)
+            shownSessionIds.remove(sid)
+            saveDraft(sid, SessionDraft())
+            app?.notifications?.cancelForSession(id, sid)
+        }
+        publishCache()
+        persistLists()
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
+    }
+
+    /** Immediately removes a session tree optimistically and returns its settle token. */
+    fun deleteSessionNow(sessionId: String): Double {
+        val token = System.nanoTime().toDouble()
+        val removed = hostCache.deleteNow(sessionId, at = token)
+        for (sid in removed) {
+            sessionModels.remove(sid)
+            shownSessionIds.remove(sid)
+            saveDraft(sid, SessionDraft())
+            app?.notifications?.cancelForSession(id, sid)
+        }
+        publishCache()
+        persistLists()
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
+        return token
+    }
+
+    /** Settles a pending session deletion after RPC response, restoring on failure. */
+    fun settleDeleteSession(sessionId: String, token: Double, deleted: Boolean) {
+        hostCache.deleteSettled(sessionId, at = token, deleted = deleted)
+        publishCache()
+        persistLists()
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
+    }
+
+    /** Executes the host `sessions.delete` RPC bound to a hold/commit [token]. */
+    fun deleteSessionWithToken(sessionId: String, token: Double, onFailed: () -> Unit = {}) {
         scope.launch {
             runCatching {
                 client.delete(sessionId)
+                settleDeleteSession(sessionId, token, deleted = true)
+            }.onFailure {
+                settleDeleteSession(sessionId, token, deleted = false)
+                onFailed()
+                reportActionError(it.message)
+            }
+        }
+    }
+
+    /** Holds a workflow task and its step sessions while dust sweep plays. */
+    fun holdDeleteTask(taskId: String): Pair<Double, Set<String>> {
+        val token = System.nanoTime().toDouble()
+        val steps = hostCache.holdDeleteTask(taskId, at = token)
+        return token to steps
+    }
+
+    /** Commits removal of a held workflow task once the dust sweep passes the row. */
+    fun commitDeleteTask(taskId: String, token: Double) {
+        val steps = hostCache.commitDeleteTask(taskId, at = token)
+        for (sid in steps) {
+            sessionModels.remove(sid)
+            shownSessionIds.remove(sid)
+            app?.notifications?.cancelForSession(id, sid)
+        }
+        publishCache()
+        persistLists()
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
+    }
+
+    /** Immediately removes a workflow task optimistically and returns its settle token. */
+    fun deleteTaskNow(taskId: String): Double {
+        val token = System.nanoTime().toDouble()
+        hostCache.deleteTaskNow(taskId, at = token)
+        publishCache()
+        persistLists()
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
+        return token
+    }
+
+    /** Settles a pending workflow task deletion after RPC response, restoring on failure. */
+    fun settleDeleteTask(taskId: String, token: Double, deleted: Boolean) {
+        hostCache.deleteTaskSettled(taskId, at = token, deleted = deleted)
+        publishCache()
+        persistLists()
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
+    }
+
+    /** Executes the host `tasks.delete` RPC bound to a hold/commit [token]. */
+    fun deleteTaskWithToken(taskId: String, token: Double, onFailed: () -> Unit = {}) {
+        scope.launch {
+            runCatching {
+                client.rpcDeleteTask(taskId)
+                settleDeleteTask(taskId, token, deleted = true)
+            }.onFailure {
+                settleDeleteTask(taskId, token, deleted = false)
+                onFailed()
+                reportActionError(it.message)
+            }
+        }
+    }
+
+    fun deleteTask(taskId: String) {
+        val token = deleteTaskNow(taskId)
+        deleteTaskWithToken(taskId, token)
+    }
+
+    fun togglePinTask(taskId: String, pinned: Boolean) {
+        scope.launch {
+            runCatching {
+                client.rpcUpdateTask(taskId = taskId, pinned = pinned)
                 refreshAll()
             }.onFailure { reportActionError(it.message) }
+        }
+    }
+
+    fun archiveTask(taskId: String, archived: Boolean = true) {
+        scope.launch {
+            runCatching {
+                client.rpcUpdateTask(taskId = taskId, archived = archived)
+                refreshAll()
+            }.onFailure { reportActionError(it.message) }
+        }
+    }
+
+    fun markTaskUnread(taskId: String, unread: Boolean) {
+        scope.launch {
+            runCatching {
+                client.rpcUpdateTask(taskId = taskId, unread = unread)
+                refreshAll()
+            }.onFailure { reportActionError(it.message) }
+        }
+    }
+
+    /** Optimistically reorders a project in desktop sidebar order via `projects.move`. */
+    fun moveProject(path: String, before: String?) {
+        if (!hostCache.moveProject(path, before)) return
+        publishCache()
+        persistLists()
+        scope.launch {
+            runCatching {
+                client.rpcMoveProject(path, before)
+            }.onFailure {
+                refreshAll()
+                reportActionError(it.message)
+            }
+        }
+    }
+
+    /** Removes a project from Kettu on this host (folder stays on disk) and refreshes lists. */
+    suspend fun removeProject(path: String): Result<Unit> = runCatching {
+        client.rpcRemoveProject(path)
+        refreshAll()
+    }
+
+    /** Marks every unread session/task in a project (or No project) as read. */
+    fun markProjectAllRead(projectPath: String?, scratchOnly: Boolean = false) {
+        val snap = _state.value
+        val unreadSessionIds = snap.sessions.filter { s ->
+            s.prepared == null &&
+                !snap.isSessionArchived(s.id) &&
+                s.attention == SessionAttention.UNREAD &&
+                (if (scratchOnly) s.scratch else (!s.scratch && s.projectPath == projectPath))
+        }.map { it.id }
+        val unreadTaskIds = if (scratchOnly) emptyList() else snap.tasks.filter { t ->
+            t.archivedAt == null && t.unread && t.projectPath == projectPath
+        }.map { it.id }
+        if (unreadSessionIds.isEmpty() && unreadTaskIds.isEmpty()) return
+        scope.launch {
+            coroutineScope {
+                unreadSessionIds.map { sid -> async { runCatching { client.markUnread(sid, false) } } }
+                    .forEach { it.await() }
+                unreadTaskIds.map { tid -> async { runCatching { client.rpcUpdateTask(tid, unread = false) } } }
+                    .forEach { it.await() }
+            }
+            refreshAll()
         }
     }
 

@@ -59,7 +59,7 @@ import sh.kettu.android.ui.files.FilesPanelScreen
 import sh.kettu.android.ui.home.HomeScreen
 import sh.kettu.android.ui.hosts.AddComputerScreen
 import sh.kettu.android.ui.hosts.AgentDetailScreen
-import sh.kettu.android.ui.hosts.ArchivedSessionsScreen
+import sh.kettu.android.ui.hosts.ArchivedSessionsRedesignScreen
 import sh.kettu.android.ui.hosts.HostDashboardScreen
 import sh.kettu.android.ui.hosts.HostLoadScreen
 import sh.kettu.android.ui.hosts.HostManageScreen
@@ -69,9 +69,11 @@ import sh.kettu.android.ui.hosts.HostSessionsScreen
 import sh.kettu.android.ui.hosts.HostSettingsScreen
 import sh.kettu.android.ui.hosts.HostsListScreen
 import sh.kettu.android.ui.hosts.PairingScreen
-import sh.kettu.android.ui.hosts.ProjectDetailScreen
 import sh.kettu.android.ui.marketplace.MarketplaceScreen
 import sh.kettu.android.ui.marketplace.WorkflowDetailScreen
+import sh.kettu.android.ui.projects.ProjectPageScreen
+import sh.kettu.android.ui.projects.ProjectWorktreeSettingsScreen
+import sh.kettu.android.ui.projects.ProjectWorktreesScreen
 import sh.kettu.android.ui.routines.NewRoutineScreen
 import sh.kettu.android.ui.routines.RoutineDetailScreen
 import sh.kettu.android.ui.routines.RoutinesTabScreen
@@ -100,8 +102,8 @@ fun SecondaryTabPlaceholder(
 
     when (section) {
         AppSection.Sessions -> HomeScreen(app = app, onNavigate = onNavigate)
-        AppSection.Bots -> BotsListScreen(app = app, onBack = {}, onNavigate = onNavigate, isTabRoot = true)
         AppSection.Artifacts -> ArtifactsTabScreen(app = app, onNavigate = onNavigate)
+        AppSection.Routines -> RoutinesTabScreen(app = app, onNavigate = onNavigate)
         AppSection.Usage -> UsageTabScreen(app = app, onNavigate = onNavigate)
     }
 }
@@ -344,10 +346,11 @@ fun SecondaryRouteHost(
         is AppRoute.ArchivedSessions -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                ArchivedSessionsScreen(
+                ArchivedSessionsRedesignScreen(
                     app = app,
                     host = host,
-                    projectPath = route.projectPath,
+                    initialProjectPath = route.projectPath,
+                    initialNoProject = route.noProject,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )
@@ -403,12 +406,53 @@ fun SecondaryRouteHost(
         is AppRoute.Project -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                ProjectDetailScreen(
+                ProjectPageScreen(
                     app = app,
+                    host = host,
+                    initialPath = route.path,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.NoProject -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                ProjectPageScreen(
+                    app = app,
+                    host = host,
+                    initialPath = null,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.ProjectWorktreeSettings -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                ProjectWorktreeSettingsScreen(
                     host = host,
                     projectPath = route.path,
                     onBack = onBack,
-                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.ProjectWorktrees -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                ProjectWorktreesScreen(
+                    host = host,
+                    projectPath = route.path,
+                    onBack = onBack,
                 )
             } else {
                 HostMissingFallback(onBack = onBack)
