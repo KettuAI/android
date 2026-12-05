@@ -111,6 +111,7 @@ import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.ComposerAttachmentCardsStrip
+import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.composer.ComposerPillButton
 import sh.kettu.android.ui.composer.HorizontalFitOrCompact
 import sh.kettu.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
@@ -1031,13 +1032,16 @@ fun NewSessionScreen(
             }
         }
 
-        // Bottom composer tray (attachments preview, prompt box, + attach, split mode/model pills, send)
-        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+        // Bottom composer tray over shared bottom gradient fade backdrop
+        ComposerBottomBackdrop(
+            fadeHeight = 16.dp,
+            surfaceColor = colors.app,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.tray)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp)
+                .padding(top = 4.dp, bottom = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!errorText.isNullOrBlank()) {
@@ -1071,13 +1075,17 @@ fun NewSessionScreen(
                 )
             }
 
-            // Rounded composer card aligned with the in-session ComposerTray
+            // Floating rounded composer card aligned with the in-session ComposerTray
+            androidx.compose.material3.Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = colors.composerCard,
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.line),
+                shadowElevation = if (colors.isDark) 2.dp else 5.dp,
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(colors.composerCard)
-                    .border(0.5.dp, colors.line, RoundedCornerShape(18.dp))
                     .padding(top = 10.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1299,10 +1307,10 @@ fun NewSessionScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (submitting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
+                                sh.kettu.android.ui.common.DotMatrix(
+                                    size = 14.dp,
                                     color = colors.onFill,
+                                    animated = true,
                                 )
                             } else {
                                 KettuIconView(
@@ -1315,6 +1323,8 @@ fun NewSessionScreen(
                     }
                 }
             }
+            }
+        }
         }
     }
 

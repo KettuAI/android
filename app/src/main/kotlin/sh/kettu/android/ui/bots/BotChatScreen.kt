@@ -147,6 +147,9 @@ import sh.kettu.android.ui.session.ArtifactRow
 import sh.kettu.android.ui.session.CompactionCard
 import sh.kettu.android.ui.session.ControlNoteRow
 import sh.kettu.android.ui.session.ConversationImage
+import sh.kettu.android.ui.composer.ComposerBottomBackdrop
+import sh.kettu.android.ui.session.AgentReplyBlock
+import sh.kettu.android.ui.session.ChangesCard
 import sh.kettu.android.ui.session.GitEventRow
 import sh.kettu.android.ui.session.NoticeCard
 import sh.kettu.android.ui.session.PluginDenialCard
@@ -452,11 +455,15 @@ fun BotChatScreen(
     val expandedTools = remember(host.id, mainSessionId) { mutableStateMapOf<String, ToolEntry>() }
     var loadingToolIds by remember(host.id, mainSessionId) { mutableStateOf<Set<String>>(emptySet()) }
 
-    val timelineItems = remember(sessionState?.entries, sessionState?.suggestions) {
+    val timelineItems = remember(sessionState?.entries, sessionState?.suggestions, sessionState?.turnRunState) {
         if (sessionState == null) {
             emptyList()
         } else {
-            groupSessionTimeline(sessionState.entries, sessionState.suggestions)
+            groupSessionTimeline(
+                entries = sessionState.entries,
+                suggestions = sessionState.suggestions,
+                lastTurnRunState = sessionState.turnRunState,
+            )
         }
     }
 
@@ -703,6 +710,30 @@ fun BotChatScreen(
                                                 .onFailure { app.showToast(it.message ?: KettuStrings.t("Undo failed")) }
                                         }
                                     },
+                                    disclosures = sessionModel.disclosures,
+                                )
+
+                                is SessionTimelineItem.Changes -> ChangesCard(
+                                    item = item,
+                                    projectFolder = "",
+                                    disclosures = sessionModel.disclosures,
+                                    expandedTools = expandedTools,
+                                    loadingToolIds = loadingToolIds,
+                                    onFetchFullTool = { entryId ->
+                                        if (entryId !in loadingToolIds && host.isOnline) {
+                                            loadingToolIds = loadingToolIds + entryId
+                                            scope.launch {
+                                                runCatching {
+                                                    val json = host.client.entry(activeSid, entryId)
+                                                    (ThreadEntry.fromJson(json) as? ThreadEntry.Tool)?.entry
+                                                }.onSuccess { full ->
+                                                    if (full != null) expandedTools[entryId] = full
+                                                }
+                                                loadingToolIds = loadingToolIds - entryId
+                                            }
+                                        }
+                                    },
+                                    onOpenFile = { _, _ -> },
                                 )
 
                                 is SessionTimelineItem.WorkflowCard -> WorkflowSuggestionTimelineCard(
@@ -1811,13 +1842,13 @@ private fun BotComposerBar(
         canSendIdle
     }
 
-    Column(
+    ComposerBottomBackdrop(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.tray)
             .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp),
+        fadeHeight = 16.dp,
+        surfaceColor = colors.app,
     ) {
-        HorizontalDivider(color = colors.line, thickness = 0.5.dp)
 
         // 1. Reply-instead banner to jump back to an active main-thread request card
         AnimatedVisibility(
@@ -1891,15 +1922,20 @@ private fun BotComposerBar(
             )
         }
 
-        // 4. Rounded composer card matching the regular session ComposerTray tokens
-        Column(
+        // 4. Floating rounded composer card over bottom gradient backdrop
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp)
-                .padding(top = 8.dp, bottom = 6.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(colors.composerCard)
-                .border(0.5.dp, colors.line, RoundedCornerShape(18.dp))
+                .padding(top = 4.dp, bottom = 6.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = colors.composerCard,
+            border = BorderStroke(0.5.dp, colors.line),
+            shadowElevation = if (colors.isDark) 2.dp else 5.dp,
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -2221,6 +2257,7 @@ private fun BotComposerBar(
                     }
                 }
             }
+        }
         }
     }
 }

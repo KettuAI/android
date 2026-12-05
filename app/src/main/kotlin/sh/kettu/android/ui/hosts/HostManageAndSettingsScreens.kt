@@ -6075,6 +6075,21 @@ fun HostSettingsScreen(
                             onCheckedChange = { savePatch(HostSettingsPatch().sessionTitles(it)) },
                         )
 
+                        cfg.general.promptSuggestions?.let { suggestOn ->
+                            Spacer(Modifier.height(12.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(12.dp))
+                            HostSwitchRow(
+                                title = KettuStrings.t("Suggest the next message"),
+                                subtitle = KettuStrings.t(
+                                    "After a turn, the empty box shows what you might say next. Tap the end button or swipe right to use it; press Tab on a hardware keyboard.",
+                                ),
+                                checked = suggestOn,
+                                enabled = !busy,
+                                onCheckedChange = { savePatch(HostSettingsPatch().promptSuggestions(it)) },
+                            )
+                        }
+
                         cfg.general.lightModel?.let { lm ->
                             Spacer(Modifier.height(12.dp))
                             HostCardDivider(startIndent = 0.dp)

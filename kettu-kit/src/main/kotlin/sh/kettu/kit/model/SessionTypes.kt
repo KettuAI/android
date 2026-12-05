@@ -2471,7 +2471,27 @@ data class SessionView(
     val noRewind: Boolean? = null,
     /** Ephemeral prompt cache hit drop observed after the latest completed turn; null when none occurred. */
     val cacheDrop: PromptCacheDrop? = null,
-)
+    /** True when the turn itself is idle and waiting only for a background task to report back. */
+    val waitingBackground: Boolean? = null,
+    /** Predicted next user message from the host; null when absent or disabled. */
+    val suggestion: String? = null,
+) {
+    /** Waiting only on a background task rather than actively generating. */
+    val isWaitingBackground: Boolean
+        get() = status == SessionStatus.RUNNING && waitingBackground == true
+
+    /** Actively running a turn (not merely waiting on a background task). */
+    val isActivelyRunning: Boolean
+        get() = status.isRunning && !isWaitingBackground
+
+    /** Turn-level run state used to decide when closing turn items (changes card, worked-for footer) may settle. */
+    val turnRunState: TurnRunState
+        get() = when {
+            isWaitingBackground -> TurnRunState.WAITING_BACKGROUND
+            isActivelyRunning -> TurnRunState.RUNNING
+            else -> TurnRunState.IDLE
+        }
+}
 
 /**
  * Resilient serializer for [SessionView]: malformed or evolved optional sub-objects degrade safely
@@ -2535,6 +2555,8 @@ private object SessionViewSerializer : KSerializer<SessionView> {
         value.rewound?.let { map["rewound"] = ModelJson.encodeToJsonElement(it) }
         value.noRewind?.let { map["noRewind"] = JsonPrimitive(it) }
         value.cacheDrop?.let { map["cacheDrop"] = ModelJson.encodeToJsonElement(it) }
+        value.waitingBackground?.let { map["waitingBackground"] = JsonPrimitive(it) }
+        value.suggestion?.let { map["suggestion"] = JsonPrimitive(it) }
         jsonEncoder.encodeJsonElement(JsonObject(map))
     }
 
@@ -2577,6 +2599,8 @@ private object SessionViewSerializer : KSerializer<SessionView> {
             rewound = decodeOptional(obj, "rewound"),
             noRewind = obj.bool("noRewind"),
             cacheDrop = decodeOptional(obj, "cacheDrop"),
+            waitingBackground = obj.bool("waitingBackground"),
+            suggestion = obj.str("suggestion"),
         )
     }
 }
@@ -3250,6 +3274,8 @@ sealed class HostEventMessage {
     data class BotRequestUpdated(val request: BotRequest) : HostEventMessage()
     /** Plugin-provided Bot channel states or host-level configuration changed. */
     data class BotChannelsChanged(val channels: List<BotChannelView>) : HostEventMessage()
+    /** Open browser tabs attached to a session changed on the desktop host. */
+    data class BrowserTabs(val sessionId: String, val tabs: List<SessionBrowserTab>) : HostEventMessage()
     data class Other(val type: String, val json: JsonElement?) : HostEventMessage()
 
     companion object {
@@ -3295,6 +3321,14 @@ sealed class HostEventMessage {
                         obj?.get("channels") ?: JsonArray(emptyList()),
                     ),
                 )
+                "browser.tabs" -> {
+                    val sid = obj.str("sessionId") ?: ""
+                    val arr = obj?.get("tabs") as? JsonArray ?: JsonArray(emptyList())
+                    val tabs = arr.mapNotNull { item ->
+                        runCatching { ModelJson.decodeFromJsonElement<SessionBrowserTab>(item) }.getOrNull()
+                    }
+                    BrowserTabs(sessionId = sid, tabs = tabs)
+                }
                 else -> Other(type, json)
             }
         }

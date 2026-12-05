@@ -151,10 +151,12 @@ data class HostSettings(
     }
     @Serializable
     data class General(
-        /** 是否使用轻量模型自动为未命名会话生成标题。 */
+        /** Whether a light background model generates titles for unnamed sessions. */
         val sessionTitles: Boolean = true,
-        /** Kettu 轻量后台请求使用的模型策略（0.1.13 之前为 null）。 */
+        /** Light task model strategy (null on hosts older than 0.1.13). */
         val lightModel: LightModel? = null,
+        /** Whether the host predicts the next user message after a turn finishes (null on older hosts). */
+        val promptSuggestions: Boolean? = null,
     )
 
     /** Kettu 轻量任务（生成标题/分支名/提交说明/报告草稿）的模型选择策略。 */
@@ -446,6 +448,9 @@ data class HostSettingsPatch(
 
     fun sessionTitles(on: Boolean): HostSettingsPatch =
         setting("general", buildJsonObject { put("sessionTitles", on) })
+
+    fun promptSuggestions(on: Boolean): HostSettingsPatch =
+        setting("general", buildJsonObject { put("promptSuggestions", on) })
 
     fun lightModel(model: HostSettings.LightModel): HostSettingsPatch =
         setting("general", buildJsonObject { put("lightModel", ModelJson.encodeToJsonElement(model)) })
