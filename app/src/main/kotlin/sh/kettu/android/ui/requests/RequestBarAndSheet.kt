@@ -978,7 +978,7 @@ private fun SheetThreadRequestBody(
             KettuIconView(icon = requestIcon(request), size = 13.dp, tint = colors.attDot)
         }
         Text(
-            text = requestHeadline(request),
+            text = requestHeadline(request, hostState.name),
             style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
             color = colors.ink,
             softWrap = true,
@@ -1073,12 +1073,12 @@ internal fun needItemSummaryLine(item: NeedItem, snapshot: RequestStore.Snapshot
                 return KettuStrings.tf("Suggests a workflow: %@", s.title ?: s.task)
             }
             val ask = snapshot.waitingRequestsFor(item.host.id, kind.summary.id).firstOrNull()
-            if (ask != null) return requestHeadline(ask)
+            if (ask != null) return requestHeadline(ask, item.hostState.name)
             return if (connected) KettuStrings.t("Reading the request…") else KettuStrings.t("Waiting for you")
         }
         is NeedItem.Kind.Run -> {
             val ask = snapshot.waitingRequestsFor(item.host.id, kind.sessionId).firstOrNull()
-            if (ask != null) return requestHeadline(ask)
+            if (ask != null) return requestHeadline(ask, item.hostState.name)
             return if (connected) KettuStrings.t("Reading the request…") else KettuStrings.t("Waiting for you")
         }
     }

@@ -81,6 +81,8 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.routines.RoutineChangeRequestBody
 import sh.kettu.android.ui.routines.routineChangeActionTitle
+import sh.kettu.android.ui.session.McpChangeDock
+import sh.kettu.android.ui.session.mcpChangeHeadline
 import sh.kettu.kit.model.BotChangeEntry
 import sh.kettu.kit.model.ControlAskEntry
 import sh.kettu.kit.model.ControlSurface
@@ -184,7 +186,7 @@ fun RequestDock(
                     )
                 }
                 Text(
-                    text = requestHeadline(current),
+                    text = requestHeadline(current, hostState?.name),
                     style = KettuType.rowTitle.copy(fontSize = 15.sp),
                     color = colors.ink,
                     softWrap = true,
@@ -212,7 +214,8 @@ fun RequestDock(
                             expiresAtMs = expires,
                             isSettings = current is ThreadRequest.SettingsChange ||
                                 current is ThreadRequest.RoutineChange ||
-                                current is ThreadRequest.BotChange,
+                                current is ThreadRequest.BotChange ||
+                                current is ThreadRequest.McpChange,
                         )
                     } else if (supportsReplyInstead(current)) {
                         Row(
@@ -253,7 +256,8 @@ fun RequestDock(
                                 expiresAtMs = expires,
                                 isSettings = current is ThreadRequest.SettingsChange ||
                                     current is ThreadRequest.RoutineChange ||
-                                    current is ThreadRequest.BotChange,
+                                    current is ThreadRequest.BotChange ||
+                                    current is ThreadRequest.McpChange,
                             )
                         } else {
                             Spacer(Modifier.width(1.dp))
@@ -341,7 +345,7 @@ fun InlinePendingRequestCard(
                 modifier = Modifier.padding(top = 2.dp),
             )
             Text(
-                text = requestHeadline(request),
+                text = requestHeadline(request, hostState?.name),
                 style = KettuType.buttonSmall,
                 color = colors.ink,
                 softWrap = true,
@@ -451,6 +455,12 @@ internal fun RequestInteractiveContent(
             onAnswer = onAnswer,
             hostState = hostState,
             onOpenRoutine = onOpenRoutine,
+        )
+        is ThreadRequest.McpChange -> McpChangeDock(
+            entry = request.entry,
+            hostState = hostState,
+            compact = compact,
+            onAnswer = onAnswer,
         )
         is ThreadRequest.GenUi -> GenUiRequestBody(request, onAnswer, onJumpToEntry, onOpenSession)
     }
@@ -3096,6 +3106,7 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     is ThreadRequest.BotSshAccess,
     is ThreadRequest.BotWorkRequest,
     is ThreadRequest.RoutineChange,
+    is ThreadRequest.McpChange,
     is ThreadRequest.GenUi,
     -> true
     is ThreadRequest.BotChannelReply,
@@ -3118,6 +3129,7 @@ internal fun requestExpiresAt(request: ThreadRequest): Double? = when (request) 
     is ThreadRequest.BotTargetAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.BotSshAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.RoutineChange -> request.entry.expiresAt.takeIf { it > 0.0 }
+    is ThreadRequest.McpChange -> request.entry.expiresAt.takeIf { it > 0.0 }
     else -> null
 }
 
@@ -3148,6 +3160,7 @@ internal fun requestIcon(request: ThreadRequest): KettuIcon = when (request) {
     is ThreadRequest.BotWorkRequest -> toolKindIcon(request.entry.toolKind)
     is ThreadRequest.BotDelivery -> KettuIcon.Bot
     is ThreadRequest.RoutineChange -> KettuIcon.Routines
+    is ThreadRequest.McpChange -> KettuIcon.Mcp
     is ThreadRequest.GenUi -> KettuIcon.Shapes
 }
 
@@ -3184,7 +3197,7 @@ private fun setupStepLabel(step: HostRequestEntry.SetupStep): String = when (ste
     HostRequestEntry.SetupStep.SCREEN_RECORDING -> KettuStrings.t("Screen recording permission")
 }
 
-internal fun requestHeadline(request: ThreadRequest): String = when (request) {
+internal fun requestHeadline(request: ThreadRequest, computerName: String? = null): String = when (request) {
     is ThreadRequest.Permission -> request.tool.label?.trim()?.takeIf { it.isNotEmpty() }
         ?: request.tool.title.trim().takeIf { it.isNotEmpty() }
         ?: KettuStrings.t(permissionActionTagKey(request.tool.toolKind))
@@ -3255,6 +3268,7 @@ internal fun requestHeadline(request: ThreadRequest): String = when (request) {
         request.entry.projectName.ifBlank { KettuStrings.t("Code delivery") }
     }
     is ThreadRequest.RoutineChange -> routineChangeActionTitle(request.entry.action)
+    is ThreadRequest.McpChange -> mcpChangeHeadline(request.entry, computerName)
     is ThreadRequest.GenUi -> request.entry.title.ifBlank { KettuStrings.t("Interactive UI") }
 }
 
