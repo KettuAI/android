@@ -1092,6 +1092,10 @@ fun PermissionModeSheet(
     running: Boolean,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
+    isAllowed: ((String) -> Boolean)? = null,
+    footerNote: String? = null,
+    footerActionLabel: String? = null,
+    onFooterAction: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
@@ -1122,11 +1126,13 @@ fun PermissionModeSheet(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
             plainChoices.forEach { ch ->
+                val allowed = isAllowed?.invoke(ch.value) ?: true
                 PermissionModeRow(
                     choice = ch,
                     selected = currentVal == ch.value,
                     dangerous = false,
-                    enabled = !locked,
+                    enabled = !locked && allowed,
+                    ceilingLocked = !allowed,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(ch.value)
@@ -1143,17 +1149,54 @@ fun PermissionModeSheet(
                     )
                 }
                 dangerChoices.forEach { ch ->
+                    val allowed = isAllowed?.invoke(ch.value) ?: true
                     PermissionModeRow(
                         choice = ch,
                         selected = currentVal == ch.value,
                         dangerous = true,
-                        enabled = !locked,
+                        enabled = !locked && allowed,
+                        ceilingLocked = !allowed,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onSelect(ch.value)
                             onDismiss()
                         },
                     )
+                }
+            }
+            if (!footerNote.isNullOrBlank() || (!footerActionLabel.isNullOrBlank() && onFooterAction != null)) {
+                HorizontalDivider(
+                    color = colors.lineSubtle,
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!footerNote.isNullOrBlank()) {
+                        Text(
+                            text = footerNote,
+                            style = KettuType.tag.copy(lineHeight = 16.sp),
+                            color = colors.ink3,
+                        )
+                    }
+                    if (!footerActionLabel.isNullOrBlank() && onFooterAction != null) {
+                        Text(
+                            text = footerActionLabel,
+                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.control,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onFooterAction()
+                                }
+                                .padding(vertical = 2.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1166,6 +1209,7 @@ private fun PermissionModeRow(
     selected: Boolean,
     dangerous: Boolean,
     enabled: Boolean,
+    ceilingLocked: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -1173,6 +1217,7 @@ private fun PermissionModeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (ceilingLocked) 0.42f else 1f)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.hover else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
@@ -1200,7 +1245,14 @@ private fun PermissionModeRow(
                 )
             }
         }
-        if (selected) {
+        if (ceilingLocked) {
+            KettuIconView(
+                icon = KettuIcon.Lock,
+                size = 14.dp,
+                tint = colors.ink3,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        } else if (selected) {
             KettuIconView(
                 icon = KettuIcon.Check,
                 size = 16.dp,

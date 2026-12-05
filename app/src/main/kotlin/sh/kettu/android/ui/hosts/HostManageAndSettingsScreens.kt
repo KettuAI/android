@@ -3980,10 +3980,11 @@ private fun MemoryScopeChip(label: String, selected: Boolean, onClick: () -> Uni
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MemoryEditorSheet(
+internal fun MemoryEditorSheet(
     host: HostModel,
     scope: MemoryScope,
     existing: MemoryEntry?,
+    initialEditMode: Boolean = false,
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
     onDeleted: () -> Unit,
@@ -3994,7 +3995,7 @@ private fun MemoryEditorSheet(
     var title by remember(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
     var description by remember(existing?.id) { mutableStateOf(existing?.description.orEmpty()) }
     var body by remember(existing?.id) { mutableStateOf(existing?.body.orEmpty()) }
-    var previewMode by remember(existing?.id) { mutableStateOf(existing != null) }
+    var previewMode by remember(existing?.id, initialEditMode) { mutableStateOf(existing != null && !initialEditMode) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
