@@ -234,6 +234,22 @@ fun rememberBottomCornerMetrics(
 }
 
 /**
+ * Returns the bottom safe clearance (in dp) when the soft keyboard is closed
+ * (`max(navigationBarsBottom, cornerFloor)`), without reading per-frame IME height.
+ * Useful for computing `LazyColumn` bottom `contentPadding` beneath a floating glass tray.
+ */
+@Composable
+fun rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar: Dp = 14.dp): Dp {
+    val density = LocalDensity.current
+    val cornerFloorDp = rememberCornerBottomFloorDp(minBottomWhenNoNavBar)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    return remember(navBottomPx, cornerFloorDp, density) {
+        val navBottomDp = with(density) { navBottomPx.toDp() }
+        if (navBottomDp > cornerFloorDp) navBottomDp else cornerFloorDp
+    }
+}
+
+/**
  * Bottom safe clearance for chrome that does NOT rise with the keyboard (such as floating tab bars,
  * bottom CTAs, and request bars).
  * Never reads [WindowInsets.ime], and resolves `max(navigationBarsBottom, cornerFloor)` purely in

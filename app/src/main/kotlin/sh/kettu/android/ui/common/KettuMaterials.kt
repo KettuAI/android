@@ -5,19 +5,35 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.HoverInteraction
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -37,10 +53,17 @@ import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -51,7 +74,11 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import sh.kettu.android.theme.KettuColors
+import sh.kettu.android.theme.KettuIcon
+import sh.kettu.android.theme.KettuIconView
+import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.kit.model.SessionNavigationHelpers
 
 /**
  * Shared [HazeState] provided by a screen container so floating chrome (docks, FABs, bars, trays,
@@ -59,6 +86,166 @@ import sh.kettu.android.theme.Palette
  * absent or on Android versions below API 31.
  */
 val LocalKettuHazeState = compositionLocalOf<HazeState?> { null }
+
+/** Standard height of Kettu's floating phone top bar (excluding status bar inset). */
+const val PHONE_TOP_BAR_HEIGHT_DP = 54
+
+/**
+ * Top inset (status bar + floating top bar height) provided by [PhoneMainShell] so primary tabs
+ * reserve top clearance while still letting their lists scroll smoothly behind the floating glass
+ * top bar. Defaults to `0.dp` on tablet or pushed routes.
+ */
+val LocalTopBarOverlayPadding = compositionLocalOf { 0.dp }
+
+/**
+ * Callback provided by [PhoneMainShell] so the active primary tab reports whether its scroll
+ * container has scrolled past the rest threshold (`> 4.dp`), driving the top bar glass veil.
+ */
+val LocalTopBarScrollReporter = compositionLocalOf<((Boolean) -> Unit)?> { null }
+
+/**
+ * Tracks whether a [LazyListState] has scrolled past [threshold] (`4.dp` by default) using
+ * [derivedStateOf] so scrolling triggers at most one recomposition when crossing the threshold.
+ */
+@Composable
+fun rememberLazyListScrolledState(
+    listState: LazyListState,
+    threshold: Dp = 4.dp,
+): State<Boolean> {
+    val thresholdPx = with(LocalDensity.current) { threshold.roundToPx() }
+    return remember(listState, thresholdPx) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > thresholdPx
+        }
+    }
+}
+
+/**
+ * Unified circular Liquid Glass icon button used across all primary and secondary top bars:
+ * - `38.dp` frosted glass circle (`KettuGlassStyle.Surface`) centered inside a `48.dp` touch target
+ * - Tactile `0.92f` spring press scale + clean non-ripple highlight confined to the glass disc
+ * - Optional corner [badgeCount] (`99+` cap) with `2.dp` [badgeCutoutColor] cutout ring
+ * - Optional corner activity dot ([showActivityDot]) when a quiet indicator is preferred
+ */
+@Composable
+fun KettuGlassIconButton(
+    icon: KettuIcon,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    visualSize: Dp = 38.dp,
+    touchSize: Dp = 48.dp,
+    iconSize: Dp = 18.dp,
+    tint: Color = Color.Unspecified,
+    badgeCount: Int = 0,
+    badgeCutoutColor: Color = Color.Unspecified,
+    showActivityDot: Boolean = false,
+    activityDotColor: Color = Color.Unspecified,
+    shadowElevation: Dp = 4.dp,
+    hazeState: HazeState? = LocalKettuHazeState.current,
+) {
+    val colors = Palette.colors
+    val resolvedTint = if (tint.isSpecified) tint else colors.ink
+    val resolvedCutout = if (badgeCutoutColor.isSpecified) badgeCutoutColor else colors.app
+    val resolvedDotColor = if (activityDotColor.isSpecified) activityDotColor else colors.attDot
+    val badgeText = if (badgeCount > 0) SessionNavigationHelpers.formatWaitingBadge(badgeCount) else null
+    val interactionSource = remember { MutableInteractionSource() }
+    val indication = LocalIndication.current
+
+    Box(
+        modifier = modifier
+            .size(touchSize)
+            .semantics {
+                this.contentDescription = contentDescription
+                role = Role.Button
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(visualSize)
+                .alpha(if (enabled) 1f else 0.45f)
+                .kettuPressScale(
+                    pressedScale = 0.92f,
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(visualSize)
+                    .kettuGlass(
+                        shape = CircleShape,
+                        style = KettuGlassStyle.Surface,
+                        hazeState = hazeState,
+                        shadowElevation = shadowElevation,
+                    )
+                    .indication(interactionSource = interactionSource, indication = indication),
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = icon,
+                    size = iconSize,
+                    tint = resolvedTint,
+                )
+            }
+
+            if (badgeText != null) {
+                val xShift = when {
+                    badgeText.length >= 3 -> 9.dp
+                    badgeText.length == 2 -> 6.dp
+                    else -> 3.dp
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = xShift, y = (-4).dp)
+                        .heightIn(min = 18.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(resolvedCutout)
+                        .padding(2.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.attDot)
+                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = KettuType.tag.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            } else if (showActivityDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 1.dp, y = (-1).dp)
+                        .size(11.dp)
+                        .clip(CircleShape)
+                        .background(resolvedCutout)
+                        .padding(2.dp)
+                        .clip(CircleShape)
+                        .background(resolvedDotColor),
+                )
+            }
+        }
+    }
+}
 
 /** Creates and remembers a [HazeState] configured for Kettu's glass surfaces. */
 @Composable

@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,8 +24,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,7 +60,12 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.KettuGlassStyle
+import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.PlanProgressRing
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
 
@@ -132,19 +136,13 @@ internal fun FloatingPlanStrip(
         label = "planStripChevron",
     )
 
-    val pillSurface = if (colors.isDark) {
-        colors.raised.copy(alpha = 0.92f)
-    } else {
-        colors.card.copy(alpha = 0.94f)
-    }
-    val pillBorder = if (colors.isDark) colors.lineStrong else colors.line
     val a11yLabel = KettuStrings.tf("%@ · %@", summary.countLabel, summary.headline)
 
     Box(
         modifier = modifier,
         contentAlignment = Alignment.TopCenter,
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .height(34.dp)
                 .widthIn(max = 310.dp)
@@ -152,12 +150,14 @@ internal fun FloatingPlanStrip(
                     contentDescription = a11yLabel
                     role = Role.Button
                 }
-                .clip(RoundedCornerShape(999.dp))
+                .kettuPressScale(pressedScale = 0.95f)
+                .kettuGlass(
+                    shape = CircleShape,
+                    style = KettuGlassStyle.Surface,
+                    shadowElevation = 6.dp,
+                )
                 .clickable { expanded = !expanded },
-            shape = RoundedCornerShape(999.dp),
-            color = pillSurface,
-            border = BorderStroke(0.75.dp, pillBorder),
-            shadowElevation = if (colors.isDark) 4.dp else 6.dp,
+            contentAlignment = Alignment.Center,
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp),
@@ -244,22 +244,20 @@ private fun PlanListPopover(
         }
     }
 
-    val surfaceColor = if (colors.isDark) {
-        colors.card.copy(alpha = 0.97f)
-    } else {
-        colors.card.copy(alpha = 0.98f)
-    }
+    val popoverShape = RoundedCornerShape(20.dp)
 
-    Surface(
+    Box(
         modifier = Modifier
             .padding(horizontal = 16.dp)
             .widthIn(min = 240.dp, max = 360.dp)
             .fillMaxWidth()
-            .heightIn(max = 332.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = surfaceColor,
-        border = BorderStroke(0.75.dp, if (colors.isDark) colors.lineStrong else colors.line),
-        shadowElevation = if (colors.isDark) 8.dp else 12.dp,
+            .heightIn(max = 332.dp)
+            .kettuRaised(
+                raise = KettuRaise.Popover,
+                shape = popoverShape,
+                fill = colors.raised,
+                borderColor = colors.line,
+            ),
     ) {
         LazyColumn(
             state = listState,

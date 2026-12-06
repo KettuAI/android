@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +44,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -93,8 +96,11 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
+import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.artifactComments
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.deleteArtifact
@@ -494,19 +500,39 @@ fun ArtifactsTabScreen(
     val hasActiveSubFilters = selectedAgents.isNotEmpty() || selectedProjects.isNotEmpty() || searchQuery.isNotBlank()
     val nothingAnywhere = !isLoadingInitial && allLiveItems.isEmpty() && allTrashItems.isEmpty() && onlineHosts.isNotEmpty()
 
+    val listState = rememberLazyListState()
+    val topBarOverlayPad = LocalTopBarOverlayPadding.current
+    val reportTopBarScrolled = LocalTopBarScrollReporter.current
+    val topBarScrolled by rememberLazyListScrolledState(listState)
+    LaunchedEffect(topBarScrolled, reportTopBarScrolled) {
+        reportTopBarScrolled?.invoke(topBarScrolled)
+    }
+    val pullState = rememberPullToRefreshState()
+
     PullToRefreshBox(
         isRefreshing = refreshing,
+        state = pullState,
         onRefresh = {
             refreshing = true
             refreshTick++
+        },
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = refreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = topBarOverlayPad),
+            )
         },
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 108.dp),
+            contentPadding = PaddingValues(top = topBarOverlayPad + 8.dp, bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             // 空库状态：引导用户通过新建会话向 Agent 请求产物

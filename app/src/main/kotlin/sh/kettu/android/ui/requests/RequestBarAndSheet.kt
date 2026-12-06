@@ -212,18 +212,17 @@ private fun RequestBarPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(30.dp)
     val single = items.singleOrNull()
 
     Box(
         modifier = modifier
-            .kettuPressScale(pressedScale = 0.98f)
+            .kettuPressScale(pressedScale = 0.97f)
             .kettuGlass(
                 shape = shape,
                 style = KettuGlassStyle.Tray,
                 borderColor = colors.attRing,
                 borderWidth = 1.dp,
-                shadowElevation = 6.dp,
             )
             .clickable(onClick = onClick),
     ) {

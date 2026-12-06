@@ -1,6 +1,5 @@
 package sh.kettu.android.ui.main
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -62,7 +60,10 @@ import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.home.buildHostHomeTree
 import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.HostReach
@@ -242,12 +243,14 @@ fun ComputerScopeCapsule(
     }
 
     Box(modifier = modifier) {
-        Surface(
-            shape = CircleShape,
-            color = colors.card.copy(alpha = 0.92f),
-            border = BorderStroke(0.5.dp, colors.line),
+        Box(
             modifier = Modifier
-                .clip(CircleShape)
+                .kettuPressScale(pressedScale = 0.95f)
+                .kettuGlass(
+                    shape = CircleShape,
+                    style = KettuGlassStyle.Surface,
+                    shadowElevation = 4.dp,
+                )
                 .combinedClickable(
                     onClick = { sheetOpen = true },
                     onLongClick = {
@@ -258,16 +261,16 @@ fun ComputerScopeCapsule(
         ) {
             Row(
                 modifier = Modifier
-                    .height(36.dp)
-                    .padding(start = 11.dp, end = 9.dp),
+                    .height(38.dp)
+                    .padding(start = 11.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (pickedState == null) {
-                    KettuIconView(icon = KettuIcon.Layers, size = 15.dp, tint = colors.ink)
+                    KettuIconView(icon = KettuIcon.Layers, size = 16.dp, tint = colors.ink)
                     Text(
                         text = KettuStrings.t("All"),
-                        style = KettuType.buttonSmall.copy(fontSize = 14.sp),
+                        style = KettuType.buttonSmall.copy(fontSize = 14.5.sp),
                         color = colors.ink,
                         maxLines = 1,
                     )
@@ -275,15 +278,15 @@ fun ComputerScopeCapsule(
                     HostSystemIcon(system = pickedState.platform, size = 15.dp, tint = colors.ink)
                     Text(
                         text = pickedState.name,
-                        style = KettuType.buttonSmall.copy(fontSize = 14.sp),
+                        style = KettuType.buttonSmall.copy(fontSize = 14.5.sp),
                         color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 140.dp),
+                        modifier = Modifier.widthIn(max = 132.dp),
                     )
                     ComputerDot(hostState = pickedState, size = 7.dp)
                 }
-                KettuIconView(icon = KettuIcon.ChevronDown, size = 12.dp, tint = colors.ink3)
+                KettuIconView(icon = KettuIcon.ChevronDown, size = 13.dp, tint = colors.ink3)
             }
         }
 

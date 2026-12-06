@@ -3,10 +3,13 @@ package sh.kettu.android.ui.projects
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -93,8 +97,11 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuDialogTextField
+import sh.kettu.android.ui.common.KettuGlassIconButton
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.LocalDustCoordinator
+import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
@@ -104,6 +111,10 @@ import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.dustAnchor
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.kettuHazeSource
+import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.home.DashedFolderMark
 import sh.kettu.android.ui.home.HomeChild
 import sh.kettu.android.ui.home.HomeNode
@@ -335,12 +346,14 @@ fun ProjectPageScreen(
         openedSwipeKey = null
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.app),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+    val hazeState = rememberKettuHazeState()
+
+    CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.app),
+        ) {
             // Centered dual-line top bar with corner-badged Back button + in-place quick switcher
             ProjectTopBar(
                 hostState = hostState,
@@ -383,197 +396,209 @@ fun ProjectPageScreen(
                 onRemoveProject = { removingOpen = true },
             )
 
-            if (activePath != null && project == null) {
-                Box(
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxSize()
+                        .kettuHazeSource(hazeState),
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        KettuIconView(icon = KettuIcon.Folder, size = 32.dp, tint = colors.ink3)
-                        Text(
-                            text = KettuStrings.t("This project is gone"),
-                            style = KettuType.rowTitle,
-                            color = colors.ink2,
-                        )
-                    }
-                }
-            } else {
-                // Live search bar
-                ProjectSearchBar(
-                    query = query,
-                    onQueryChange = { query = it },
-                    placeholder = KettuStrings.tf("Search %d sessions", allNodes.size),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-
-                if (filteredNodes.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    if (activePath != null && project == null) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            KettuIconView(
-                                icon = if (trimmedQuery.isNotEmpty()) KettuIcon.Search else KettuIcon.Sessions,
-                                size = 30.dp,
-                                tint = colors.ink3,
-                            )
-                            Text(
-                                text = if (trimmedQuery.isNotEmpty()) {
-                                    KettuStrings.tf("No results for \"%@\"", trimmedQuery)
-                                } else {
-                                    KettuStrings.t("No sessions yet")
-                                },
-                                style = KettuType.rowTitle,
-                                color = colors.ink,
-                            )
-                            if (trimmedQuery.isEmpty()) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KettuIconView(icon = KettuIcon.Folder, size = 32.dp, tint = colors.ink3)
                                 Text(
-                                    text = if (project == null) {
-                                        KettuStrings.tf("No sessions outside a project on %@.", hostState.name)
-                                    } else {
-                                        KettuStrings.tf("Sessions started in %@ show here.", project.name)
-                                    },
-                                    style = KettuType.facts,
-                                    color = colors.ink3,
-                                )
-                            }
-                            if (archivedCount > 0 && trimmedQuery.isEmpty()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                ProjectArchivedFootRow(
-                                    count = archivedCount,
-                                    onClick = {
-                                        onNavigate(
-                                            AppRoute.ArchivedSessions(
-                                                hostId = host.id,
-                                                projectPath = activePath,
-                                                noProject = activePath == null,
-                                            ),
-                                        )
-                                    },
+                                    text = KettuStrings.t("This project is gone"),
+                                    style = KettuType.rowTitle,
+                                    color = colors.ink2,
                                 )
                             }
                         }
-                    }
-                } else {
-                    val pinnedShown = groups.firstOrNull()?.kind is ProjectSessionGroup.Kind.Pinned
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentPadding = PaddingValues(bottom = 104.dp),
-                    ) {
-                        groups.forEach { group ->
-                            val headerTitle = projectGroupTitle(group.kind, pinnedShown)
-                            if (headerTitle != null) {
-                                item(key = "hdr_${group.kind}") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
+                    } else {
+                        // Live search bar
+                        ProjectSearchBar(
+                            query = query,
+                            onQueryChange = { query = it },
+                            placeholder = KettuStrings.tf("Search %d sessions", allNodes.size),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+
+                        if (filteredNodes.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    KettuIconView(
+                                        icon = if (trimmedQuery.isNotEmpty()) KettuIcon.Search else KettuIcon.Sessions,
+                                        size = 30.dp,
+                                        tint = colors.ink3,
+                                    )
+                                    Text(
+                                        text = if (trimmedQuery.isNotEmpty()) {
+                                            KettuStrings.tf("No results for \"%@\"", trimmedQuery)
+                                        } else {
+                                            KettuStrings.t("No sessions yet")
+                                        },
+                                        style = KettuType.rowTitle,
+                                        color = colors.ink,
+                                    )
+                                    if (trimmedQuery.isEmpty()) {
                                         Text(
-                                            text = headerTitle,
-                                            style = KettuType.section.copy(fontSize = 14.sp),
-                                            color = colors.ink2,
-                                        )
-                                        Text(
-                                            text = group.items.size.toString(),
+                                            text = if (project == null) {
+                                                KettuStrings.tf("No sessions outside a project on %@.", hostState.name)
+                                            } else {
+                                                KettuStrings.tf("Sessions started in %@ show here.", project.name)
+                                            },
                                             style = KettuType.facts,
                                             color = colors.ink3,
                                         )
                                     }
-                                }
-                            }
-                            items(group.items, key = { it.id }) { node ->
-                                val isExpanded = remember(node.id, appState.foldedParents, node.defaultOpen) {
-                                    val folded = node.id in appState.foldedParents
-                                    if (node.defaultOpen) !folded else folded
-                                }
-                                ProjectTreeNodeItem(
-                                    node = node,
-                                    expanded = isExpanded,
-                                    nowMs = nowMs,
-                                    requestSnapshot = requestSnapshot,
-                                    openedSwipeKey = openedSwipeKey,
-                                    onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                                    onToggleExpand = { app.toggleFoldParent(node.id) },
-                                    onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
-                                    onOpenTask = { tid -> onNavigate(AppRoute.Task(TaskRef(host.id, tid))) },
-                                    onPinSession = { s -> host.togglePinSession(s.id, !s.isPinned) },
-                                    onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
-                                    onRenameSession = { s ->
-                                        renamingSession = s
-                                        renameText = s.title.orEmpty()
-                                    },
-                                    onArchiveSession = { s -> host.archiveSession(s.id) },
-                                    onDeleteSession = { s -> pendingDeleteSession = s },
-                                    onPinTask = { t -> host.togglePinTask(t.id, t.pinnedAt == null) },
-                                    onArchiveTask = { t -> host.archiveTask(t.id, true) },
-                                    onDeleteTask = { t -> pendingDeleteTask = t },
-                                )
-                            }
-                        }
-
-                        if (archivedCount > 0 && trimmedQuery.isEmpty()) {
-                            item(key = "archived_foot") {
-                                ProjectArchivedFootRow(
-                                    count = archivedCount,
-                                    onClick = {
-                                        onNavigate(
-                                            AppRoute.ArchivedSessions(
-                                                hostId = host.id,
-                                                projectPath = activePath,
-                                                noProject = activePath == null,
-                                            ),
+                                    if (archivedCount > 0 && trimmedQuery.isEmpty()) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        ProjectArchivedFootRow(
+                                            count = archivedCount,
+                                            onClick = {
+                                                onNavigate(
+                                                    AppRoute.ArchivedSessions(
+                                                        hostId = host.id,
+                                                        projectPath = activePath,
+                                                        noProject = activePath == null,
+                                                    ),
+                                                )
+                                            },
                                         )
-                                    },
-                                )
+                                    }
+                                }
+                            }
+                        } else {
+                            val pinnedShown = groups.firstOrNull()?.kind is ProjectSessionGroup.Kind.Pinned
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentPadding = PaddingValues(bottom = 104.dp),
+                            ) {
+                                groups.forEach { group ->
+                                    val headerTitle = projectGroupTitle(group.kind, pinnedShown)
+                                    if (headerTitle != null) {
+                                        item(key = "hdr_${group.kind}") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = headerTitle,
+                                                    style = KettuType.section.copy(fontSize = 14.sp),
+                                                    color = colors.ink2,
+                                                )
+                                                Text(
+                                                    text = group.items.size.toString(),
+                                                    style = KettuType.facts,
+                                                    color = colors.ink3,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    items(group.items, key = { it.id }) { node ->
+                                        val isExpanded = remember(node.id, appState.foldedParents, node.defaultOpen) {
+                                            val folded = node.id in appState.foldedParents
+                                            if (node.defaultOpen) !folded else folded
+                                        }
+                                        ProjectTreeNodeItem(
+                                            node = node,
+                                            expanded = isExpanded,
+                                            nowMs = nowMs,
+                                            requestSnapshot = requestSnapshot,
+                                            openedSwipeKey = openedSwipeKey,
+                                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                            onToggleExpand = { app.toggleFoldParent(node.id) },
+                                            onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
+                                            onOpenTask = { tid -> onNavigate(AppRoute.Task(TaskRef(host.id, tid))) },
+                                            onPinSession = { s -> host.togglePinSession(s.id, !s.isPinned) },
+                                            onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
+                                            onRenameSession = { s ->
+                                                renamingSession = s
+                                                renameText = s.title.orEmpty()
+                                            },
+                                            onArchiveSession = { s -> host.archiveSession(s.id) },
+                                            onDeleteSession = { s -> pendingDeleteSession = s },
+                                            onPinTask = { t -> host.togglePinTask(t.id, t.pinnedAt == null) },
+                                            onArchiveTask = { t -> host.archiveTask(t.id, true) },
+                                            onDeleteTask = { t -> pendingDeleteTask = t },
+                                        )
+                                    }
+                                }
+
+                                if (archivedCount > 0 && trimmedQuery.isEmpty()) {
+                                    item(key = "archived_foot") {
+                                        ProjectArchivedFootRow(
+                                            count = archivedCount,
+                                            onClick = {
+                                                onNavigate(
+                                                    AppRoute.ArchivedSessions(
+                                                        hostId = host.id,
+                                                        projectPath = activePath,
+                                                        noProject = activePath == null,
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // Floating bottom bar: "New session in <Project>" + default agent/model pill
-        if (activePath == null || project != null) {
-            ProjectNewSessionBar(
-                title = if (project != null) {
-                    KettuStrings.tf("New session in %@", project.name)
-                } else {
-                    KettuStrings.t("New session")
-                },
-                agentBadge = defaultAgentBadge,
-                enabled = online && project?.missing != true,
-                onClick = {
-                    onNavigate(
-                        AppRoute.NewSession(
-                            NewSessionTarget(
-                                hostId = host.id,
-                                projectPath = activePath,
-                                noProject = activePath == null,
-                            ),
-                        ),
+                // Floating Liquid Glass bottom capsule: "New session in <Project>" + default model pill
+                if (activePath == null || project != null) {
+                    ProjectNewSessionBar(
+                        title = if (project != null) {
+                            KettuStrings.tf("New session in %@", project.name)
+                        } else {
+                            KettuStrings.t("New session")
+                        },
+                        agentBadge = defaultAgentBadge,
+                        enabled = online && project?.missing != true,
+                        onClick = {
+                            onNavigate(
+                                AppRoute.NewSession(
+                                    NewSessionTarget(
+                                        hostId = host.id,
+                                        projectPath = activePath,
+                                        noProject = activePath == null,
+                                    ),
+                                ),
+                            )
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                     )
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            )
+                }
+            }
         }
     }
 
@@ -920,33 +945,56 @@ private fun ProjectTopBar(
                 }
             }
 
-            // Trailing: active Bots avatar + `…` menu
+            // Trailing: active Bots glass avatar + unified `…` glass button
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 botsAtWork.firstOrNull()?.let { first ->
+                    val botInteraction = remember { MutableInteractionSource() }
+                    val indication = LocalIndication.current
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenActiveBots),
+                            .size(48.dp)
+                            .clickable(
+                                interactionSource = botInteraction,
+                                indication = null,
+                                onClick = onOpenActiveBots,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box {
-                            BotAvatarView(
-                                avatar = first.bot.avatar,
-                                name = first.bot.name,
-                                size = 28.dp,
-                                botId = first.bot.id,
-                                host = first.home,
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .kettuPressScale(pressedScale = 0.92f, interactionSource = botInteraction),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .kettuGlass(
+                                        shape = CircleShape,
+                                        style = KettuGlassStyle.Surface,
+                                        hazeState = null,
+                                        shadowElevation = 4.dp,
+                                    )
+                                    .indication(interactionSource = botInteraction, indication = indication),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                BotAvatarView(
+                                    avatar = first.bot.avatar,
+                                    name = first.bot.name,
+                                    size = 28.dp,
+                                    botId = first.bot.id,
+                                    host = first.home,
+                                )
+                            }
                             if (botsAtWork.size > 1) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
-                                        .offset(x = 4.dp, y = 3.dp)
-                                        .size(15.dp)
+                                        .offset(x = 3.dp, y = 2.dp)
+                                        .size(16.dp)
                                         .clip(CircleShape)
                                         .background(colors.primaryInk),
                                     contentAlignment = Alignment.Center,
@@ -961,7 +1009,7 @@ private fun ProjectTopBar(
                                 TypingDotsCapsule(
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
-                                        .offset(x = 4.dp, y = 3.dp),
+                                        .offset(x = 3.dp, y = 2.dp),
                                 )
                             }
                         }
@@ -970,24 +1018,13 @@ private fun ProjectTopBar(
 
                 if (project != null) {
                     Box {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable { onMoreMenuChange(true) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.subtle)
-                                    .border(0.5.dp, colors.line, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                KettuIconView(icon = KettuIcon.More, size = 18.dp, tint = colors.ink2)
-                            }
-                        }
+                        KettuGlassIconButton(
+                            icon = KettuIcon.More,
+                            contentDescription = KettuStrings.t("More"),
+                            onClick = { onMoreMenuChange(true) },
+                            tint = colors.ink2,
+                            hazeState = null,
+                        )
 
                         DropdownMenu(
                             expanded = moreMenuOpen,
@@ -1653,16 +1690,29 @@ private fun ProjectNewSessionBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    Surface(
+    val interactionSource = remember { MutableInteractionSource() }
+    val indication = LocalIndication.current
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.5f)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = CircleShape,
-        color = colors.card.copy(alpha = 0.95f),
-        border = BorderStroke(0.5.dp, colors.line),
-        shadowElevation = 8.dp,
+            .kettuPressScale(
+                pressedScale = 0.97f,
+                enabled = enabled,
+                interactionSource = interactionSource,
+            )
+            .kettuGlass(
+                shape = CircleShape,
+                style = KettuGlassStyle.Tray,
+            )
+            .indication(interactionSource = interactionSource, indication = indication)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            ),
     ) {
         Row(
             modifier = Modifier
@@ -1682,27 +1732,24 @@ private fun ProjectNewSessionBar(
                 modifier = Modifier.weight(1f),
             )
             if (agentBadge != null) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.subtle,
+                Row(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.subtle)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .height(38.dp)
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        AgentMark(agentId = agentBadge.first, size = 15.dp)
-                        Text(
-                            text = agentBadge.second,
-                            style = KettuType.buttonSmall,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 120.dp),
-                        )
-                    }
+                    AgentMark(agentId = agentBadge.first, size = 15.dp)
+                    Text(
+                        text = agentBadge.second,
+                        style = KettuType.buttonSmall,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp),
+                    )
                 }
             }
         }

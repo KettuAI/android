@@ -2,8 +2,6 @@ package sh.kettu.android.ui.main
 
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,11 +21,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import sh.kettu.android.app.AppModel
@@ -62,6 +55,7 @@ import sh.kettu.android.ui.changes.ChangesPanelScreen
 import sh.kettu.android.ui.changes.DiffViewerScreen
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.devices.DevicesPanelScreen
 import sh.kettu.android.ui.files.FileViewerScreen
 import sh.kettu.android.ui.files.FilesPanelScreen
@@ -787,7 +781,7 @@ fun SecondaryRouteHost(
     }
 }
 
-/** 通用二级页顶栏（供各面板与详情页共享）。 */
+/** Shared secondary navigation top bar with symmetric 48dp leading/trailing slots for exact title centering. */
 @Composable
 internal fun SecondaryTopBar(
     title: String,
@@ -805,37 +799,20 @@ internal fun SecondaryTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 12.dp),
+                .height(54.dp)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val backLabel = KettuStrings.t("Back")
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics {
-                        contentDescription = backLabel
-                        role = Role.Button
-                    }
-                    .clip(CircleShape)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
-                }
-            }
+            KettuGlassIconButton(
+                icon = KettuIcon.Back,
+                contentDescription = KettuStrings.t("Back"),
+                onClick = onBack,
+                hazeState = null,
+            )
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -856,9 +833,14 @@ internal fun SecondaryTopBar(
                 }
             }
             if (trailing != null) {
-                trailing()
+                Box(
+                    modifier = Modifier.widthIn(min = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    trailing()
+                }
             } else {
-                Spacer(Modifier.size(38.dp))
+                Spacer(Modifier.size(48.dp))
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)

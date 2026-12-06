@@ -2,10 +2,13 @@ package sh.kettu.android.ui.bots
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,7 +81,10 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuDialogTextField
+import sh.kettu.android.ui.common.KettuGlassIconButton
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.LocalDustCoordinator
+import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
@@ -84,6 +92,10 @@ import sh.kettu.android.ui.common.DustKey
 import sh.kettu.android.ui.common.DustPart
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.dustAnchor
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.kettuHazeSource
+import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.session.SessionBackButton
 import sh.kettu.kit.model.BotChat
 import sh.kettu.kit.model.BotChatKind
@@ -275,12 +287,14 @@ fun BotPageScreen(
             ?: bot.agentId
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.app),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+    val hazeState = rememberKettuHazeState()
+
+    CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.app),
+        ) {
             // Top bar
             BotPageTopBar(
                 bot = bot,
@@ -297,11 +311,18 @@ fun BotPageScreen(
                 onTogglePause = { host.setBotPaused(bot.id, !bot.paused) },
             )
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 10.dp, bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .kettuHazeSource(hazeState),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = 104.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                 // Offline banner
                 if (!isOnline) {
                     item(key = "bot_offline") {
@@ -562,82 +583,91 @@ fun BotPageScreen(
                     }
                 }
 
-                if (trimmedQuery.isNotEmpty() &&
-                    visibleDefault == null &&
-                    visibleUserChats.isEmpty() &&
-                    visibleChannelChats.isEmpty() &&
-                    visibleArchivedChats.isEmpty()
-                ) {
-                    item(key = "no_matches") {
-                        BotDetailEmptyStage(
-                            icon = KettuIcon.Search,
-                            title = KettuStrings.t("No matching chats"),
-                            subtitle = KettuStrings.t("Try a different search term."),
-                        )
+                    if (trimmedQuery.isNotEmpty() &&
+                        visibleDefault == null &&
+                        visibleUserChats.isEmpty() &&
+                        visibleChannelChats.isEmpty() &&
+                        visibleArchivedChats.isEmpty()
+                    ) {
+                        item(key = "no_matches") {
+                            BotDetailEmptyStage(
+                                icon = KettuIcon.Search,
+                                title = KettuStrings.t("No matching chats"),
+                                subtitle = KettuStrings.t("Try a different search term."),
+                            )
+                        }
                     }
                 }
-            }
-        }
 
-        // Floating bottom bar: "New chat with <Bot>" + default model pill
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(enabled = isOnline && !creatingChat, onClick = ::startNewChat),
-            shape = RoundedCornerShape(16.dp),
-            color = colors.card,
-            border = BorderStroke(0.5.dp, colors.line),
-            shadowElevation = if (colors.isDark) 2.dp else 6.dp,
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .alpha(if (isOnline) 1f else 0.5f)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+                // Unified floating Liquid Glass bottom capsule matching ProjectNewSessionBar
+                val newChatEnabled = isOnline && !creatingChat
+                val newChatInteraction = remember { MutableInteractionSource() }
+                val indication = LocalIndication.current
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(colors.primaryInk),
-                    contentAlignment = Alignment.Center,
+                        .align(Alignment.BottomCenter)
+                        .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .fillMaxWidth()
+                        .alpha(if (isOnline) 1f else 0.5f)
+                        .kettuPressScale(
+                            pressedScale = 0.97f,
+                            enabled = newChatEnabled,
+                            interactionSource = newChatInteraction,
+                        )
+                        .kettuGlass(
+                            shape = CircleShape,
+                            style = KettuGlassStyle.Tray,
+                        )
+                        .indication(interactionSource = newChatInteraction, indication = indication)
+                        .clickable(
+                            interactionSource = newChatInteraction,
+                            indication = null,
+                            enabled = newChatEnabled,
+                            onClick = ::startNewChat,
+                        ),
                 ) {
-                    if (creatingChat) {
-                        DotMatrix(size = 13.dp, color = Color.White, animated = true)
-                    } else {
-                        KettuIconView(icon = KettuIcon.Plus, size = 15.dp, tint = Color.White)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .padding(start = 18.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (creatingChat) {
+                            DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+                        } else {
+                            KettuIconView(icon = KettuIcon.NewSession, size = 19.dp, tint = colors.ink2)
+                        }
+                        Text(
+                            text = KettuStrings.tf("New chat with %@", bot.name),
+                            style = KettuType.rowTitle.copy(fontSize = 15.5.sp),
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.subtle)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AgentMark(agentId = bot.agentId, size = 15.dp)
+                            Text(
+                                text = defaultModelLabel,
+                                style = KettuType.buttonSmall,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 120.dp),
+                            )
+                        }
                     }
-                }
-                Text(
-                    text = KettuStrings.tf("New chat with %@", bot.name),
-                    style = KettuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(colors.subtle)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    AgentMark(agentId = bot.agentId, size = 13.dp)
-                    Text(
-                        text = defaultModelLabel,
-                        style = KettuType.tag,
-                        color = colors.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }
@@ -780,10 +810,10 @@ private fun BotPageTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(54.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SessionBackButton(otherWaitingCount = 0, onClick = onBack)
 
@@ -802,7 +832,9 @@ private fun BotPageTopBar(
             )
 
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
@@ -827,28 +859,23 @@ private fun BotPageTopBar(
                 }
             }
 
-            // Settings gear
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenSettings),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(icon = KettuIcon.Settings, size = 19.dp, tint = colors.ink2)
-            }
+            // Unified circular Liquid Glass Settings & More buttons
+            KettuGlassIconButton(
+                icon = KettuIcon.Settings,
+                contentDescription = KettuStrings.t("Settings"),
+                onClick = onOpenSettings,
+                tint = colors.ink2,
+                hazeState = null,
+            )
 
-            // More menu
             Box {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .clickable { onMoreMenuChange(true) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.More, size = 19.dp, tint = colors.ink2)
-                }
+                KettuGlassIconButton(
+                    icon = KettuIcon.More,
+                    contentDescription = KettuStrings.t("More"),
+                    onClick = { onMoreMenuChange(true) },
+                    tint = colors.ink2,
+                    hazeState = null,
+                )
                 DropdownMenu(
                     expanded = moreMenuOpen,
                     onDismissRequest = { onMoreMenuChange(false) },
