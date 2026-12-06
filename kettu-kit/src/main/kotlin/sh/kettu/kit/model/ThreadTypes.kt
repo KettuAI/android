@@ -79,6 +79,9 @@ sealed class ThreadEntry {
     data class BotDelivery(val entry: BotDeliveryEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class RoutineChange(val entry: RoutineChangeEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class GenUi(val entry: GenUiEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class SshAccess(val entry: SshAccessEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class SshExec(val entry: SshExecEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class SshAlert(val entry: SshAlertEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class Unsupported(override val id: String, val kind: String) : ThreadEntry()
 
     /** 若该条目包含尚未回答的用户请求，转换为统一的 [ThreadRequest]；否则返回 null。 */
@@ -118,6 +121,12 @@ sealed class ThreadEntry {
         is BotDelivery -> if (entry.delivery.awaitsChoice || entry.delivery.isUnfinished) ThreadRequest.BotDelivery(entry) else null
         is RoutineChange -> if (entry.outcome == null) ThreadRequest.RoutineChange(entry) else null
         is GenUi -> if (entry.status == GenUiStatus.WAITING) ThreadRequest.GenUi(entry) else null
+        is SshAccess -> if (entry.outcome == null) ThreadRequest.SshAccess(entry) else null
+        is SshExec -> when (entry.phase) {
+            SshExecPhase.PENDING_EXEC -> ThreadRequest.SshExec(entry)
+            SshExecPhase.PENDING_ROLLOUT -> ThreadRequest.SshRollout(entry)
+            else -> null
+        }
         else -> null
     }
 
@@ -174,6 +183,9 @@ sealed class ThreadEntry {
                 "bot_event" -> decodeEntry<BotEventEntry>(json, id, kind) { BotEvent(it) }
                 "bot_delivery" -> decodeEntry<BotDeliveryEntry>(json, id, kind) { BotDelivery(it) }
                 "routine_change" -> decodeEntry<RoutineChangeEntry>(json, id, kind) { RoutineChange(it) }
+                "ssh_access" -> decodeEntry<SshAccessEntry>(json, id, kind) { SshAccess(it) }
+                "ssh_exec" -> decodeEntry<SshExecEntry>(json, id, kind) { SshExec(it) }
+                "ssh_alert" -> decodeEntry<SshAlertEntry>(json, id, kind) { SshAlert(it) }
                 "genui" -> runCatching { GenUi(GenUiEntry.fromJson(json)) }
                     .getOrElse { Unsupported(id = id, kind = kind) }
                 "session_message" -> decodeEntry<SessionMessageWire>(json, id, kind) { msg ->
@@ -322,6 +334,21 @@ sealed class ThreadRequest {
 
     /** Blocking in-session GenUI card awaiting user submission or dismissal. */
     data class GenUi(val entry: GenUiEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    /** 普通会话请求授权访问托管 SSH 服务器租约。 */
+    data class SshAccess(val entry: SshAccessEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    /** 普通会话请求审批托管 SSH 命令执行（`pending_exec` 阶段）。 */
+    data class SshExec(val entry: SshExecEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    /** 普通会话试跑完成后等待确认继续全量或中止（`pending_rollout` 阶段）。 */
+    data class SshRollout(val entry: SshExecEntry) : ThreadRequest() {
         override val id: String get() = entry.id
     }
 }

@@ -23,6 +23,9 @@ import sh.kettu.kit.client.answerPublish
 import sh.kettu.kit.client.answerReport
 import sh.kettu.kit.client.answerRoutineChange
 import sh.kettu.kit.client.answerSettingsChange
+import sh.kettu.kit.client.answerSshAccess
+import sh.kettu.kit.client.answerSshExec
+import sh.kettu.kit.client.answerSshRollout
 import sh.kettu.kit.client.answerSurfaceAccess
 import sh.kettu.kit.client.answerWorkflowSuggestion
 import sh.kettu.kit.client.botDeliveryAction
@@ -51,6 +54,9 @@ import sh.kettu.kit.model.ProjectMcpEntry
 import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.RoutineChangeEntry
 import sh.kettu.kit.model.SettingsChangeEntry
+import sh.kettu.kit.model.SshAccessDecision
+import sh.kettu.kit.model.SshExecDecision
+import sh.kettu.kit.model.SshRolloutDecision
 import sh.kettu.kit.model.SurfaceAccessEntry
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
@@ -171,6 +177,9 @@ val ThreadRequest.answerKey: String
         is ThreadRequest.PlanApproval -> permission.requestId
         is ThreadRequest.Elicitation -> permission.requestId
         is ThreadRequest.BotWorkRequest -> entry.permission?.requestId ?: id
+        // 同一 ssh_exec 条目会先后经历 exec 审批与 rollout 试跑确认，必须使用不同键防止第二阶段被误隐藏
+        is ThreadRequest.SshExec -> "${entry.id}:exec"
+        is ThreadRequest.SshRollout -> "${entry.id}:rollout"
         else -> id
     }
 
@@ -353,6 +362,42 @@ internal fun answerCall(
             null
         }
     }
+    is ThreadRequest.SshAccess -> {
+        val sshDecision = SshAccessDecision.fromRaw(decision) ?: SshAccessDecision.DENY
+        val duration = (payload["durationMinutes"] as? Number)?.toInt()
+        ({ client ->
+            client.answerSshAccess(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = sshDecision,
+                durationMinutes = if (sshDecision != SshAccessDecision.DENY) duration else null,
+            )
+        })
+    }
+    is ThreadRequest.SshExec -> {
+        val execDecision = SshExecDecision.fromRaw(decision) ?: SshExecDecision.DENY
+        val canary = payload["canary"] as? Boolean
+        val canaryAlias = payload["canaryAlias"] as? String
+        ({ client ->
+            client.answerSshExec(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = execDecision,
+                canary = if (execDecision == SshExecDecision.RUN) canary else null,
+                canaryAlias = if (execDecision == SshExecDecision.RUN) canaryAlias else null,
+            )
+        })
+    }
+    is ThreadRequest.SshRollout -> {
+        val rolloutDecision = SshRolloutDecision.fromRaw(decision) ?: SshRolloutDecision.STOP
+        ({ client ->
+            client.answerSshRollout(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = rolloutDecision,
+            )
+        })
+    }
 }
 
 private fun permissionCall(
@@ -420,6 +465,9 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
             optionAllows(perm.options, permissionOptionId(perm.options, decision, payload))
         } == true
         is ThreadRequest.RoutineChange -> routineChangeDecision(decision) == RoutineChangeEntry.Decision.CONFIRM
+        is ThreadRequest.SshAccess -> decision == "allow" || decision == "allow_readonly"
+        is ThreadRequest.SshExec -> decision == "run"
+        is ThreadRequest.SshRollout -> decision == "continue"
         is ThreadRequest.BotDelivery,
         is ThreadRequest.Questions,
         is ThreadRequest.MemoryProposal,

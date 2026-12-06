@@ -425,6 +425,7 @@ class HostCache {
             is HostEventMessage.BotTargetsChanged,
             is HostEventMessage.BotHostOnline,
             is HostEventMessage.SshVaultChanged,
+            is HostEventMessage.SshLeases,
             is HostEventMessage.SessionPatches,
             is HostEventMessage.BrowserTabs,
             is HostEventMessage.McpCheckChanged,

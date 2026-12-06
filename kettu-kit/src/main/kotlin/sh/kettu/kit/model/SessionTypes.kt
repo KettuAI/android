@@ -3469,6 +3469,8 @@ sealed class HostEventMessage {
     ) : HostEventMessage()
     /** Managed SSH vault snapshot changed on the host. */
     data class SshVaultChanged(val snapshot: SshVaultSnapshot) : HostEventMessage()
+    /** 主机推送的当前活跃托管 SSH 访问租约列表变更事件（`ssh.leases`）。 */
+    data class SshLeases(val leases: List<SshAccessLease>) : HostEventMessage()
     /** Open browser tabs attached to a session changed on the desktop host. */
     data class BrowserTabs(val sessionId: String, val tabs: List<SessionBrowserTab>) : HostEventMessage()
     /** A library MCP server's health check updated on the host (`market.mcpCheckChanged`). */
@@ -3543,6 +3545,13 @@ sealed class HostEventMessage {
                         obj?.get("snapshot") ?: JsonObject(emptyMap()),
                     ),
                 )
+                "ssh.leases" -> {
+                    val arr = obj?.get("leases") as? JsonArray ?: JsonArray(emptyList())
+                    val leases = arr.mapNotNull { item ->
+                        runCatching { ModelJson.decodeFromJsonElement<SshAccessLease>(item) }.getOrNull()
+                    }
+                    SshLeases(leases = leases)
+                }
                 "browser.tabs" -> {
                     val sid = obj.str("sessionId") ?: ""
                     val arr = obj?.get("tabs") as? JsonArray ?: JsonArray(emptyList())
