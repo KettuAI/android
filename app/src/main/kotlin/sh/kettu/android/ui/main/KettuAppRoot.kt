@@ -62,15 +62,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.FloatState
-import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -233,11 +230,15 @@ fun KettuAppRoot(
         backStacks[ui.section] = stack + route
     }
 
-    fun popRoute() {
+    fun popRouteIfNonEmpty(): Boolean {
         val stack = backStacks[ui.section].orEmpty()
-        if (stack.isNotEmpty()) {
-            backStacks[ui.section] = stack.dropLast(1)
-        }
+        if (stack.isEmpty()) return false
+        backStacks[ui.section] = stack.dropLast(1)
+        return true
+    }
+
+    fun popRoute() {
+        popRouteIfNonEmpty()
     }
 
     fun selectSection(targetSection: AppSection) {
@@ -291,11 +292,10 @@ fun KettuAppRoot(
         }
     }
 
-    // Android 14+ predictive back gesture state kept in state holders so 120Hz drags read directly
-    // inside graphicsLayer without recomposing KettuAppRoot or PhoneMainShell per frame.
-    val backProgressState = remember { mutableFloatStateOf(0f) }
-    val backSwipeEdgeState = remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-    var committedBackSnapshot by remember { mutableStateOf<Pair<Float, Int>?>(null) }
+    // Android 14+ 预测性返回手势状态容器：120Hz 拖拽直接写入状态供 graphicsLayer 零重组读取；
+    // 松手提交后保留进度直到 PhoneMainShell 重组接管为 Pop 转场并在 SideEffect 中按手势 ID 清理，
+    // 防止提前清零在提交当帧触发单帧回弹闪屏。
+    val predictiveBackState = remember { PredictiveBackGestureState() }
     val backCancelScope = rememberCoroutineScope()
     var backCancelJob by remember { mutableStateOf<Job?>(null) }
 
@@ -304,19 +304,21 @@ fun KettuAppRoot(
     ) { progressFlow ->
         backCancelJob?.cancel()
         backCancelJob = null
+        val gestureId = predictiveBackState.onGestureStart()
         try {
             progressFlow.collect { event ->
-                backProgressState.floatValue = event.progress.coerceIn(0f, 1f)
-                backSwipeEdgeState.intValue = event.swipeEdge
+                predictiveBackState.onGestureProgress(
+                    progress = event.progress,
+                    swipeEdge = event.swipeEdge,
+                )
             }
-            val commitProgress = backProgressState.floatValue
-            val commitEdge = backSwipeEdgeState.intValue
-            committedBackSnapshot = if (commitProgress > 0.01f) commitProgress to commitEdge else null
-            backProgressState.floatValue = 0f
-            popRoute()
+            predictiveBackState.onGestureCommit()
+            if (!popRouteIfNonEmpty()) {
+                predictiveBackState.finishGestureCleanup(gestureId)
+            }
         } catch (e: CancellationException) {
-            val startProgress = backProgressState.floatValue
-            val edge = backSwipeEdgeState.intValue
+            val startProgress = predictiveBackState.progressState.floatValue
+            val edge = predictiveBackState.swipeEdgeState.intValue
             if (startProgress > 0.02f && edge != BackEventCompat.EDGE_RIGHT) {
                 backCancelJob = backCancelScope.launch {
                     try {
@@ -325,14 +327,16 @@ fun KettuAppRoot(
                             targetValue = 0f,
                             animationSpec = PushPopTransitionSpring,
                         ) { value, _ ->
-                            backProgressState.floatValue = value.coerceIn(0f, 1f)
+                            if (predictiveBackState.activeGestureId == gestureId) {
+                                predictiveBackState.progressState.floatValue = value.coerceIn(0f, 1f)
+                            }
                         }
                     } finally {
-                        backProgressState.floatValue = 0f
+                        predictiveBackState.finishGestureCleanup(gestureId)
                     }
                 }
             } else {
-                backProgressState.floatValue = 0f
+                predictiveBackState.finishGestureCleanup(gestureId)
             }
             throw e
         }
@@ -342,7 +346,6 @@ fun KettuAppRoot(
         if (backCancelJob?.isActive == true) {
             backCancelJob?.cancel()
             backCancelJob = null
-            backProgressState.floatValue = 0f
         }
     }
 
@@ -365,6 +368,7 @@ fun KettuAppRoot(
                 val isWideSplit = maxWidth >= 1040.dp
 
                 if (isTablet) {
+                    SideEffect { predictiveBackState.resetImmediate() }
                     TabletMainShell(
                         app = app,
                         activity = activity,
@@ -389,13 +393,7 @@ fun KettuAppRoot(
                         showTabBarLabels = ui.showTabBarLabels,
                         profile = accountStatus.accountOrNull?.profile,
                         currentStack = currentStack,
-                        predictiveBackProgress = backProgressState,
-                        predictiveBackSwipeEdge = backSwipeEdgeState,
-                        consumeCommittedPredictiveBack = {
-                            val snap = committedBackSnapshot
-                            committedBackSnapshot = null
-                            snap
-                        },
+                        predictiveBackState = predictiveBackState,
                         onSelectSection = ::selectSection,
                         onNavigate = ::pushRoute,
                         onBack = ::popRoute,
@@ -516,22 +514,27 @@ private fun HostActionErrorDialogHost(hosts: List<HostModel>) {
 // + overlaid scroll-glass top bar + spring-animated sliding tab dock
 // ============================================================================
 
-private enum class PhoneTransitionKind { Push, Pop }
-
-private data class ActivePhoneTransition(
+/** 单次手机端 2 层导航转场实例，独占独立 [anim] 与 [visualSource] 防止结束置空时发生单帧回弹闪屏。 */
+private class ActivePhoneTransition(
     val id: Int,
     val kind: PhoneTransitionKind,
     val underlay: PhoneNavEntry,
     val overlay: PhoneNavEntry,
     val initialProgress: Float,
-)
+) {
+    val anim = Animatable(initialProgress)
+    val visualSource = PhoneLayerVisualSource.Transition(progressProvider = { anim.value })
+}
 
-private enum class PhoneLayerRole { Active, Underlay, Overlay }
-
-private data class PhoneRenderLayer(
-    val entry: PhoneNavEntry,
-    val role: PhoneLayerRole,
-)
+/** 跨组合保存已稳定导航栈与待提交清理信息，避免在组合体中写入多余 MutableState 触发二次重组。 */
+private class PhoneNavSettledState(
+    var section: AppSection,
+    var stack: List<AppRoute>,
+) {
+    var transitionCounter: Int = 0
+    var pendingCleanupGestureId: Int? = null
+    var pendingResetImmediate: Boolean = false
+}
 
 private val PushPopTransitionSpring = spring<Float>(
     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -548,9 +551,7 @@ private fun PhoneMainShell(
     showTabBarLabels: Boolean,
     profile: AccountProfile?,
     currentStack: List<AppRoute>,
-    predictiveBackProgress: FloatState,
-    predictiveBackSwipeEdge: IntState,
-    consumeCommittedPredictiveBack: () -> Pair<Float, Int>?,
+    predictiveBackState: PredictiveBackGestureState,
     onSelectSection: (AppSection) -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
@@ -558,31 +559,31 @@ private fun PhoneMainShell(
     val colors = Palette.colors
     val saveableStateHolder = rememberSaveableStateHolder()
 
-    var settledSection by remember { mutableStateOf(section) }
-    var settledStack by remember { mutableStateOf(currentStack) }
+    val settledState = remember { PhoneNavSettledState(section = section, stack = currentStack) }
     var activeTransition by remember { mutableStateOf<ActivePhoneTransition?>(null) }
-    var transitionCounter by remember { mutableIntStateOf(0) }
-    var transitionAnimReadyId by remember { mutableIntStateOf(-1) }
-    val transitionAnim = remember { Animatable(1f) }
 
-    // Synchronously start push/pop transitions on the exact composition frame that currentStack
-    // changes so there is zero 1-frame flash before LaunchedEffect runs the animation.
-    if (section != settledSection) {
-        settledSection = section
-        settledStack = currentStack
+    // 在 currentStack 变化的同一组合帧同步启动 Push/Pop 转场，避免等待 LaunchedEffect 产生 1 帧闪烁。
+    if (section != settledState.section) {
+        settledState.section = section
+        settledState.stack = currentStack
+        settledState.pendingCleanupGestureId = null
+        settledState.pendingResetImmediate = true
         activeTransition = null
-    } else if (currentStack != settledStack) {
-        val prevTop = phoneTopNavEntry(section, settledStack)
+    } else if (currentStack != settledState.stack) {
+        val prevTop = phoneTopNavEntry(section, settledState.stack)
         val nextTop = phoneTopNavEntry(section, currentStack)
-        val committedBack = consumeCommittedPredictiveBack()
-        val transition = if (currentStack.size < settledStack.size) {
+        val committedBack = predictiveBackState.pendingCommit
+        if (committedBack != null) {
+            settledState.pendingCleanupGestureId = committedBack.gestureId
+        }
+        val transition = if (currentStack.size < settledState.stack.size) {
             val initialProgress = if (committedBack != null) {
-                predictiveCommitStartProgress(committedBack.first, committedBack.second)
+                predictiveCommitStartProgress(committedBack.progress, committedBack.swipeEdge)
             } else {
                 1f
             }
             ActivePhoneTransition(
-                id = ++transitionCounter,
+                id = ++settledState.transitionCounter,
                 kind = PhoneTransitionKind.Pop,
                 underlay = nextTop,
                 overlay = prevTop,
@@ -590,88 +591,98 @@ private fun PhoneMainShell(
             )
         } else {
             ActivePhoneTransition(
-                id = ++transitionCounter,
+                id = ++settledState.transitionCounter,
                 kind = PhoneTransitionKind.Push,
                 underlay = prevTop,
                 overlay = nextTop,
                 initialProgress = 0f,
             )
         }
-        // Clean up any skipped intermediate entries when popping multiple routes at once.
-        if (currentStack.size + 1 < settledStack.size) {
-            for (idx in currentStack.size until settledStack.lastIndex) {
+        // 一次弹出多层路由时，清理中间被跳过页面的已保存状态。
+        if (currentStack.size + 1 < settledState.stack.size) {
+            for (idx in currentStack.size until settledState.stack.lastIndex) {
                 saveableStateHolder.removeState(
-                    PhoneNavEntry.Route(section, idx, settledStack[idx]).stateKey,
+                    PhoneNavEntry.Route(section, idx, settledState.stack[idx]).stateKey,
                 )
             }
         }
-        settledStack = currentStack
+        settledState.stack = currentStack
         activeTransition = transition
+    }
+
+    // 组合提交生效后再清理预测性返回手势进度：此时新转场层已绑定 tr.visualSource，不再读取手势进度。
+    SideEffect {
+        if (settledState.pendingResetImmediate) {
+            settledState.pendingResetImmediate = false
+            settledState.pendingCleanupGestureId = null
+            predictiveBackState.resetImmediate()
+        } else {
+            val cleanupId = settledState.pendingCleanupGestureId
+            if (cleanupId != null) {
+                settledState.pendingCleanupGestureId = null
+                predictiveBackState.finishGestureCleanup(cleanupId)
+            }
+        }
     }
 
     LaunchedEffect(activeTransition?.id) {
         val tr = activeTransition ?: return@LaunchedEffect
-        transitionAnim.snapTo(tr.initialProgress)
-        transitionAnimReadyId = tr.id
-        when (tr.kind) {
-            PhoneTransitionKind.Push -> transitionAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = PushPopTransitionSpring,
-            )
-            PhoneTransitionKind.Pop -> transitionAnim.animateTo(
-                targetValue = 0f,
-                animationSpec = PushPopTransitionSpring,
-            )
-        }
-        if (tr.kind == PhoneTransitionKind.Pop) {
-            saveableStateHolder.removeState(tr.overlay.stateKey)
-        }
-        if (activeTransition?.id == tr.id) {
-            activeTransition = null
+        try {
+            when (tr.kind) {
+                PhoneTransitionKind.Push -> tr.anim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = PushPopTransitionSpring,
+                )
+                PhoneTransitionKind.Pop -> tr.anim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = PushPopTransitionSpring,
+                )
+            }
+            if (tr.kind == PhoneTransitionKind.Pop) {
+                saveableStateHolder.removeState(tr.overlay.stateKey)
+            }
+            // tr.anim.value 已定格在目标端点（Pop 为 0f、Push 为 1f）；即便 Draw 先于下一帧重组执行，
+            // 旧图层直接读取 tr.visualSource 也不会再回弹到 progress = 1f 引发闪屏。
+            if (activeTransition?.id == tr.id) {
+                activeTransition = null
+            }
+        } catch (e: CancellationException) {
+            // 若 Pop 动画被后续导航打断，仍清理已离栈页面的保存状态避免状态滞留。
+            if (tr.kind == PhoneTransitionKind.Pop && tr.overlay.stateKey != TAB_ROOT_STATE_KEY) {
+                val stillInStack = settledState.stack.indices.any { idx ->
+                    PhoneNavEntry.Route(settledState.section, idx, settledState.stack[idx]).stateKey == tr.overlay.stateKey
+                }
+                if (!stillInStack) {
+                    saveableStateHolder.removeState(tr.overlay.stateKey)
+                }
+            }
+            throw e
         }
     }
 
-    val isPredictiveDragging by remember(currentStack) {
+    val isPredictiveDragging by remember(currentStack, predictiveBackState) {
         derivedStateOf {
             currentStack.isNotEmpty() && shouldShowPredictiveBackLayer(
-                progress = predictiveBackProgress.floatValue,
-                swipeEdge = predictiveBackSwipeEdge.intValue,
+                progress = predictiveBackState.progressState.floatValue,
+                swipeEdge = predictiveBackState.swipeEdgeState.intValue,
             )
         }
     }
 
-    val layers = remember(activeTransition, isPredictiveDragging, section, currentStack) {
+    val layers = remember(activeTransition, isPredictiveDragging, section, currentStack, predictiveBackState) {
         val tr = activeTransition
-        when {
-            tr != null -> listOf(
-                PhoneRenderLayer(entry = tr.underlay, role = PhoneLayerRole.Underlay),
-                PhoneRenderLayer(entry = tr.overlay, role = PhoneLayerRole.Overlay),
-            )
-            isPredictiveDragging -> listOf(
-                PhoneRenderLayer(entry = phonePreviousNavEntry(section, currentStack), role = PhoneLayerRole.Underlay),
-                PhoneRenderLayer(entry = phoneTopNavEntry(section, currentStack), role = PhoneLayerRole.Overlay),
-            )
-            else -> listOf(
-                PhoneRenderLayer(entry = phoneTopNavEntry(section, currentStack), role = PhoneLayerRole.Active),
-            )
-        }
+        buildPhoneRenderLayers(
+            transitionUnderlay = tr?.underlay,
+            transitionOverlay = tr?.overlay,
+            transitionVisualSource = tr?.visualSource,
+            isPredictiveDragging = isPredictiveDragging,
+            section = section,
+            currentStack = currentStack,
+            predictiveVisualSource = predictiveBackState.visualSource,
+        )
     }
 
-    fun currentVisuals(): PhoneTransitionVisuals {
-        val tr = activeTransition
-        return when {
-            tr != null -> {
-                val value = if (transitionAnimReadyId == tr.id) transitionAnim.value else tr.initialProgress
-                computePushPopVisuals(progress = value, isDark = colors.isDark)
-            }
-            isPredictiveDragging -> computePredictiveBackVisuals(
-                progress = predictiveBackProgress.floatValue,
-                swipeEdge = predictiveBackSwipeEdge.intValue,
-                isDark = colors.isDark,
-            )
-            else -> computePushPopVisuals(progress = 1f, isDark = colors.isDark)
-        }
-    }
+    val isDark = colors.isDark
 
     BoxWithConstraints(
         modifier = Modifier
@@ -681,48 +692,60 @@ private fun PhoneMainShell(
         val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
 
         layers.forEach { layer ->
-            // Render the feathered left-edge drop shadow just behind the sliding overlay screen.
+            // 在滑动覆盖层左侧边缘绘制羽化投影，显式绑定独立 key 与该层专属 visualSource。
             if (layer.role == PhoneLayerRole.Overlay) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .width(14.dp)
-                        .graphicsLayer {
-                            val v = currentVisuals()
-                            alpha = v.edgeShadowAlpha
-                            translationX = v.overlayOffsetFraction * containerWidthPx - size.width
-                        }
-                        .background(
-                            Brush.horizontalGradient(
-                                0f to Color.Transparent,
-                                0.45f to Color.Black.copy(alpha = 0.14f),
-                                0.78f to Color.Black.copy(alpha = 0.48f),
-                                1f to Color.Black,
+                key("edge_shadow:${layer.entry.stateKey}") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(14.dp)
+                            .graphicsLayer {
+                                val v = resolvePhoneLayerVisuals(layer.visualSource, isDark)
+                                alpha = v.edgeShadowAlpha
+                                translationX = v.overlayOffsetFraction * containerWidthPx - size.width
+                            }
+                            .background(
+                                Brush.horizontalGradient(
+                                    0f to Color.Transparent,
+                                    0.45f to Color.Black.copy(alpha = 0.14f),
+                                    0.78f to Color.Black.copy(alpha = 0.48f),
+                                    1f to Color.Black,
+                                ),
                             ),
-                        ),
-                )
+                    )
+                }
             }
 
             key(layer.entry.stateKey) {
-                val layerModifier = when (layer.role) {
-                    PhoneLayerRole.Active -> Modifier.fillMaxSize()
-                    PhoneLayerRole.Underlay -> Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val v = currentVisuals()
-                            translationX = v.underlayOffsetFraction * size.width
+                // 所有角色保持统一的 graphicsLayer + background 修饰链，避免转场起止瞬间
+                // 频繁增删 RenderNode 引发硬件图层与 Haze 背景模糊重绘闪烁。
+                val layerModifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        when (layer.role) {
+                            PhoneLayerRole.Active -> {
+                                translationX = 0f
+                                scaleX = 1f
+                                scaleY = 1f
+                                alpha = 1f
+                            }
+                            PhoneLayerRole.Underlay -> {
+                                val v = resolvePhoneLayerVisuals(layer.visualSource, isDark)
+                                translationX = v.underlayOffsetFraction * size.width
+                                scaleX = 1f
+                                scaleY = 1f
+                                alpha = 1f
+                            }
+                            PhoneLayerRole.Overlay -> {
+                                val v = resolvePhoneLayerVisuals(layer.visualSource, isDark)
+                                translationX = v.overlayOffsetFraction * size.width + v.overlayOffsetDp.dp.toPx()
+                                scaleX = v.overlayScale
+                                scaleY = v.overlayScale
+                                alpha = v.overlayAlpha
+                            }
                         }
-                    PhoneLayerRole.Overlay -> Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val v = currentVisuals()
-                            translationX = v.overlayOffsetFraction * size.width + v.overlayOffsetDp.dp.toPx()
-                            scaleX = v.overlayScale
-                            scaleY = v.overlayScale
-                            alpha = v.overlayAlpha
-                        }
-                        .background(colors.app)
-                }
+                    }
+                    .background(colors.app)
 
                 Box(modifier = layerModifier) {
                     saveableStateHolder.SaveableStateProvider(layer.entry.stateKey) {
@@ -748,13 +771,13 @@ private fun PhoneMainShell(
                         }
                     }
 
-                    // Dim and shield underlay touches while an overlay transition or back drag is active.
+                    // 转场或侧滑拖拽期间压暗底层页面并屏蔽误触，同样只读取该层专属 visualSource。
                     if (layer.role == PhoneLayerRole.Underlay) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .drawBehind {
-                                    val scrimAlpha = currentVisuals().underlayScrimAlpha
+                                    val scrimAlpha = resolvePhoneLayerVisuals(layer.visualSource, isDark).underlayScrimAlpha
                                     if (scrimAlpha > 0.001f) {
                                         drawRect(color = Color.Black.copy(alpha = scrimAlpha))
                                     }
@@ -911,7 +934,8 @@ private fun PhoneTabRootContent(
                     showLabels = showTabBarLabels,
                     onSelectSection = onSelectSection,
                     onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    // 外层已通过 bottomSafeInsetPadding 处理导航栏与屏幕圆角避让，底部仅保留 2.dp 呼吸间距与输入托盘对齐
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp),
                 )
             }
         }

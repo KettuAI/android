@@ -26,5 +26,11 @@
   "Submit abuse report": "Send report",
   "Task notes": "Notes",
   "Testing connection…": "Testing…",
-  "Up (folder)": "Up"
+  "Up (folder)": "Up",
+  "Revoke SSH lease": "Revoke",
+  "Run SSH command action": "Run command",
+  "SSH host": "Host",
+  "SSH lease session": "This session",
+  "SSH node skipped": "skipped",
+  "SSH read-only": "Read-only"
 }

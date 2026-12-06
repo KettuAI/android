@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +38,7 @@ import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
+import sh.kettu.android.system.LivePendingApproval
 import sh.kettu.android.system.LiveSessionDigest
 import sh.kettu.android.system.LiveSessionSnapshot
 import sh.kettu.android.system.LiveUpdateMarkdown
@@ -84,7 +86,9 @@ import sh.kettu.kit.model.ExternalSessionContext
 import sh.kettu.kit.model.HomeDisplayStorageKeys
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
+import sh.kettu.kit.model.HomeProjectStyle
 import sh.kettu.kit.model.HomeSequenceOrder
+import sh.kettu.kit.model.homeProjectFoldKey
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.PlanLimit
@@ -92,6 +96,7 @@ import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SiteIconStore
 import sh.kettu.kit.push.HostAttention
@@ -137,12 +142,14 @@ data class AppUiState(
     val homeGroupMode: HomeGroupMode = HomeGroupMode.Status,
     val showFinishedSubAgents: Boolean = false,
     val foldedParents: Set<String> = emptySet(),
-    /** 首页分组等折叠状态映射（主机组键为 `host:$hostId`，默认展开 `true`）。 */
+    /** 首页分组等折叠状态映射（主机组键为 `host:$hostId`，展开树项目键为 `project:$hostId/$path`）。 */
     val homeFolds: Map<String, Boolean> = emptyMap(),
     /** 本机保存的主机自定义顺序（仅影响当前设备上的展示顺序，不回写远端主机）。 */
     val hostOrder: List<String> = emptyList(),
     /** 首页项目布局偏好：按电脑分组（默认）或平铺列表。 */
     val homeProjectLayout: HomeProjectLayout = HomeProjectLayout.COMPUTER,
+    /** 首页项目浏览样式偏好：两层项目列表（默认）或桌面同款展开树。 */
+    val homeProjectStyle: HomeProjectStyle = HomeProjectStyle.DRILLDOWN,
     /** 首页项目排序偏好：自定义拖拽（默认）、最近活跃或按名称。 */
     val homeProjectSort: HomeProjectSort = HomeProjectSort.CUSTOM,
     /** 首页是否显示尚无任何会话的空项目（默认开启）。 */
@@ -299,12 +306,11 @@ class AppModel(val context: Context) {
     val account = KettuAccount(
         service = accountService,
         store = AccountStore(secretBridge),
-        client = AccountClientInfo(
-            name = Build.MODEL ?: "Android",
-            os = "Android ${Build.VERSION.RELEASE}",
-            arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",
-            version = BuildConfig.VERSION_NAME,
-        ),
+        clientProvider = {
+            buildAccountClientInfo(
+                chosenDeviceName = prefs.getString("chosenDeviceName", null),
+            )
+        },
         language = { if (KettuStrings.isChinese()) "zh-CN" else "en" },
     )
     val regions = RelayRegionService(
@@ -360,6 +366,8 @@ class AppModel(val context: Context) {
     private val liveOutputsFetchedPlanByKey = LinkedHashMap<String, String>()
     private val liveOutputsFetchedTerminalByKey = LinkedHashMap<String, String>()
     private val liveDigestInFlightKeys = LinkedHashSet<String>()
+    /** 记录各会话最新待审批请求的快捷操作载荷与可读摘要，供流体云展开卡片挂载快捷审批按钮。 */
+    private val livePendingApprovalsByKey = java.util.concurrent.ConcurrentHashMap<String, LivePendingApproval>()
 
     init {
         KettuStrings.currentLocale = _state.value.language
@@ -401,6 +409,9 @@ class AppModel(val context: Context) {
             hostOrder = readStringListPref(HomeDisplayStorageKeys.HOST_ORDER),
             homeProjectLayout = HomeProjectLayout.fromRawValue(
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_LAYOUT, null),
+            ),
+            homeProjectStyle = HomeProjectStyle.fromRawValue(
+                prefs.getString(HomeDisplayStorageKeys.PROJECT_STYLE, null),
             ),
             homeProjectSort = HomeProjectSort.fromRawValue(
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_SORT, null),
@@ -451,6 +462,12 @@ class AppModel(val context: Context) {
                 syncWidgetsAndLiveNotifications()
             }
         }
+        // 当用户切换「允许前需生物识别验证」开关时，立即同步刷新流体云展开卡上的「允许一次」按钮可见性
+        scope.launch {
+            lock.confirmApprovals.drop(1).collect {
+                syncWidgetsAndLiveNotifications()
+            }
+        }
     }
 
     /**
@@ -478,6 +495,16 @@ class AppModel(val context: Context) {
             }
             val hostName = host.state.value.name
             if (attention.kind == HostAttention.Kind.PERMISSION) {
+                // 缓存主会话最新待审批摘要与 allowOnce 载荷，以便流体云展开卡同步挂载快捷「拒绝 / 允许一次」按钮
+                val approvalKey = "${host.id}:${attention.sessionId}"
+                val cleanBody = attention.body.trim().takeIf { it.isNotEmpty() }
+                if (attention.allowOnce != null || cleanBody != null) {
+                    livePendingApprovalsByKey[approvalKey] = LivePendingApproval(
+                        allowOnce = attention.allowOnce,
+                        summary = cleanBody,
+                    )
+                    syncWidgetsAndLiveNotifications()
+                }
                 notifications.showApprovalNotification(
                     hostId = host.id,
                     hostName = hostName,
@@ -533,6 +560,10 @@ class AppModel(val context: Context) {
                 // Retry offline/failed hosts immediately once the user signs in or switches accounts.
                 if (signedIn && newAccountId != lastAccountId) {
                     hostModels.values.toList().forEach { it.remote?.retry() }
+                }
+                // 应用启动恢复登录态、完成登录或切换账号后，按快照去重同步本机最新客户端元数据。
+                if (signedIn) {
+                    scope.launch { account.syncClientMetadata() }
                 }
                 lastAccountId = newAccountId
             }
@@ -819,6 +850,13 @@ class AppModel(val context: Context) {
         _state.update { it.copy(homeProjectLayout = layout) }
     }
 
+    /** 持久化并更新首页项目浏览样式偏好（两层项目列表 / 展开树）。 */
+    fun setHomeProjectStyle(style: HomeProjectStyle) {
+        if (_state.value.homeProjectStyle == style) return
+        prefs.edit().putString(HomeDisplayStorageKeys.PROJECT_STYLE, style.rawValue).apply()
+        _state.update { it.copy(homeProjectStyle = style) }
+    }
+
     /** 持久化并更新首页项目排序偏好（自定义 / 最近活跃 / 按名称）。 */
     fun setHomeProjectSort(sort: HomeProjectSort) {
         if (_state.value.homeProjectSort == sort) return
@@ -1047,6 +1085,9 @@ class AppModel(val context: Context) {
         val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
         prefs.edit().putString("chosenDeviceName", trimmed).apply()
         _state.update { it.copy(chosenDeviceName = trimmed) }
+        if (account.status.value is AccountStatus.SignedIn) {
+            scope.launch { account.syncClientMetadata() }
+        }
     }
 
     /** Persists whether plan limit percentages and rings show Used or Left across app and widgets. */
@@ -1125,6 +1166,7 @@ class AppModel(val context: Context) {
             finishWelcome()
         }
         val context = buildExternalSessionContext(hostId, sessionId, routineIdHint = routineIdHint)
+        val projectStyle = _state.value.homeProjectStyle
         val currentTab = _state.value.section.toExternalTab()
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
             sec.toExternalTab() to list.map { it.toExternalRoute() }
@@ -1137,10 +1179,14 @@ class AppModel(val context: Context) {
                 sessionId = sessionId,
                 context = context,
                 hintRoutine = hintRoutine,
+                projectStyle = projectStyle,
             )
         ) {
-            ExternalNavigationAction.KeepCurrent -> Unit
+            ExternalNavigationAction.KeepCurrent -> {
+                ensureTreeProjectExpandedForExternal(context)
+            }
             is ExternalNavigationAction.Replace -> {
+                ensureTreeProjectExpandedForExternal(context)
                 pendingBackfillSession = if (action.needsBackfill) hostId to sessionId else null
                 val section = action.tab.toAppSection()
                 val routes = action.stack.map {
@@ -1168,6 +1214,7 @@ class AppModel(val context: Context) {
         val projectPath = task?.projectPath
         val projectKnown = !projectPath.isNullOrEmpty() &&
             hostState.projects.any { it.path == projectPath && it.archivedAt == null }
+        val projectStyle = _state.value.homeProjectStyle
         val currentTab = _state.value.section.toExternalTab()
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
             sec.toExternalTab() to list.map { it.toExternalRoute() }
@@ -1180,10 +1227,18 @@ class AppModel(val context: Context) {
                 taskId = taskId,
                 projectPath = projectPath,
                 projectKnown = projectKnown,
+                projectStyle = projectStyle,
             )
         ) {
-            ExternalNavigationAction.KeepCurrent -> Unit
+            ExternalNavigationAction.KeepCurrent -> {
+                if (projectStyle == HomeProjectStyle.TREE && !projectPath.isNullOrEmpty() && projectKnown) {
+                    setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
+                }
+            }
             is ExternalNavigationAction.Replace -> {
+                if (projectStyle == HomeProjectStyle.TREE && !projectPath.isNullOrEmpty() && projectKnown) {
+                    setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
+                }
                 pendingBackfillSession = null
                 _externalNavQueue.value = ExternalNavCommand(
                     section = action.tab.toAppSection(),
@@ -1233,11 +1288,14 @@ class AppModel(val context: Context) {
             routineIdHint = routineIdHint,
         ) ?: return
         val section = _state.value.section
+        val projectStyle = _state.value.homeProjectStyle
+        ensureTreeProjectExpandedForExternal(context)
         val currentStack = activeTabStacks[section].orEmpty()
         val backfilled = ExternalNavigationPlanner.backfillSession(
             tab = section.toExternalTab(),
             currentStack = currentStack.map { it.toExternalRoute() },
             context = context,
+            projectStyle = projectStyle,
         )
         pendingBackfillSession = null
         if (backfilled != null) {
@@ -1246,6 +1304,21 @@ class AppModel(val context: Context) {
                 stack = backfilled.map { it.toAppRoute(hostModels = hostModels) },
                 needsBackfill = false,
             )
+        }
+    }
+
+    /** 展开树模式下从外部入口打开普通项目/无项目会话时，自动展开对应项目以便返回首页即见上下文。 */
+    private fun ensureTreeProjectExpandedForExternal(context: ExternalSessionContext?) {
+        if (_state.value.homeProjectStyle != HomeProjectStyle.TREE || context == null) return
+        when (context.origin) {
+            SessionOrigin.USER, SessionOrigin.SUBAGENT, SessionOrigin.UNKNOWN, SessionOrigin.TASK -> {
+                if (context.scratch) {
+                    setHomeFold(homeProjectFoldKey(context.hostId, null), true)
+                } else if (context.projectPath.isNotEmpty() && context.projectKnown) {
+                    setHomeFold(homeProjectFoldKey(context.hostId, context.projectPath), true)
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -1771,10 +1844,9 @@ class AppModel(val context: Context) {
             writeStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER, nextFlatOrder)
         }
         val hostFoldKey = "host:$hostId"
-        val nextHomeFolds = if (hostFoldKey in curState.homeFolds) {
-            curState.homeFolds - hostFoldKey
-        } else {
-            curState.homeFolds
+        val projectFoldPrefix = "project:$hostId/"
+        val nextHomeFolds = curState.homeFolds.filterKeys { key ->
+            key != hostFoldKey && !key.startsWith(projectFoldPrefix)
         }
         if (nextHomeFolds != curState.homeFolds) {
             writeBooleanMapPref(KEY_HOME_FOLDS, nextHomeFolds)
@@ -1838,11 +1910,19 @@ class AppModel(val context: Context) {
 
         val snapshots = ArrayList<LiveSessionSnapshot>()
         val presentKeys = LinkedHashSet<String>()
+        val waitingKeys = LinkedHashSet<String>()
         for (h in allHosts) {
             val hostState = h.state.value
             val choices = h.cachedNotificationChoices
             val agentNames = hostState.agents.associate { it.id to it.name }
             for (s in hostState.sessions) {
+                val key = "${h.id}:${s.id}"
+                val isSessionWaiting = s.permissionCount > 0 || s.status == SessionStatus.AWAITING_PERMISSION
+                if (isSessionWaiting) {
+                    waitingKeys.add(key)
+                } else {
+                    livePendingApprovalsByKey.remove(key)
+                }
                 val snap = LiveSessionSnapshot(
                     hostId = h.id,
                     hostName = hostState.name,
@@ -1865,11 +1945,13 @@ class AppModel(val context: Context) {
                     isShowingInForeground = h.isShowing(s.id),
                     choices = choices,
                     hostOnline = h.isOnline,
+                    pendingApproval = if (isSessionWaiting) livePendingApprovalsByKey[key] else null,
                 )
                 snapshots.add(snap)
                 presentKeys.add(snap.key)
             }
         }
+        livePendingApprovalsByKey.keys.retainAll(waitingKeys)
 
         pruneLiveDigests(presentKeys)
         val liveFeatureEnabled = notifications.enabled && notifications.liveUpdatesEnabled && notifications.hasPermission()
@@ -1883,6 +1965,7 @@ class AppModel(val context: Context) {
                     appInForeground = appInForeground,
                     showLockScreenDetails = notifications.showLockScreenDetails,
                     nowMs = nowMs,
+                    requireBiometricForAllow = lock.confirmApprovals.value,
                 )
             } else {
                 liveUpdateReducer.reset()
@@ -2140,6 +2223,7 @@ class AppModel(val context: Context) {
         liveOutputsFetchedPlanByKey.keys.removeAll { it.startsWith(prefix) }
         liveOutputsFetchedTerminalByKey.keys.removeAll { it.startsWith(prefix) }
         liveDigestInFlightKeys.removeAll { it.contains(prefix) }
+        livePendingApprovalsByKey.keys.removeAll { it.startsWith(prefix) }
     }
 
     private fun clearAllLiveDigests() {
@@ -2148,6 +2232,7 @@ class AppModel(val context: Context) {
         liveOutputsFetchedPlanByKey.clear()
         liveOutputsFetchedTerminalByKey.clear()
         liveDigestInFlightKeys.clear()
+        livePendingApprovalsByKey.clear()
     }
 
     private fun formatResetCountdown(resetsAtMs: Double): String {
@@ -2308,3 +2393,24 @@ private fun resolveEffectiveLanguageKey(
         }
     }
 }
+
+/** 获取当前设备对外展示的有效名称：优先用户自定义名称，否则回退至设备型号或 `"Android"`。 */
+internal fun effectiveDeviceName(
+    chosen: String?,
+    deviceModel: String? = Build.MODEL,
+): String = chosen?.trim()?.takeIf { it.isNotEmpty() }
+    ?: (deviceModel?.trim()?.takeIf { it.isNotEmpty() } ?: "Android")
+
+/** 构造向账号服务上报的本机客户端元数据（`name`/`os`/`arch`/`version`）。 */
+internal fun buildAccountClientInfo(
+    chosenDeviceName: String?,
+    deviceModel: String? = Build.MODEL,
+    androidRelease: String? = Build.VERSION.RELEASE,
+    supportedAbis: Array<String>? = Build.SUPPORTED_ABIS,
+    versionName: String? = BuildConfig.VERSION_NAME,
+): AccountClientInfo = AccountClientInfo(
+    name = effectiveDeviceName(chosenDeviceName, deviceModel),
+    os = androidRelease?.trim()?.takeIf { it.isNotEmpty() }?.let { "Android $it" } ?: "Android",
+    arch = supportedAbis?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "arm64-v8a",
+    version = versionName?.trim()?.takeIf { it.isNotEmpty() },
+)

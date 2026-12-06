@@ -429,12 +429,16 @@ private fun BotDirectoryCard(
     val boundChannels = remember(bot, item.channels) {
         resolvedBotChannels(bot, item.channels)
     }
-    val dailyFraction = if (bot.limits.maxDaily > 0) {
-        (bot.todayCount.toFloat() / bot.limits.maxDaily.toFloat()).coerceIn(0f, 1f)
+    // 仅在用户设置了每日/并发上限时才展示配额占比与 `/ max`
+    val maxDaily = bot.limits.maxDaily?.takeIf { it > 0 }
+    val maxConcurrent = bot.limits.maxConcurrent?.takeIf { it > 0 }
+    val dailyFraction = if (maxDaily != null) {
+        (bot.todayCount.toFloat() / maxDaily.toFloat()).coerceIn(0f, 1f)
     } else {
-        0f
+        null
     }
     val dailyBarColor = when {
+        dailyFraction == null -> colors.limitOk
         dailyFraction >= 1f -> colors.limitBad
         dailyFraction >= 0.85f -> colors.limitWarn
         else -> colors.limitOk
@@ -601,7 +605,7 @@ private fun BotDirectoryCard(
         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         Spacer(Modifier.height(9.dp))
 
-        // Footer: daily limit progress + Channels button + Chat entry
+        // 底栏：计数（仅配置上限时展示 / max 与每日进度条）+ 渠道入口 + 对话入口
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -611,34 +615,40 @@ private fun BotDirectoryCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val todayText = if (maxDaily != null) {
+                    KettuStrings.tf("Today %lld / %lld", bot.todayCount.toLong(), maxDaily.toLong())
+                } else {
+                    KettuStrings.tf("Today %lld", bot.todayCount.toLong())
+                }
+                val concurrentText = if (maxConcurrent != null) {
+                    KettuStrings.tf("Concurrent %lld / %lld", bot.activeCount.toLong(), maxConcurrent.toLong())
+                } else {
+                    KettuStrings.tf("Running %lld", bot.activeCount.toLong())
+                }
                 Text(
-                    text = KettuStrings.tf(
-                        "Today %lld / %lld · Concurrent %lld / %lld",
-                        bot.todayCount,
-                        bot.limits.maxDaily,
-                        bot.activeCount,
-                        bot.limits.maxConcurrent,
-                    ),
+                    text = "$todayText · $concurrentText",
                     style = KettuType.tag,
                     color = colors.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(colors.ringTrack),
-                ) {
-                    if (dailyFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(dailyFraction.coerceAtLeast(0.04f))
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(dailyBarColor),
-                        )
+                if (dailyFraction != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(colors.ringTrack),
+                    ) {
+                        if (dailyFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(dailyFraction.coerceAtLeast(0.04f))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(dailyBarColor),
+                            )
+                        }
                     }
                 }
             }

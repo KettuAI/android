@@ -77,6 +77,8 @@ import sh.kettu.kit.client.rotateBotWebhook
 import sh.kettu.kit.client.sendBotChat
 import sh.kettu.kit.client.setBotChatLevel
 import sh.kettu.kit.client.setBotDefaultChat
+import sh.kettu.kit.client.listSshLeases
+import sh.kettu.kit.client.revokeSshLease
 import sh.kettu.kit.client.sshVault
 import sh.kettu.kit.client.unarchiveBotRequests
 import sh.kettu.kit.client.unbindBotChannelOwner
@@ -144,6 +146,7 @@ import sh.kettu.kit.model.BotWorkspaceEntry
 import sh.kettu.kit.model.BotWorkspaceFileContent
 import sh.kettu.kit.model.BotWorkspaceList
 import sh.kettu.kit.model.ManagedSshServer
+import sh.kettu.kit.model.SshAccessLease
 import sh.kettu.kit.model.CachedThread
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
@@ -260,6 +263,8 @@ data class HostUiState(
     val botChannels: List<BotChannelView> = emptyList(),
     val botTargets: List<BotHostTarget> = emptyList(),
     val sshServers: List<ManagedSshServer> = emptyList(),
+    /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
+    val sshLeases: List<SshAccessLease> = emptyList(),
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> = emptyMap(),
     val projects: List<Project> = emptyList(),
     /** Desktop sort orders for the No project and Pinned sidebar groups. */
@@ -281,6 +286,10 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
 ) {
+    /** 当前活跃的托管 SSH 租约 ID 集合，供时间轴已授权条目的「撤销」按钮状态判断。 */
+    val activeSshLeaseIds: Set<String>
+        get() = sshLeases.mapTo(HashSet()) { it.id }
+
     /** Flattened list of `(plugin, mentionSource)` pairs available for composer `@` search. */
     val pluginMentionSources: List<Pair<PluginRefSource, PluginMentionDecl>>
         get() = pluginRefSources.flatMap { plugin -> plugin.mentions.map { plugin to it } }
@@ -1138,6 +1147,7 @@ class HostModel(
                     is HostEventMessage.BotTargetsChanged,
                     is HostEventMessage.BotHostOnline,
                     is HostEventMessage.SshVaultChanged,
+                    is HostEventMessage.SshLeases,
                     is HostEventMessage.SessionPatches,
                     is HostEventMessage.BrowserTabs,
                     is HostEventMessage.McpCheckChanged,
@@ -1152,6 +1162,9 @@ class HostModel(
                 }
                 if (parsed is HostEventMessage.SshVaultChanged) {
                     _state.update { it.copy(sshServers = parsed.snapshot.activeServers) }
+                }
+                if (parsed is HostEventMessage.SshLeases) {
+                    _state.update { it.copy(sshLeases = parsed.leases) }
                 }
                 if (parsed is HostEventMessage.BotTargetsChanged || parsed is HostEventMessage.BotHostOnline) {
                     scope.launch { refreshBotTargets() }
@@ -2462,6 +2475,34 @@ class HostModel(
         val servers = client.sshVault().activeServers
         _state.update { it.copy(sshServers = servers) }
         servers
+    }
+
+    /** 拉取主机当前活跃的托管 SSH 访问租约（`ssh.listLeases`），按需合并到本地状态。 */
+    suspend fun refreshSshLeases(sessionId: String? = null): Result<List<SshAccessLease>> = runCatching {
+        val leases = client.listSshLeases(sessionId = sessionId)
+        _state.update { cur ->
+            val merged = if (sessionId == null) {
+                leases
+            } else {
+                cur.sshLeases.filterNot { it.sessionId == sessionId } + leases
+            }
+            cur.copy(sshLeases = merged)
+        }
+        leases
+    }
+
+    /** 撤销单条或全部托管 SSH 访问租约（`ssh.revokeLease`），并乐观更新本地活跃集合。 */
+    suspend fun revokeSshLease(leaseId: String? = null, all: Boolean? = null): Result<Int> = runCatching {
+        val revoked = client.revokeSshLease(leaseId = leaseId, all = all)
+        _state.update { cur ->
+            val next = when {
+                all == true -> emptyList()
+                leaseId != null -> cur.sshLeases.filterNot { it.id == leaseId }
+                else -> cur.sshLeases
+            }
+            cur.copy(sshLeases = next)
+        }
+        revoked
     }
 
     /** Exports a Bot `.zip` archive (`bots.export`). */

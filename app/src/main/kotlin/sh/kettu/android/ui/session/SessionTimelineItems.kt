@@ -113,8 +113,12 @@ import sh.kettu.android.ui.genui.GenUiActionRow
 import sh.kettu.android.ui.marketplace.MarketIconTile
 import sh.kettu.android.ui.requests.CompactDiffPreview
 import sh.kettu.android.ui.requests.toolKindIcon
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import sh.kettu.kit.client.issue
 import sh.kettu.kit.client.pluginLinkCard
+import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.model.AgentEntry
 import sh.kettu.kit.model.ArtifactEntry
 import sh.kettu.kit.model.Attachment
@@ -150,6 +154,9 @@ import sh.kettu.kit.model.PullRequest
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
 import sh.kettu.kit.model.SettingsChangeEntry
+import sh.kettu.kit.model.SshAccessOutcome
+import sh.kettu.kit.model.SshExecOutcome
+import sh.kettu.kit.model.SshExecPhase
 import sh.kettu.kit.model.StopReason
 import sh.kettu.kit.model.SubagentEntry
 import sh.kettu.kit.model.SurfaceAccessEntry
@@ -1136,8 +1143,12 @@ internal fun ToolCallCard(
     val defaultExpanded = tool.status == ToolEntry.Status.FAILED && hasExpandableDetails
     val expanded = disclosures.isEntryExpanded(tool.id, defaultExpanded = defaultExpanded)
 
-    val displayName = remember(tool.title, tool.label) { humanizeToolTitle(tool) }
-    val targetPreview = remember(tool, projectFolder) { toolTargetSummary(tool, projectFolder) }
+    val displayName = remember(tool.title, tool.label, tool.rawInput, KettuStrings.currentLocale) {
+        humanizeToolTitle(tool)
+    }
+    val targetPreview = remember(tool, projectFolder, KettuStrings.currentLocale) {
+        toolTargetSummary(tool, projectFolder)
+    }
     val isFailed = tool.status == ToolEntry.Status.FAILED
     val tailPreviewLines = remember(tool.content, isRunning) {
         if (isRunning) extractToolOutputTailPreview(tool.content, maxLines = 2) else emptyList()
@@ -1852,6 +1863,7 @@ internal fun AgentReplyBlock(
                     onRunShellCommand = { command, mode ->
                         onRunShellCommand(command, mode == "agent" || mode == "notify")
                     },
+                    streaming = entry.streaming,
                 )
             }
         }
@@ -3646,6 +3658,74 @@ internal fun ThreadRequestTimelineCard(
             )
         }
 
+        is ThreadEntry.SshAccess -> {
+            val e = entry.entry
+            val (label, tone) = when (val o = e.outcome) {
+                is SshAccessOutcome.Granted -> if (o.revoked == true) {
+                    KettuStrings.t("Revoke SSH lease") to HistoryTone.Neutral
+                } else {
+                    KettuStrings.t("Allowed") to HistoryTone.Positive
+                }
+                SshAccessOutcome.Denied -> KettuStrings.t("Declined") to HistoryTone.Negative
+                SshAccessOutcome.Expired -> KettuStrings.t("Expired") to HistoryTone.Neutral
+                SshAccessOutcome.Ended -> KettuStrings.t("Ended") to HistoryTone.Neutral
+                null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+            }
+            RequestTimelineCardFrame(
+                icon = KettuIcon.ServerStack,
+                title = sshAccessHeadline(e),
+                detail = e.reason.ifBlank { e.targets.joinToString(", ") { it.alias } },
+                statusText = label,
+                tone = tone,
+                device = e.device,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
+        is ThreadEntry.SshExec -> {
+            val e = entry.entry
+            val (label, tone) = when (e.phase) {
+                SshExecPhase.PENDING_EXEC,
+                SshExecPhase.PENDING_ROLLOUT,
+                -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                SshExecPhase.CANARY_RUNNING,
+                SshExecPhase.ROLLING,
+                -> KettuStrings.t("Running") to HistoryTone.Waiting
+                SshExecPhase.SETTLED -> when (val o = e.outcome) {
+                    is SshExecOutcome.Finished -> if (o.kind == "done") {
+                        KettuStrings.t("Done") to HistoryTone.Positive
+                    } else {
+                        KettuStrings.t("Failed") to HistoryTone.Negative
+                    }
+                    SshExecOutcome.Denied -> KettuStrings.t("Declined") to HistoryTone.Negative
+                    SshExecOutcome.Expired -> KettuStrings.t("Expired") to HistoryTone.Neutral
+                    SshExecOutcome.Ended, null -> KettuStrings.t("Ended") to HistoryTone.Neutral
+                }
+            }
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Terminal,
+                title = sshExecHeadline(e),
+                detail = e.command,
+                statusText = label,
+                tone = tone,
+                device = e.device,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
+        is ThreadEntry.SshAlert -> {
+            val e = entry.entry
+            RequestTimelineCardFrame(
+                icon = KettuIcon.Alert,
+                title = e.alias.ifBlank { e.endpoint.ifBlank { KettuStrings.t("SSH alert") } },
+                detail = e.endpoint,
+                statusText = KettuStrings.t("SSH alert"),
+                tone = HistoryTone.Negative,
+                device = null,
+                onFocusPending = null,
+            )
+        }
+
         else -> Unit
     }
 }
@@ -4174,7 +4254,81 @@ internal fun buildWorkGroupSummary(steps: List<ThreadEntry>): WorkGroupSummary {
     return WorkGroupSummary(primaryText = capitalized, failedCount = failedCount)
 }
 
-private fun humanizeToolTitle(tool: ToolEntry): String {
+/** 识别内置托管 SSH MCP 工具名（兼容 Claude/Codex/Pi/OpenCode/网关 `call_kettu_tool` 等多种前缀形式）。 */
+private val KETTU_MCP_CLAUDE_REGEX = Regex("""^mcp__kettu__([a-z0-9_]+)$""")
+private val KETTU_MCP_AGY_REGEX = Regex("""^mcp_kettu_([a-z0-9_]+)$""")
+private val KETTU_MCP_COLON_REGEX = Regex("""^kettu\s*[:：]\s*([a-z0-9_]+)$""")
+private val KETTU_MCP_OTHER_REGEX = Regex("""^kettu[_./]([a-z0-9_]+)$""")
+
+private fun extractBuiltinKettuToolAndArgs(tool: ToolEntry): Pair<String, JsonObject?>? {
+    val rawTitle = tool.title.trim()
+    val parsedName = KETTU_MCP_CLAUDE_REGEX.matchEntire(rawTitle)?.groupValues?.get(1)
+        ?: KETTU_MCP_AGY_REGEX.matchEntire(rawTitle)?.groupValues?.get(1)
+        ?: KETTU_MCP_COLON_REGEX.matchEntire(rawTitle)?.groupValues?.get(1)
+        ?: KETTU_MCP_OTHER_REGEX.matchEntire(rawTitle)?.groupValues?.get(1)
+        ?: rawTitle.takeIf { it in BUILTIN_SSH_TOOL_TITLE_KEYS }
+        ?: return null
+
+    val outerArgs = parseToolRawInputJson(tool.rawInput)
+    if (parsedName == "call_kettu_tool") {
+        val innerTool = (outerArgs?.get("tool") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            ?: return null
+        val innerArgs = outerArgs["arguments"] as? JsonObject
+        return innerTool to innerArgs
+    }
+    return parsedName to outerArgs
+}
+
+private val BUILTIN_SSH_TOOL_TITLE_KEYS: Map<String, String> = mapOf(
+    "ssh_list_servers" to "List managed SSH servers",
+    "ssh_request_access" to "Request SSH access",
+    "ssh_read_file" to "Read remote SSH file",
+    "ssh_exec" to "Run SSH command",
+)
+
+private fun parseToolRawInputJson(rawInput: String?): JsonObject? {
+    val trimmed = rawInput?.trim().orEmpty()
+    if (!trimmed.startsWith("{")) return null
+    return runCatching { KettuJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+}
+
+private fun jsonStringArg(obj: JsonObject?, key: String): String? {
+    val prim = obj?.get(key) as? JsonPrimitive ?: return null
+    val content = if (prim.isString) prim.content else prim.toString()
+    return content.trim().takeIf { it.isNotEmpty() }
+}
+
+private fun jsonStringListArg(obj: JsonObject?, key: String, separator: String): String? {
+    val arr = obj?.get(key) as? JsonArray ?: return null
+    val parts = arr.mapNotNull { el ->
+        val prim = el as? JsonPrimitive ?: return@mapNotNull null
+        val content = if (prim.isString) prim.content else prim.toString()
+        content.trim().takeIf { it.isNotEmpty() }
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(separator)
+}
+
+/**
+ * 解析 4 个内置托管 SSH MCP 工具的本地化标题与目标摘要，返回 `displayTitle to targetSummary`；
+ * 非内置 SSH 工具返回 null。
+ */
+internal fun resolveBuiltinSshMcpTool(tool: ToolEntry): Pair<String, String?>? {
+    val (toolName, args) = extractBuiltinKettuToolAndArgs(tool) ?: return null
+    val titleKey = BUILTIN_SSH_TOOL_TITLE_KEYS[toolName] ?: return null
+    val summary = when (toolName) {
+        "ssh_list_servers" -> jsonStringArg(args, "group") ?: jsonStringArg(args, "query")
+        "ssh_request_access" -> jsonStringListArg(args, "servers", ", ")
+        "ssh_read_file" -> jsonStringArg(args, "path") ?: jsonStringArg(args, "server")
+        "ssh_exec" -> jsonStringArg(args, "command")
+            ?: tool.rawInput?.takeIf { !it.trimStart().startsWith("{") }?.lineSequence()
+                ?.firstOrNull { it.isNotBlank() }?.trim()
+        else -> null
+    }
+    return KettuStrings.t(titleKey) to summary
+}
+
+internal fun humanizeToolTitle(tool: ToolEntry): String {
+    resolveBuiltinSshMcpTool(tool)?.first?.let { return it }
     tool.label?.takeIf { it.isNotBlank() }?.let { return it }
     val raw = tool.title.trim()
     PluginToolName.parse(raw)?.let { return "${it.plugin} · ${it.tool}" }
@@ -4184,7 +4338,10 @@ private fun humanizeToolTitle(tool: ToolEntry): String {
     }
 }
 
-private fun toolTargetSummary(tool: ToolEntry, projectFolder: String): String {
+internal fun toolTargetSummary(tool: ToolEntry, projectFolder: String): String {
+    resolveBuiltinSshMcpTool(tool)?.let { (_, summary) ->
+        return summary.orEmpty()
+    }
     val firstLoc = tool.locations.firstOrNull()?.path
     if (!firstLoc.isNullOrBlank()) return relativeToProject(firstLoc, projectFolder)
     val firstDiff = (tool.content.firstOrNull { it is ToolContent.Diff } as? ToolContent.Diff)?.path

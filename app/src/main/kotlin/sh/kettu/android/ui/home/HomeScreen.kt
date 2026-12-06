@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -90,6 +91,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.TaskRef
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -111,8 +113,10 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.KettuSegmentedControl
+import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -136,10 +140,16 @@ import sh.kettu.kit.model.BotRequestStatus
 import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
+import sh.kettu.kit.model.HomeProjectStyle
+import sh.kettu.kit.model.HomeTreeProjectMeta
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
+import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.StepState
+import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.homeProjectFoldKey
+import sh.kettu.kit.model.resolveHomeTreeExpanded
 
 /**
  * Home — the Sessions tab root (1:1 parity with iOS `HomeView.swift`, `HomeGreeting.swift`,
@@ -158,6 +168,8 @@ fun HomeScreen(
     @Suppress("UNUSED_VARIABLE")
     val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
+    val context = LocalContext.current
+    val dustCoordinator = LocalDustCoordinator.current
     val scope = rememberCoroutineScope()
     val appState by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
@@ -177,6 +189,7 @@ fun HomeScreen(
     val visiblePairs = visibleHosts.mapNotNull { h -> allHostStates[h.id]?.let { h to it } }
     val several = allHosts.size > 1 && filteredHost == null
     val isGrouped = several && appState.homeProjectLayout == HomeProjectLayout.COMPUTER
+    val isTreeStyle = appState.homeProjectStyle == HomeProjectStyle.TREE
 
     val allTreesByHost = remember(visiblePairs) {
         visiblePairs.associate { (h, st) -> h.id to buildHostHomeTree(h, st) }
@@ -233,10 +246,15 @@ fun HomeScreen(
     var idleCleanupOpen by remember { mutableStateOf(false) }
     var customizingProject by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var removingProject by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
+    var renamingSession by remember { mutableStateOf<Pair<HostModel, SessionSummary>?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var pendingDeleteSession by remember { mutableStateOf<Pair<HostModel, SessionSummary>?>(null) }
+    var pendingDeleteTask by remember { mutableStateOf<Pair<HostModel, TaskSummary>?>(null) }
 
-    LaunchedEffect(appState.hostFilter, appState.homeProjectLayout) {
+    LaunchedEffect(appState.hostFilter, appState.homeProjectLayout, appState.homeProjectStyle) {
         editing = false
         orderTab = HomeOrderTab.PROJECTS
+        openedSwipeKey = null
     }
 
     // 每 30 秒刷新一次进行中或等待审批项目的相对时间
@@ -261,7 +279,30 @@ fun HomeScreen(
         }
     }
 
-    // 进入拖拽排序态：非自定义排序时自动切回自定义（平铺多机先写入当前视觉序列做种子防跳变）
+    // 展开树模式下计算所有可见项目的默认/持久化展开状态映射
+    val treeExpandedMap = remember(snapshot.allDisplayedItems, appState.homeFolds) {
+        val metas = snapshot.allDisplayedItems.map { item ->
+            HomeTreeProjectMeta(
+                id = homeProjectFoldKey(item.host.id, item.project?.path),
+                isEmpty = item.nodes.isEmpty(),
+                hasActiveAttention = item.nodes.any { it.needsYou || it.running },
+            )
+        }
+        resolveHomeTreeExpanded(metas, savedFolds = appState.homeFolds)
+    }
+
+    val nonEmptyDisplayedProjects = remember(snapshot.allDisplayedItems) {
+        snapshot.allDisplayedItems.filter { it.nodes.isNotEmpty() }
+    }
+
+    val allProjectsCollapsed = remember(nonEmptyDisplayedProjects, treeExpandedMap) {
+        nonEmptyDisplayedProjects.isNotEmpty() && nonEmptyDisplayedProjects.all { item ->
+            treeExpandedMap[homeProjectFoldKey(item.host.id, item.project?.path)] != true
+        }
+    }
+
+    // 进入拖拽排序态：非自定义排序时自动切回自定义（平铺多机先写入当前视觉序列做种子防跳变）；
+    // 展开树模式下进入编辑态会自动收起子会话，退出 Done 后按 homeFolds 无损恢复原展开态。
     val enterEditOrder: () -> Unit = {
         if (appState.homeProjectSort != HomeProjectSort.CUSTOM) {
             if (several && appState.homeProjectLayout == HomeProjectLayout.FLAT) {
@@ -270,13 +311,24 @@ fun HomeScreen(
             app.setHomeProjectSort(HomeProjectSort.CUSTOM)
         }
         orderTab = HomeOrderTab.PROJECTS
+        openedSwipeKey = null
         editing = true
     }
 
-    // 一键全部折叠或全部展开当前可见主机分组
+    // 一键全部折叠或全部展开当前可见主机分组（两层列表 + 多机分组态）
     val toggleCollapseAll: () -> Unit = {
         val nextOpen = allHostsCollapsed
         app.setHomeFolds(visibleHosts.associate { homeHostFoldKey(it.id) to nextOpen })
+    }
+
+    // 一键全部折叠或全部展开当前所有可见非空项目（展开树模式，单机与多机均支持）
+    val toggleCollapseAllProjects: () -> Unit = {
+        val nextOpen = allProjectsCollapsed
+        app.setHomeFolds(
+            nonEmptyDisplayedProjects.associate { item ->
+                homeProjectFoldKey(item.host.id, item.project?.path) to nextOpen
+            },
+        )
     }
 
     val scopedHostIds = remember(visibleHosts) { visibleHosts.map { it.id }.toSet() }
@@ -459,16 +511,21 @@ fun HomeScreen(
                     several = several,
                     grouped = isGrouped,
                     editing = editing,
+                    style = appState.homeProjectStyle,
                     layout = appState.homeProjectLayout,
                     sort = appState.homeProjectSort,
                     showEmptyProjects = appState.homeShowEmptyProjects,
                     hiddenEmptyCount = snapshot.hiddenEmptyCount,
                     allCollapsed = allHostsCollapsed,
+                    allProjectsCollapsed = allProjectsCollapsed,
+                    hasCollapsibleProjects = nonEmptyDisplayedProjects.isNotEmpty(),
                     hostCount = visibleHosts.size,
+                    onSelectStyle = { app.setHomeProjectStyle(it) },
                     onSelectLayout = { app.setHomeProjectLayout(it) },
                     onSelectSort = { app.setHomeProjectSort(it) },
                     onToggleShowEmpty = { app.setHomeShowEmptyProjects(!appState.homeShowEmptyProjects) },
                     onToggleCollapseAll = toggleCollapseAll,
+                    onToggleCollapseAllProjects = toggleCollapseAllProjects,
                     onEnterEditOrder = enterEditOrder,
                     onDoneEditing = { editing = false },
                     onOpenArchived = {
@@ -578,6 +635,75 @@ fun HomeScreen(
                             item(key = "host_noproj_${group.id}") {
                                 HomeHostNoProjectsHint(hostState = group.hostState, nowMs = nowMs)
                             }
+                        } else if (isTreeStyle) {
+                            items(group.items, key = { "tree_${it.id}" }) { item ->
+                                val projectFoldKey = homeProjectFoldKey(item.host.id, item.project?.path)
+                                val projectExpanded = treeExpandedMap[projectFoldKey] == true
+                                HomeTreeProjectBlock(
+                                    item = item,
+                                    expanded = projectExpanded,
+                                    showHostPill = false,
+                                    nowMs = nowMs,
+                                    openedSwipeKey = openedSwipeKey,
+                                    onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                    onToggleExpand = { app.setHomeFold(projectFoldKey, !projectExpanded) },
+                                    onOpenProject = {
+                                        if (item.project != null) {
+                                            onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                                        } else {
+                                            onNavigate(AppRoute.NoProject(item.host.id))
+                                        }
+                                    },
+                                    onNewSession = {
+                                        onNavigate(
+                                            AppRoute.NewSession(
+                                                NewSessionTarget(
+                                                    hostId = item.host.id,
+                                                    projectPath = item.project?.path,
+                                                    noProject = item.project == null,
+                                                ),
+                                            ),
+                                        )
+                                    },
+                                    onMarkAllRead = {
+                                        item.host.markProjectAllRead(
+                                            projectPath = item.project?.path,
+                                            scratchOnly = item.project == null,
+                                        )
+                                    },
+                                    onOpenPanel = { kind ->
+                                        val sid = item.panelSession?.id
+                                        if (sid != null) {
+                                            onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
+                                        } else if (item.project != null) {
+                                            onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                                        }
+                                    },
+                                    onCustomizeIcon = {
+                                        item.project?.let { customizingProject = item.host to it }
+                                    },
+                                    onRemoveProject = {
+                                        item.project?.let { removingProject = item.host to it }
+                                    },
+                                    onOpenSession = { sid ->
+                                        onNavigate(AppRoute.Session(SessionRef(item.host.id, sid)))
+                                    },
+                                    onOpenTask = { tid ->
+                                        onNavigate(AppRoute.Task(TaskRef(item.host.id, tid)))
+                                    },
+                                    onPinSession = { s -> item.host.togglePinSession(s.id, !s.isPinned) },
+                                    onMarkSessionReadToggle = { s -> item.host.markSessionUnread(s.id, !s.isUnread) },
+                                    onRenameSession = { s ->
+                                        renamingSession = item.host to s
+                                        renameText = s.title.orEmpty()
+                                    },
+                                    onArchiveSession = { s -> item.host.archiveSession(s.id) },
+                                    onDeleteSession = { s -> pendingDeleteSession = item.host to s },
+                                    onPinTask = { t -> item.host.togglePinTask(t.id, t.pinnedAt == null) },
+                                    onArchiveTask = { t -> item.host.archiveTask(t.id, true) },
+                                    onDeleteTask = { t -> pendingDeleteTask = item.host to t },
+                                )
+                            }
                         } else {
                             items(group.items, key = { it.id }) { item ->
                                 HomeProjectRowItem(
@@ -637,6 +763,75 @@ fun HomeScreen(
                         HomeHostEmptyProjectsNote(
                             hiddenCount = snapshot.hiddenEmptyCount,
                             onShowAll = { app.setHomeShowEmptyProjects(true) },
+                        )
+                    }
+                } else if (isTreeStyle) {
+                    items(snapshot.flatItems, key = { "tree_${it.id}" }) { item ->
+                        val projectFoldKey = homeProjectFoldKey(item.host.id, item.project?.path)
+                        val projectExpanded = treeExpandedMap[projectFoldKey] == true
+                        HomeTreeProjectBlock(
+                            item = item,
+                            expanded = projectExpanded,
+                            showHostPill = several,
+                            nowMs = nowMs,
+                            openedSwipeKey = openedSwipeKey,
+                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                            onToggleExpand = { app.setHomeFold(projectFoldKey, !projectExpanded) },
+                            onOpenProject = {
+                                if (item.project != null) {
+                                    onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                                } else {
+                                    onNavigate(AppRoute.NoProject(item.host.id))
+                                }
+                            },
+                            onNewSession = {
+                                onNavigate(
+                                    AppRoute.NewSession(
+                                        NewSessionTarget(
+                                            hostId = item.host.id,
+                                            projectPath = item.project?.path,
+                                            noProject = item.project == null,
+                                        ),
+                                    ),
+                                )
+                            },
+                            onMarkAllRead = {
+                                item.host.markProjectAllRead(
+                                    projectPath = item.project?.path,
+                                    scratchOnly = item.project == null,
+                                )
+                            },
+                            onOpenPanel = { kind ->
+                                val sid = item.panelSession?.id
+                                if (sid != null) {
+                                    onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
+                                } else if (item.project != null) {
+                                    onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                                }
+                            },
+                            onCustomizeIcon = {
+                                item.project?.let { customizingProject = item.host to it }
+                            },
+                            onRemoveProject = {
+                                item.project?.let { removingProject = item.host to it }
+                            },
+                            onOpenSession = { sid ->
+                                onNavigate(AppRoute.Session(SessionRef(item.host.id, sid)))
+                            },
+                            onOpenTask = { tid ->
+                                onNavigate(AppRoute.Task(TaskRef(item.host.id, tid)))
+                            },
+                            onPinSession = { s -> item.host.togglePinSession(s.id, !s.isPinned) },
+                            onMarkSessionReadToggle = { s -> item.host.markSessionUnread(s.id, !s.isUnread) },
+                            onRenameSession = { s ->
+                                renamingSession = item.host to s
+                                renameText = s.title.orEmpty()
+                            },
+                            onArchiveSession = { s -> item.host.archiveSession(s.id) },
+                            onDeleteSession = { s -> pendingDeleteSession = item.host to s },
+                            onPinTask = { t -> item.host.togglePinTask(t.id, t.pinnedAt == null) },
+                            onArchiveTask = { t -> item.host.archiveTask(t.id, true) },
+                            onDeleteTask = { t -> pendingDeleteTask = item.host to t },
                         )
                     }
                 } else {
@@ -794,6 +989,110 @@ fun HomeScreen(
             host = host,
             project = project,
             onDismiss = { removingProject = null },
+        )
+    }
+
+    // 展开树子会话重命名对话框
+    renamingSession?.let { (host, target) ->
+        AlertDialog(
+            onDismissRequest = { renamingSession = null },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Rename session"), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                KettuDialogTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    placeholder = KettuStrings.t("Session name"),
+                    singleLine = true,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingSession = null }) {
+                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        host.renameSession(target.id, renameText)
+                        renamingSession = null
+                    },
+                ) {
+                    Text(KettuStrings.t("Save"), color = colors.control)
+                }
+            },
+        )
+    }
+
+    // 展开树子会话删除确认对话框（联动 RowDust 粒子消散）
+    pendingDeleteSession?.let { (host, target) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSession = null },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Delete session?"), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                Text(
+                    text = KettuStrings.tf("This permanently deletes \"%@\".", target.displayTitle),
+                    style = KettuType.body,
+                    color = colors.ink2,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSession = null }) {
+                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val sid = target.id
+                        pendingDeleteSession = null
+                        if (dustCoordinator != null) {
+                            dustCoordinator.deleteSession(host, sid, context)
+                        } else {
+                            host.deleteSession(sid)
+                        }
+                    },
+                ) {
+                    Text(KettuStrings.t("Delete"), color = colors.danger)
+                }
+            },
+        )
+    }
+
+    // 展开树工作流任务删除确认对话框（联动 RowDust 粒子消散）
+    pendingDeleteTask?.let { (host, target) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTask = null },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Delete task?"), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                Text(
+                    text = KettuStrings.tf("This permanently deletes \"%@\".", target.title),
+                    style = KettuType.body,
+                    color = colors.ink2,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTask = null }) {
+                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val tid = target.id
+                        pendingDeleteTask = null
+                        if (dustCoordinator != null) {
+                            dustCoordinator.deleteTask(host, tid, context)
+                        } else {
+                            host.deleteTask(tid)
+                        }
+                    },
+                ) {
+                    Text(KettuStrings.t("Delete"), color = colors.danger)
+                }
+            },
         )
     }
 }
@@ -1680,6 +1979,8 @@ private fun IdleBotsCleanupSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val context = LocalContext.current
+    val dustCoordinator = LocalDustCoordinator.current
     val scope = rememberCoroutineScope()
     var selectedKeys by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
     var working by remember { mutableStateOf(false) }

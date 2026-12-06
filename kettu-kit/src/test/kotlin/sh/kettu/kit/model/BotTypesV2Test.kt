@@ -169,18 +169,18 @@ class BotTypesV2Test {
     }
 
     @Test
-    fun `clamps channel binding and webhook maxLevel so full becomes commands`() {
+    fun `preserves channel binding and webhook maxLevel full without clamping`() {
         val binding = BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.FULL)
-        assertEquals(BotGrantLevel.COMMANDS, binding.maxLevel)
+        assertEquals(BotGrantLevel.FULL, binding.maxLevel)
 
         val decodedBinding = ModelJson.decodeFromString<BotChannelBinding>(
             """{"enabled":true,"maxLevel":"full","replyLength":"summary"}""",
         )
-        assertEquals(BotGrantLevel.COMMANDS, decodedBinding.maxLevel)
+        assertEquals(BotGrantLevel.FULL, decodedBinding.maxLevel)
         assertEquals("summary", decodedBinding.replyLength)
 
         val webhook = BotWebhook(id = "wh-1", name = "Sentry", instruction = "Triage", maxLevel = BotGrantLevel.FULL)
-        assertEquals(BotGrantLevel.COMMANDS, webhook.maxLevel)
+        assertEquals(BotGrantLevel.FULL, webhook.maxLevel)
 
         val inputJson = BotWebhookInput(
             name = "Sentry",
@@ -188,7 +188,7 @@ class BotTypesV2Test {
             clearCallbackUrl = true,
             clearProject = true,
         ).toJsonObject()
-        assertEquals("commands", inputJson.str("maxLevel"))
+        assertEquals("full", inputJson.str("maxLevel"))
         assertEquals(JsonNull, inputJson["callbackUrl"])
         assertEquals(JsonNull, inputJson["project"])
     }
@@ -519,7 +519,7 @@ class BotTypesV2Test {
         assertEquals("remember", channel.lastRequest?.params?.str("decision"))
 
         client.bindBotChannel("b1", "plugin:tg:bot", BotChannelBindingPatch(maxLevel = BotGrantLevel.FULL, clearProject = true))
-        assertEquals("commands", channel.lastRequest?.params?.obj("binding")?.str("maxLevel"))
+        assertEquals("full", channel.lastRequest?.params?.obj("binding")?.str("maxLevel"))
         assertEquals(JsonNull, channel.lastRequest?.params?.obj("binding")?.get("project"))
 
         client.connectBotChannel("b1", "plugin:tg:bot", mapOf("token" to "123:abc"))

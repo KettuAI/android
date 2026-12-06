@@ -407,15 +407,15 @@ object BotTargetAuthorization {
         )
 }
 
-/** Structured summary of a Bot's permission ceiling and runtime guardrails for dispatch UIs. */
+/** 用于派发 UI 展示的 Bot 权限上限与可选运行限额摘要。 */
 data class BotPermissionCapInfo(
     val level: PermissionScope.Level,
     val webAllowed: Boolean,
-    val maxConcurrent: Int,
-    val maxDaily: Int,
+    val maxConcurrent: Int?,
+    val maxDaily: Int?,
     val todayCount: Int,
     val activeCount: Int,
-    val timeLimitMinutes: Int,
+    val timeLimitMinutes: Int?,
     val isPaused: Boolean,
 ) {
     sealed class DispatchBlocker {
@@ -457,18 +457,23 @@ data class BotPermissionCapInfo(
     /** Every Bot permission ceiling enforces project boundaries and prompts inside Kettu beyond its cap. */
     val requiresApprovalOutsideCap: Boolean get() = true
 
-    /** Remaining dispatches allowed today before hitting the Bot's daily limit. */
-    val remainingDailyDispatches: Int get() = maxOf(0, maxDaily - todayCount)
+    /** 距离每日派发上限还剩余的次数；未设置每日上限（maxDaily == null）时返回 null。 */
+    val remainingDailyDispatches: Int?
+        get() = maxDaily?.let { maxOf(0, it - todayCount) }
 
-    /** True when the Bot has already consumed its configured daily dispatch quota. */
-    val isDailyLimitReached: Boolean get() = todayCount >= maxDaily
+    /** 仅在设置了每日上限且今日计数已达到或超过上限时返回 true。 */
+    val isDailyLimitReached: Boolean
+        get() = maxDaily != null && todayCount >= maxDaily
 
-    /** Primary blocker preventing an immediate dispatch, if any. */
+    /** 阻止立即派发的主要原因（若有）。 */
     val dispatchBlocker: DispatchBlocker?
-        get() = when {
-            isPaused -> DispatchBlocker.Paused
-            isDailyLimitReached -> DispatchBlocker.DailyLimitReached(limit = maxDaily)
-            else -> null
+        get() {
+            if (isPaused) return DispatchBlocker.Paused
+            val dailyCap = maxDaily
+            if (dailyCap != null && todayCount >= dailyCap) {
+                return DispatchBlocker.DailyLimitReached(limit = dailyCap)
+            }
+            return null
         }
 
     /** True when neither pause state nor daily dispatch limits block dispatching. */
