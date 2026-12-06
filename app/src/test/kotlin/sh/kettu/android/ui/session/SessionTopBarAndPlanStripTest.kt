@@ -146,12 +146,36 @@ class SessionTopBarAndPlanStripTest {
                 projectName = "KettuAI",
                 hostName = "Mac Studio",
                 openOn = 2,
+                isRepository = true,
+                isScratch = false,
             )
             assertTrue(projectFallback is SessionTitleSubtitle.ProjectAndHost)
             val proj = projectFallback as SessionTitleSubtitle.ProjectAndHost
             assertEquals("KettuAI", proj.projectName)
             assertEquals("Mac Studio", proj.hostName)
             assertEquals(2, proj.openOn)
+            assertTrue(proj.isRepository)
+            assertFalse(proj.isScratch)
+
+            val scratchFallback = resolveSessionTitleSubtitle(
+                linkVisual = HostLinkVisual.Online,
+                justReconnected = false,
+                isSubagent = false,
+                parentId = null,
+                parentTitle = null,
+                branch = null,
+                pr = null,
+                projectIcon = null,
+                projectName = "No project",
+                hostName = "Mac Studio",
+                openOn = 1,
+                isRepository = false,
+                isScratch = true,
+            )
+            assertTrue(scratchFallback is SessionTitleSubtitle.ProjectAndHost)
+            val scratch = scratchFallback as SessionTitleSubtitle.ProjectAndHost
+            assertFalse(scratch.isRepository)
+            assertTrue(scratch.isScratch)
         } finally {
             KettuStrings.currentLocale = savedLocale
         }

@@ -3,21 +3,14 @@ package sh.kettu.android.ui.bots
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,7 +33,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -61,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +74,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -92,12 +86,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.AppModel
@@ -113,13 +110,31 @@ import sh.kettu.android.app.resolveBotComposerOptions
 import sh.kettu.android.app.resolveBotModeOption
 import sh.kettu.android.app.waitingRequests
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.composer.ComposerActionControls
+import sh.kettu.android.ui.composer.ComposerFooterMetric
+import sh.kettu.android.ui.composer.ComposerFooterMetricsRow
+import sh.kettu.android.ui.composer.ComposerFooterMetricsTier
+import sh.kettu.android.ui.composer.ComposerModeIconButton
+import sh.kettu.android.ui.composer.ComposerPlusButton
+import sh.kettu.android.ui.composer.HostSystemIconWithSignal
 import sh.kettu.android.ui.composer.PermissionModeSheet
-import sh.kettu.android.ui.composer.compactModeLabel
-import sh.kettu.android.ui.composer.isFullAccessMode
-import sh.kettu.android.ui.composer.permissionModeIcon
+import sh.kettu.android.ui.composer.SessionInfoSheet
+import sh.kettu.android.ui.composer.TrayConnectionBadge
+import sh.kettu.android.ui.composer.TwoPartTrayPlaceLayout
+import sh.kettu.android.ui.composer.buildComposerFooterModel
+import sh.kettu.android.ui.composer.buildPromptCacheFooterIndicator
+import sh.kettu.android.ui.composer.nextPromptCacheTickDelayMs
+import sh.kettu.android.ui.composer.resolveComposerActionControls
+import sh.kettu.android.ui.composer.resolveComposerFooterTierPlan
 import sh.kettu.kit.model.BotChat
 import sh.kettu.kit.model.BotChatKind
+import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.BotPermissionMode
+import sh.kettu.kit.model.BotTargetMode
+import sh.kettu.kit.model.ComposerTrayFoldPolicy
+import sh.kettu.kit.model.holding
+import sh.kettu.kit.model.resolvePromptCacheSnapshot
+import sh.kettu.kit.model.tightest
 import java.util.UUID
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -145,26 +160,23 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.ProjectFolderMark
 import sh.kettu.android.ui.common.ViewerImage
-import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuHazeSource
-import sh.kettu.android.ui.common.kettuPressScale
-import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
+import sh.kettu.android.ui.common.rememberBottomRowHorizontalPadding
 import sh.kettu.android.ui.common.rememberImeVisibleState
 import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.ComposerAttachmentCardsStrip
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
-import sh.kettu.android.ui.composer.ComposerSendFace
 import sh.kettu.android.ui.composer.HorizontalFitOrCompact
 import sh.kettu.android.ui.composer.KettuGlassComposerTray
 import sh.kettu.android.ui.composer.ModelComposerPill
 import sh.kettu.android.ui.composer.ModelPickerSheet
 import sh.kettu.android.ui.composer.PlusSheetActionRow
 import sh.kettu.android.ui.composer.QueuedPromptsStrip
-import sh.kettu.android.ui.composer.SendFace
 import sh.kettu.android.ui.composer.UnsentMessagesStrip
 import sh.kettu.android.ui.composer.readUriAttachment
 import sh.kettu.android.ui.composer.rememberMultiAttachmentPickers
@@ -414,6 +426,8 @@ fun BotChatScreen(
     var showPlusSheet by remember(bot.id) { mutableStateOf(false) }
     var showModelPicker by remember(bot.id) { mutableStateOf(false) }
     var showModePicker by remember(bot.id) { mutableStateOf(false) }
+    var showSessionInfo by remember(bot.id, mainSessionId) { mutableStateOf(false) }
+    var showProjectsSheet by remember(bot.id) { mutableStateOf(false) }
     var showPausedCalls by remember(bot.id) { mutableStateOf(false) }
     var renamingOpen by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var renameText by remember(bot.id, activeChatId) { mutableStateOf(currentChat?.title.orEmpty()) }
@@ -624,11 +638,73 @@ fun BotChatScreen(
     val tasksBadgeCount = bot.totalWaitingCount + botRequests.count { it.status == BotRequestStatus.Running }
     val hazeState = rememberKettuHazeState()
     val density = LocalDensity.current
-    val imeVisible by rememberImeVisibleState()
-    val closedBottomClearanceDp = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 14.dp)
     var bottomTrayHeightPx by remember(bot.id, activeChatId) { mutableIntStateOf(0) }
-    val threadBottomPadding = with(density) { bottomTrayHeightPx.toDp() } +
-        (if (imeVisible) 10.dp else closedBottomClearanceDp + 10.dp)
+    val threadBottomPadding = with(density) { bottomTrayHeightPx.toDp() } + 10.dp
+
+    val activeAgent = remember(activeAgentId, hostState.agents) {
+        hostState.agents.firstOrNull { it.id == activeAgentId }
+    }
+    val activeModelOption = remember(resolvedModelOptions) {
+        resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+    }
+    val activeModelForLimits = remember(activeModelOption, sessionState?.summary?.model) {
+        activeModelOption ?: ConfigOption.modelOption(null, sessionState?.summary?.model)
+    }
+    val promptCacheSnapshot = remember(sessionState?.sessionView, sessionState?.summary, activeAgent?.account) {
+        resolvePromptCacheSnapshot(
+            session = sessionState?.sessionView,
+            summary = sessionState?.summary,
+            account = activeAgent?.account,
+        )
+    }
+    var cacheNowMs by remember(promptCacheSnapshot.expiry) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(promptCacheSnapshot.expiry) {
+        val expiry = promptCacheSnapshot.expiry ?: return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis()
+            cacheNowMs = now
+            val waitMs = nextPromptCacheTickDelayMs(expiry, now) ?: break
+            delay(waitMs)
+        }
+    }
+    val tightestLimitWindow = remember(activeAgent, activeModelForLimits, cacheNowMs) {
+        activeAgent?.limits
+            ?.holding(activeModelForLimits)
+            ?.tightest(cacheNowMs.toDouble())
+    }
+    val promptCacheIndicator = remember(
+        promptCacheSnapshot,
+        isMainRunning,
+        cacheNowMs,
+        KettuStrings.currentLocale,
+    ) {
+        buildPromptCacheFooterIndicator(
+            snapshot = promptCacheSnapshot,
+            running = isMainRunning,
+            nowMs = cacheNowMs,
+        )
+    }
+    val botFooterMetrics = remember(
+        tightestLimitWindow,
+        appState.planLimitDisplayMode,
+        sessionState?.sessionUsage,
+        promptCacheIndicator,
+        KettuStrings.currentLocale,
+    ) {
+        buildComposerFooterModel(
+            hostName = hostState.name,
+            projectFolder = "",
+            tightestLimit = tightestLimitWindow,
+            planDisplayMode = appState.planLimitDisplayMode,
+            usage = sessionState?.sessionUsage,
+            promptCache = promptCacheIndicator,
+        ).metrics
+    }
+    val botProjectsLabel = remember(bot, KettuStrings.currentLocale) {
+        botProjectsChipText(bot)
+    }
 
     CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
     Column(
@@ -1244,7 +1320,7 @@ fun BotChatScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
+                    .imePadding()
                     .onSizeChanged { bottomTrayHeightPx = it.height },
             ) {
                 // 3. Bottom thumb-zone Approval Dock for active bot_work waiting_user requests
@@ -1295,6 +1371,7 @@ fun BotChatScreen(
                     ComposerBottomBackdrop(
                         fadeHeight = 14.dp,
                         surfaceColor = colors.app,
+                        applyBottomInsets = true,
                     ) {
                         RequestDock(
                             requests = mainPendingRequests,
@@ -1319,10 +1396,19 @@ fun BotChatScreen(
                 } else {
                     BotComposerBar(
                         botName = bot.name,
+                        hostName = hostState.name,
+                        hostPlatform = hostState.platform,
+                        linkVisual = hostState.linkVisual,
+                        botProjectsLabel = botProjectsLabel,
+                        footerMetrics = botFooterMetrics,
+                        onOpenSessionInfo = if (sessionModel != null) ({ showSessionInfo = true }) else null,
+                        onOpenBotProjects = if (host.isOnline) ({ showProjectsSheet = true }) else null,
                         agentId = activeAgentId,
                         modeOption = resolvedModeOption,
+                        modePickerOpen = showModePicker,
                         onOpenModePicker = ::openModePicker,
                         modelLabel = activeModelLabel,
+                        modelPickerOpen = showModelPicker,
                         activeSpeed = activeSpeed,
                         effortLabel = effortLabel,
                         ultracodeOn = ultracodeOn,
@@ -1397,7 +1483,7 @@ fun BotChatScreen(
                                 }
                             }
                         },
-                        applyBottomInsets = false,
+                        applyBottomInsets = true,
                     )
                 }
             }
@@ -1570,6 +1656,24 @@ fun BotChatScreen(
                     Text(KettuStrings.t("Delete"), color = colors.dangerStrong)
                 }
             },
+        )
+    }
+
+    if (showSessionInfo && sessionModel != null) {
+        SessionInfoSheet(
+            sessionModel = sessionModel,
+            host = host,
+            onNavigate = onNavigate,
+            onDismiss = { showSessionInfo = false },
+        )
+    }
+
+    if (showProjectsSheet) {
+        BotProjectsSheet(
+            app = app,
+            host = host,
+            mode = BotProjectsSheetMode.Live(bot = bot),
+            onDismiss = { showProjectsSheet = false },
         )
     }
 
@@ -2106,14 +2210,54 @@ private fun BotWorkApprovalDock(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+/** Compact managed scope summary shown in the Bot composer tray row. */
+internal fun botProjectsChipText(bot: BotView): String {
+    val auth = bot.authorizedHosts
+    if (auth != null) {
+        if (auth.isEmpty()) return KettuStrings.t("0 computers")
+        if (auth.size == 1 && auth[0].hostId == null && auth[0].projectMode == BotHostProjectMode.ALL_PROJECTS) {
+            return KettuStrings.t("This computer")
+        }
+        if (auth.any { it.projectMode == BotHostProjectMode.ALL_PROJECTS }) {
+            return if (auth.size == 1) KettuStrings.t("1 computer") else KettuStrings.tf("%lld computers", auth.size)
+        }
+        val totalProjects = auth.sumOf { it.projects.size }
+        return when (totalProjects) {
+            0 -> KettuStrings.t("0 projects")
+            1 -> KettuStrings.t("1 project")
+            else -> KettuStrings.tf("%lld projects", totalProjects)
+        }
+    }
+    if (bot.targetMode == BotTargetMode.Local) {
+        return KettuStrings.t("This computer")
+    }
+    if (bot.targetMode == BotTargetMode.Selected && bot.targets.isEmpty()) {
+        return KettuStrings.t("0 projects")
+    }
+    val count = bot.targets.size
+    return when (count) {
+        0 -> KettuStrings.t("Any project")
+        1 -> KettuStrings.t("1 project")
+        else -> KettuStrings.tf("%lld projects", count)
+    }
+}
+
 @Composable
 private fun BotComposerBar(
     botName: String,
+    hostName: String,
+    hostPlatform: String?,
+    linkVisual: HostLinkVisual,
+    botProjectsLabel: String,
+    footerMetrics: List<ComposerFooterMetric>,
+    onOpenSessionInfo: (() -> Unit)?,
+    onOpenBotProjects: (() -> Unit)?,
     agentId: String,
     modeOption: ConfigOption?,
+    modePickerOpen: Boolean,
     onOpenModePicker: () -> Unit,
     modelLabel: String,
+    modelPickerOpen: Boolean,
     activeSpeed: ActiveSpeed?,
     effortLabel: String?,
     ultracodeOn: Boolean,
@@ -2160,7 +2304,13 @@ private fun BotComposerBar(
     val colors = Palette.colors
     val haptics = rememberKettuHaptics()
     val imeVisible by rememberImeVisibleState()
-    var showSteerMenu by remember { mutableStateOf(false) }
+    val footerHorizontalPadding = rememberBottomRowHorizontalPadding(
+        minBottomWhenNoNavBar = 14.dp,
+        baseHorizontal = 18.dp,
+        imeVisible = imeVisible,
+    )
+    val trayFooterHorizontalPadding = (footerHorizontalPadding - 8.dp).coerceAtLeast(14.dp)
+    val foldFooterForSoftIme = ComposerTrayFoldPolicy.shouldFoldFooter(softImeVisible = imeVisible)
 
     val uploading = uploadingCount > 0
     val canSendIdle = hasDraftPayload && !uploading && !sending && (isOnline || hasMainSession)
@@ -2173,17 +2323,10 @@ private fun BotComposerBar(
     }
 
     ComposerBottomBackdrop(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (applyBottomInsets) {
-                    Modifier.bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
-                } else {
-                    Modifier
-                },
-            ),
+        modifier = Modifier.fillMaxWidth(),
         fadeHeight = 16.dp,
         surfaceColor = colors.app,
+        applyBottomInsets = applyBottomInsets,
     ) {
 
         // 1. Reply-instead banner to jump back to an active main-thread request card
@@ -2258,14 +2401,28 @@ private fun BotComposerBar(
             )
         }
 
-        // 4. Concentric 30dp / 25dp Liquid Glass composer tray
+        // 4. Concentric 30dp / 25dp Liquid Glass composer tray with Bot bottom tray row
         KettuGlassComposerTray(
             modifier = Modifier.padding(top = 4.dp),
+            folded = foldFooterForSoftIme,
+            footer = {
+                BotComposerFooterRow(
+                    hostName = hostName,
+                    hostPlatform = hostPlatform,
+                    linkVisual = linkVisual,
+                    isOnline = isOnline,
+                    projectsLabel = botProjectsLabel,
+                    metrics = footerMetrics,
+                    horizontalPadding = trayFooterHorizontalPadding,
+                    onOpenSessionInfo = onOpenSessionInfo,
+                    onOpenProjects = onOpenBotProjects,
+                )
+            },
         ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 7.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 5.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // 4.1 Selected image thumbnails, file cards, upload progress, and validation errors
@@ -2275,12 +2432,14 @@ private fun BotComposerBar(
                 errors = attachmentErrors,
                 onRemoveAttachment = onRemoveAttachment,
                 onDismissErrors = onDismissAttachmentErrors,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
 
             // 4.2 Adaptive multi-line text field
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
                     .heightIn(min = 26.dp, max = 148.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -2344,114 +2503,63 @@ private fun BotComposerBar(
                 )
             }
 
-            // 4.3 Bottom control row: + attachment button, model selector pill, send/queue/stop buttons
+            // 4.3 Control row: bare +, bare icon-only mode, right-aligned bare model chip, trailing actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                // Leading + button (48dp touch target, tactile press scale)
-                val addLabel = KettuStrings.t("Add attachments")
-                val addInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .alpha(if (isOnline) 1f else 0.45f)
-                        .semantics {
-                            contentDescription = addLabel
-                            role = Role.Button
-                        }
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = addInteraction,
-                            indication = null,
-                            onClick = onOpenAttachMenu,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .kettuPressScale(
-                                pressedScale = 0.92f,
-                                enabled = isOnline,
-                                interactionSource = addInteraction,
-                            )
-                            .clip(CircleShape)
-                            .background(colors.subtle),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KettuIconView(icon = KettuIcon.Plus, size = 16.dp, tint = colors.ink2)
-                    }
+                ComposerPlusButton(
+                    contentDescription = KettuStrings.t("Add attachments"),
+                    enabled = isOnline,
+                    onClick = onOpenAttachMenu,
+                )
+
+                if (modeOption != null) {
+                    val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
+                    val modeName = modeOption.valueName
+                    ComposerModeIconButton(
+                        modeValue = modeValue,
+                        modeName = modeName,
+                        open = modePickerOpen,
+                        enabled = isOnline,
+                        onClick = onOpenModePicker,
+                    )
                 }
 
-                // Middle scrollable pills strip: native Permission Mode pill + Model selector pill
-                val pillsScroll = rememberScrollState()
-                BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                BoxWithConstraints(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
                     val availableWidth = maxWidth
-                    val pillContent: @Composable (Boolean) -> Unit = { compactSpeed ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (modeOption != null) {
-                                val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                                val modeName = modeOption.valueName
-                                val dangerous = isFullAccessMode(modeValue, modeName)
-                                Row(
-                                    modifier = Modifier
-                                        .height(30.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(if (dangerous) colors.dangerTint else colors.subtle)
-                                        .clickable(enabled = isOnline, onClick = onOpenModePicker)
-                                        .alpha(if (isOnline) 1f else 0.6f)
-                                        .padding(horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    KettuIconView(
-                                        icon = permissionModeIcon(modeValue, modeName),
-                                        size = 13.dp,
-                                        tint = if (dangerous) colors.dangerStrong else colors.iconInk,
-                                    )
-                                    Text(
-                                        text = compactModeLabel(modeName),
-                                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                                        color = if (dangerous) colors.dangerStrong else colors.ink2,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            ModelComposerPill(
-                                agentId = agentId,
-                                modelName = modelLabel,
-                                activeSpeed = activeSpeed,
-                                effortLabel = effortLabel,
-                                ultracodeOn = ultracodeOn,
-                                compactSpeed = compactSpeed,
-                                onClick = onOpenModelPicker,
-                                modifier = Modifier.alpha(if (isOnline) 1f else 0.6f),
-                            )
-                        }
+                    val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
+                        ModelComposerPill(
+                            agentId = agentId,
+                            modelName = modelLabel,
+                            activeSpeed = activeSpeed,
+                            effortLabel = effortLabel,
+                            ultracodeOn = ultracodeOn,
+                            compactSpeed = compactSpeed,
+                            online = isOnline,
+                            open = modelPickerOpen,
+                            enabled = isOnline,
+                            onClick = onOpenModelPicker,
+                        )
                     }
                     if (activeSpeed?.isSelect == true) {
                         HorizontalFitOrCompact(
                             availableWidth = availableWidth,
-                            modifier = Modifier.horizontalScroll(pillsScroll),
-                            full = { pillContent(false) },
-                            compact = { pillContent(true) },
+                            full = { modelChip(false) },
+                            compact = { modelChip(true) },
                         )
                     } else {
-                        Box(modifier = Modifier.horizontalScroll(pillsScroll)) {
-                            pillContent(false)
-                        }
+                        modelChip(false)
                     }
                 }
 
-                // Trailing action controls: sending DotMatrix, running queue/steer + Stop, or idle Send
                 if (sending) {
                     Box(
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(width = 40.dp, height = 40.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -2469,154 +2577,227 @@ private fun BotComposerBar(
                         }
                     }
                 } else {
-                    val showRunningSend = isRunning && hasDraftPayload && !uploading && hasMainSession
-                    val compactHitWidth = if (showRunningSend) 42.dp else 48.dp
-
-                    AnimatedVisibility(
-                        visible = showRunningSend,
-                        enter = expandHorizontally(expandFrom = Alignment.End) + fadeIn(tween(150)),
-                        exit = shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut(tween(120)),
-                    ) {
-                        val primaryLabel = if (steersByDefault) {
-                            KettuStrings.t("Send now")
-                        } else {
-                            KettuStrings.t("Queue next")
-                        }
-                        val runningFace = if (steersByDefault) SendFace.Steer else SendFace.Queue
-                        val queueInteraction = remember { MutableInteractionSource() }
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = compactHitWidth, height = 44.dp)
-                                    .semantics {
-                                        contentDescription = primaryLabel
-                                        role = Role.Button
-                                    }
-                                    .clip(CircleShape)
-                                    .combinedClickable(
-                                        interactionSource = queueInteraction,
-                                        indication = null,
-                                        onClick = {
-                                            onSend(steersByDefault)
-                                        },
-                                        onLongClick = {
-                                            haptics.longPress()
-                                            showSteerMenu = true
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                ComposerSendFace(
-                                    face = runningFace,
-                                    modifier = Modifier.kettuPressScale(
-                                        pressedScale = 0.90f,
-                                        interactionSource = queueInteraction,
-                                    ),
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showSteerMenu,
-                                onDismissRequest = { showSteerMenu = false },
-                                modifier = Modifier.background(colors.raised),
-                            ) {
-                                val menuOrder = if (steersByDefault) {
-                                    listOf(RunningSendMode.STEER, RunningSendMode.QUEUE)
-                                } else {
-                                    listOf(RunningSendMode.QUEUE, RunningSendMode.STEER)
-                                }
-                                menuOrder.forEach { mode ->
-                                    if (mode == RunningSendMode.STEER) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Column {
-                                                    Text(
-                                                        text = KettuStrings.t("Send now"),
-                                                        style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                                        color = colors.fox,
-                                                    )
-                                                    Text(
-                                                        text = KettuStrings.t("Sends it into this turn straight away"),
-                                                        style = KettuType.tag,
-                                                        color = colors.ink3,
-                                                    )
-                                                }
-                                            },
-                                            leadingIcon = { KettuIconView(icon = KettuIcon.Bolt, size = 16.dp, tint = colors.fox) },
-                                            onClick = {
-                                                showSteerMenu = false
-                                                onSend(true)
-                                            },
-                                        )
-                                    } else {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Column {
-                                                    Text(
-                                                        text = KettuStrings.t("Queue it"),
-                                                        style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                                        color = colors.ink,
-                                                    )
-                                                    Text(
-                                                        text = KettuStrings.t("Sends when this turn ends"),
-                                                        style = KettuType.tag,
-                                                        color = colors.ink3,
-                                                    )
-                                                }
-                                            },
-                                            leadingIcon = { KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = colors.control) },
-                                            onClick = {
-                                                showSteerMenu = false
-                                                onSend(false)
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                    val canSendPayload = if (isRunning) {
+                        !uploading && hasMainSession
+                    } else {
+                        canSendIdle
                     }
-
-                    val trailingFace = when {
-                        isRunning -> SendFace.Stop
-                        canSendIdle -> SendFace.Send
-                        else -> SendFace.Idle
-                    }
-                    val trailingLabel = if (isRunning) KettuStrings.t("Stop") else KettuStrings.t("Send")
-                    val trailingEnabled = isRunning || canSendIdle
-                    val trailingInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .size(width = compactHitWidth, height = 44.dp)
-                            .semantics {
-                                contentDescription = trailingLabel
-                                role = Role.Button
-                            }
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = trailingInteraction,
-                                indication = null,
-                                enabled = trailingEnabled,
-                            ) {
-                                if (isRunning) {
-                                    haptics.reject()
-                                    onStop()
-                                } else {
-                                    onSend(false)
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        ComposerSendFace(
-                            face = trailingFace,
-                            modifier = Modifier.kettuPressScale(
-                                pressedScale = 0.90f,
-                                enabled = trailingEnabled,
-                                interactionSource = trailingInteraction,
-                            ),
-                        )
-                    }
+                    val actionState = resolveComposerActionControls(
+                        isRunning = isRunning,
+                        hasPayload = hasDraftPayload,
+                        canSendPayload = canSendPayload,
+                        steersByDefault = steersByDefault,
+                    )
+                    ComposerActionControls(
+                        state = actionState,
+                        steersByDefault = steersByDefault,
+                        onSendDefault = { onSend(if (isRunning) steersByDefault else false) },
+                        onSendExplicit = { steerNow -> onSend(steerNow) },
+                        onStop = {
+                            haptics.reject()
+                            onStop()
+                        },
+                    )
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun BotComposerFooterRow(
+    hostName: String,
+    hostPlatform: String?,
+    linkVisual: HostLinkVisual,
+    isOnline: Boolean,
+    projectsLabel: String,
+    metrics: List<ComposerFooterMetric>,
+    horizontalPadding: Dp,
+    onOpenSessionInfo: (() -> Unit)?,
+    onOpenProjects: (() -> Unit)?,
+) {
+    val colors = Palette.colors
+    val trayTextStyle = KettuType.facts.copy(fontSize = 12.5.sp, lineHeight = 16.sp)
+    val isConnectingOrReconnecting = linkVisual == HostLinkVisual.Connecting || linkVisual == HostLinkVisual.Reconnecting
+    val projectDimmed = !isOnline && !isConnectingOrReconnecting
+
+    SubcomposeLayout(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 34.dp)
+            .padding(horizontal = horizontalPadding),
+    ) { constraints ->
+        val gapPx = 8.dp.roundToPx()
+        val minLeadingPx = 110.dp.roundToPx()
+        val minRowHeightPx = 34.dp.roundToPx()
+        val unconstrained = Constraints(
+            minWidth = 0,
+            maxWidth = Constraints.Infinity,
+            minHeight = 0,
+            maxHeight = constraints.maxHeight,
+        )
+
+        val hasCacheAlert = metrics.any { it is ComposerFooterMetric.Cache }
+        val hasLimit = metrics.any { it is ComposerFooterMetric.Limit }
+
+        val chosenTrailing: List<androidx.compose.ui.layout.Placeable>
+        val plan: sh.kettu.android.ui.composer.ComposerFooterTierPlan
+        val totalWidth: Int
+
+        if (!isOnline) {
+            val badgePlaceables = subcompose("bot_trailing_offline") {
+                TrayConnectionBadge(signal = linkVisual)
+            }.map { it.measure(unconstrained) }
+            val badgeWidth = badgePlaceables.maxOfOrNull { it.width } ?: 0
+            totalWidth = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                (badgeWidth + gapPx + minLeadingPx).coerceAtLeast(constraints.minWidth)
+            }
+            plan = resolveComposerFooterTierPlan(
+                totalWidthPx = totalWidth,
+                gapPx = gapPx,
+                minLeadingWidthPx = minLeadingPx,
+                tierWidthsPx = listOf(ComposerFooterMetricsTier.FULL to badgeWidth),
+            )
+            chosenTrailing = badgePlaceables
+        } else if (metrics.isEmpty()) {
+            totalWidth = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                minLeadingPx.coerceAtLeast(constraints.minWidth)
+            }
+            plan = sh.kettu.android.ui.composer.ComposerFooterTierPlan(
+                tier = ComposerFooterMetricsTier.FULL,
+                leadingWidthPx = totalWidth,
+                trailingWidthPx = 0,
+                leadingX = 0,
+                trailingX = totalWidth,
+            )
+            chosenTrailing = emptyList()
+        } else {
+            val fullShowsLimitName = !hasCacheAlert
+            val fullPlaceables = subcompose("bot_trailing_full") {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .then(if (onOpenSessionInfo != null) Modifier.clickable(onClick = onOpenSessionInfo) else Modifier),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    ComposerFooterMetricsRow(metrics = metrics, showLimitWindowName = fullShowsLimitName)
+                }
+            }.map { it.measure(unconstrained) }
+            val fullWidth = fullPlaceables.maxOfOrNull { it.width } ?: 0
+            totalWidth = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                (fullWidth + gapPx + minLeadingPx).coerceAtLeast(constraints.minWidth)
+            }
+
+            val measuredByTier = LinkedHashMap<ComposerFooterMetricsTier, List<androidx.compose.ui.layout.Placeable>>()
+            val tierWidths = ArrayList<Pair<ComposerFooterMetricsTier, Int>>(2)
+            measuredByTier[ComposerFooterMetricsTier.FULL] = fullPlaceables
+            tierWidths.add(ComposerFooterMetricsTier.FULL to fullWidth)
+
+            if (hasLimit && fullShowsLimitName && fullWidth + gapPx + minLeadingPx > totalWidth) {
+                val compactPlaceables = subcompose("bot_trailing_compact") {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 34.dp)
+                            .then(if (onOpenSessionInfo != null) Modifier.clickable(onClick = onOpenSessionInfo) else Modifier),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        ComposerFooterMetricsRow(metrics = metrics, showLimitWindowName = false)
+                    }
+                }.map { it.measure(unconstrained) }
+                val compactWidth = compactPlaceables.maxOfOrNull { it.width } ?: 0
+                measuredByTier[ComposerFooterMetricsTier.COMPACT_LIMIT] = compactPlaceables
+                tierWidths.add(ComposerFooterMetricsTier.COMPACT_LIMIT to compactWidth)
+            }
+
+            plan = resolveComposerFooterTierPlan(
+                totalWidthPx = totalWidth,
+                gapPx = gapPx,
+                minLeadingWidthPx = minLeadingPx,
+                tierWidthsPx = tierWidths,
+            )
+            chosenTrailing = measuredByTier[plan.tier] ?: fullPlaceables
+        }
+
+        val leadingPlaceables = if (plan.leadingWidthPx > 0) {
+            subcompose("bot_leading_place") {
+                TwoPartTrayPlaceLayout(gap = 10.dp) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 34.dp)
+                            .then(if (onOpenSessionInfo != null) Modifier.clickable(onClick = onOpenSessionInfo) else Modifier),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        HostSystemIconWithSignal(
+                            platform = hostPlatform,
+                            signal = linkVisual,
+                        )
+                        Text(
+                            text = hostName,
+                            style = trayTextStyle,
+                            color = colors.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val projectsA11y = KettuStrings.tf("Managed projects, %@", projectsLabel)
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 34.dp)
+                            .semantics { contentDescription = projectsA11y }
+                            .then(if (onOpenProjects != null) Modifier.clickable(onClick = onOpenProjects) else Modifier),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        ProjectFolderMark(
+                            size = 15.dp,
+                            modifier = Modifier.alpha(if (projectDimmed) 0.5f else 1f),
+                        )
+                        Text(
+                            text = projectsLabel,
+                            style = trayTextStyle,
+                            color = colors.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }.map {
+                it.measure(
+                    Constraints(
+                        minWidth = 0,
+                        maxWidth = plan.leadingWidthPx,
+                        minHeight = 0,
+                        maxHeight = constraints.maxHeight,
+                    ),
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val height = maxOf(
+            minRowHeightPx,
+            leadingPlaceables.maxOfOrNull { it.height } ?: 0,
+            chosenTrailing.maxOfOrNull { it.height } ?: 0,
+            constraints.minHeight,
+        )
+
+        layout(totalWidth, height) {
+            leadingPlaceables.forEach { p ->
+                p.placeRelative(plan.leadingX, (height - p.height) / 2)
+            }
+            chosenTrailing.forEach { p ->
+                val x = (totalWidth - p.width).coerceAtLeast(0)
+                p.placeRelative(x, (height - p.height) / 2)
+            }
         }
     }
 }

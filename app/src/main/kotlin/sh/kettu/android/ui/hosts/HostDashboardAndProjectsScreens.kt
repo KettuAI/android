@@ -1557,6 +1557,7 @@ fun HostProjectsScreen(
                                         size = 19.dp,
                                         defaultTint = colors.folder,
                                         iconDefaultTint = colors.iconInk,
+                                        isRepository = project.isRepository,
                                     )
                                 }
                             }
@@ -1944,6 +1945,7 @@ fun ProjectDetailScreen(
                                 size = 22.dp,
                                 defaultTint = colors.folder,
                                 iconDefaultTint = colors.iconInk,
+                                isRepository = project.isRepository,
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -2622,6 +2624,7 @@ fun ArchivedSessionsScreen(
                                             size = 12.dp,
                                             defaultTint = colors.ink3,
                                             iconDefaultTint = colors.ink3,
+                                            isRepository = matchedProject?.isRepository == true,
                                         )
                                     }
                                     Text(

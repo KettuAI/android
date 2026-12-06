@@ -1,33 +1,26 @@
 package sh.kettu.android.ui.home
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.AgentMark
-import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.DashedFolderMark
+import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
+import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
@@ -261,7 +254,7 @@ internal val HomeNode.runningSession: SessionSummary?
 // Overview, Search, NewSession, Bots)
 // ============================================================================
 
-/** Leading white rounded tile for a project (or dashed folder for No project). */
+/** Leading white raised tile for a project (or dashed folder for No project). */
 @Composable
 internal fun ProjectTile(
     project: Project?,
@@ -270,45 +263,26 @@ internal fun ProjectTile(
 ) {
     val colors = Palette.colors
     val shape = RoundedCornerShape(10.dp)
-    Surface(
-        modifier = modifier.size(size),
-        shape = shape,
-        color = colors.card,
-        border = BorderStroke(0.5.dp, colors.line),
+    Box(
+        modifier = modifier
+            .size(size)
+            .kettuRaised(
+                raise = KettuRaise.Card,
+                shape = shape,
+                fill = colors.card,
+                borderColor = colors.line,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (project != null) {
-                ProjectIconMark(
-                    icon = project.icon,
-                    size = 18.dp,
-                    fallbackIcon = if (project.isRepository) KettuIcon.Branch else KettuIcon.Folder,
-                )
-            } else {
-                DashedFolderMark(color = colors.ink3, size = 18.dp)
-            }
+        if (project != null) {
+            ProjectIconMark(
+                icon = project.icon,
+                size = 19.dp,
+                isRepository = project.isRepository,
+            )
+        } else {
+            DashedFolderMark(size = 18.dp, color = colors.iconInk)
         }
-    }
-}
-
-/** Dashed folder outline mark for `No project` (matches iOS `DashedFolder`). */
-@Composable
-internal fun DashedFolderMark(
-    color: Color = Palette.colors.ink3,
-    size: Dp = 18.dp,
-) {
-    Canvas(modifier = Modifier.size(size)) {
-        val stroke = Stroke(
-            width = 1.4.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.2.dp.toPx())),
-        )
-        val pad = 1.5.dp.toPx()
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(pad, pad + 1.5.dp.toPx()),
-            size = Size(this.size.width - pad * 2f, this.size.height - pad * 2f - 1.5.dp.toPx()),
-            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-            style = stroke,
-        )
     }
 }
 

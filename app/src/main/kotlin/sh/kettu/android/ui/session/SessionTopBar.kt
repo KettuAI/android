@@ -32,6 +32,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.ConnectionStatusDot
+import sh.kettu.android.ui.common.DashedFolderMark
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.ProjectIconMark
@@ -95,6 +96,8 @@ internal sealed interface SessionTitleSubtitle {
         val projectName: String?,
         val hostName: String?,
         val openOn: Int,
+        val isRepository: Boolean = false,
+        val isScratch: Boolean = false,
     ) : SessionTitleSubtitle
 }
 
@@ -110,6 +113,8 @@ internal fun resolveSessionTitleSubtitle(
     projectName: String?,
     hostName: String?,
     openOn: Int,
+    isRepository: Boolean = false,
+    isScratch: Boolean = false,
 ): SessionTitleSubtitle {
     // Tier 1: live connection state transitions
     when {
@@ -161,6 +166,8 @@ internal fun resolveSessionTitleSubtitle(
         projectName = projectName?.takeIf { it.isNotBlank() },
         hostName = hostName?.takeIf { it.isNotBlank() },
         openOn = openOn,
+        isRepository = isRepository,
+        isScratch = isScratch,
     )
 }
 
@@ -223,12 +230,13 @@ internal fun SessionTopBar(
                 modifier = Modifier.weight(1f),
             )
 
-            // Symmetric trailing 48dp slot: circular glass Panels button
+            // Symmetric trailing 48dp slot: 42dp circular glass More (...) button
             KettuGlassIconButton(
-                icon = KettuIcon.Board,
+                icon = KettuIcon.More,
                 contentDescription = KettuStrings.t("Panels"),
                 onClick = onPanelsClick,
-                tint = colors.ink2,
+                visualSize = 42.dp,
+                tint = colors.ink,
                 hazeState = null,
             )
         }
@@ -251,6 +259,7 @@ internal fun SessionBackButton(
         icon = KettuIcon.Back,
         contentDescription = a11yLabel,
         onClick = onClick,
+        visualSize = 42.dp,
         badgeCount = otherWaitingCount,
         badgeCutoutColor = badgeCutoutColor,
         hazeState = null,
@@ -366,17 +375,26 @@ private fun SessionTitleLabel(
                         }
                     }
                     if (subtitle.openOn > 1) {
+                        if (subtitle.branch != null || subtitle.pr != null) {
+                            Text(
+                                text = "\u00B7",
+                                style = KettuType.tag.copy(fontSize = 11.5.sp),
+                                color = colors.ink3.copy(alpha = 0.55f),
+                            )
+                        }
                         OpenOnCountTag(count = subtitle.openOn)
                     }
                 }
 
                 is SessionTitleSubtitle.ProjectAndHost -> {
-                    if (subtitle.projectIcon != null) {
+                    if (subtitle.isScratch) {
+                        DashedFolderMark(size = 13.dp, color = colors.ink3)
+                    } else if (subtitle.projectName != null) {
                         ProjectIconMark(
                             icon = subtitle.projectIcon,
-                            size = 11.dp,
-                            defaultTint = colors.ink3,
+                            size = 13.dp,
                             iconDefaultTint = colors.ink3,
+                            isRepository = subtitle.isRepository,
                         )
                     }
                     val joined = listOfNotNull(subtitle.projectName, subtitle.hostName).joinToString(" · ")
@@ -391,6 +409,13 @@ private fun SessionTitleLabel(
                         )
                     }
                     if (subtitle.openOn > 1) {
+                        if (joined.isNotEmpty()) {
+                            Text(
+                                text = "\u00B7",
+                                style = KettuType.tag.copy(fontSize = 11.5.sp),
+                                color = colors.ink3.copy(alpha = 0.55f),
+                            )
+                        }
                         OpenOnCountTag(count = subtitle.openOn)
                     }
                 }
@@ -404,12 +429,12 @@ private fun OpenOnCountTag(count: Int) {
     val colors = Palette.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        KettuIconView(icon = KettuIcon.Devices, size = 11.dp, tint = colors.ink3)
+        KettuIconView(icon = KettuIcon.Eye, size = 13.dp, tint = colors.ink3)
         Text(
             text = count.toString(),
-            style = KettuType.tag.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+            style = KettuType.tag.copy(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
             color = colors.ink3,
             maxLines = 1,
             softWrap = false,

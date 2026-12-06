@@ -103,6 +103,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.DashedFolderMark
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.common.SwipeRevealRow
@@ -115,7 +116,6 @@ import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuHazeSource
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.rememberKettuHazeState
-import sh.kettu.android.ui.home.DashedFolderMark
 import sh.kettu.android.ui.home.HomeChild
 import sh.kettu.android.ui.home.HomeNode
 import sh.kettu.android.ui.home.HomeProject
@@ -838,10 +838,10 @@ private fun ProjectTopBar(
                             ProjectIconMark(
                                 icon = project.icon,
                                 size = 16.dp,
-                                fallbackIcon = if (isRepo) KettuIcon.Branch else KettuIcon.Folder,
+                                isRepository = isRepo,
                             )
                         } else {
-                            DashedFolderMark(color = colors.ink3, size = 16.dp)
+                            DashedFolderMark(size = 16.dp, color = colors.iconInk)
                         }
                         Text(
                             text = project?.name ?: KettuStrings.t("No project"),
@@ -915,10 +915,10 @@ private fun ProjectTopBar(
                                     ProjectIconMark(
                                         icon = choice.project.icon,
                                         size = 16.dp,
-                                        fallbackIcon = if (choice.project.isRepository) KettuIcon.Branch else KettuIcon.Folder,
+                                        isRepository = choice.project.isRepository,
                                     )
                                 } else {
-                                    DashedFolderMark(color = colors.ink3, size = 16.dp)
+                                    DashedFolderMark(size = 16.dp, color = colors.iconInk)
                                 }
                             },
                             trailingIcon = if (isCurrent) {
