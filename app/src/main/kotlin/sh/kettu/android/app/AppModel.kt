@@ -84,7 +84,9 @@ import sh.kettu.kit.model.ExternalSessionContext
 import sh.kettu.kit.model.HomeDisplayStorageKeys
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
+import sh.kettu.kit.model.HomeProjectStyle
 import sh.kettu.kit.model.HomeSequenceOrder
+import sh.kettu.kit.model.homeProjectFoldKey
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.PlanLimit
@@ -137,12 +139,14 @@ data class AppUiState(
     val homeGroupMode: HomeGroupMode = HomeGroupMode.Status,
     val showFinishedSubAgents: Boolean = false,
     val foldedParents: Set<String> = emptySet(),
-    /** 首页分组等折叠状态映射（主机组键为 `host:$hostId`，默认展开 `true`）。 */
+    /** 首页分组等折叠状态映射（主机组键为 `host:$hostId`，展开树项目键为 `project:$hostId/$path`）。 */
     val homeFolds: Map<String, Boolean> = emptyMap(),
     /** 本机保存的主机自定义顺序（仅影响当前设备上的展示顺序，不回写远端主机）。 */
     val hostOrder: List<String> = emptyList(),
     /** 首页项目布局偏好：按电脑分组（默认）或平铺列表。 */
     val homeProjectLayout: HomeProjectLayout = HomeProjectLayout.COMPUTER,
+    /** 首页项目浏览样式偏好：两层项目列表（默认）或桌面同款展开树。 */
+    val homeProjectStyle: HomeProjectStyle = HomeProjectStyle.DRILLDOWN,
     /** 首页项目排序偏好：自定义拖拽（默认）、最近活跃或按名称。 */
     val homeProjectSort: HomeProjectSort = HomeProjectSort.CUSTOM,
     /** 首页是否显示尚无任何会话的空项目（默认开启）。 */
@@ -400,6 +404,9 @@ class AppModel(val context: Context) {
             hostOrder = readStringListPref(HomeDisplayStorageKeys.HOST_ORDER),
             homeProjectLayout = HomeProjectLayout.fromRawValue(
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_LAYOUT, null),
+            ),
+            homeProjectStyle = HomeProjectStyle.fromRawValue(
+                prefs.getString(HomeDisplayStorageKeys.PROJECT_STYLE, null),
             ),
             homeProjectSort = HomeProjectSort.fromRawValue(
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_SORT, null),
@@ -822,6 +829,13 @@ class AppModel(val context: Context) {
         _state.update { it.copy(homeProjectLayout = layout) }
     }
 
+    /** 持久化并更新首页项目浏览样式偏好（两层项目列表 / 展开树）。 */
+    fun setHomeProjectStyle(style: HomeProjectStyle) {
+        if (_state.value.homeProjectStyle == style) return
+        prefs.edit().putString(HomeDisplayStorageKeys.PROJECT_STYLE, style.rawValue).apply()
+        _state.update { it.copy(homeProjectStyle = style) }
+    }
+
     /** 持久化并更新首页项目排序偏好（自定义 / 最近活跃 / 按名称）。 */
     fun setHomeProjectSort(sort: HomeProjectSort) {
         if (_state.value.homeProjectSort == sort) return
@@ -1131,6 +1145,7 @@ class AppModel(val context: Context) {
             finishWelcome()
         }
         val context = buildExternalSessionContext(hostId, sessionId, routineIdHint = routineIdHint)
+        val projectStyle = _state.value.homeProjectStyle
         val currentTab = _state.value.section.toExternalTab()
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
             sec.toExternalTab() to list.map { it.toExternalRoute() }
@@ -1143,10 +1158,14 @@ class AppModel(val context: Context) {
                 sessionId = sessionId,
                 context = context,
                 hintRoutine = hintRoutine,
+                projectStyle = projectStyle,
             )
         ) {
-            ExternalNavigationAction.KeepCurrent -> Unit
+            ExternalNavigationAction.KeepCurrent -> {
+                ensureTreeProjectExpandedForExternal(context)
+            }
             is ExternalNavigationAction.Replace -> {
+                ensureTreeProjectExpandedForExternal(context)
                 pendingBackfillSession = if (action.needsBackfill) hostId to sessionId else null
                 val section = action.tab.toAppSection()
                 val routes = action.stack.map {
@@ -1174,6 +1193,7 @@ class AppModel(val context: Context) {
         val projectPath = task?.projectPath
         val projectKnown = !projectPath.isNullOrEmpty() &&
             hostState.projects.any { it.path == projectPath && it.archivedAt == null }
+        val projectStyle = _state.value.homeProjectStyle
         val currentTab = _state.value.section.toExternalTab()
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
             sec.toExternalTab() to list.map { it.toExternalRoute() }
@@ -1186,10 +1206,18 @@ class AppModel(val context: Context) {
                 taskId = taskId,
                 projectPath = projectPath,
                 projectKnown = projectKnown,
+                projectStyle = projectStyle,
             )
         ) {
-            ExternalNavigationAction.KeepCurrent -> Unit
+            ExternalNavigationAction.KeepCurrent -> {
+                if (projectStyle == HomeProjectStyle.TREE && !projectPath.isNullOrEmpty() && projectKnown) {
+                    setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
+                }
+            }
             is ExternalNavigationAction.Replace -> {
+                if (projectStyle == HomeProjectStyle.TREE && !projectPath.isNullOrEmpty() && projectKnown) {
+                    setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
+                }
                 pendingBackfillSession = null
                 _externalNavQueue.value = ExternalNavCommand(
                     section = action.tab.toAppSection(),
@@ -1239,11 +1267,14 @@ class AppModel(val context: Context) {
             routineIdHint = routineIdHint,
         ) ?: return
         val section = _state.value.section
+        val projectStyle = _state.value.homeProjectStyle
+        ensureTreeProjectExpandedForExternal(context)
         val currentStack = activeTabStacks[section].orEmpty()
         val backfilled = ExternalNavigationPlanner.backfillSession(
             tab = section.toExternalTab(),
             currentStack = currentStack.map { it.toExternalRoute() },
             context = context,
+            projectStyle = projectStyle,
         )
         pendingBackfillSession = null
         if (backfilled != null) {
@@ -1252,6 +1283,21 @@ class AppModel(val context: Context) {
                 stack = backfilled.map { it.toAppRoute(hostModels = hostModels) },
                 needsBackfill = false,
             )
+        }
+    }
+
+    /** 展开树模式下从外部入口打开普通项目/无项目会话时，自动展开对应项目以便返回首页即见上下文。 */
+    private fun ensureTreeProjectExpandedForExternal(context: ExternalSessionContext?) {
+        if (_state.value.homeProjectStyle != HomeProjectStyle.TREE || context == null) return
+        when (context.origin) {
+            SessionOrigin.USER, SessionOrigin.SUBAGENT, SessionOrigin.UNKNOWN, SessionOrigin.TASK -> {
+                if (context.scratch) {
+                    setHomeFold(homeProjectFoldKey(context.hostId, null), true)
+                } else if (context.projectPath.isNotEmpty() && context.projectKnown) {
+                    setHomeFold(homeProjectFoldKey(context.hostId, context.projectPath), true)
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -1777,10 +1823,9 @@ class AppModel(val context: Context) {
             writeStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER, nextFlatOrder)
         }
         val hostFoldKey = "host:$hostId"
-        val nextHomeFolds = if (hostFoldKey in curState.homeFolds) {
-            curState.homeFolds - hostFoldKey
-        } else {
-            curState.homeFolds
+        val projectFoldPrefix = "project:$hostId/"
+        val nextHomeFolds = curState.homeFolds.filterKeys { key ->
+            key != hostFoldKey && !key.startsWith(projectFoldPrefix)
         }
         if (nextHomeFolds != curState.homeFolds) {
             writeBooleanMapPref(KEY_HOME_FOLDS, nextHomeFolds)

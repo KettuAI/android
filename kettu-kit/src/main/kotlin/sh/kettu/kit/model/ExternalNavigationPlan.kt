@@ -67,7 +67,12 @@ object ExternalNavigationPlanner {
         val needsBackfill: Boolean,
     )
 
-    /** Plans target tab and back stack for opening a session from an external entry point. */
+    /**
+     * 规划从外部入口（通知、实时活动、小组件、深链）打开会话时的目标 Tab 与返回栈。
+     *
+     * 当 [projectStyle] 为 [HomeProjectStyle.TREE] 时，普通项目与无项目会话直接落回 Home，
+     * 不再强行插入 `Project` / `NoProject` 中间层（由首页展开树承接上下文）。
+     */
     fun planSession(
         currentTab: ExternalNavTab,
         currentStacks: Map<ExternalNavTab, List<ExternalNavRoute>>,
@@ -75,8 +80,9 @@ object ExternalNavigationPlanner {
         sessionId: String,
         context: ExternalSessionContext?,
         hintRoutine: Boolean = false,
+        projectStyle: HomeProjectStyle = HomeProjectStyle.DRILLDOWN,
     ): ExternalNavigationAction {
-        val target = desiredSessionTarget(hostId, sessionId, context, hintRoutine)
+        val target = desiredSessionTarget(hostId, sessionId, context, hintRoutine, projectStyle)
         val currentStack = currentStacks[currentTab].orEmpty()
 
         // Rule 1: Already viewing the target page — keep the existing back stack intact.
@@ -118,7 +124,10 @@ object ExternalNavigationPlanner {
         )
     }
 
-    /** Plans target tab and back stack for opening a workflow task from an external entry point. */
+    /**
+     * 规划从外部入口打开工作流任务时的目标 Tab 与返回栈。
+     * 展开树模式下直接 `[Task]` 落回 Home，两层列表模式下保留 `[Project, Task]`。
+     */
     fun planTask(
         currentTab: ExternalNavTab,
         currentStacks: Map<ExternalNavTab, List<ExternalNavRoute>>,
@@ -126,6 +135,7 @@ object ExternalNavigationPlanner {
         taskId: String,
         projectPath: String?,
         projectKnown: Boolean,
+        projectStyle: HomeProjectStyle = HomeProjectStyle.DRILLDOWN,
     ): ExternalNavigationAction {
         val leaf = ExternalNavRoute.Task(hostId, taskId)
         val currentStack = currentStacks[currentTab].orEmpty()
@@ -133,7 +143,7 @@ object ExternalNavigationPlanner {
             return ExternalNavigationAction.KeepCurrent
         }
 
-        val parent = if (!projectPath.isNullOrEmpty() && projectKnown) {
+        val parent = if (projectStyle == HomeProjectStyle.DRILLDOWN && !projectPath.isNullOrEmpty() && projectKnown) {
             ExternalNavRoute.Project(hostId, projectPath)
         } else {
             null
@@ -160,14 +170,14 @@ object ExternalNavigationPlanner {
     }
 
     /**
-     * Computes a silent parent backfill stack once cold-start session metadata arrives.
-     * Returns null if the user already navigated away, already has parent routes, or if the
-     * resolved target belongs to a different tab (avoiding disruptive tab jumps).
+     * 冷启动会话元数据到达后静默补全父级路由。
+     * 展开树模式下不会为普通项目或无项目会话回填 `Project` / `NoProject` 中间层。
      */
     fun backfillSession(
         tab: ExternalNavTab,
         currentStack: List<ExternalNavRoute>,
         context: ExternalSessionContext,
+        projectStyle: HomeProjectStyle = HomeProjectStyle.DRILLDOWN,
     ): List<ExternalNavRoute>? {
         if (currentStack.size != 1) return null
         val only = currentStack.first()
@@ -183,6 +193,7 @@ object ExternalNavigationPlanner {
             sessionId = context.sessionId,
             context = context,
             hintRoutine = tab == ExternalNavTab.ROUTINES,
+            projectStyle = projectStyle,
         )
         if (target.tab != tab || target.parents.isEmpty()) return null
         return target.parents + only
@@ -206,6 +217,7 @@ object ExternalNavigationPlanner {
         sessionId: String,
         context: ExternalSessionContext?,
         hintRoutine: Boolean,
+        projectStyle: HomeProjectStyle,
     ): DesiredTarget {
         if (context == null) {
             return if (hintRoutine) {
@@ -285,7 +297,11 @@ object ExternalNavigationPlanner {
             SessionOrigin.TASK -> {
                 val leaf = ExternalNavRoute.Session(hostId, sessionId)
                 val parents = mutableListOf<ExternalNavRoute>()
-                if (!context.scratch && context.projectPath.isNotEmpty() && context.projectKnown) {
+                if (projectStyle == HomeProjectStyle.DRILLDOWN &&
+                    !context.scratch &&
+                    context.projectPath.isNotEmpty() &&
+                    context.projectKnown
+                ) {
                     parents.add(ExternalNavRoute.Project(hostId, context.projectPath))
                 }
                 if (!context.taskId.isNullOrEmpty()) {
@@ -300,7 +316,15 @@ object ExternalNavigationPlanner {
             }
             SessionOrigin.USER, SessionOrigin.SUBAGENT, SessionOrigin.UNKNOWN -> {
                 val leaf = ExternalNavRoute.Session(hostId, sessionId)
-                if (context.scratch) {
+                if (projectStyle == HomeProjectStyle.TREE) {
+                    // 展开树模式下直接返回首页（由首页自动展开所属项目）
+                    DesiredTarget(
+                        tab = ExternalNavTab.SESSIONS,
+                        parents = emptyList(),
+                        leaf = leaf,
+                        needsBackfill = false,
+                    )
+                } else if (context.scratch) {
                     DesiredTarget(
                         tab = ExternalNavTab.SESSIONS,
                         parents = listOf(ExternalNavRoute.NoProject(hostId)),

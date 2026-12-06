@@ -11,6 +11,7 @@ class HomeDisplayTest {
     fun `存储键名与枚举原始值与三端规格保持严格一致`() {
         assertEquals("homeHostOrder", HomeDisplayStorageKeys.HOST_ORDER)
         assertEquals("homeProjectLayout", HomeDisplayStorageKeys.PROJECT_LAYOUT)
+        assertEquals("homeProjectStyle", HomeDisplayStorageKeys.PROJECT_STYLE)
         assertEquals("homeProjectSort", HomeDisplayStorageKeys.PROJECT_SORT)
         assertEquals("homeShowEmptyProjects", HomeDisplayStorageKeys.SHOW_EMPTY_PROJECTS)
         assertEquals("homeFlatProjectOrder", HomeDisplayStorageKeys.FLAT_PROJECT_ORDER)
@@ -20,11 +21,20 @@ class HomeDisplayTest {
         assertEquals(HomeProjectLayout.COMPUTER, HomeProjectLayout.fromRawValue("computer"))
         assertEquals(HomeProjectLayout.FLAT, HomeProjectLayout.fromRawValue("flat"))
 
+        assertEquals(HomeProjectStyle.DRILLDOWN, HomeProjectStyle.fromRawValue(null))
+        assertEquals(HomeProjectStyle.DRILLDOWN, HomeProjectStyle.fromRawValue("unknown"))
+        assertEquals(HomeProjectStyle.DRILLDOWN, HomeProjectStyle.fromRawValue("drilldown"))
+        assertEquals(HomeProjectStyle.TREE, HomeProjectStyle.fromRawValue("tree"))
+
         assertEquals(HomeProjectSort.CUSTOM, HomeProjectSort.fromRawValue(null))
         assertEquals(HomeProjectSort.CUSTOM, HomeProjectSort.fromRawValue("unknown"))
         assertEquals(HomeProjectSort.CUSTOM, HomeProjectSort.fromRawValue("custom"))
         assertEquals(HomeProjectSort.RECENT, HomeProjectSort.fromRawValue("recent"))
         assertEquals(HomeProjectSort.NAME, HomeProjectSort.fromRawValue("name"))
+
+        assertEquals("project:h1//work/app", homeProjectFoldKey("h1", "/work/app"))
+        assertEquals("project:h1/:none", homeProjectFoldKey("h1", null))
+        assertEquals(5, HOME_TREE_ROWS_SHOWN)
     }
 
     @Test
@@ -218,5 +228,112 @@ class HomeDisplayTest {
             locale = Locale.US,
         )
         assertEquals(listOf("2", "3", "1"), byName.map { it.id })
+    }
+
+    @Test
+    fun `resolveHomeTreeExpanded 准确执行空项目恒折叠、活跃优先与全空闲前两项展开及显式覆盖`() {
+        val emptyKey = homeProjectFoldKey("h1", "/empty")
+        val p1 = homeProjectFoldKey("h1", "/p1")
+        val p2 = homeProjectFoldKey("h1", "/p2")
+        val p3 = homeProjectFoldKey("h1", "/p3")
+        val p4 = homeProjectFoldKey("h1", "/p4")
+
+        // 1. 存在活跃项目时：空项目恒 false，仅活跃项目默认展开
+        val activeProjects = listOf(
+            HomeTreeProjectMeta(id = emptyKey, isEmpty = true, hasActiveAttention = true),
+            HomeTreeProjectMeta(id = p1, isEmpty = false, hasActiveAttention = false),
+            HomeTreeProjectMeta(id = p2, isEmpty = false, hasActiveAttention = true),
+            HomeTreeProjectMeta(id = p3, isEmpty = false, hasActiveAttention = false),
+            HomeTreeProjectMeta(id = p4, isEmpty = false, hasActiveAttention = true),
+        )
+        assertEquals(
+            mapOf(
+                emptyKey to false,
+                p1 to false,
+                p2 to true,
+                p3 to false,
+                p4 to true,
+            ),
+            resolveHomeTreeExpanded(activeProjects, savedFolds = emptyMap()),
+        )
+
+        // 2. 显式映射优先于默认策略，但空项目即使映射为 true 也恒为 false
+        assertEquals(
+            mapOf(
+                emptyKey to false,
+                p1 to true,
+                p2 to false,
+                p3 to false,
+                p4 to true,
+            ),
+            resolveHomeTreeExpanded(
+                activeProjects,
+                savedFolds = mapOf(emptyKey to true, p1 to true, p2 to false),
+            ),
+        )
+
+        // 3. 全局无活跃项目时：跳过空项目，默认展开前 2 个非空项目，其余折叠
+        val idleProjects = listOf(
+            HomeTreeProjectMeta(id = emptyKey, isEmpty = true, hasActiveAttention = false),
+            HomeTreeProjectMeta(id = p1, isEmpty = false, hasActiveAttention = false),
+            HomeTreeProjectMeta(id = p2, isEmpty = false, hasActiveAttention = false),
+            HomeTreeProjectMeta(id = p3, isEmpty = false, hasActiveAttention = false),
+        )
+        assertEquals(
+            mapOf(
+                emptyKey to false,
+                p1 to true,
+                p2 to true,
+                p3 to false,
+            ),
+            resolveHomeTreeExpanded(idleProjects, savedFolds = emptyMap()),
+        )
+
+        // 用户折叠了前 2 项之一后，不应导致后面的项目意外自动弹开
+        assertEquals(
+            mapOf(
+                emptyKey to false,
+                p1 to false,
+                p2 to true,
+                p3 to false,
+            ),
+            resolveHomeTreeExpanded(idleProjects, savedFolds = mapOf(p1 to false)),
+        )
+
+        // 空列表返回空映射
+        assertEquals(emptyMap<String, Boolean>(), resolveHomeTreeExpanded(emptyList(), emptyMap()))
+    }
+
+    @Test
+    fun `limitHomeTreeRows 复用 5 条上限并保序保活后续运行中与待审批会话`() {
+        data class StubSession(val id: String, val active: Boolean)
+
+        val short = listOf(
+            StubSession("s1", false),
+            StubSession("s2", true),
+            StubSession("s3", false),
+        )
+        assertEquals(short, limitHomeTreeRows(short) { it.active })
+
+        val exact = (1..5).map { StubSession("s$it", false) }
+        assertEquals(exact, limitHomeTreeRows(exact) { it.active })
+
+        val long = listOf(
+            StubSession("s1", false),
+            StubSession("s2", true),
+            StubSession("s3", false),
+            StubSession("s4", false),
+            StubSession("s5", false),
+            StubSession("s6", false),
+            StubSession("s7", true),
+            StubSession("s8", false),
+            StubSession("s9", true),
+        )
+        val limited = limitHomeTreeRows(long, maxShown = 5) { it.active }
+        assertEquals(listOf("s1", "s2", "s3", "s4", "s5", "s7", "s9"), limited.map { it.id })
+
+        // maxShown 为 0 时仅保留保活项
+        val zeroLimit = limitHomeTreeRows(long, maxShown = 0) { it.active }
+        assertEquals(listOf("s2", "s7", "s9"), zeroLimit.map { it.id })
     }
 }
