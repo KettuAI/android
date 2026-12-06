@@ -551,7 +551,9 @@ class LiveUpdateReducer {
 
             val waitingRequests = waitingList.sumOf { it.effectivePermissionCount }
             val startedAtMs = leadTracked?.startedAtMs ?: lead.turnStartedAtMs ?: nowMs
-            val canFetchDigest = !leadRedacted && lead.hostOnline && allActive.size == 1
+            // Always fetch lead-session digest while online & unredacted so multi-session cards
+            // still show the lead session's real active plan step or prompt (1:1 iOS Live Activity).
+            val canFetchDigest = !leadRedacted && lead.hostOnline
 
             return LiveUpdateState(
                 phase = phase,

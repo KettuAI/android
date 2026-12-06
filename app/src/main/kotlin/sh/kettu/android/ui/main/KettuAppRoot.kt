@@ -4,24 +4,31 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +45,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -69,6 +75,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -91,8 +98,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -767,6 +774,18 @@ private fun PhoneMainShell(
     }
 }
 
+private val TabDockPillSpring = spring<Float>(
+    dampingRatio = 0.78f,
+    stiffness = 430f,
+)
+
+private fun AppSection.tabOrder(): Int = when (this) {
+    AppSection.Sessions -> 0
+    AppSection.Artifacts -> 1
+    AppSection.Routines -> 2
+    AppSection.Usage -> 3
+}
+
 @Composable
 private fun PhoneTabRootContent(
     app: AppModel,
@@ -782,14 +801,10 @@ private fun PhoneTabRootContent(
     val colors = Palette.colors
     val hazeState = rememberKettuHazeState()
     val usageTopBarRefresh = remember { TopBarRefreshActionState() }
-    var topBarScrolled by remember { mutableStateOf(false) }
-
-    LaunchedEffect(section) {
-        topBarScrolled = false
-    }
+    val topBarScrolledBySection = remember { mutableStateMapOf<AppSection, Boolean>() }
 
     val topBarVeilAlpha by animateFloatAsState(
-        targetValue = if (topBarScrolled) 1f else 0f,
+        targetValue = if (topBarScrolledBySection[section] == true) 1f else 0f,
         animationSpec = tween(durationMillis = 160),
         label = "phoneTopBarVeil",
     )
@@ -799,7 +814,7 @@ private fun PhoneTabRootContent(
     CompositionLocalProvider(
         LocalKettuHazeState provides hazeState,
         LocalTopBarOverlayPadding provides topBarOverlayPadding,
-        LocalTopBarScrollReporter provides { scrolled -> topBarScrolled = scrolled },
+        LocalTopBarScrollReporter provides { scrolled -> topBarScrolledBySection[section] = scrolled },
         LocalUsageTopBarRefreshState provides usageTopBarRefresh,
     ) {
         Box(
@@ -813,17 +828,39 @@ private fun PhoneTabRootContent(
                     .fillMaxSize()
                     .kettuHazeSource(hazeState),
             ) {
-                Crossfade(
+                AnimatedContent(
                     targetState = section,
-                    animationSpec = tween(durationMillis = 140),
-                    label = "primaryTabCrossfade",
-                ) { activeSection ->
-                    saveableStateHolder.SaveableStateProvider("tab_content:${activeSection.name}") {
-                        PrimarySectionContent(
-                            section = activeSection,
-                            app = app,
-                            onNavigate = onNavigate,
+                    transitionSpec = {
+                        val forward = targetState.tabOrder() >= initialState.tabOrder()
+                        val direction = if (forward) 1 else -1
+                        val enter = fadeIn(
+                            animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                        ) + slideInHorizontally(
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                            initialOffsetX = { (it * 0.045f * direction).roundToInt() },
                         )
+                        val exit = fadeOut(
+                            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+                        ) + slideOutHorizontally(
+                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                            targetOffsetX = { (-it * 0.03f * direction).roundToInt() },
+                        )
+                        enter togetherWith exit using SizeTransform(clip = false)
+                    },
+                    label = "primaryTabTransition",
+                ) { activeSection ->
+                    CompositionLocalProvider(
+                        LocalTopBarScrollReporter provides { scrolled ->
+                            topBarScrolledBySection[activeSection] = scrolled
+                        },
+                    ) {
+                        saveableStateHolder.SaveableStateProvider("tab_content:${activeSection.name}") {
+                            PrimarySectionContent(
+                                section = activeSection,
+                                app = app,
+                                onNavigate = onNavigate,
+                            )
+                        }
                     }
                 }
             }
@@ -912,33 +949,46 @@ private fun PhoneUnifiedTopBar(
 
         Spacer(Modifier.weight(1f))
 
-        // Trailing circular glass action controls (Overview / New routine + Search)
+        // Trailing circular glass action controls (Overview / New routine / Refresh + Search)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            if (section == AppSection.Sessions) {
-                OverviewGlassActionButton(
-                    hosts = hosts,
-                    onClick = onOpenOverview,
-                )
-            } else if (section == AppSection.Routines) {
-                KettuGlassIconButton(
-                    icon = KettuIcon.Plus,
-                    contentDescription = KettuStrings.t("New routine"),
-                    onClick = { onNavigate(AppRoute.NewRoutine(app.state.value.hostFilter)) },
-                    iconSize = 18.dp,
-                )
-            } else if (section == AppSection.Usage) {
-                val usageRefresh = LocalUsageTopBarRefreshState.current
-                KettuGlassIconButton(
-                    icon = KettuIcon.Refresh,
-                    contentDescription = KettuStrings.t("Refresh"),
-                    onClick = { usageRefresh?.onRefresh?.invoke() },
-                    enabled = usageRefresh?.enabled == true,
-                    loading = usageRefresh?.busy == true,
-                    iconSize = 18.dp,
-                )
+            AnimatedContent(
+                targetState = section,
+                transitionSpec = {
+                    val enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.86f, animationSpec = tween(180, easing = FastOutSlowInEasing))
+                    val exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
+                        scaleOut(targetScale = 0.86f, animationSpec = tween(110, easing = FastOutSlowInEasing))
+                    enter togetherWith exit
+                },
+                label = "topBarSectionAction",
+            ) { activeSection ->
+                when (activeSection) {
+                    AppSection.Sessions -> OverviewGlassActionButton(
+                        hosts = hosts,
+                        onClick = onOpenOverview,
+                    )
+                    AppSection.Routines -> KettuGlassIconButton(
+                        icon = KettuIcon.Plus,
+                        contentDescription = KettuStrings.t("New routine"),
+                        onClick = { onNavigate(AppRoute.NewRoutine(app.state.value.hostFilter)) },
+                        iconSize = 18.dp,
+                    )
+                    AppSection.Usage -> {
+                        val usageRefresh = LocalUsageTopBarRefreshState.current
+                        KettuGlassIconButton(
+                            icon = KettuIcon.Refresh,
+                            contentDescription = KettuStrings.t("Refresh"),
+                            onClick = { usageRefresh?.onRefresh?.invoke() },
+                            enabled = usageRefresh?.enabled == true,
+                            loading = usageRefresh?.busy == true,
+                            iconSize = 18.dp,
+                        )
+                    }
+                    AppSection.Artifacts -> Spacer(Modifier.size(0.dp))
+                }
             }
             KettuGlassIconButton(
                 icon = KettuIcon.Search,
@@ -1005,7 +1055,7 @@ private fun UserAvatarButton(
     }
 }
 
-/** Floating Liquid Glass 4-tab dock with spring-animated sliding active pill + detached circular `+` compose button. */
+/** Floating Liquid Glass 4-tab dock with spring-sliding active lens, finger scrubbing, and detached circular `+` compose button. */
 @Composable
 private fun PhoneFloatingBottomBar(
     section: AppSection,
@@ -1016,6 +1066,7 @@ private fun PhoneFloatingBottomBar(
 ) {
     val colors = Palette.colors
     val haptics = rememberKettuHaptics()
+    val scope = rememberCoroutineScope()
     val tabs = listOf(
         Triple(AppSection.Sessions, KettuStrings.t("Sessions"), KettuIcon.Sessions),
         Triple(AppSection.Artifacts, KettuStrings.t("Artifacts"), KettuIcon.Artifacts),
@@ -1024,13 +1075,27 @@ private fun PhoneFloatingBottomBar(
     )
     val dockHeight = if (showLabels) 58.dp else 54.dp
     val selectedIndex = tabs.indexOfFirst { it.first == section }.coerceAtLeast(0)
+    val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+    val currentOnSelectSection by rememberUpdatedState(onSelectSection)
+
+    val pillPos = remember { Animatable(selectedIndex.toFloat()) }
+    var isDragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedIndex, isDragging) {
+        if (!isDragging) {
+            pillPos.animateTo(
+                targetValue = selectedIndex.toFloat(),
+                animationSpec = TabDockPillSpring,
+            )
+        }
+    }
 
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Floating frosted-glass 4-tab dock capsule with spring-sliding indicator pill
+        // Floating frosted-glass 4-tab dock capsule with spring-sliding indicator pill + live finger scrub
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1044,34 +1109,89 @@ private fun PhoneFloatingBottomBar(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = if (showLabels) 6.dp else 5.dp, vertical = 5.dp),
+                    .padding(horizontal = if (showLabels) 6.dp else 5.dp, vertical = 5.dp)
+                    .pointerInput(tabs.size) {
+                        var dragX = 0f
+                        var lastIndex = -1
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                isDragging = true
+                                dragX = startOffset.x
+                                lastIndex = currentSelectedIndex
+                                val slotW = size.width.toFloat() / tabs.size
+                                val pos = tabSlotPositionFromOffset(dragX, slotW, tabs.size)
+                                scope.launch { pillPos.snapTo(pos) }
+                                val idx = nearestTabIndex(pos, tabs.size)
+                                if (idx != lastIndex) {
+                                    lastIndex = idx
+                                    haptics.segmentFrequentTick()
+                                    currentOnSelectSection(tabs[idx].first)
+                                }
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragX += dragAmount
+                                val slotW = size.width.toFloat() / tabs.size
+                                val pos = tabSlotPositionFromOffset(dragX, slotW, tabs.size)
+                                scope.launch { pillPos.snapTo(pos) }
+                                val idx = nearestTabIndex(pos, tabs.size)
+                                if (idx != lastIndex) {
+                                    lastIndex = idx
+                                    haptics.segmentFrequentTick()
+                                    currentOnSelectSection(tabs[idx].first)
+                                }
+                            },
+                        )
+                    },
             ) {
                 val tabWidth = maxWidth / tabs.size
-                val indicatorOffsetState = animateDpAsState(
-                    targetValue = tabWidth * selectedIndex,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
-                    label = "tabDockSlidingPill",
-                )
+                val slotWidthPx = constraints.maxWidth.toFloat() / tabs.size
                 val pillFill = if (colors.isDark) {
-                    colors.raised.copy(alpha = 0.88f)
+                    colors.raised.copy(alpha = if (isDragging) 0.94f else 0.88f)
                 } else {
-                    colors.subtle.copy(alpha = 0.92f)
+                    colors.subtle.copy(alpha = if (isDragging) 0.96f else 0.92f)
                 }
-                val pillBorder = if (colors.isDark) {
-                    Color.White.copy(alpha = 0.12f)
+                val pillSpecularBorder = if (colors.isDark) {
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (isDragging) 0.28f else 0.18f),
+                            Color.White.copy(alpha = 0.04f),
+                        ),
+                    )
                 } else {
-                    Color.Black.copy(alpha = 0.06f)
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (isDragging) 0.95f else 0.75f),
+                            Color.Black.copy(alpha = 0.07f),
+                        ),
+                    )
                 }
 
-                // Sliding active pill positioned in the layout phase for 120Hz zero-recomposition motion.
+                // Sliding Liquid Glass lens positioned & stretched entirely in graphicsLayer for 120Hz fluidity.
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
                         .width(tabWidth)
                         .fillMaxHeight()
+                        .graphicsLayer {
+                            val pos = pillPos.value
+                            translationX = pos * slotWidthPx
+                            val (sx, sy) = computeTabPillLiquidScale(
+                                currentPosition = pos,
+                                targetIndex = selectedIndex,
+                                isDragging = isDragging,
+                            )
+                            scaleX = sx
+                            scaleY = sy
+                        }
                         .clip(CircleShape)
                         .background(pillFill)
-                        .border(0.5.dp, pillBorder, CircleShape),
+                        .border(0.75.dp, pillSpecularBorder, CircleShape),
                 )
 
                 Row(
@@ -1080,10 +1200,16 @@ private fun PhoneFloatingBottomBar(
                 ) {
                     tabs.forEach { (tabSection, label, icon) ->
                         val selected = section == tabSection
+                        val tabInteraction = remember { MutableInteractionSource() }
                         val contentTint by animateColorAsState(
                             targetValue = if (selected) colors.ink else colors.ink3,
-                            animationSpec = tween(durationMillis = 140),
+                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
                             label = "tabItemTint",
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.06f else 1.0f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                            label = "tabIconScale",
                         )
                         Box(
                             modifier = Modifier
@@ -1094,12 +1220,14 @@ private fun PhoneFloatingBottomBar(
                                     role = Role.Tab
                                     this.selected = selected
                                 }
-                                .kettuPressScale(pressedScale = 0.94f)
+                                .kettuPressScale(pressedScale = 0.90f, interactionSource = tabInteraction)
                                 .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
+                                    interactionSource = tabInteraction,
                                     indication = null,
                                 ) {
-                                    haptics.segmentTick()
+                                    if (!selected) {
+                                        haptics.segmentTick()
+                                    }
                                     onSelectSection(tabSection)
                                 },
                             contentAlignment = Alignment.Center,
@@ -1112,6 +1240,10 @@ private fun PhoneFloatingBottomBar(
                                     icon = icon,
                                     size = if (showLabels) 19.dp else 21.dp,
                                     tint = contentTint,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    },
                                 )
                                 if (showLabels) {
                                     Spacer(Modifier.height(2.dp))
@@ -1134,6 +1266,7 @@ private fun PhoneFloatingBottomBar(
 
         // Detached frosted-glass circular "+" compose button
         val newSessionLabel = KettuStrings.t("New session")
+        val composeInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .size(dockHeight)
@@ -1141,13 +1274,17 @@ private fun PhoneFloatingBottomBar(
                     contentDescription = newSessionLabel
                     role = Role.Button
                 }
-                .kettuPressScale(pressedScale = 0.92f)
+                .kettuPressScale(pressedScale = 0.91f, interactionSource = composeInteraction)
                 .kettuGlass(
                     shape = CircleShape,
                     style = KettuGlassStyle.Surface,
                     shadowElevation = 10.dp,
                 )
-                .clickable(onClick = onNewSession),
+                .clickable(
+                    interactionSource = composeInteraction,
+                    indication = null,
+                    onClick = onNewSession,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             KettuIconView(
