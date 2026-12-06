@@ -8,6 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +26,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -41,11 +46,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -54,17 +62,24 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
@@ -96,6 +111,8 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuRaise
+import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -104,6 +121,8 @@ import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
+import sh.kettu.android.ui.common.kettuRaised
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.ComputerDot
@@ -115,6 +134,8 @@ import sh.kettu.android.ui.requests.rememberGlobalNeedItems
 import sh.kettu.kit.account.AccountStatus
 import sh.kettu.kit.model.BotRequestStatus
 import sh.kettu.kit.model.BotStatus
+import sh.kettu.kit.model.HomeProjectLayout
+import sh.kettu.kit.model.HomeProjectSort
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
@@ -155,12 +176,29 @@ fun HomeScreen(
     }
     val visiblePairs = visibleHosts.mapNotNull { h -> allHostStates[h.id]?.let { h to it } }
     val several = allHosts.size > 1 && filteredHost == null
+    val isGrouped = several && appState.homeProjectLayout == HomeProjectLayout.COMPUTER
 
     val allTreesByHost = remember(visiblePairs) {
         visiblePairs.associate { (h, st) -> h.id to buildHostHomeTree(h, st) }
     }
     val visibleNodes = remember(allTreesByHost) { allTreesByHost.values.flatten() }
-    val homeProjects = remember(visiblePairs) { HomeProject.rows(visiblePairs) }
+    val snapshot = remember(
+        visiblePairs,
+        several,
+        appState.homeProjectLayout,
+        appState.homeProjectSort,
+        appState.homeShowEmptyProjects,
+        appState.homeFlatProjectOrder,
+    ) {
+        HomeProjectsSnapshot.build(
+            hostPairs = visiblePairs,
+            several = several,
+            layout = appState.homeProjectLayout,
+            sort = appState.homeProjectSort,
+            showEmpty = appState.homeShowEmptyProjects,
+            flatOrder = appState.homeFlatProjectOrder,
+        )
+    }
 
     val visibleBots = remember(visiblePairs, appState.homeBotOrder) {
         val raw = visiblePairs.flatMap { (h, st) ->
@@ -189,21 +227,22 @@ fun HomeScreen(
     ReportDrawnWhen { allHosts.isEmpty() || allHostStates.values.any { it.loaded } }
 
     var editing by remember { mutableStateOf(false) }
-    var projectsMenuOpen by remember { mutableStateOf(false) }
+    var orderTab by remember { mutableStateOf(HomeOrderTab.PROJECTS) }
     var archivedPickerOpen by remember { mutableStateOf(false) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
     var idleCleanupOpen by remember { mutableStateOf(false) }
     var customizingProject by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var removingProject by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
 
-    LaunchedEffect(appState.hostFilter) {
+    LaunchedEffect(appState.hostFilter, appState.homeProjectLayout) {
         editing = false
+        orderTab = HomeOrderTab.PROJECTS
     }
 
-    // Periodic 30s ticker for live waiting/running project clocks.
+    // 每 30 秒刷新一次进行中或等待审批项目的相对时间
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val anyLiveActivity = remember(homeProjects) {
-        homeProjects.any { p ->
+    val anyLiveActivity = remember(snapshot.allDisplayedItems) {
+        snapshot.allDisplayedItems.any { p ->
             val l = p.line
             (l is HomeProject.Line.Waiting || l is HomeProject.Line.Running) &&
                 p.hostState.effectiveLinkVisual() == HostLinkVisual.Online
@@ -214,6 +253,30 @@ fun HomeScreen(
             delay(30_000L)
             nowMs = System.currentTimeMillis()
         }
+    }
+
+    val allHostsCollapsed = remember(visibleHosts, appState.homeFolds) {
+        visibleHosts.isNotEmpty() && visibleHosts.all {
+            !appState.isHomeFoldOpen(homeHostFoldKey(it.id), defaultOpen = true)
+        }
+    }
+
+    // 进入拖拽排序态：非自定义排序时自动切回自定义（平铺多机先写入当前视觉序列做种子防跳变）
+    val enterEditOrder: () -> Unit = {
+        if (appState.homeProjectSort != HomeProjectSort.CUSTOM) {
+            if (several && appState.homeProjectLayout == HomeProjectLayout.FLAT) {
+                app.seedFlatProjectOrder(snapshot.flatItems.map { it.id })
+            }
+            app.setHomeProjectSort(HomeProjectSort.CUSTOM)
+        }
+        orderTab = HomeOrderTab.PROJECTS
+        editing = true
+    }
+
+    // 一键全部折叠或全部展开当前可见主机分组
+    val toggleCollapseAll: () -> Unit = {
+        val nextOpen = allHostsCollapsed
+        app.setHomeFolds(visibleHosts.associate { homeHostFoldKey(it.id) to nextOpen })
     }
 
     val scopedHostIds = remember(visibleHosts) { visibleHosts.map { it.id }.toSet() }
@@ -238,6 +301,10 @@ fun HomeScreen(
     }
 
     val listState = rememberLazyListState()
+    val reorderState = rememberVerticalDragReorderState(listState)
+    LaunchedEffect(editing, orderTab) {
+        reorderState.endDrag(cancelled = true)
+    }
     val topBarOverlayPad = LocalTopBarOverlayPadding.current
     val reportTopBarScrolled = LocalTopBarScrollReporter.current
     val topBarScrolled by rememberLazyListScrolledState(listState)
@@ -263,8 +330,13 @@ fun HomeScreen(
         }
     }
 
+    val onlineHosts = remember(visiblePairs, nowMs) {
+        visiblePairs.filter { it.second.effectiveLinkVisual(nowMs) == HostLinkVisual.Online }
+    }
+
     LazyColumn(
         state = listState,
+        userScrollEnabled = reorderState.draggingItemKey == null,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app),
@@ -319,17 +391,15 @@ fun HomeScreen(
             }
         }
 
-        // 2. Horizontal scrolling Bots strip + 30-day idle Bots banner
-        val onlineCreator = visiblePairs.firstOrNull {
-            it.second.effectiveLinkVisual() == HostLinkVisual.Online
-        }?.first
-        if (visibleBots.isNotEmpty() || onlineCreator != null) {
+        // 2. 顶部跨机 Bots 横排（B3 方案）+ 30 天闲置清理提示
+        if (visibleBots.isNotEmpty() || onlineHosts.isNotEmpty()) {
             item(key = "home_bots_strip") {
                 HomeBotsStrip(
                     bots = visibleBots,
                     idleBots = idleBots,
                     allHostStates = allHostStates,
-                    onlineCreator = onlineCreator,
+                    onlineHosts = onlineHosts,
+                    several = several,
                     editing = editing,
                     onOpenBot = { hostId, botId -> onNavigate(AppRoute.BotPage(hostId, botId)) },
                     onNewBot = { host -> onNavigate(AppRoute.NewBot(hostId = host.id)) },
@@ -350,6 +420,7 @@ fun HomeScreen(
                         onNavigate(AppRoute.BotSettings(hostId, botId, BotSettingsTab.Role))
                     },
                     onTogglePause = { item -> item.host.setBotPaused(item.bot.id, !item.bot.paused) },
+                    onEditOrder = enterEditOrder,
                     onMoveBot = { movingKey, targetKey ->
                         val next = HomeBotOrder.move(
                             movingKey = movingKey,
@@ -381,81 +452,36 @@ fun HomeScreen(
                 )
             }
         } else {
-            // 3. Projects section header with `…` menu / Done toggle
+            // 3. Projects 标题栏与 M1 展示配置菜单（编辑态替换为蓝色 Done）
             item(key = "home_projects_header") {
-                val realProjectCount = homeProjects.count { it.project != null }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = KettuStrings.t("Projects"),
-                        style = KettuType.section.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                        color = colors.ink2,
-                    )
-                    if (realProjectCount > 0) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = realProjectCount.toString(),
-                            style = KettuType.facts.tabular,
-                            color = colors.ink3,
-                        )
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    if (editing) {
-                        Text(
-                            text = KettuStrings.t("Done"),
-                            style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.primaryInk,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { editing = false }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    } else {
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .clickable { projectsMenuOpen = true },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                KettuIconView(icon = KettuIcon.More, size = 17.dp, tint = colors.ink3)
-                            }
-                            DropdownMenu(
-                                expanded = projectsMenuOpen,
-                                onDismissRequest = { projectsMenuOpen = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Edit order"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
-                                    onClick = {
-                                        projectsMenuOpen = false
-                                        editing = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Archived sessions"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
-                                    onClick = {
-                                        projectsMenuOpen = false
-                                        if (visibleHosts.size == 1) {
-                                            onNavigate(AppRoute.ArchivedSessions(visibleHosts.first().id))
-                                        } else if (visibleHosts.size > 1) {
-                                            archivedPickerOpen = true
-                                        }
-                                    },
-                                )
-                            }
+                HomeProjectsSectionBar(
+                    count = snapshot.visibleProjectCount,
+                    several = several,
+                    grouped = isGrouped,
+                    editing = editing,
+                    layout = appState.homeProjectLayout,
+                    sort = appState.homeProjectSort,
+                    showEmptyProjects = appState.homeShowEmptyProjects,
+                    hiddenEmptyCount = snapshot.hiddenEmptyCount,
+                    allCollapsed = allHostsCollapsed,
+                    hostCount = visibleHosts.size,
+                    onSelectLayout = { app.setHomeProjectLayout(it) },
+                    onSelectSort = { app.setHomeProjectSort(it) },
+                    onToggleShowEmpty = { app.setHomeShowEmptyProjects(!appState.homeShowEmptyProjects) },
+                    onToggleCollapseAll = toggleCollapseAll,
+                    onEnterEditOrder = enterEditOrder,
+                    onDoneEditing = { editing = false },
+                    onOpenArchived = {
+                        if (visibleHosts.size == 1) {
+                            onNavigate(AppRoute.ArchivedSessions(visibleHosts.first().id))
+                        } else if (visibleHosts.size > 1) {
+                            archivedPickerOpen = true
                         }
-                    }
-                }
+                    },
+                )
             }
 
-            if (homeProjects.isEmpty() && filteredState != null) {
+            if (snapshot.flatItems.isEmpty() && snapshot.hiddenEmptyCount == 0 && filteredState != null) {
                 item(key = "home_projects_empty_scoped") {
                     Text(
                         text = if (filteredState.effectiveLinkVisual(nowMs) == HostLinkVisual.Online) {
@@ -469,119 +495,199 @@ fun HomeScreen(
                     )
                 }
             } else if (editing) {
-                // Edit order mode: No project fixed first, then per-host reorderable projects
-                val loose = homeProjects.filter { it.project == null }
-                items(loose, key = { "edit_${it.id}" }) { item ->
-                    HomeProjectEditRow(
-                        item = item,
-                        canMoveUp = false,
-                        canMoveDown = false,
-                        hint = KettuStrings.t("Always first"),
-                        onMoveUp = {},
-                        onMoveDown = {},
+                // 双模式真手势拖拽编辑态：
+                // - 多机按电脑分组：提供 Projects | Computers 分段（项目同步桌面，电脑顺序存本机）；
+                // - 多机平铺：单列表跨机自由拖拽（存本机 homeFlatProjectOrder）；
+                // - 单机视角：直接拖拽该项目列表（同步桌面）。
+                if (isGrouped) {
+                    item(key = "home_edit_order_tabs") {
+                        KettuSegmentedControl(
+                            options = listOf(
+                                HomeOrderTab.PROJECTS to KettuStrings.t("Projects"),
+                                HomeOrderTab.COMPUTERS to KettuStrings.t("Computers"),
+                            ),
+                            selected = orderTab,
+                            onSelect = { orderTab = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp),
+                        )
+                    }
+                    if (orderTab == HomeOrderTab.COMPUTERS) {
+                        homeOrderComputersItems(
+                            visiblePairs = visiblePairs,
+                            regionSnapshot = regionSnapshot,
+                            relayMain = app.regions.main,
+                            nowMs = nowMs,
+                            reorderState = reorderState,
+                            onMoveHost = { fromIdx, toIdx -> app.moveHost(fromIdx, toIdx) },
+                        )
+                    } else {
+                        homeOrderGroupedProjectItems(
+                            visiblePairs = visiblePairs,
+                            several = several,
+                            nowMs = nowMs,
+                            reorderState = reorderState,
+                        )
+                    }
+                } else if (several) {
+                    homeOrderFlatProjectItems(
+                        items = snapshot.allFlatEditableItems,
+                        nowMs = nowMs,
+                        reorderState = reorderState,
+                        onMoveFlat = { shownIds, fromIdx, toIdx ->
+                            app.moveFlatProject(shownIds, fromIdx, toIdx)
+                        },
+                    )
+                } else {
+                    homeOrderGroupedProjectItems(
+                        visiblePairs = visiblePairs,
+                        several = false,
+                        nowMs = nowMs,
+                        reorderState = reorderState,
                     )
                 }
-                for ((host, st) in visiblePairs) {
-                    val hostProjects = homeProjects.filter { it.host.id == host.id && it.project != null }
-                    if (hostProjects.isEmpty()) continue
-                    val online = st.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
-                    val movable = online && hostProjects.all { it.project?.canMove == true }
-                    if (several || !movable) {
-                        item(key = "edit_hdr_${host.id}") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                HostSystemIcon(system = st.platform, size = 13.dp, tint = colors.ink3)
-                                Text(
-                                    text = st.name,
-                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink2,
+            } else if (isGrouped) {
+                // 正常浏览态：按电脑分组（H1 紧凑分组头 + 可折叠持久化 + 隐藏行尾机器胶囊）
+                snapshot.groups.forEachIndexed { index, group ->
+                    val foldKey = homeHostFoldKey(group.id)
+                    val isOpen = appState.isHomeFoldOpen(foldKey, defaultOpen = true)
+                    item(key = "host_hdr_${group.id}") {
+                        HomeHostSectionHeader(
+                            group = group,
+                            isFirst = index == 0,
+                            collapsed = !isOpen,
+                            regionSnapshot = regionSnapshot,
+                            relayMain = app.regions.main,
+                            nowMs = nowMs,
+                            onToggle = { app.setHomeFold(foldKey, !isOpen) },
+                            onShowOnlyHost = { app.pickComputer(group.id) },
+                            onEditOrder = enterEditOrder,
+                            onOpenSettings = { onNavigate(AppRoute.Host(group.id)) },
+                        )
+                    }
+                    if (isOpen) {
+                        if (group.items.isEmpty() && group.hiddenEmptyCount > 0) {
+                            item(key = "host_empty_${group.id}") {
+                                HomeHostEmptyProjectsNote(
+                                    hiddenCount = group.hiddenEmptyCount,
+                                    onShowAll = { app.setHomeShowEmptyProjects(true) },
                                 )
-                                if (!movable) {
-                                    Text(
-                                        text = "· " + if (!online) {
-                                            KettuStrings.t("Offline")
+                            }
+                        } else if (group.items.isEmpty()) {
+                            item(key = "host_noproj_${group.id}") {
+                                HomeHostNoProjectsHint(hostState = group.hostState, nowMs = nowMs)
+                            }
+                        } else {
+                            items(group.items, key = { it.id }) { item ->
+                                HomeProjectRowItem(
+                                    item = item,
+                                    several = several,
+                                    showHostPill = false,
+                                    nowMs = nowMs,
+                                    openedSwipeKey = openedSwipeKey,
+                                    onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                    onOpen = {
+                                        if (item.project != null) {
+                                            onNavigate(AppRoute.Project(item.host.id, item.project.path))
                                         } else {
-                                            KettuStrings.t("Update Kettu to reorder")
-                                        },
-                                        style = KettuType.facts,
-                                        color = colors.ink3,
-                                    )
-                                }
+                                            onNavigate(AppRoute.NoProject(item.host.id))
+                                        }
+                                    },
+                                    onNewSession = {
+                                        onNavigate(
+                                            AppRoute.NewSession(
+                                                NewSessionTarget(
+                                                    hostId = item.host.id,
+                                                    projectPath = item.project?.path,
+                                                    noProject = item.project == null,
+                                                ),
+                                            ),
+                                        )
+                                    },
+                                    onMarkAllRead = {
+                                        item.host.markProjectAllRead(
+                                            projectPath = item.project?.path,
+                                            scratchOnly = item.project == null,
+                                        )
+                                    },
+                                    onOpenPanel = { kind ->
+                                        val sid = item.panelSession?.id
+                                        if (sid != null) {
+                                            onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
+                                        } else if (item.project != null) {
+                                            onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                                        }
+                                    },
+                                    onCustomizeIcon = {
+                                        item.project?.let { customizingProject = item.host to it }
+                                    },
+                                    onRemoveProject = {
+                                        item.project?.let { removingProject = item.host to it }
+                                    },
+                                )
                             }
                         }
                     }
-                    items(hostProjects.size, key = { idx -> "edit_${hostProjects[idx].id}" }) { idx ->
-                        val item = hostProjects[idx]
-                        val proj = item.project!!
-                        HomeProjectEditRow(
+                }
+            } else {
+                // 正常浏览态：平铺列表或单机视图
+                if (snapshot.flatItems.isEmpty() && snapshot.hiddenEmptyCount > 0) {
+                    item(key = "flat_empty_note") {
+                        HomeHostEmptyProjectsNote(
+                            hiddenCount = snapshot.hiddenEmptyCount,
+                            onShowAll = { app.setHomeShowEmptyProjects(true) },
+                        )
+                    }
+                } else {
+                    items(snapshot.flatItems, key = { it.id }) { item ->
+                        HomeProjectRowItem(
                             item = item,
-                            canMoveUp = movable && idx > 0,
-                            canMoveDown = movable && idx < hostProjects.lastIndex,
-                            hint = null,
-                            onMoveUp = {
-                                val targetBefore = hostProjects[idx - 1].project?.path
-                                host.moveProject(proj.path, before = targetBefore)
+                            several = several,
+                            showHostPill = several,
+                            nowMs = nowMs,
+                            openedSwipeKey = openedSwipeKey,
+                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                            onOpen = {
+                                if (item.project != null) {
+                                    onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                                } else {
+                                    onNavigate(AppRoute.NoProject(item.host.id))
+                                }
                             },
-                            onMoveDown = {
-                                val targetBefore = hostProjects.getOrNull(idx + 2)?.project?.path
-                                host.moveProject(proj.path, before = targetBefore)
+                            onNewSession = {
+                                onNavigate(
+                                    AppRoute.NewSession(
+                                        NewSessionTarget(
+                                            hostId = item.host.id,
+                                            projectPath = item.project?.path,
+                                            noProject = item.project == null,
+                                        ),
+                                    ),
+                                )
+                            },
+                            onMarkAllRead = {
+                                item.host.markProjectAllRead(
+                                    projectPath = item.project?.path,
+                                    scratchOnly = item.project == null,
+                                )
+                            },
+                            onOpenPanel = { kind ->
+                                val sid = item.panelSession?.id
+                                if (sid != null) {
+                                    onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
+                                } else if (item.project != null) {
+                                    onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                                }
+                            },
+                            onCustomizeIcon = {
+                                item.project?.let { customizingProject = item.host to it }
+                            },
+                            onRemoveProject = {
+                                item.project?.let { removingProject = item.host to it }
                             },
                         )
                     }
-                }
-            } else {
-                // Normal mode: stable 2-line HomeProjectRow items
-                items(homeProjects, key = { it.id }) { item ->
-                    HomeProjectRowItem(
-                        item = item,
-                        several = several,
-                        nowMs = nowMs,
-                        openedSwipeKey = openedSwipeKey,
-                        onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                        onOpen = {
-                            if (item.project != null) {
-                                onNavigate(AppRoute.Project(item.host.id, item.project.path))
-                            } else {
-                                onNavigate(AppRoute.NoProject(item.host.id))
-                            }
-                        },
-                        onNewSession = {
-                            onNavigate(
-                                AppRoute.NewSession(
-                                    NewSessionTarget(
-                                        hostId = item.host.id,
-                                        projectPath = item.project?.path,
-                                        noProject = item.project == null,
-                                    ),
-                                ),
-                            )
-                        },
-                        onMarkAllRead = {
-                            item.host.markProjectAllRead(
-                                projectPath = item.project?.path,
-                                scratchOnly = item.project == null,
-                            )
-                        },
-                        onOpenPanel = { kind ->
-                            val sid = item.panelSession?.id
-                            if (sid != null) {
-                                onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
-                            } else if (item.project != null) {
-                                onNavigate(AppRoute.Project(item.host.id, item.project.path))
-                            }
-                        },
-                        onCustomizeIcon = {
-                            item.project?.let { customizingProject = item.host to it }
-                        },
-                        onRemoveProject = {
-                            item.project?.let { removingProject = item.host to it }
-                        },
-                    )
                 }
             }
         }
@@ -907,7 +1013,7 @@ private fun RestartingHostBanner(
 }
 
 // ============================================================================
-// 2. Horizontal scrolling Bots strip (HomeBotOrder)
+// 2. 顶部跨机 Bots 横排（B3 方案：多机标电脑名 + 多在线机新建菜单 + 跨机拖拽排序）
 // ============================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -916,7 +1022,8 @@ private fun HomeBotsStrip(
     bots: List<HomeBotItem>,
     idleBots: List<HomeBotItem>,
     allHostStates: Map<String, HostUiState>,
-    onlineCreator: HostModel?,
+    onlineHosts: List<Pair<HostModel, HostUiState>>,
+    several: Boolean,
     editing: Boolean,
     onOpenBot: (hostId: String, botId: String) -> Unit,
     onNewBot: (HostModel) -> Unit,
@@ -924,12 +1031,74 @@ private fun HomeBotsStrip(
     onOpenBotTasks: (hostId: String, botId: String) -> Unit,
     onOpenBotSettings: (hostId: String, botId: String) -> Unit,
     onTogglePause: (HomeBotItem) -> Unit,
+    onEditOrder: () -> Unit,
     onMoveBot: (movingKey: String, targetKey: String) -> Unit,
     onReviewIdleBots: () -> Unit,
     onDismissIdleBots: (List<HomeBotItem>) -> Unit,
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
+    val kettuHaptics = rememberKettuHaptics()
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
+
+    var headerNewBotMenuOpen by remember { mutableStateOf(false) }
+    var emptyNewBotMenuOpen by remember { mutableStateOf(false) }
+    var draggingBotKey by remember { mutableStateOf<String?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(editing) {
+        if (!editing) {
+            draggingBotKey = null
+            dragOffsetX = 0f
+        }
+    }
+
+    val latestBots by rememberUpdatedState(bots)
+    val latestOnMoveBot by rememberUpdatedState(onMoveBot)
+    // 每个 Bot 卡片宽度 70dp + 间距 4dp = 74dp 槽位步长
+    val slotStepPx = remember(density) { with(density) { 74.dp.toPx() } }
+    val tileWidthPx = remember(density) { with(density) { 70.dp.toPx() } }
+    val rowPadPx = remember(density) { with(density) { 14.dp.toPx() } }
+    val autoScrollEdgePx = remember(density) { with(density) { 44.dp.toPx() } }
+
+    // 超过一屏的 Bots 拖拽至左右边缘时自动横滚并同步更新槽位，确保跨屏拖拽顺滑
+    LaunchedEffect(draggingBotKey) {
+        val activeKey = draggingBotKey ?: return@LaunchedEffect
+        while (draggingBotKey == activeKey) {
+            withFrameNanos { }
+            val viewport = scrollState.viewportSize.toFloat()
+            if (viewport <= 0f) continue
+            val listNow = latestBots
+            val curIdx = listNow.indexOfFirst { it.key == activeKey }
+            if (curIdx < 0) break
+            val visualLeft = (rowPadPx + curIdx * slotStepPx + dragOffsetX) - scrollState.value
+            val visualRight = visualLeft + tileWidthPx
+            val step = when {
+                visualRight > viewport - autoScrollEdgePx && scrollState.canScrollForward -> 10f
+                visualLeft < autoScrollEdgePx && scrollState.canScrollBackward -> -10f
+                else -> 0f
+            }
+            if (step != 0f) {
+                val consumed = scrollState.scrollBy(step)
+                if (consumed != 0f) {
+                    dragOffsetX += consumed
+                    val afterIdx = latestBots.indexOfFirst { it.key == activeKey }
+                    if (afterIdx >= 0) {
+                        if (dragOffsetX >= slotStepPx * 0.55f && afterIdx < latestBots.lastIndex) {
+                            latestOnMoveBot(activeKey, latestBots[afterIdx + 1].key)
+                            dragOffsetX -= slotStepPx
+                            kettuHaptics.segmentTick()
+                        } else if (dragOffsetX <= -slotStepPx * 0.55f && afterIdx > 0) {
+                            latestOnMoveBot(activeKey, latestBots[afterIdx - 1].key)
+                            dragOffsetX += slotStepPx
+                            kettuHaptics.segmentTick()
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -952,15 +1121,52 @@ private fun HomeBotsStrip(
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
-            if (bots.isNotEmpty() && onlineCreator != null && !editing) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable { onNewBot(onlineCreator) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.Plus, size = 16.dp, tint = colors.ink2)
+            if (bots.isNotEmpty() && onlineHosts.isNotEmpty() && !editing) {
+                val newBotDesc = KettuStrings.t("New Bot")
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .semantics { contentDescription = newBotDesc }
+                            .clickable {
+                                if (onlineHosts.size == 1) {
+                                    onNewBot(onlineHosts.first().first)
+                                } else {
+                                    headerNewBotMenuOpen = true
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Plus, size = 16.dp, tint = colors.ink2)
+                    }
+                    if (onlineHosts.size > 1) {
+                        DropdownMenu(
+                            expanded = headerNewBotMenuOpen,
+                            onDismissRequest = { headerNewBotMenuOpen = false },
+                        ) {
+                            onlineHosts.forEach { (host, st) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = st.name,
+                                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        HostSystemIcon(system = st.platform, size = 16.dp, tint = colors.ink)
+                                    },
+                                    onClick = {
+                                        headerNewBotMenuOpen = false
+                                        onNewBot(host)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -968,8 +1174,13 @@ private fun HomeBotsStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 4.dp),
+                .horizontalScroll(scrollState, enabled = draggingBotKey == null)
+                .padding(
+                    start = 14.dp,
+                    end = 14.dp,
+                    top = if (editing) 7.dp else 4.dp,
+                    bottom = 2.dp,
+                ),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.Top,
         ) {
@@ -1002,25 +1213,124 @@ private fun HomeBotsStrip(
                         item.hostState.sessions.firstOrNull { it.id == mid }?.attention == SessionAttention.UNREAD
                     } == true
 
-                Box {
+                val isDragging = draggingBotKey == item.key
+                val tileLabel = if (several) "${bot.name}, ${hostState.name}" else bot.name
+                val canDragBot = editing && bots.size > 1
+                val a11yActions = if (canDragBot) {
+                    buildList {
+                        if (idx > 0) {
+                            add(CustomAccessibilityAction("Move left") {
+                                latestOnMoveBot(item.key, bots[idx - 1].key)
+                                true
+                            })
+                        }
+                        if (idx < bots.lastIndex) {
+                            add(CustomAccessibilityAction("Move right") {
+                                latestOnMoveBot(item.key, bots[idx + 1].key)
+                                true
+                            })
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+
+                Box(
+                    modifier = Modifier
+                        .zIndex(if (isDragging) 10f else 0f)
+                        .graphicsLayer {
+                            if (isDragging) {
+                                translationX = dragOffsetX
+                                scaleX = 1.06f
+                                scaleY = 1.06f
+                            }
+                        },
+                ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
                             .width(70.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .combinedClickable(
-                                onClick = {
-                                    if (!editing) onOpenBot(item.host.id, bot.id)
-                                },
-                                onLongClick = {
-                                    if (!editing) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        menuOpen = true
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = tileLabel
+                                if (a11yActions.isNotEmpty()) {
+                                    customActions = a11yActions
+                                }
+                            }
+                            .then(
+                                if (canDragBot) {
+                                    // 仅绑定稳定 key，确保拖拽换位重组时手势协程持续有效
+                                    Modifier.pointerInput(item.key, editing) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val touchSlop = viewConfiguration.touchSlop
+                                            var activeDrag = false
+                                            var cancelledByVertical = false
+                                            try {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) break
+                                                    val totalDx = change.position.x - down.position.x
+                                                    val totalDy = change.position.y - down.position.y
+                                                    if (!activeDrag) {
+                                                        if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                                            cancelledByVertical = true
+                                                            break
+                                                        }
+                                                        if (abs(totalDx) > touchSlop && abs(totalDx) >= abs(totalDy)) {
+                                                            activeDrag = true
+                                                            draggingBotKey = item.key
+                                                            dragOffsetX = totalDx
+                                                            kettuHaptics.threshold()
+                                                            change.consume()
+                                                        }
+                                                    } else {
+                                                        val deltaX = change.position.x - change.previousPosition.x
+                                                        change.consume()
+                                                        dragOffsetX += deltaX
+                                                        val listNow = latestBots
+                                                        val curIdx = listNow.indexOfFirst { it.key == item.key }
+                                                        if (curIdx >= 0) {
+                                                            if (dragOffsetX >= slotStepPx * 0.55f && curIdx < listNow.lastIndex) {
+                                                                latestOnMoveBot(item.key, listNow[curIdx + 1].key)
+                                                                dragOffsetX -= slotStepPx
+                                                                kettuHaptics.segmentTick()
+                                                            } else if (dragOffsetX <= -slotStepPx * 0.55f && curIdx > 0) {
+                                                                latestOnMoveBot(item.key, listNow[curIdx - 1].key)
+                                                                dragOffsetX += slotStepPx
+                                                                kettuHaptics.segmentTick()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } finally {
+                                                if (activeDrag && draggingBotKey == item.key) {
+                                                    draggingBotKey = null
+                                                    dragOffsetX = 0f
+                                                }
+                                                if (cancelledByVertical && draggingBotKey == item.key) {
+                                                    draggingBotKey = null
+                                                    dragOffsetX = 0f
+                                                }
+                                            }
+                                        }
                                     }
+                                } else {
+                                    Modifier.combinedClickable(
+                                        onClick = {
+                                            if (!editing) onOpenBot(item.host.id, bot.id)
+                                        },
+                                        onLongClick = {
+                                            if (!editing) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                menuOpen = true
+                                            }
+                                        },
+                                    )
                                 },
                             )
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 2.dp),
                     ) {
                         Box {
                             Box(modifier = Modifier.alpha(if (faded) 0.5f else 1f)) {
@@ -1036,6 +1346,37 @@ private fun HomeBotsStrip(
                                     offline = offline,
                                     ground = colors.app,
                                 )
+                            }
+                            if (editing) {
+                                // 编辑态：头像浅蓝圆角描边 + 左上角轻量拖拽角标
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .border(
+                                            width = 1.5.dp,
+                                            color = colors.control.copy(alpha = if (isDragging) 0.72f else 0.35f),
+                                            shape = RoundedCornerShape(15.dp),
+                                        ),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .offset(x = (-4).dp, y = (-4).dp)
+                                        .size(18.dp)
+                                        .kettuRaised(
+                                            raise = KettuRaise.Card,
+                                            shape = CircleShape,
+                                            fill = colors.card,
+                                            borderColor = colors.line,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    KettuIconView(
+                                        icon = KettuIcon.Drag,
+                                        size = 10.5.dp,
+                                        tint = if (isDragging) colors.control else colors.ink3,
+                                    )
+                                }
                             }
                             if (asks) {
                                 Box(
@@ -1093,52 +1434,48 @@ private fun HomeBotsStrip(
                             }
                         }
 
-                        Text(
-                            text = bot.name,
-                            style = KettuType.tag.copy(fontSize = 12.sp),
-                            color = colors.ink2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 2.dp),
-                        )
-
-                        if (editing && bots.size > 1) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.subtle)
-                                        .alpha(if (idx > 0) 1f else 0.3f)
-                                        .clickable(enabled = idx > 0) {
-                                            onMoveBot(item.key, bots[idx - 1].key)
-                                        },
-                                    contentAlignment = Alignment.Center,
+                        // Bot 名称 + 多机（All）视野下的轻量所属电脑标识（B3）
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                            modifier = Modifier.widthIn(max = 68.dp),
+                        ) {
+                            Text(
+                                text = bot.name,
+                                style = KettuType.tag.copy(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (asks) FontWeight.Medium else FontWeight.Normal,
+                                ),
+                                color = if (asks) colors.att else colors.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 2.dp),
+                            )
+                            if (several) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                                    modifier = Modifier.padding(horizontal = 2.dp),
                                 ) {
-                                    KettuIconView(icon = KettuIcon.ChevronLeft, size = 11.dp, tint = colors.ink)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.subtle)
-                                        .alpha(if (idx < bots.lastIndex) 1f else 0.3f)
-                                        .clickable(enabled = idx < bots.lastIndex) {
-                                            onMoveBot(item.key, bots[idx + 1].key)
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    KettuIconView(icon = KettuIcon.ChevronRight, size = 11.dp, tint = colors.ink)
+                                    HostSystemIcon(
+                                        system = hostState.platform,
+                                        size = 9.dp,
+                                        tint = colors.faint,
+                                    )
+                                    Text(
+                                        text = hostState.name,
+                                        style = KettuType.tag.copy(fontSize = 10.5.sp),
+                                        color = colors.faint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
                     }
 
-                    // Long-press quick menu matching iOS HomeBotsSection
+                    // Bot 长按快捷菜单（对齐 iOS HomeBotsSection，含编辑顺序快捷入口）
                     DropdownMenu(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false },
@@ -1199,45 +1536,89 @@ private fun HomeBotsStrip(
                                 onOpenBotSettings(item.host.id, bot.id)
                             },
                         )
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                        DropdownMenuItem(
+                            text = { Text(KettuStrings.t("Edit order"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                            leadingIcon = { KettuIconView(icon = KettuIcon.Drag, size = 16.dp, tint = colors.ink) },
+                            onClick = {
+                                menuOpen = false
+                                onEditOrder()
+                            },
+                        )
                     }
                 }
             }
 
-            // "+ New Bot" dashed tile when no Bots exist yet
-            if (bots.isEmpty() && onlineCreator != null) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .width(70.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onNewBot(onlineCreator) }
-                        .padding(vertical = 4.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.size(54.dp),
-                        contentAlignment = Alignment.Center,
+            // 无 Bot 时的虚线新建占位块：仅一台在线直接新建，多台在线弹菜单选目标电脑
+            if (bots.isEmpty() && onlineHosts.isNotEmpty()) {
+                Box {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .width(70.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                if (onlineHosts.size == 1) {
+                                    onNewBot(onlineHosts.first().first)
+                                } else {
+                                    emptyNewBotMenuOpen = true
+                                }
+                            }
+                            .padding(vertical = 4.dp),
                     ) {
-                        val lineColor = colors.line
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawRoundRect(
-                                color = lineColor,
-                                cornerRadius = CornerRadius(15.dp.toPx(), 15.dp.toPx()),
-                                style = Stroke(
-                                    width = 1.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
-                                ),
-                            )
+                        Box(
+                            modifier = Modifier.size(54.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val lineColor = colors.line
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawRoundRect(
+                                    color = lineColor,
+                                    cornerRadius = CornerRadius(15.dp.toPx(), 15.dp.toPx()),
+                                    style = Stroke(
+                                        width = 1.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+                                    ),
+                                )
+                            }
+                            KettuIconView(icon = KettuIcon.Plus, size = 20.dp, tint = colors.ink3)
                         }
-                        KettuIconView(icon = KettuIcon.Plus, size = 20.dp, tint = colors.ink3)
+                        Text(
+                            text = KettuStrings.t("New Bot"),
+                            style = KettuType.tag.copy(fontSize = 12.sp),
+                            color = colors.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(
-                        text = KettuStrings.t("New Bot"),
-                        style = KettuType.tag.copy(fontSize = 12.sp),
-                        color = colors.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (onlineHosts.size > 1) {
+                        DropdownMenu(
+                            expanded = emptyNewBotMenuOpen,
+                            onDismissRequest = { emptyNewBotMenuOpen = false },
+                        ) {
+                            onlineHosts.forEach { (host, st) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = st.name,
+                                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        HostSystemIcon(system = st.platform, size = 16.dp, tint = colors.ink)
+                                    },
+                                    onClick = {
+                                        emptyNewBotMenuOpen = false
+                                        onNewBot(host)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1494,6 +1875,7 @@ private fun IdleBotsCleanupSheet(
 private fun HomeProjectRowItem(
     item: HomeProject,
     several: Boolean,
+    showHostPill: Boolean,
     nowMs: Long,
     openedSwipeKey: String?,
     onOpenedSwipeKeyChange: (String?) -> Unit,
@@ -1628,7 +2010,7 @@ private fun HomeProjectRowItem(
                         }
                     }
 
-                    // Line 2: Priority state line + trailing host name when viewing All hosts
+                    // 第二行：状态摘要 + 平铺多机时的行尾电脑标识（无 weight 保障完整测量，不被长摘要压扁）
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1643,8 +2025,9 @@ private fun HomeProjectRowItem(
                                 nowMs = nowMs,
                             )
                         }
-                        if (several) {
+                        if (showHostPill) {
                             Row(
+                                modifier = Modifier.widthIn(max = 140.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
@@ -1658,6 +2041,7 @@ private fun HomeProjectRowItem(
                                     style = KettuType.facts,
                                     color = colors.ink3,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -1926,62 +2310,193 @@ private fun HomeProjectNodeLine(
     }
 }
 
-@Composable
-private fun HomeProjectEditRow(
-    item: HomeProject,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    hint: String?,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
+// ============================================================================
+// 4. 双模式拖拽排序 LazyList 段落（按电脑分组项目 / 电脑顺序 / 平铺跨机项目）
+// ============================================================================
+
+/** 按电脑分组态（或单机态）的项目拖拽段落：每台电脑内部独立分组并同步桌面端 `projects.move`。 */
+private fun LazyListScope.homeOrderGroupedProjectItems(
+    visiblePairs: List<Pair<HostModel, HostUiState>>,
+    several: Boolean,
+    nowMs: Long,
+    reorderState: VerticalDragReorderState,
 ) {
-    val colors = Palette.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        ProjectTile(project = item.project, size = 36.dp)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = item.displayName,
-                style = KettuType.rowTitle,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    for ((host, st) in visiblePairs) {
+        val allForHost = HomeProject.rowsForHost(host, st)
+        val noProject = allForHost.firstOrNull { it.project == null }
+        val baseProjects = allForHost.filter { it.project != null }
+        if (noProject == null && baseProjects.isEmpty()) continue
+
+        val online = st.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
+        val movable = online && baseProjects.all { it.project?.canMove == true }
+        val groupKey = "edit_host_projects:${host.id}"
+        val orderedProjects = reorderState.orderedForGroup(groupKey, baseProjects) { "edit_proj:${it.id}" }
+        val groupItemKeys = orderedProjects.map { "edit_proj:${it.id}" }
+
+        if (several || !movable) {
+            item(key = "edit_hdr:${host.id}") {
+                HomeOrderHeading(
+                    hostState = st,
+                    online = online,
+                    movable = movable,
+                    showSyncNote = several,
+                )
+            }
+        }
+        if (noProject != null) {
+            item(key = "edit_noproj:${noProject.id}") {
+                HomeProjectGroupedEditRow(
+                    item = noProject,
+                    itemKey = "edit_noproj:${noProject.id}",
+                    groupKey = groupKey,
+                    groupItemKeys = emptyList(),
+                    movable = false,
+                    hint = KettuStrings.t("Always first"),
+                    reorderState = reorderState,
+                    onCommit = { _, _, _, _ -> },
+                )
+            }
+        }
+        items(orderedProjects, key = { "edit_proj:${it.id}" }) { item ->
+            val itemKey = "edit_proj:${item.id}"
+            val isDragging = reorderState.draggingItemKey == itemKey
+            HomeProjectGroupedEditRow(
+                item = item,
+                itemKey = itemKey,
+                groupKey = groupKey,
+                groupItemKeys = groupItemKeys,
+                movable = movable,
+                hint = null,
+                reorderState = reorderState,
+                onCommit = { fromIdx, toIdx, initialKeys, finalKeys ->
+                    val movedKey = initialKeys.getOrNull(fromIdx) ?: return@HomeProjectGroupedEditRow
+                    val byKey = baseProjects.associateBy { "edit_proj:${it.id}" }
+                    val movedPath = byKey[movedKey]?.project?.path ?: return@HomeProjectGroupedEditRow
+                    val nextKey = finalKeys.getOrNull(toIdx + 1)
+                    val beforePath = nextKey?.let { byKey[it]?.project?.path }
+                    host.moveProject(movedPath, before = beforePath)
+                },
+                onAccessibilityStep = { delta ->
+                    val curIdx = baseProjects.indexOfFirst { it.id == item.id }
+                    val targetIdx = curIdx + delta
+                    val path = item.project?.path
+                    if (curIdx >= 0 && targetIdx in baseProjects.indices && path != null) {
+                        val beforePath = if (delta < 0) {
+                            baseProjects[targetIdx].project?.path
+                        } else {
+                            baseProjects.getOrNull(targetIdx + 1)?.project?.path
+                        }
+                        host.moveProject(path, before = beforePath)
+                    }
+                },
+                modifier = if (isDragging) Modifier else Modifier.animateItem(),
             )
-            if (hint != null) {
-                Text(text = hint, style = KettuType.facts, color = colors.ink3)
-            }
         }
-        if (hint == null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .alpha(if (canMoveUp) 1f else 0.3f)
-                        .clickable(enabled = canMoveUp, onClick = onMoveUp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.ChevronUp, size = 14.dp, tint = colors.ink)
+    }
+}
+
+/** 按电脑分组态的「电脑顺序」拖拽段落：离线电脑同样可自由拖动并写入本机 `homeHostOrder`。 */
+private fun LazyListScope.homeOrderComputersItems(
+    visiblePairs: List<Pair<HostModel, HostUiState>>,
+    regionSnapshot: sh.kettu.kit.remote.RelayRegionService.Snapshot,
+    relayMain: String,
+    nowMs: Long,
+    reorderState: VerticalDragReorderState,
+    onMoveHost: (fromIndex: Int, toIndex: Int) -> Unit,
+) {
+    val groupKey = "edit_computers"
+    val orderedPairs = reorderState.orderedForGroup(groupKey, visiblePairs) { "edit_host:${it.first.id}" }
+    val groupItemKeys = orderedPairs.map { "edit_host:${it.first.id}" }
+
+    items(orderedPairs, key = { "edit_host:${it.first.id}" }) { (host, st) ->
+        val itemKey = "edit_host:${host.id}"
+        val isDragging = reorderState.draggingItemKey == itemKey
+        val projectCount = st.projects.count { it.archivedAt == null }
+        HomeOrderComputerRow(
+            hostState = st,
+            projectCount = projectCount,
+            itemKey = itemKey,
+            groupKey = groupKey,
+            groupItemKeys = groupItemKeys,
+            regionSnapshot = regionSnapshot,
+            relayMain = relayMain,
+            nowMs = nowMs,
+            reorderState = reorderState,
+            onCommit = { fromIdx, toIdx, _, _ -> onMoveHost(fromIdx, toIdx) },
+            onAccessibilityStep = { delta ->
+                val curIdx = visiblePairs.indexOfFirst { it.first.id == host.id }
+                val targetIdx = curIdx + delta
+                if (curIdx >= 0 && targetIdx in visiblePairs.indices) {
+                    onMoveHost(curIdx, targetIdx)
                 }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .alpha(if (canMoveDown) 1f else 0.3f)
-                        .clickable(enabled = canMoveDown, onClick = onMoveDown),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.ink)
+            },
+            modifier = if (isDragging) Modifier else Modifier.animateItem(),
+        )
+    }
+
+    item(key = "edit_computers_footer") {
+        val colors = Palette.colors
+        Text(
+            text = KettuStrings.t(
+                "Applies to Home and the computer switcher on this device. Offline computers can still be reordered.",
+            ),
+            style = KettuType.facts.copy(fontSize = 12.5.sp),
+            color = colors.ink3,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 10.dp),
+        )
+    }
+}
+
+/** 多机平铺态的跨电脑自由拖拽段落：含 `No project` 与离线项目在内任意混排，仅保存在本机。 */
+private fun LazyListScope.homeOrderFlatProjectItems(
+    items: List<HomeProject>,
+    nowMs: Long,
+    reorderState: VerticalDragReorderState,
+    onMoveFlat: (shownIds: List<String>, fromIndex: Int, toIndex: Int) -> Unit,
+) {
+    val groupKey = "edit_flat_projects"
+    val orderedItems = reorderState.orderedForGroup(groupKey, items) { "edit_flat:${it.id}" }
+    val groupItemKeys = orderedItems.map { "edit_flat:${it.id}" }
+
+    items(orderedItems, key = { "edit_flat:${it.id}" }) { item ->
+        val itemKey = "edit_flat:${item.id}"
+        val isDragging = reorderState.draggingItemKey == itemKey
+        HomeProjectFlatEditRow(
+            item = item,
+            itemKey = itemKey,
+            groupKey = groupKey,
+            groupItemKeys = groupItemKeys,
+            nowMs = nowMs,
+            reorderState = reorderState,
+            onCommit = { fromIdx, toIdx, initialKeys, _ ->
+                val initialIds = initialKeys.map { it.removePrefix("edit_flat:") }
+                onMoveFlat(initialIds, fromIdx, toIdx)
+            },
+            onAccessibilityStep = { delta ->
+                val curIdx = items.indexOfFirst { it.id == item.id }
+                val targetIdx = curIdx + delta
+                if (curIdx >= 0 && targetIdx in items.indices) {
+                    onMoveFlat(items.map { it.id }, curIdx, targetIdx)
                 }
-            }
-        }
+            },
+            modifier = if (isDragging) Modifier else Modifier.animateItem(),
+        )
+    }
+
+    item(key = "edit_flat_footer") {
+        val colors = Palette.colors
+        Text(
+            text = KettuStrings.t(
+                "Flat order is saved on this device across computers, without changing desktop project order.",
+            ),
+            style = KettuType.facts.copy(fontSize = 12.5.sp),
+            color = colors.ink3,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 10.dp),
+        )
     }
 }
 

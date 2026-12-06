@@ -22,6 +22,7 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.kit.model.BotView
+import sh.kettu.kit.model.HomeSortableProject
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
@@ -139,6 +140,35 @@ internal data class HomeProject(
 
     val displayName: String get() = project?.name ?: KettuStrings.t("No project")
 
+    /** 用于排序比较的纯文本名称（无项目返回空串，由 `isNoProject` 决定归位）。 */
+    val sortName: String get() = project?.name.orEmpty()
+
+    /** 是否尚无任何会话（用于「显示/隐藏空项目」过滤）。 */
+    val isEmptyProject: Boolean get() = project != null && nodes.isEmpty()
+
+    /** 构造供 `HomeProjectSorter` 使用的轻量排序描述符。 */
+    val sortable: HomeSortableProject
+        get() = HomeSortableProject(
+            id = id,
+            isNoProject = project == null,
+            name = sortName,
+            updatedAt = updatedAt,
+        )
+
+    /** 当前项目下等待用户响应的请求数量（供折叠后的主机分组头聚合摘要）。 */
+    val waitingCount: Int
+        get() {
+            val waiting = line as? Line.Waiting ?: return 0
+            return waiting.nodes.sumOf { maxOf(1, it.requestsCount) }
+        }
+
+    /** 当前项目下正在运行的会话/任务数量（供折叠后的主机分组头聚合摘要）。 */
+    val runningCount: Int
+        get() {
+            val running = line as? Line.Running ?: return 0
+            return running.nodes.size
+        }
+
     val updatedAt: Double get() = nodes.firstOrNull()?.updatedAt ?: project?.lastOpenedAt ?: 0.0
 
     /** Priority second line for [HomeProjectRow] (matches iOS `HomeProject.Line` 1:1). */
@@ -196,35 +226,44 @@ internal data class HomeProject(
 
     companion object {
         /**
-         * Builds the ordered Home projects list:
-         * `No project` rows first (one per host with active scratch sessions), followed by each
-         * computer's non-archived projects in desktop sidebar order.
+         * 生成单台主机的项目行：若有无项目会话则将 `No project` 放在该机首位，随后按主机保存的顺序排列未归档项目。
+         */
+        fun rowsForHost(host: HostModel, state: HostUiState): List<HomeProject> {
+            val tree = buildHostHomeTree(host, state)
+            val byPath = HashMap<String, MutableList<HomeNode>>()
+            val scratch = mutableListOf<HomeNode>()
+            for (node in tree) {
+                if (node.scratch) scratch.add(node)
+                else byPath.getOrPut(node.projectPath) { mutableListOf() }.add(node)
+            }
+            val out = ArrayList<HomeProject>(state.projects.size + 1)
+            if (scratch.isNotEmpty()) {
+                out.add(
+                    HomeProject(
+                        host = host,
+                        hostState = state,
+                        project = null,
+                        nodes = scratch.sortedWith(latestFirst),
+                    ),
+                )
+            }
+            for (project in state.projects) {
+                if (project.archivedAt != null) continue
+                val list = byPath[project.path].orEmpty().sortedWith(latestFirst)
+                out.add(HomeProject(host = host, hostState = state, project = project, nodes = list))
+            }
+            return out
+        }
+
+        /**
+         * 生成全部主机的平展项目行：`No project` 行在前，随后按主机顺序拼接各主机未归档项目。
          */
         fun rows(hostPairs: List<Pair<HostModel, HostUiState>>): List<HomeProject> {
             val loose = mutableListOf<HomeProject>()
             val placed = mutableListOf<HomeProject>()
             for ((host, state) in hostPairs) {
-                val tree = buildHostHomeTree(host, state)
-                val byPath = HashMap<String, MutableList<HomeNode>>()
-                val scratch = mutableListOf<HomeNode>()
-                for (node in tree) {
-                    if (node.scratch) scratch.add(node)
-                    else byPath.getOrPut(node.projectPath) { mutableListOf() }.add(node)
-                }
-                if (scratch.isNotEmpty()) {
-                    loose.add(
-                        HomeProject(
-                            host = host,
-                            hostState = state,
-                            project = null,
-                            nodes = scratch.sortedWith(latestFirst),
-                        ),
-                    )
-                }
-                for (project in state.projects) {
-                    if (project.archivedAt != null) continue
-                    val list = byPath[project.path].orEmpty().sortedWith(latestFirst)
-                    placed.add(HomeProject(host = host, hostState = state, project = project, nodes = list))
+                for (item in rowsForHost(host, state)) {
+                    if (item.project == null) loose.add(item) else placed.add(item)
                 }
             }
             return loose + placed

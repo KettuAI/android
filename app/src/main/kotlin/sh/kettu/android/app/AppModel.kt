@@ -72,6 +72,7 @@ import sh.kettu.kit.client.accountAttach
 import sh.kettu.kit.client.outline
 import sh.kettu.kit.client.removeDevice
 import sh.kettu.kit.client.sessionOutputs
+import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.model.ComposerPreferences
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
@@ -80,6 +81,10 @@ import sh.kettu.kit.model.ExternalNavTab
 import sh.kettu.kit.model.ExternalNavigationAction
 import sh.kettu.kit.model.ExternalNavigationPlanner
 import sh.kettu.kit.model.ExternalSessionContext
+import sh.kettu.kit.model.HomeDisplayStorageKeys
+import sh.kettu.kit.model.HomeProjectLayout
+import sh.kettu.kit.model.HomeProjectSort
+import sh.kettu.kit.model.HomeSequenceOrder
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.PlanLimit
@@ -132,6 +137,18 @@ data class AppUiState(
     val homeGroupMode: HomeGroupMode = HomeGroupMode.Status,
     val showFinishedSubAgents: Boolean = false,
     val foldedParents: Set<String> = emptySet(),
+    /** 首页分组等折叠状态映射（主机组键为 `host:$hostId`，默认展开 `true`）。 */
+    val homeFolds: Map<String, Boolean> = emptyMap(),
+    /** 本机保存的主机自定义顺序（仅影响当前设备上的展示顺序，不回写远端主机）。 */
+    val hostOrder: List<String> = emptyList(),
+    /** 首页项目布局偏好：按电脑分组（默认）或平铺列表。 */
+    val homeProjectLayout: HomeProjectLayout = HomeProjectLayout.COMPUTER,
+    /** 首页项目排序偏好：自定义拖拽（默认）、最近活跃或按名称。 */
+    val homeProjectSort: HomeProjectSort = HomeProjectSort.CUSTOM,
+    /** 首页是否显示尚无任何会话的空项目（默认开启）。 */
+    val homeShowEmptyProjects: Boolean = true,
+    /** 平铺模式下本机保存的跨主机项目自定义拖拽顺序（key 为 `hostId/projectPath` 或 `hostId/:none`）。 */
+    val homeFlatProjectOrder: List<String> = emptyList(),
     val pinnedBots: Set<String> = emptySet(),
     val botSortMode: BotSortMode = BotSortMode.LastConversation,
     /** Per-device ordered Bot keys (`"$hostId/$botId"`) for Home's horizontal Bots strip. */
@@ -156,7 +173,10 @@ data class AppUiState(
     val openedPairingLink: OpenedPairingLink? = null,
     val hosts: List<HostModel> = emptyList(),
     val otherAccountHostCount: Int = 0,
-)
+) {
+    /** 查询首页指定折叠键当前是否处于展开状态（未记录时采用 [defaultOpen]）。 */
+    fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
+}
 
 /** Contextual navigation replacement dispatched by [ExternalNavigationPlanner]. */
 data class ExternalNavCommand(
@@ -377,6 +397,16 @@ class AppModel(val context: Context) {
             homeGroupMode = if (prefs.getString("homeGroupMode", "status") == "project") HomeGroupMode.Project else HomeGroupMode.Status,
             showFinishedSubAgents = prefs.getBoolean("showFinishedSubAgents", false),
             foldedParents = prefs.getStringSet("foldedParents", emptySet())?.toSet() ?: emptySet(),
+            homeFolds = readBooleanMapPref(KEY_HOME_FOLDS),
+            hostOrder = readStringListPref(HomeDisplayStorageKeys.HOST_ORDER),
+            homeProjectLayout = HomeProjectLayout.fromRawValue(
+                prefs.getString(HomeDisplayStorageKeys.PROJECT_LAYOUT, null),
+            ),
+            homeProjectSort = HomeProjectSort.fromRawValue(
+                prefs.getString(HomeDisplayStorageKeys.PROJECT_SORT, null),
+            ),
+            homeShowEmptyProjects = prefs.getBoolean(HomeDisplayStorageKeys.SHOW_EMPTY_PROJECTS, true),
+            homeFlatProjectOrder = readStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER),
             pinnedBots = botPrefsStore.pinnedBots(),
             botSortMode = botPrefsStore.sortMode(),
             homeBotOrder = savedBotOrder,
@@ -573,7 +603,7 @@ class AppModel(val context: Context) {
                 prefs.edit().remove(KEY_COMPUTER_FILTER).apply()
             }
             cur.copy(
-                hosts = hostModels.values.toList(),
+                hosts = orderedVisibleHosts(cur.hostOrder),
                 hostFilter = validFilter,
                 otherAccountHostCount = otherCount,
             )
@@ -683,7 +713,7 @@ class AppModel(val context: Context) {
         _state.update {
             it.copy(
                 phase = AppPhase.Main,
-                hosts = hostModels.values.toList(),
+                hosts = orderedVisibleHosts(it.hostOrder),
             )
         }
     }
@@ -772,6 +802,119 @@ class AppModel(val context: Context) {
         if (!next.add(parentKey)) next.remove(parentKey)
         prefs.edit().putStringSet("foldedParents", HashSet(next)).apply()
         _state.update { it.copy(foldedParents = next) }
+    }
+
+    /** 按本机自定义主机顺序排列当前可见主机列表，一处修改同时联动首页、顶栏选择器与电脑管理页。 */
+    private fun orderedVisibleHosts(savedOrder: List<String> = _state.value.hostOrder): List<HostModel> =
+        HomeSequenceOrder.ordered(
+            items = hostModels.values.toList(),
+            savedOrder = savedOrder,
+            id = { it.id },
+        )
+
+    /** 持久化并更新首页项目布局偏好（按电脑分组 / 平铺列表）。 */
+    fun setHomeProjectLayout(layout: HomeProjectLayout) {
+        if (_state.value.homeProjectLayout == layout) return
+        prefs.edit().putString(HomeDisplayStorageKeys.PROJECT_LAYOUT, layout.rawValue).apply()
+        _state.update { it.copy(homeProjectLayout = layout) }
+    }
+
+    /** 持久化并更新首页项目排序偏好（自定义 / 最近活跃 / 按名称）。 */
+    fun setHomeProjectSort(sort: HomeProjectSort) {
+        if (_state.value.homeProjectSort == sort) return
+        prefs.edit().putString(HomeDisplayStorageKeys.PROJECT_SORT, sort.rawValue).apply()
+        _state.update { it.copy(homeProjectSort = sort) }
+    }
+
+    /** 持久化并更新首页是否展示无会话空项目开关。 */
+    fun setHomeShowEmptyProjects(show: Boolean) {
+        if (_state.value.homeShowEmptyProjects == show) return
+        prefs.edit().putBoolean(HomeDisplayStorageKeys.SHOW_EMPTY_PROJECTS, show).apply()
+        _state.update { it.copy(homeShowEmptyProjects = show) }
+    }
+
+    /** 在首页编辑电脑顺序时重排当前可见主机，保留隐藏或其他账号主机的原槽位并同步联动全 App。 */
+    fun moveHost(fromIndex: Int, toIndex: Int) {
+        val current = _state.value
+        val shownIds = current.hosts.map { it.id }
+        val nextOrder = HomeSequenceOrder.move(
+            fromIndex = fromIndex,
+            toIndex = toIndex,
+            shownIds = shownIds,
+            savedOrder = current.hostOrder,
+        )
+        if (nextOrder == current.hostOrder) return
+        writeStringListPref(HomeDisplayStorageKeys.HOST_ORDER, nextOrder)
+        _state.update { cur ->
+            cur.copy(
+                hostOrder = nextOrder,
+                hosts = orderedVisibleHosts(nextOrder),
+            )
+        }
+    }
+
+    /** 在首页平铺模式编辑顺序时跨主机重排项目并写入本机持久化顺序。 */
+    fun moveFlatProject(shownIds: List<String>, fromIndex: Int, toIndex: Int) {
+        val current = _state.value
+        val nextOrder = HomeSequenceOrder.move(
+            fromIndex = fromIndex,
+            toIndex = toIndex,
+            shownIds = shownIds,
+            savedOrder = current.homeFlatProjectOrder,
+        )
+        if (nextOrder == current.homeFlatProjectOrder) return
+        writeStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER, nextOrder)
+        _state.update { it.copy(homeFlatProjectOrder = nextOrder) }
+    }
+
+    /** 将当前可见的平铺顺序写入本机自定义序列，避免从最近活跃或名称排序切入拖拽时列表跳变。 */
+    fun seedFlatProjectOrder(shownIds: List<String>) {
+        val current = _state.value
+        val nextOrder = HomeSequenceOrder.seed(shownIds = shownIds, savedOrder = current.homeFlatProjectOrder)
+        if (nextOrder == current.homeFlatProjectOrder) return
+        writeStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER, nextOrder)
+        _state.update { it.copy(homeFlatProjectOrder = nextOrder) }
+    }
+
+    /** 设置单个首页分组折叠状态并持久化（如主机分组键 `host:$hostId`）。 */
+    fun setHomeFold(key: String, open: Boolean) {
+        val current = _state.value.homeFolds
+        if (current[key] == open) return
+        val next = HashMap(current).apply { put(key, open) }
+        writeBooleanMapPref(KEY_HOME_FOLDS, next)
+        _state.update { it.copy(homeFolds = next) }
+    }
+
+    /** 批量更新首页多个分组的折叠状态（用于菜单内「全部折叠 / 全部展开」）。 */
+    fun setHomeFolds(updates: Map<String, Boolean>) {
+        if (updates.isEmpty()) return
+        val next = HashMap(_state.value.homeFolds).apply { putAll(updates) }
+        if (next == _state.value.homeFolds) return
+        writeBooleanMapPref(KEY_HOME_FOLDS, next)
+        _state.update { it.copy(homeFolds = next) }
+    }
+
+    /** 从 SharedPreferences 安全读取字符串序列（JSON 数组格式，兼容空值与异常数据）。 */
+    private fun readStringListPref(key: String): List<String> {
+        val raw = prefs.getString(key, null) ?: return emptyList()
+        return runCatching { KettuJson.decodeFromString<List<String>>(raw) }
+            .getOrElse { raw.split('\n').filter { it.isNotBlank() } }
+    }
+
+    /** 将字符串序列以 JSON 数组格式写入 SharedPreferences。 */
+    private fun writeStringListPref(key: String, value: List<String>) {
+        prefs.edit().putString(key, KettuJson.encodeToString(value)).apply()
+    }
+
+    /** 从 SharedPreferences 安全读取布尔映射（用于持久化 `homeFolds`）。 */
+    private fun readBooleanMapPref(key: String): Map<String, Boolean> {
+        val raw = prefs.getString(key, null) ?: return emptyMap()
+        return runCatching { KettuJson.decodeFromString<Map<String, Boolean>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    /** 将布尔映射以 JSON 对象格式写入 SharedPreferences。 */
+    private fun writeBooleanMapPref(key: String, value: Map<String, Boolean>) {
+        prefs.edit().putString(key, KettuJson.encodeToString(value)).apply()
     }
 
     /** Toggles whether a Bot is pinned at the top of Bot lists on this device. */
@@ -1618,7 +1761,32 @@ class AppModel(val context: Context) {
         deviceCache.remove(hostId)
         drafts.remove(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
-        _state.update { it.copy(pinnedBots = remainingPinnedBots) }
+        val curState = _state.value
+        val nextHostOrder = HomeSequenceOrder.removing(hostId, curState.hostOrder)
+        if (nextHostOrder != curState.hostOrder) {
+            writeStringListPref(HomeDisplayStorageKeys.HOST_ORDER, nextHostOrder)
+        }
+        val nextFlatOrder = HomeSequenceOrder.removingPrefix("$hostId/", curState.homeFlatProjectOrder)
+        if (nextFlatOrder != curState.homeFlatProjectOrder) {
+            writeStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER, nextFlatOrder)
+        }
+        val hostFoldKey = "host:$hostId"
+        val nextHomeFolds = if (hostFoldKey in curState.homeFolds) {
+            curState.homeFolds - hostFoldKey
+        } else {
+            curState.homeFolds
+        }
+        if (nextHomeFolds != curState.homeFolds) {
+            writeBooleanMapPref(KEY_HOME_FOLDS, nextHomeFolds)
+        }
+        _state.update {
+            it.copy(
+                pinnedBots = remainingPinnedBots,
+                hostOrder = nextHostOrder,
+                homeFlatProjectOrder = nextFlatOrder,
+                homeFolds = nextHomeFolds,
+            )
+        }
         rebuildVisibleHosts(removedHostIds = listOf(hostId))
     }
 
@@ -2047,6 +2215,7 @@ class AppModel(val context: Context) {
         private const val ONBOARDING_STEPS = "onboardingSteps"
         private const val KEY_COMPUTER_FILTER = "computerFilter"
         private const val KEY_HOME_BOT_ORDER = "homeBotOrder"
+        private const val KEY_HOME_FOLDS = "homeFolds"
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
         private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
