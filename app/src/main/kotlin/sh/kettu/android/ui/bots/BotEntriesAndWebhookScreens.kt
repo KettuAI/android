@@ -171,7 +171,7 @@ fun BotChannelEntryScreen(
         val conn = channel.connection(bot.id)
         val binding = bot.binding(channel.channelKey)
         val effectiveCode = pairingCode ?: conn?.pairingCode ?: channel.pairingCode
-        val maxLevels = remember { BotGrantLevel.upTo(BotGrantLevel.COMMANDS) }
+        val maxLevels = remember { BotGrantLevel.upTo(BotGrantLevel.FULL) }
         val currentLevel = binding?.maxLevel ?: BotGrantLevel.READ
 
         fun updateBinding(patch: BotChannelBindingPatch) {
@@ -947,7 +947,7 @@ fun BotWebhookDetailScreen(
                         )
                         Text(text = KettuStrings.t("Maximum permission level"), style = KettuType.tag, color = colors.ink3)
                         KettuSegmentedControl(
-                            options = BotGrantLevel.upTo(BotGrantLevel.COMMANDS).map { it to BotV2Labels.grantLevelLabel(it) },
+                            options = BotGrantLevel.upTo(BotGrantLevel.FULL).map { it to BotV2Labels.grantLevelLabel(it) },
                             selected = maxLevel,
                             onSelect = { maxLevel = it },
                             modifier = Modifier.fillMaxWidth(),
@@ -1190,7 +1190,7 @@ fun BotNewWebhookSheet(
             )
             Text(text = KettuStrings.t("Maximum permission level"), style = KettuType.tag, color = colors.ink3)
             KettuSegmentedControl(
-                options = BotGrantLevel.upTo(BotGrantLevel.COMMANDS).map { it to BotV2Labels.grantLevelLabel(it) },
+                options = BotGrantLevel.upTo(BotGrantLevel.FULL).map { it to BotV2Labels.grantLevelLabel(it) },
                 selected = maxLevel,
                 onSelect = { maxLevel = it },
                 modifier = Modifier.fillMaxWidth(),
