@@ -7,6 +7,7 @@ import sh.kettu.kit.model.PlanProgress
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 
 /** Live Update lifecycle phases ordered by display priority: WAITING > RUNNING > ERROR > DONE > IDLE. */
@@ -23,6 +24,12 @@ sealed interface LiveTapTarget {
     data class Session(val hostId: String, val sessionId: String) : LiveTapTarget
     data object Overview : LiveTapTarget
 }
+
+/** 单会话待审批请求的快捷操作载荷与可读摘要（来源于主机 Attention 提醒或活跃会话待办）。 */
+data class LivePendingApproval(
+    val allowOnce: HostAttention.AllowOnce? = null,
+    val summary: String? = null,
+)
 
 /** Pure JVM snapshot of a single session used as input to [LiveUpdateReducer]. */
 data class LiveSessionSnapshot(
@@ -47,6 +54,7 @@ data class LiveSessionSnapshot(
     val isShowingInForeground: Boolean = false,
     val choices: NotificationChoices = NotificationChoices(),
     val hostOnline: Boolean = true,
+    val pendingApproval: LivePendingApproval? = null,
 ) {
     val key: String get() = "$hostId:$sessionId"
 
@@ -117,6 +125,9 @@ data class LiveUpdateState(
     val isHeterogeneous: Boolean = false,
     val tapTarget: LiveTapTarget? = null,
     val redacted: Boolean = false,
+    val leadAllowOnce: HostAttention.AllowOnce? = null,
+    val leadApprovalSummary: String? = null,
+    val requireBiometricForAllow: Boolean = false,
     val canFetchDigest: Boolean = false,
     val digestTurnKey: String? = null,
     val digestPlanSignature: String? = null,
@@ -320,6 +331,7 @@ class LiveUpdateReducer {
         appInForeground: Boolean,
         showLockScreenDetails: Boolean,
         nowMs: Long,
+        requireBiometricForAllow: Boolean = false,
     ): LiveUpdateState {
         val byKey = LinkedHashMap<String, LiveSessionSnapshot>(sessions.size)
         for (s in sessions) {
@@ -554,6 +566,17 @@ class LiveUpdateReducer {
             // Always fetch lead-session digest while online & unredacted so multi-session cards
             // still show the lead session's real active plan step or prompt (1:1 iOS Live Activity).
             val canFetchDigest = !leadRedacted && lead.hostOnline
+            // 仅在未隐藏敏感内容且存在唯一待审批请求时透出快捷「允许一次 / 拒绝」载荷
+            val leadAllowOnce = if (phase == LiveUpdatePhase.WAITING && !leadRedacted && waitingRequests == 1) {
+                lead.pendingApproval?.allowOnce
+            } else {
+                null
+            }
+            val leadApprovalSummary = if (phase == LiveUpdatePhase.WAITING && !leadRedacted) {
+                lead.pendingApproval?.summary?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
 
             return LiveUpdateState(
                 phase = phase,
@@ -578,6 +601,9 @@ class LiveUpdateReducer {
                 isHeterogeneous = isHeterogeneous,
                 tapTarget = tapTarget,
                 redacted = leadRedacted,
+                leadAllowOnce = leadAllowOnce,
+                leadApprovalSummary = leadApprovalSummary,
+                requireBiometricForAllow = requireBiometricForAllow,
                 canFetchDigest = canFetchDigest,
                 digestTurnKey = if (canFetchDigest) leadTurnKey else null,
                 digestPlanSignature = if (canFetchDigest && currentPlanSig != null) "${lead.key}:$currentPlanSig" else null,
