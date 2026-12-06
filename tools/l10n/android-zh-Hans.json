@@ -2046,5 +2046,7 @@
   "Your other computers show up here while the Kettu relay is on for this device.": "当这台设备开启 Kettu 中继时，你的其他电脑会显示在这里。",
   "Your project folders, git branches, and code on disk": "你的项目目录、Git 分支与磁盘上的代码",
   "Your skills": "你的 Skill",
-  "Your turn to complete this step": "轮到你完成此步骤"
+  "Your turn to complete this step": "轮到你完成此步骤",
+  "+%lld running": "另有 %lld 个运行中",
+  "1 needs you": "1 个等你"
 }

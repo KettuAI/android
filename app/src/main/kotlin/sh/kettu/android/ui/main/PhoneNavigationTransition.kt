@@ -1,6 +1,8 @@
 package sh.kettu.android.ui.main
 
 import androidx.activity.BackEventCompat
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.AppSection
 
@@ -12,8 +14,14 @@ import sh.kettu.android.app.AppSection
 internal sealed interface PhoneNavEntry {
     val stateKey: String
 
+    /**
+     * All primary tabs share a single stable [stateKey] (`"tab_root"`) so switching sections in
+     * [PhoneFloatingBottomBar] never destroys and remounts [PhoneTabRootContent], its Haze blur
+     * surface, its top bar, or the sliding bottom dock indicator. Per-tab scroll and UI state stay
+     * isolated inside `PhoneTabRootContent` under `"tab_content:<section>"`.
+     */
     data class TabRoot(val section: AppSection) : PhoneNavEntry {
-        override val stateKey: String = "tab:${section.name}"
+        override val stateKey: String = TAB_ROOT_STATE_KEY
     }
 
     data class Route(
@@ -23,6 +31,49 @@ internal sealed interface PhoneNavEntry {
     ) : PhoneNavEntry {
         override val stateKey: String = "route:${section.name}:$depth:$route"
     }
+}
+
+internal const val TAB_ROOT_STATE_KEY = "tab_root"
+internal const val TAB_DOCK_OVERSCROLL_DAMPING = 0.18f
+internal const val TAB_DOCK_MAX_STRETCH_X = 0.07f
+internal const val TAB_DOCK_MAX_LIFT_Y = 0.05f
+
+/**
+ * Maps a horizontal touch X offset inside the 4-tab dock track to a continuous fractional slot
+ * index in `0f..(tabCount - 1)` with gentle rubber-band damping beyond either end.
+ */
+internal fun tabSlotPositionFromOffset(
+    offsetPx: Float,
+    slotWidthPx: Float,
+    tabCount: Int,
+): Float {
+    if (tabCount <= 1 || slotWidthPx <= 0f) return 0f
+    val maxIndex = (tabCount - 1).toFloat()
+    val raw = (offsetPx / slotWidthPx) - 0.5f
+    return when {
+        raw < 0f -> raw * TAB_DOCK_OVERSCROLL_DAMPING
+        raw > maxIndex -> maxIndex + (raw - maxIndex) * TAB_DOCK_OVERSCROLL_DAMPING
+        else -> raw
+    }
+}
+
+/** Rounds a fractional tab slot position to the nearest valid tab index. */
+internal fun nearestTabIndex(slotPosition: Float, tabCount: Int): Int {
+    if (tabCount <= 1) return 0
+    return slotPosition.roundToInt().coerceIn(0, tabCount - 1)
+}
+
+/**
+ * Computes subtle horizontal stretch and vertical lift for the Liquid Glass sliding tab pill while
+ * it travels between tabs or tracks a live finger scrub.
+ */
+internal fun computeTabPillLiquidScale(
+    currentPosition: Float,
+    targetIndex: Int,
+    isDragging: Boolean,
+): Pair<Float, Float> {
+    val travel = (abs(targetIndex - currentPosition) + if (isDragging) 0.45f else 0f).coerceIn(0f, 1f)
+    return (1f + TAB_DOCK_MAX_STRETCH_X * travel) to (1f + TAB_DOCK_MAX_LIFT_Y * travel)
 }
 
 /** Resolves the top entry for [stack] in [section] (`TabRoot` when the stack is empty). */

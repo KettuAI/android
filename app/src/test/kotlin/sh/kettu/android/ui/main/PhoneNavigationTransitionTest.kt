@@ -34,6 +34,46 @@ class PhoneNavigationTransitionTest {
     }
 
     @Test
+    fun `all tab roots share one stable stateKey so bottom dock never remounts on tab switch`() {
+        val keys = AppSection.entries.map { PhoneNavEntry.TabRoot(it).stateKey }.toSet()
+        assertEquals(setOf(TAB_ROOT_STATE_KEY), keys)
+        assertNotEquals(
+            PhoneNavEntry.TabRoot(AppSection.Sessions).stateKey,
+            PhoneNavEntry.Route(AppSection.Sessions, 0, AppRoute.You).stateKey,
+        )
+    }
+
+    @Test
+    fun `bottom dock scrub mapping and liquid glass stretch behave smoothly with rubber-band bounds`() {
+        // 4 tabs, 100px per slot: slot centers sit at 50, 150, 250, 350.
+        assertEquals(0f, tabSlotPositionFromOffset(50f, 100f, 4), 1e-4f)
+        assertEquals(1f, tabSlotPositionFromOffset(150f, 100f, 4), 1e-4f)
+        assertEquals(2.5f, tabSlotPositionFromOffset(300f, 100f, 4), 1e-4f)
+        assertEquals(3f, tabSlotPositionFromOffset(350f, 100f, 4), 1e-4f)
+
+        // Past left/right edges apply rubber-band damping.
+        assertEquals(-0.5f * TAB_DOCK_OVERSCROLL_DAMPING, tabSlotPositionFromOffset(0f, 100f, 4), 1e-4f)
+        assertEquals(3f + 0.5f * TAB_DOCK_OVERSCROLL_DAMPING, tabSlotPositionFromOffset(400f, 100f, 4), 1e-4f)
+
+        assertEquals(0, nearestTabIndex(-0.2f, 4))
+        assertEquals(1, nearestTabIndex(1.4f, 4))
+        assertEquals(2, nearestTabIndex(1.6f, 4))
+        assertEquals(3, nearestTabIndex(3.4f, 4))
+
+        val (restX, restY) = computeTabPillLiquidScale(currentPosition = 2f, targetIndex = 2, isDragging = false)
+        assertEquals(1f, restX, 1e-4f)
+        assertEquals(1f, restY, 1e-4f)
+
+        val (midX, midY) = computeTabPillLiquidScale(currentPosition = 0.5f, targetIndex = 2, isDragging = false)
+        assertEquals(1f + TAB_DOCK_MAX_STRETCH_X, midX, 1e-4f)
+        assertEquals(1f + TAB_DOCK_MAX_LIFT_Y, midY, 1e-4f)
+
+        val (dragX, dragY) = computeTabPillLiquidScale(currentPosition = 1f, targetIndex = 1, isDragging = true)
+        assertTrue(dragX > 1f && dragX < 1f + TAB_DOCK_MAX_STRETCH_X)
+        assertTrue(dragY > 1f && dragY < 1f + TAB_DOCK_MAX_LIFT_Y)
+    }
+
+    @Test
     fun `push and pop visuals stay full-bleed opaque with calibrated light and dark scrims`() {
         val start = computePushPopVisuals(progress = 0f, isDark = false)
         assertEquals(0f, start.underlayOffsetFraction, 1e-4f)
