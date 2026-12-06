@@ -343,8 +343,7 @@ private object BotChannelConnectionStateSerializer : KSerializer<BotChannelConne
 }
 
 /**
- * Per-Bot binding to an installed plugin Bot channel (`plugin:<pluginId>:<channelId>`).
- * `maxLevel` is always clamped to at most [BotGrantLevel.COMMANDS] (external channels never get `full`).
+ * 单个 Bot 在已安装渠道插件上的绑定配置（`plugin:<pluginId>:<channelId>`），`maxLevel` 可由用户放开至 [BotGrantLevel.FULL]。
  */
 @Serializable(with = BotChannelBindingSerializer::class)
 class BotChannelBinding(
@@ -352,12 +351,10 @@ class BotChannelBinding(
     val replyMode: String? = null,
     val replyLength: String? = null,
     val scope: List<String>? = null,
-    maxLevel: BotGrantLevel? = null,
+    val maxLevel: BotGrantLevel? = null,
     val start: BotChatStart? = null,
     val project: BotChannelProject? = null,
 ) {
-    val maxLevel: BotGrantLevel? =
-        if (maxLevel == BotGrantLevel.FULL) BotGrantLevel.COMMANDS else maxLevel
 
     fun copy(
         enabled: Boolean = this.enabled,
@@ -643,8 +640,7 @@ data class BotChannelBindingPatch(
         if (replyLength != null) put("replyLength", replyLength)
         if (scope != null) put("scope", buildJsonArray { scope.forEach { add(JsonPrimitive(it)) } })
         if (maxLevel != null) {
-            val safe = if (maxLevel == BotGrantLevel.FULL) BotGrantLevel.COMMANDS else maxLevel
-            put("maxLevel", safe.rawValue)
+            put("maxLevel", maxLevel.rawValue)
         }
         if (clearStart) {
             put("start", JsonNull)
@@ -1160,12 +1156,11 @@ data class BotView(
         return allChats.firstOrNull { it.sessionId == sessionId }
     }
 
-    /** Maximum grant level allowed for [chat] (external group chats cap at channel `maxLevel` <= `commands`). */
+    /** 返回对话允许的最高权限级别（外部渠道按入口 `maxLevel` 配置，缺省 `read`，可放开至 `full`）。 */
     fun chatCeiling(chat: BotChat?): BotGrantLevel {
         if (chat == null || !chat.isOutsideGroup) return BotGrantLevel.FULL
         val key = chat.channel?.channelKey ?: return BotGrantLevel.FULL
-        val maxLvl = channels?.get(key)?.maxLevel ?: BotGrantLevel.READ
-        return BotGrantLevel.minLevel(maxLvl, BotGrantLevel.COMMANDS)
+        return channels?.get(key)?.maxLevel ?: BotGrantLevel.READ
     }
 
     /** Effective grant level for [chat], never exceeding [chatCeiling]. */

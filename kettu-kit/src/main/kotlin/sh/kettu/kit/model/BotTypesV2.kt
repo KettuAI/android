@@ -1139,9 +1139,8 @@ class BotWebhook(
     val createdAt: Double = 0.0,
     val secretAt: Double = createdAt,
 ) {
-    /** Maximum run level for this webhook (always clamped to at most [BotGrantLevel.COMMANDS]). */
-    val maxLevel: BotGrantLevel =
-        if (maxLevel == BotGrantLevel.FULL) BotGrantLevel.COMMANDS else maxLevel
+    /** 该 Webhook 允许运行的最高权限级别，可由用户放开至 [BotGrantLevel.FULL]。 */
+    val maxLevel: BotGrantLevel = maxLevel
 
     fun copy(
         id: String = this.id,
@@ -1263,8 +1262,7 @@ data class BotWebhookInput(
         if (name != null) put("name", name)
         if (instruction != null) put("instruction", instruction)
         if (maxLevel != null) {
-            val safe = if (maxLevel == BotGrantLevel.FULL) BotGrantLevel.COMMANDS else maxLevel
-            put("maxLevel", safe.rawValue)
+            put("maxLevel", maxLevel.rawValue)
         }
         if (clearCallbackUrl) {
             put("callbackUrl", JsonNull)

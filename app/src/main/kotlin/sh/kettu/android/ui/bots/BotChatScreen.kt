@@ -128,6 +128,7 @@ import sh.kettu.android.ui.composer.resolveComposerActionControls
 import sh.kettu.android.ui.composer.resolveComposerFooterTierPlan
 import sh.kettu.kit.model.BotChat
 import sh.kettu.kit.model.BotChatKind
+import sh.kettu.kit.model.BotGrantLevel
 import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.BotPermissionMode
 import sh.kettu.kit.model.BotTargetMode
@@ -1536,15 +1537,16 @@ fun BotChatScreen(
     // Native Permission Mode picker (personal chats: any mode; outside group chats: capped at bot.chatCeiling)
     if (showModePicker && resolvedModeOption != null) {
         val ceiling = bot.chatCeiling(currentChat)
+        val isOutsideCapped = isOutsideGroup && ceiling != BotGrantLevel.FULL
         PermissionModeSheet(
             option = resolvedModeOption,
             running = isMainRunning,
-            isAllowed = if (isOutsideGroup) {
+            isAllowed = if (isOutsideCapped) {
                 { mode -> BotPermissionMode.isAllowed(activeAgentId, mode, ceiling) }
             } else {
                 null
             },
-            footerNote = if (isOutsideGroup) {
+            footerNote = if (isOutsideCapped) {
                 KettuStrings.tf(
                     "Outside group chats cap at %@. Adjust this channel’s max level in Entries.",
                     BotV2Labels.grantLevelLabel(ceiling),
@@ -1552,7 +1554,7 @@ fun BotChatScreen(
             } else {
                 KettuStrings.t("Applies to this chat only. Resources and grants stay capped by Settings › Resources.")
             },
-            footerActionLabel = if (isOutsideGroup) {
+            footerActionLabel = if (isOutsideCapped) {
                 KettuStrings.t("Open Settings › Entries")
             } else {
                 KettuStrings.t("Open Settings › Resources")
@@ -1562,7 +1564,7 @@ fun BotChatScreen(
                     AppRoute.BotSettings(
                         hostId = host.id,
                         botId = bot.id,
-                        tab = if (isOutsideGroup) BotSettingsTab.Entries else BotSettingsTab.Resources,
+                        tab = if (isOutsideCapped) BotSettingsTab.Entries else BotSettingsTab.Resources,
                     ),
                 )
             },
