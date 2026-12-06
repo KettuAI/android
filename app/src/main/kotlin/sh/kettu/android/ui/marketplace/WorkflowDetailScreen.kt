@@ -656,7 +656,7 @@ fun WorkflowDetailScreen(
         ModalBottomSheet(
             onDismissRequest = { pinStepTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.card,
+            containerColor = colors.desk,
         ) {
             Column(
                 modifier = Modifier
@@ -682,7 +682,7 @@ fun WorkflowDetailScreen(
                                 }.onFailure { error = it.message }
                             }
                         },
-                    backgroundColor = colors.subtle,
+                    backgroundColor = colors.card,
                 ) {
                     Text(text = KettuStrings.t("Auto pick (recommended)"), style = KettuType.rowTitle, color = colors.ink)
                 }

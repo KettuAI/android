@@ -221,7 +221,7 @@ internal fun MarketHostSwitchSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.card,
+        containerColor = colors.desk,
     ) {
         Column(
             modifier = Modifier

@@ -911,7 +911,7 @@ private fun HostHarnessesManagePage(
         ModalBottomSheet(
             onDismissRequest = { installMethodTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.card,
+            containerColor = colors.desk,
         ) {
             Column(
                 modifier = Modifier
@@ -4665,7 +4665,7 @@ private fun HostSharingPage(
     if (cfChoices.isNotEmpty()) {
         ModalBottomSheet(
             onDismissRequest = { cfChoices = emptyList() },
-            containerColor = colors.card,
+            containerColor = colors.desk,
         ) {
             Column(
                 modifier = Modifier
