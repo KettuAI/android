@@ -1139,9 +1139,8 @@ class BotWebhook(
     val createdAt: Double = 0.0,
     val secretAt: Double = createdAt,
 ) {
-    /** Maximum run level for this webhook (always clamped to at most [BotGrantLevel.COMMANDS]). */
-    val maxLevel: BotGrantLevel =
-        if (maxLevel == BotGrantLevel.FULL) BotGrantLevel.COMMANDS else maxLevel
+    /** 该 Webhook 允许运行的最高权限级别，可由用户放开至 [BotGrantLevel.FULL]。 */
+    val maxLevel: BotGrantLevel = maxLevel
 
     fun copy(
         id: String = this.id,
@@ -1263,8 +1262,7 @@ data class BotWebhookInput(
         if (name != null) put("name", name)
         if (instruction != null) put("instruction", instruction)
         if (maxLevel != null) {
-            val safe = if (maxLevel == BotGrantLevel.FULL) BotGrantLevel.COMMANDS else maxLevel
-            put("maxLevel", safe.rawValue)
+            put("maxLevel", maxLevel.rawValue)
         }
         if (clearCallbackUrl) {
             put("callbackUrl", JsonNull)
@@ -1534,36 +1532,21 @@ data class BotExampleSpec(
                     defaultHandle = "dev",
                     avatar = BotAvatar.Preset(BotAvatarPreset.Fox, BotAvatarPalette.FOX),
                     defaultChatLevel = BotGrantLevel.COMMANDS,
-                    limits = BotLimits(
-                        maxConcurrent = 4,
-                        maxDaily = 50,
-                        timeLimitMinutes = 60,
-                        maxUnattendedRounds = 10,
-                    ),
+                    limits = BotLimits.STANDARD,
                 ),
                 BotExampleSpec(
                     id = "pr-reviewer",
                     defaultHandle = "reviewer",
                     avatar = BotAvatar.Preset(BotAvatarPreset.Owl, BotAvatarPalette.INDIGO),
                     defaultChatLevel = BotGrantLevel.READ,
-                    limits = BotLimits(
-                        maxConcurrent = 3,
-                        maxDaily = 50,
-                        timeLimitMinutes = 60,
-                        maxUnattendedRounds = 10,
-                    ),
+                    limits = BotLimits.STANDARD,
                 ),
                 BotExampleSpec(
                     id = "ci-oncall",
                     defaultHandle = "oncall",
                     avatar = BotAvatar.Preset(BotAvatarPreset.Penguin, BotAvatarPalette.AMBER),
                     defaultChatLevel = BotGrantLevel.COMMANDS,
-                    limits = BotLimits(
-                        maxConcurrent = 2,
-                        maxDaily = 50,
-                        timeLimitMinutes = 30,
-                        maxUnattendedRounds = 10,
-                    ),
+                    limits = BotLimits.STANDARD,
                 ),
             )
     }

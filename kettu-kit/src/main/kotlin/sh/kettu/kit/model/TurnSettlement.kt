@@ -48,6 +48,8 @@ object TurnSettlement {
             entry.entry.permission != null
         is ThreadEntry.Thought -> entry.entry.streaming
         is ThreadEntry.Agent -> entry.entry.streaming
+        is ThreadEntry.SshAccess -> entry.entry.outcome == null
+        is ThreadEntry.SshExec -> entry.entry.phase != SshExecPhase.SETTLED
         else -> false
     }
 

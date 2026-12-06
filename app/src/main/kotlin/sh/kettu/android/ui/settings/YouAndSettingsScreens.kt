@@ -96,6 +96,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.BuildConfig
@@ -109,6 +110,7 @@ import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.BiometricHelper
 import sh.kettu.android.system.KettuAppIcon
+import sh.kettu.android.system.OemLiveUpdates
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.previewDrawableRes
@@ -151,10 +153,11 @@ import sh.kettu.kit.account.SignInFailure
 import sh.kettu.kit.account.SignedInAccount
 import sh.kettu.kit.account.SignedOutReason
 import sh.kettu.kit.client.routines
-import sh.kettu.kit.model.PlanLimit
+import sh.kettu.kit.model.HostPlanSnapshot
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.RunningSendMode
+import sh.kettu.kit.model.pickFullestPlanLimit as pickKitFullestPlanLimit
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.OwnRelayStatus
@@ -182,7 +185,7 @@ internal const val KETTU_WEBSITE_URL = "https://www.kettu.sh"
 
 /** 获取当前设备向主机展示的默认设备名。 */
 internal fun effectiveDeviceName(chosen: String?): String =
-    chosen?.trim()?.takeIf { it.isNotEmpty() } ?: (Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android")
+    sh.kettu.android.app.effectiveDeviceName(chosen)
 
 /** 按当前界面语言返回语言名称（供 You 与 Appearance 行尾展示）。 */
 internal fun shownLanguageLabel(localeCode: String): String = when (localeCode) {
@@ -264,18 +267,9 @@ internal fun openAppNotificationSettings(context: Context) {
     }
 }
 
-/** Opens Android 16+'s promoted live updates permission screen, falling back to app notification settings. */
+/** 打开 Android 16+ 实时更新 / ColorOS 流体云系统授权页，不支持或跳转失败时安全兜底至通知设置。 */
 internal fun openPromotedNotificationSettings(context: Context) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (runCatching { context.startActivity(intent) }.isSuccess) {
-            return
-        }
-    }
-    openAppNotificationSettings(context)
+    OemLiveUpdates.openFluidCloudSettings(context)
 }
 
 /** Localized display names for all selectable app icons. */
@@ -850,13 +844,22 @@ fun YouScreen(
     var notificationsAllowed by remember {
         mutableStateOf(app.notifications.hasPermission() && app.notifications.enabled)
     }
+    // 定期刷新当前时间，确保套餐限额窗口到达重置时间后立即与用量页同步归零
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMs = System.currentTimeMillis().toDouble()
+        }
+    }
 
-    // 切回页面时刷新系统通知权限和本地开关状态
+    // 切回页面时刷新系统通知权限、本地开关状态与限额判断基准时间
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsAllowed = app.notifications.hasPermission() && app.notifications.enabled
+                nowMs = System.currentTimeMillis().toDouble()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -894,9 +897,14 @@ fun YouScreen(
             ?: hostPairs.firstOrNull()
     }
 
-    // 统计全部主机中最满的套餐限额窗口（用于 Usage 行尾预览）
-    val fullestLimit = remember(hostPairs, ui.planLimitDisplayMode, langVersion) {
-        pickFullestPlanLimit(hostPairs, ui.planLimitDisplayMode)
+    // 按与用量页一致的筛选与归并口径统计最满的套餐限额窗口（用于 Usage 行尾预览）
+    val fullestLimit = remember(hostPairs, ui.hostFilter, ui.planLimitDisplayMode, nowMs, langVersion) {
+        pickFullestPlanLimit(
+            hosts = hostPairs.map { (host, st) -> HostPlanSnapshot(hostId = host.id, agents = st.agents) },
+            displayMode = ui.planLimitDisplayMode,
+            nowMs = nowMs,
+            hostFilter = ui.hostFilter,
+        )
     }
 
     val signedInAccount = accountStatus.accountOrNull
@@ -1710,42 +1718,37 @@ private fun YouGitHubStarCard(
     }
 }
 
-private data class FullestLimitInfo(
+internal data class FullestLimitInfo(
     val ratio: Float,
     val label: String,
     val showRemaining: Boolean,
 )
 
-private fun pickFullestPlanLimit(
-    hostPairs: List<Pair<HostModel, HostUiState>>,
+/**
+ * 复用 `kettu-kit` 共享的限额汇总函数计算设置页「用量」行尾预览：
+ * 与用量详情页共用 `hostFilter`、`listedAgents()`、`PlanReadings`、供应商限额及 `cardWindows(nowMs)` 过期归零逻辑。
+ */
+internal fun pickFullestPlanLimit(
+    hosts: List<HostPlanSnapshot>,
     displayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
+    nowMs: Double = System.currentTimeMillis().toDouble(),
+    hostFilter: String? = null,
 ): FullestLimitInfo? {
-    var best: Pair<String, PlanLimit>? = null
-    for ((_, st) in hostPairs) {
-        for (agent in st.agents) {
-            for (limit in agent.limits) {
-                val pct = if (limit.state == PlanLimit.State.REACHED) 100.0 else (limit.usedPercent ?: 0.0)
-                val curBest = best?.second?.let {
-                    if (it.state == PlanLimit.State.REACHED) 100.0 else (it.usedPercent ?: 0.0)
-                } ?: -1.0
-                if (pct > curBest) {
-                    val label = agent.account?.tier?.takeIf { it.isNotBlank() } ?: agent.name
-                    best = label to limit
-                }
-            }
-        }
-    }
-    val (name, limit) = best ?: return null
-    val usedPct = (if (limit.state == PlanLimit.State.REACHED) 100.0 else (limit.usedPercent ?: 0.0)).coerceIn(0.0, 100.0)
-    val usedInt = usedPct.roundToInt()
-    val shownInt = displayMode.shownPercent(usedInt)
+    val fullest = pickKitFullestPlanLimit(
+        hosts = hosts,
+        nowMs = nowMs,
+        hostFilter = hostFilter,
+    ) ?: return null
+    val window = fullest.window
+    val effectiveUsed = if (window.reached) 100 else window.percent.coerceIn(0, 100)
+    val shownInt = window.shownPercent(displayMode)
     val label = if (displayMode == PlanLimitDisplayMode.LEFT) {
-        KettuStrings.tf("%lld%% left · %@", shownInt, name)
+        KettuStrings.tf("%lld%% left · %@", shownInt, fullest.label)
     } else {
-        "$shownInt% · $name"
+        "$shownInt% · ${fullest.label}"
     }
     return FullestLimitInfo(
-        ratio = (usedPct / 100.0).toFloat(),
+        ratio = effectiveUsed / 100f,
         label = label,
         showRemaining = displayMode.showsRemaining,
     )
@@ -2338,6 +2341,12 @@ private fun AccountSettingsSubScreen(
                 app.setChosenDeviceName(if (next == (Build.MODEL ?: "Android")) null else next)
                 editingDeviceName = false
                 app.showToast(if (KettuStrings.isChinese()) "设备名称已更新" else "Device name updated")
+                if (signedIn != null && clients != null) {
+                    scope.launch {
+                        app.account.syncClientMetadata()
+                        reloadClients()
+                    }
+                }
             },
             onDismiss = { editingDeviceName = false },
         )
@@ -3263,6 +3272,8 @@ private fun NotificationsSettingsSubScreen(
     var systemGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
     var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
     val supportsPromoted = remember { app.notifications.supportsPromotedLiveUpdates() }
+    val oemEnv = remember { app.notifications.oemLiveEnvironment() }
+    val requireBiometricForAllow by app.lock.confirmApprovals.collectAsState()
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
@@ -3371,6 +3382,26 @@ private fun NotificationsSettingsSubScreen(
                 }
             }
 
+            // 1.5 ColorOS 16+ 流体云权限未开启时的温和引导与三项自检清单
+            if (oemEnv.supportsNativeFluidCloud && controlsActive && liveUpdates && !promotedGranted) {
+                item(key = "notif_coloros_setup_banner") {
+                    ColorOsFluidCloudSetupBanner(
+                        onOpenFluidCloudSettings = { OemLiveUpdates.openFluidCloudSettings(activity, oemEnv) },
+                        onOpenBatterySettings = { OemLiveUpdates.openBackgroundBatterySettings(activity) },
+                    )
+                }
+                item(key = "notif_coloros_readiness") {
+                    ColorOsReadinessChecklistSection(
+                        systemGranted = systemGranted,
+                        promotedGranted = promotedGranted,
+                        keepAliveEnabled = keepAliveInBackground,
+                        onOpenNotificationSettings = { openAppNotificationSettings(activity) },
+                        onOpenFluidCloudSettings = { OemLiveUpdates.openFluidCloudSettings(activity, oemEnv) },
+                        onOpenBatterySettings = { OemLiveUpdates.openBackgroundBatterySettings(activity) },
+                    )
+                }
+            }
+
             // 2. 总开关与系统通知渠道入口
             item(key = "notif_master") {
                 val localFooter = if (ui.localMode) {
@@ -3473,141 +3504,228 @@ private fun NotificationsSettingsSubScreen(
                 }
             }
 
-            // 4. Live Updates 与锁屏隐私开关
+            // 4. 流体云 / 实时更新与锁屏隐私开关
             item(key = "notif_device_behavior") {
-                SettingsGroupSection(
-                    header = if (KettuStrings.isChinese()) "这台设备上的展示方式" else "On this device",
-                ) {
-                    SettingsToggleRow(
-                        title = KettuStrings.t("Live updates"),
-                        subtitle = KettuStrings.t("Show active sessions and pending requests in the status bar and on the Lock Screen"),
-                        icon = KettuIcon.Activity,
-                        checked = liveUpdates,
-                        enabled = controlsActive,
-                        onCheckedChange = { on ->
-                            liveUpdates = on
-                            app.notifications.liveUpdatesEnabled = on
-                            app.syncWidgetsAndLiveNotifications()
+                val isZh = KettuStrings.isChinese()
+                val romBadge = oemEnv.romBadgeLabel()
+                val headerBadgeText = when {
+                    oemEnv.supportsNativeFluidCloud && romBadge != null -> if (promotedGranted) {
+                        if (isZh) "$romBadge · 流体云已就绪" else "$romBadge · Ready"
+                    } else {
+                        if (isZh) "$romBadge · 待授权" else "$romBadge · Setup needed"
+                    }
+                    oemEnv.isLegacyOplus && romBadge != null -> romBadge
+                    else -> null
+                }
+                val deviceFooter = if (oemEnv.supportsNativeFluidCloud) {
+                    if (isZh) {
+                        "提示：若已开启流体云但锁屏未出现底部「锁屏岛」，请在系统「设置 › 通知与控制中心 › 锁屏通知样式」中选择胶囊模式。"
+                    } else {
+                        "Tip: If Lock Screen capsules do not appear after enabling Fluid Cloud, choose Capsule style under Settings › Notifications › Lock Screen."
+                    }
+                } else {
+                    null
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (oemEnv.isLegacyOplus) {
+                        ColorOsLegacyCompatibilityCard()
+                    }
+                    SettingsGroupSection(
+                        header = if (isZh) "这台设备上的展示方式" else "On this device",
+                        headerTrailing = headerBadgeText?.let { label ->
+                            {
+                                OemStatusBadge(
+                                    text = label,
+                                    warning = oemEnv.supportsNativeFluidCloud && !promotedGranted,
+                                )
+                            }
                         },
-                    )
-                    if (supportsPromoted) {
-                        SettingsRowDivider()
-                        SettingsItemRow(
-                            title = KettuStrings.t("System live updates permission"),
-                            subtitle = KettuStrings.t("Allow Android to show active Kettu sessions in the status bar and on the Lock Screen"),
-                            icon = KettuIcon.Settings,
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    ConnectionStatusDot(
-                                        state = if (promotedGranted) HostLinkVisual.Online else HostLinkVisual.Failed,
-                                        size = 7.dp,
-                                    )
-                                    Text(
-                                        text = if (promotedGranted) {
-                                            KettuStrings.t("Allowed")
-                                        } else {
-                                            KettuStrings.t("Off")
-                                        },
-                                        style = KettuType.facts,
-                                        color = if (promotedGranted) colors.ink2 else colors.danger,
-                                    )
-                                }
+                        footer = deviceFooter,
+                    ) {
+                        SettingsToggleRow(
+                            title = if (oemEnv.isLegacyOplus) {
+                                if (isZh) "常驻实时提醒" else "Ongoing waiting banner"
+                            } else {
+                                oemEnv.featureTitle(isZh)
                             },
-                            showExternal = true,
-                            onClick = { openPromotedNotificationSettings(activity) },
+                            subtitle = when {
+                                oemEnv.supportsNativeFluidCloud && isZh ->
+                                    "在顶部流体云胶囊与锁屏实况卡片展示活跃会话与待审批请求"
+                                oemEnv.supportsNativeFluidCloud ->
+                                    "Show active sessions and pending requests in the Fluid Cloud capsule and Lock Screen"
+                                oemEnv.isLegacyOplus && isZh ->
+                                    "存在待审批请求时在通知栏持续计时提醒"
+                                else ->
+                                    KettuStrings.t("Show active sessions and pending requests in the status bar and on the Lock Screen")
+                            },
+                            icon = if (oemEnv.supportsNativeFluidCloud) KettuIcon.Cloud else KettuIcon.Activity,
+                            iconTint = if (oemEnv.supportsNativeFluidCloud) colors.control else colors.iconInk,
+                            checked = liveUpdates,
+                            enabled = controlsActive,
+                            onCheckedChange = { on ->
+                                liveUpdates = on
+                                app.notifications.liveUpdatesEnabled = on
+                                app.syncWidgetsAndLiveNotifications()
+                            },
+                        )
+                        if (supportsPromoted) {
+                            SettingsRowDivider()
+                            SettingsItemRow(
+                                title = oemEnv.permissionRowTitle(isZh),
+                                subtitle = if (oemEnv.supportsNativeFluidCloud) {
+                                    if (isZh) {
+                                        "允许 ColorOS 将 Kettu 实时状态提升至顶部胶囊与锁屏岛"
+                                    } else {
+                                        "Allow ColorOS to promote active Kettu sessions into Fluid Cloud and Lock Screen"
+                                    }
+                                } else {
+                                    KettuStrings.t("Allow Android to show active Kettu sessions in the status bar and on the Lock Screen")
+                                },
+                                icon = KettuIcon.Settings,
+                                trailing = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        ConnectionStatusDot(
+                                            state = if (promotedGranted) HostLinkVisual.Online else HostLinkVisual.Failed,
+                                            size = 7.dp,
+                                        )
+                                        Text(
+                                            text = if (promotedGranted) {
+                                                KettuStrings.t("Allowed")
+                                            } else {
+                                                KettuStrings.t("Off")
+                                            },
+                                            style = KettuType.facts,
+                                            color = if (promotedGranted) colors.ink2 else colors.danger,
+                                        )
+                                    }
+                                },
+                                showExternal = true,
+                                onClick = { OemLiveUpdates.openFluidCloudSettings(activity, oemEnv) },
+                            )
+                        }
+                        SettingsRowDivider()
+                        SettingsToggleRow(
+                            title = if (isZh) "后台运行会话时保持连接" else "Keep connection active in background",
+                            subtitle = if (oemEnv.supportsNativeFluidCloud) {
+                                if (isZh) {
+                                    "与流体云合一保活，避免 ColorOS 冻结后台导致状态中断"
+                                } else {
+                                    "Shares the Fluid Cloud notification to keep host links alive without duplicate banners"
+                                }
+                            } else if (isZh) {
+                                "仅当有运行中会话或待审批请求且应用退入后台时短暂保活，空闲后自动停止"
+                            } else {
+                                "Briefly keep links alive only while turns run or requests wait in the background, stopping once idle"
+                            },
+                            icon = KettuIcon.Network,
+                            checked = keepAliveInBackground,
+                            enabled = true,
+                            onCheckedChange = { on ->
+                                keepAliveInBackground = on
+                                app.notifications.keepAliveInBackgroundEnabled = on
+                                app.syncWidgetsAndLiveNotifications()
+                            },
+                        )
+                        SettingsRowDivider()
+                        SettingsToggleRow(
+                            title = if (isZh) "锁屏隐藏敏感内容" else "Hide sensitive content on Lock Screen",
+                            subtitle = if (oemEnv.supportsNativeFluidCloud) {
+                                if (isZh) {
+                                    "开启后在锁屏与流体云隐藏会话标题、命令详情与快捷允许按钮"
+                                } else {
+                                    "On: hide session titles, command text, and quick Allow buttons on the Lock Screen and Fluid Cloud"
+                                }
+                            } else if (isZh) {
+                                "开启后在锁屏隐藏会话标题与命令详情，仅显示哪台电脑有新请求"
+                            } else {
+                                "On: hide session titles and command text on the Lock Screen, showing only that a computer needs you"
+                            },
+                            icon = KettuIcon.EyeOff,
+                            checked = hideLockScreenContent,
+                            enabled = controlsActive,
+                            onCheckedChange = { hide ->
+                                hideLockScreenContent = hide
+                                app.notifications.showLockScreenDetails = !hide
+                                app.syncWidgetsAndLiveNotifications()
+                            },
                         )
                     }
-                    SettingsRowDivider()
-                    SettingsToggleRow(
-                        title = if (KettuStrings.isChinese()) "后台运行会话时保持连接" else "Keep connection active in background",
-                        subtitle = if (KettuStrings.isChinese()) {
-                            "仅当有运行中会话或待审批请求且应用退入后台时短暂保活，空闲后自动停止"
-                        } else {
-                            "Briefly keep links alive only while turns run or requests wait in the background, stopping once idle"
-                        },
-                        icon = KettuIcon.Network,
-                        checked = keepAliveInBackground,
-                        enabled = true,
-                        onCheckedChange = { on ->
-                            keepAliveInBackground = on
-                            app.notifications.keepAliveInBackgroundEnabled = on
-                            app.syncWidgetsAndLiveNotifications()
-                        },
-                    )
-                    SettingsRowDivider()
-                    SettingsToggleRow(
-                        title = if (KettuStrings.isChinese()) "锁屏隐藏敏感内容" else "Hide sensitive content on Lock Screen",
-                        subtitle = if (KettuStrings.isChinese()) {
-                            "开启后在锁屏隐藏会话标题与命令详情，仅显示哪台电脑有新请求"
-                        } else {
-                            "On: hide session titles and command text on the Lock Screen, showing only that a computer needs you"
-                        },
-                        icon = KettuIcon.EyeOff,
-                        checked = hideLockScreenContent,
-                        enabled = controlsActive,
-                        onCheckedChange = { hide ->
-                            hideLockScreenContent = hide
-                            app.notifications.showLockScreenDetails = !hide
-                            app.syncWidgetsAndLiveNotifications()
-                        },
-                    )
                 }
             }
 
-            // 锁屏通知预览示例
+            // 5. 流体云双态实时预览（Android 16+ / ColorOS 16+）或旧版常驻降级预览
             item(key = "notif_lockscreen_preview") {
-                KettuCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    backgroundColor = colors.card,
-                    cornerRadius = 15.dp,
-                    padding = PaddingValues(14.dp),
-                ) {
-                    Text(
-                        text = if (KettuStrings.isChinese()) "锁屏提醒预览" else "Lock Screen preview",
-                        style = KettuType.tag,
-                        color = colors.ink3,
+                if (supportsPromoted) {
+                    FluidCloudInteractivePreviewCard(
+                        oemEnv = oemEnv,
+                        appIcon = ui.appIcon,
+                        hideLockScreenContent = hideLockScreenContent,
+                        requireBiometricForAllow = requireBiometricForAllow,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.subtle)
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                } else {
+                    KettuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        backgroundColor = colors.card,
+                        cornerRadius = 15.dp,
+                        padding = PaddingValues(14.dp),
                     ) {
-                        AppIconPreviewBadge(icon = ui.appIcon, size = 32.dp, cornerRadius = 8.dp)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = if (hideLockScreenContent) {
-                                    "MacBook Pro"
-                                } else if (KettuStrings.isChinese()) {
-                                    "修复登录回调 · MacBook Pro"
+                        Text(
+                            text = if (oemEnv.isLegacyOplus) {
+                                if (KettuStrings.isChinese()) {
+                                    "当前系统通知栏常驻预览（${oemEnv.romBadgeLabel() ?: "ColorOS"} 降级态）"
                                 } else {
-                                    "Fix OAuth callback · MacBook Pro"
-                                },
-                                style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (hideLockScreenContent) {
-                                    KettuStrings.t("Waiting for your answer")
-                                } else if (KettuStrings.isChinese()) {
-                                    "Claude Code 请求运行 ./gradlew test"
-                                } else {
-                                    "Claude Code wants to run ./gradlew test"
-                                },
-                                style = KettuType.facts,
-                                color = colors.ink2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                                    "Ongoing notification preview (${oemEnv.romBadgeLabel() ?: "ColorOS"} fallback)"
+                                }
+                            } else if (KettuStrings.isChinese()) {
+                                "锁屏提醒预览"
+                            } else {
+                                "Lock Screen preview"
+                            },
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.subtle)
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AppIconPreviewBadge(icon = ui.appIcon, size = 32.dp, cornerRadius = 8.dp)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (hideLockScreenContent) {
+                                        "MacBook Pro"
+                                    } else if (KettuStrings.isChinese()) {
+                                        "修复登录回调 · MacBook Pro"
+                                    } else {
+                                        "Fix OAuth callback · MacBook Pro"
+                                    },
+                                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (hideLockScreenContent) {
+                                        KettuStrings.t("Waiting for your answer")
+                                    } else if (KettuStrings.isChinese()) {
+                                        "Claude Code 请求运行 ./gradlew test"
+                                    } else {
+                                        "Claude Code wants to run ./gradlew test"
+                                    },
+                                    style = KettuType.facts,
+                                    color = colors.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

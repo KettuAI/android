@@ -241,6 +241,34 @@ class BotDispatchHelpersTest {
         assertEquals(BotPermissionCapInfo.DispatchBlocker.Paused, pausedCmdCap.dispatchBlocker)
         assertEquals("Edit & run commands", pausedCmdCap.canonicalLevelTitle)
         assertEquals("Edit & cmds", pausedCmdCap.canonicalCompactLabel)
+
+        // 默认无限制：即使今日已派发很多次也不会阻塞，剩余次数返回 null
+        val unlimitedCap = BotPermissionCapInfo(
+            scope = PermissionScope(PermissionScope.Level.COMMANDS, web = true),
+            limits = BotLimits.STANDARD,
+            todayCount = 999,
+            activeCount = 12,
+            paused = false,
+        )
+        assertNull(unlimitedCap.maxConcurrent)
+        assertNull(unlimitedCap.maxDaily)
+        assertNull(unlimitedCap.timeLimitMinutes)
+        assertNull(unlimitedCap.remainingDailyDispatches)
+        assertFalse(unlimitedCap.isDailyLimitReached)
+        assertTrue(unlimitedCap.canDispatch)
+        assertNull(unlimitedCap.dispatchBlocker)
+
+        // 无限制但已暂停时仍由暂停态阻止派发
+        val unlimitedPausedCap = BotPermissionCapInfo(
+            scope = PermissionScope(PermissionScope.Level.COMMANDS, web = true),
+            limits = BotLimits.STANDARD,
+            todayCount = 999,
+            paused = true,
+        )
+        assertNull(unlimitedPausedCap.remainingDailyDispatches)
+        assertFalse(unlimitedPausedCap.isDailyLimitReached)
+        assertEquals(BotPermissionCapInfo.DispatchBlocker.Paused, unlimitedPausedCap.dispatchBlocker)
+        assertFalse(unlimitedPausedCap.canDispatch)
     }
 
     @Test

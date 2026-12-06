@@ -23,6 +23,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
+import sh.kettu.kit.core.jsonObjNullable
 import sh.kettu.kit.core.str
 import sh.kettu.kit.core.strVal
 import java.util.Locale
@@ -343,8 +344,7 @@ private object BotChannelConnectionStateSerializer : KSerializer<BotChannelConne
 }
 
 /**
- * Per-Bot binding to an installed plugin Bot channel (`plugin:<pluginId>:<channelId>`).
- * `maxLevel` is always clamped to at most [BotGrantLevel.COMMANDS] (external channels never get `full`).
+ * 单个 Bot 在已安装渠道插件上的绑定配置（`plugin:<pluginId>:<channelId>`），`maxLevel` 可由用户放开至 [BotGrantLevel.FULL]。
  */
 @Serializable(with = BotChannelBindingSerializer::class)
 class BotChannelBinding(
@@ -352,12 +352,10 @@ class BotChannelBinding(
     val replyMode: String? = null,
     val replyLength: String? = null,
     val scope: List<String>? = null,
-    maxLevel: BotGrantLevel? = null,
+    val maxLevel: BotGrantLevel? = null,
     val start: BotChatStart? = null,
     val project: BotChannelProject? = null,
 ) {
-    val maxLevel: BotGrantLevel? =
-        if (maxLevel == BotGrantLevel.FULL) BotGrantLevel.COMMANDS else maxLevel
 
     fun copy(
         enabled: Boolean = this.enabled,
@@ -643,8 +641,7 @@ data class BotChannelBindingPatch(
         if (replyLength != null) put("replyLength", replyLength)
         if (scope != null) put("scope", buildJsonArray { scope.forEach { add(JsonPrimitive(it)) } })
         if (maxLevel != null) {
-            val safe = if (maxLevel == BotGrantLevel.FULL) BotGrantLevel.COMMANDS else maxLevel
-            put("maxLevel", safe.rawValue)
+            put("maxLevel", maxLevel.rawValue)
         }
         if (clearStart) {
             put("start", JsonNull)
@@ -919,15 +916,31 @@ private object BotTargetRefSerializer : KSerializer<BotTargetRef> {
     }
 }
 
-/** Per-Bot configurable runtime guardrails. */
+/** 单个 Bot 可选的防跑飞运行限额；各项为 null 表示无限制。 */
 @Serializable
 data class BotLimits(
-    val maxConcurrent: Int = 3,
-    val maxDaily: Int = 50,
-    val timeLimitMinutes: Int = 60,
-    val maxUnattendedRounds: Int = 10,
+    /** 该 Bot 最多同时运行的工作会话数；null 表示无限制。 */
+    val maxConcurrent: Int? = null,
+    /** 该 Bot 每日最多派发的无人值守工作会话数；null 表示无限制。 */
+    val maxDaily: Int? = null,
+    /** 触发类工作会话的单次运行时长上限（分钟）；null 表示无限制。 */
+    val timeLimitMinutes: Int? = null,
+    /** 无人值守来回唤醒次数上限；null 表示无限制。 */
+    val maxUnattendedRounds: Int? = null,
 ) {
+    /**
+     * 显式编码四个限额字段（null 编码为 JsonNull），避免 `KettuJson` / `ModelJson` 的
+     * `explicitNulls = false` 在用户从有限值改回「无限制（null）」时丢弃该字段。
+     */
+    fun toJsonObject(): JsonObject = jsonObjNullable(
+        "maxConcurrent" to maxConcurrent,
+        "maxDaily" to maxDaily,
+        "timeLimitMinutes" to timeLimitMinutes,
+        "maxUnattendedRounds" to maxUnattendedRounds,
+    )
+
     companion object {
+        /** 默认配置：四项限额全部无限制（null）。 */
         val STANDARD: BotLimits = BotLimits()
     }
 }
@@ -1160,12 +1173,11 @@ data class BotView(
         return allChats.firstOrNull { it.sessionId == sessionId }
     }
 
-    /** Maximum grant level allowed for [chat] (external group chats cap at channel `maxLevel` <= `commands`). */
+    /** 返回对话允许的最高权限级别（外部渠道按入口 `maxLevel` 配置，缺省 `read`，可放开至 `full`）。 */
     fun chatCeiling(chat: BotChat?): BotGrantLevel {
         if (chat == null || !chat.isOutsideGroup) return BotGrantLevel.FULL
         val key = chat.channel?.channelKey ?: return BotGrantLevel.FULL
-        val maxLvl = channels?.get(key)?.maxLevel ?: BotGrantLevel.READ
-        return BotGrantLevel.minLevel(maxLvl, BotGrantLevel.COMMANDS)
+        return channels?.get(key)?.maxLevel ?: BotGrantLevel.READ
     }
 
     /** Effective grant level for [chat], never exceeding [chatCeiling]. */
@@ -1294,7 +1306,8 @@ data class BotDraft(
         }
         if (scope != null) put("scope", ModelJson.encodeToJsonElement(PermissionScope.serializer(), scope))
         if (ownerPermissionMode != null) put("ownerPermissionMode", ownerPermissionMode)
-        if (limits != null) put("limits", ModelJson.encodeToJsonElement(BotLimits.serializer(), limits))
+        // 显式写入 JsonNull，确保传给宿主机的无限制字段不被 explicitNulls=false 丢弃
+        if (limits != null) put("limits", limits.toJsonObject())
         if (channels != null) {
             put("channels", ModelJson.encodeToJsonElement(BotChannelsConfigSerializer, channels))
         }
@@ -1360,7 +1373,8 @@ data class BotChanges(
         }
         if (scope != null) put("scope", ModelJson.encodeToJsonElement(PermissionScope.serializer(), scope))
         if (ownerPermissionMode != null) put("ownerPermissionMode", ownerPermissionMode)
-        if (limits != null) put("limits", ModelJson.encodeToJsonElement(BotLimits.serializer(), limits))
+        // 显式写入 JsonNull，确保传给宿主机的无限制字段不被 explicitNulls=false 丢弃
+        if (limits != null) put("limits", limits.toJsonObject())
         if (channels != null) {
             put("channels", ModelJson.encodeToJsonElement(BotChannelsConfigSerializer, channels))
         }

@@ -1267,6 +1267,25 @@ internal fun buildHighlightedLines(
     return out
 }
 
+/** 对整段代码块执行语法高亮并返回单个 `AnnotatedString`（供 Markdown 代码块卡片复用）。 */
+internal fun highlightCodeBlock(
+    code: String,
+    language: CodeLanguage?,
+    colors: KettuColors,
+): AnnotatedString {
+    if (code.isEmpty() || language == null) return AnnotatedString(code)
+    val spans: List<HighlightSpan> = CodeHighlighter.highlight(code, language)
+    if (spans.isEmpty()) return AnnotatedString(code)
+    return buildAnnotatedString {
+        append(code)
+        for (sp in spans) {
+            val s = sp.start.coerceIn(0, code.length)
+            val e = sp.end.coerceIn(0, code.length)
+            if (e > s) addStyle(highlightSpanStyle(sp.type, colors), s, e)
+        }
+    }
+}
+
 /** 对单行代码快速执行语法高亮（用于 Diff 查看器或日志片段）。 */
 internal fun highlightSingleLine(
     line: String,

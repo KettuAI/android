@@ -49,6 +49,9 @@ class LiveUpdatesController(
         internal const val MAX_PLAN_SEGMENTS = 12
         internal const val MAX_MILESTONE_POINTS = 8
         private const val DISMISS_REQUEST_CODE = 90012
+        private const val ALLOW_ACTION_REQUEST_CODE = 90013
+        private const val DENY_ACTION_REQUEST_CODE = 90014
+        private const val OVERVIEW_ACTION_REQUEST_CODE = 90015
 
         /** Returns true on Android 16 (API 36) and later where Promoted Live Updates are supported. */
         fun supportsPromotedLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
@@ -90,9 +93,11 @@ class LiveUpdatesController(
         val title: String,
         val body: String,
         val subText: String?,
-        val chipText: String,
+        val chipText: String?,
         val planSignature: String?,
         val activeSignature: String,
+        val allowOnceSignature: String?,
+        val requireBiometricForAllow: Boolean,
         val startedAtMs: Long,
         val tapTarget: LiveTapTarget?,
         val localeTag: String,
@@ -134,6 +139,7 @@ class LiveUpdatesController(
         val content = buildContent(state, nowMs)
         val planSig = LiveUpdateReducer.planSignature(state.leadPlan, state.leadPlanItems)
         val activeSig = "${state.waitingSessionCount}:${state.waitingRequestCount}:${state.runningSessionCount}:${state.totalActiveCount}"
+        val allowOnceSig = state.leadAllowOnce?.let { "${it.requestId}:${it.optionId}" }
         val key = RenderKey(
             phase = state.phase,
             leadKey = state.leadKey,
@@ -145,6 +151,8 @@ class LiveUpdatesController(
             chipText = content.chipText,
             planSignature = planSig,
             activeSignature = activeSig,
+            allowOnceSignature = allowOnceSig,
+            requireBiometricForAllow = state.requireBiometricForAllow,
             startedAtMs = state.startedAtMs,
             tapTarget = state.tapTarget,
             localeTag = if (KettuStrings.isChinese()) "zh" else "en",
@@ -229,14 +237,25 @@ class LiveUpdatesController(
             .setLargeIcon(iconRasterizer.largeIcon(state.leadAgentId, useBrandFallback, isDark))
             .setContentTitle(content.title.ifBlank { KettuStrings.t("Kettu") })
             .setContentText(content.body)
-            .setShortCriticalText(content.chipText)
-            .setOngoing(true)
+            // D5：活跃态（WAITING/RUNNING）锁定常驻以维持流体云胶囊；瞬态（DONE/ERROR）解除常驻支持随时左滑关闭
+            .setOngoing(state.isActive)
+            .setAutoCancel(!state.isActive)
             .setColorized(false)
             .setOnlyAlertOnce(true)
             .setColor(accentColor)
             .setCategory(if (state.isActive) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
             .setContentIntent(contentPi)
-            .addExtras(Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true) })
+
+        // 仅活跃持续任务请求提升为系统 Promoted Ongoing 流体云胶囊，避免非 ongoing 瞬态卡被降级锁定
+        if (state.isActive) {
+            builder.addExtras(Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true) })
+        }
+
+        // D2：仅存在明确短状态文案时设置 setShortCriticalText；无多步 Plan 的单会话运行态返回 null，
+        // 将 ColorOS 16 居中胶囊右翼自然让位给系统原生实时计时器（Chronometer）
+        if (!content.chipText.isNullOrBlank()) {
+            builder.setShortCriticalText(content.chipText)
+        }
 
         if (!content.subText.isNullOrBlank()) {
             builder.setSubText(content.subText)
@@ -252,13 +271,37 @@ class LiveUpdatesController(
             .setShowWhen(true)
             .setUsesChronometer(state.isActive)
 
-        // Apply Android 16 ProgressStyle for active sessions (real plan steps or clean indeterminate),
-        // and BigTextStyle for transient DONE/ERROR cards. Omit progressTrackerIcon because setLargeIcon
-        // already displays the harness badge cleanly on the top-right without cluttering the bar.
+        // D5：活跃态使用分段/不确定 ProgressStyle；完成与限额瞬态使用满格绿/红 ProgressStyle，普通错误用 BigTextStyle
         if (state.isActive) {
             builder.setStyle(buildActiveProgressStyle(state, palette))
         } else {
-            builder.setStyle(Notification.BigTextStyle().bigText(content.expandedBody))
+            when (resolveTerminalProgressBarSpec(state)) {
+                LiveTerminalBarSpec.FullSuccess -> {
+                    builder.setStyle(
+                        Notification.ProgressStyle()
+                            .setStyledByProgress(false)
+                            .addProgressSegment(
+                                Notification.ProgressStyle.Segment(SEGMENT_UNIT)
+                                    .setColor(palette.ok.toArgb()),
+                            )
+                            .setProgress(SEGMENT_UNIT),
+                    )
+                }
+                LiveTerminalBarSpec.FullLimitDanger -> {
+                    builder.setStyle(
+                        Notification.ProgressStyle()
+                            .setStyledByProgress(false)
+                            .addProgressSegment(
+                                Notification.ProgressStyle.Segment(SEGMENT_UNIT)
+                                    .setColor(palette.dangerStrong.toArgb()),
+                            )
+                            .setProgress(SEGMENT_UNIT),
+                    )
+                }
+                null -> {
+                    builder.setStyle(Notification.BigTextStyle().bigText(content.expandedBody))
+                }
+            }
             val remainingMs = state.expiresAtMs?.let { (it - nowMs).coerceAtLeast(1_000L) }
             if (remainingMs != null) {
                 builder.setTimeoutAfter(remainingMs)
@@ -266,15 +309,16 @@ class LiveUpdatesController(
             builder.setDeleteIntent(buildDismissPendingIntent(state.leadKey))
         }
 
-        // Lock Screen visibility: VISIBILITY_PUBLIC when details are explicitly enabled so Android 16
-        // displays the Live Update card on Lock Screen/AOD; VISIBILITY_PRIVATE + redacted main & public
-        // version when details are hidden.
+        // D3 & D5：按状态与安全开关挂载流体云展开卡原生操作按钮
+        applyNotificationActions(builder, resolveLiveNotificationActions(state))
+
+        // 锁屏隐私控制：开启隐藏敏感内容时使用 VISIBILITY_PRIVATE + 脱敏 publicVersion（绝不挂审批按钮）
         if (state.redacted) {
             val publicVersion = Notification.Builder(context, CHANNEL_LIVE_PROMOTED)
                 .setSmallIcon(R.drawable.ic_notification_icon)
                 .setContentTitle(content.redactedTitle.ifBlank { KettuStrings.t("Kettu") })
                 .setContentText(content.redactedBody)
-                .setOngoing(true)
+                .setOngoing(state.isActive)
                 .setColorized(false)
                 .setContentIntent(contentPi)
                 .setWhen(timestamp)
@@ -291,12 +335,69 @@ class LiveUpdatesController(
         return builder.build()
     }
 
+    /** 将纯逻辑解析出的通知动作规格转换为 Android 原生 [Notification.Action] 并挂到展开卡片。 */
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun applyNotificationActions(
+        builder: Notification.Builder,
+        spec: LiveNotificationActionsSpec,
+    ) {
+        when (spec) {
+            LiveNotificationActionsSpec.None -> Unit
+            is LiveNotificationActionsSpec.Approval -> {
+                val denyPi = KettuNotificationManager.quickActionPendingIntent(
+                    context = context,
+                    action = KettuNotificationManager.ACTION_DENY,
+                    hostId = spec.hostId,
+                    sessionId = spec.sessionId,
+                    requestId = spec.requestId,
+                    optionId = null,
+                    notifId = LIVE_PROMOTED_NOTIFICATION_ID,
+                    requestCode = DENY_ACTION_REQUEST_CODE,
+                )
+                builder.addAction(
+                    Notification.Action.Builder(null, KettuStrings.t("Deny"), denyPi).build(),
+                )
+                if (spec.allowOnceEnabled) {
+                    val allowPi = KettuNotificationManager.quickActionPendingIntent(
+                        context = context,
+                        action = KettuNotificationManager.ACTION_ALLOW_ONCE,
+                        hostId = spec.hostId,
+                        sessionId = spec.sessionId,
+                        requestId = spec.requestId,
+                        optionId = spec.optionId,
+                        notifId = LIVE_PROMOTED_NOTIFICATION_ID,
+                        requestCode = ALLOW_ACTION_REQUEST_CODE,
+                    )
+                    // 锁屏点击「允许一次」必须先解锁设备，与普通通知和 iOS 灵动岛保持同等安全红线
+                    builder.addAction(
+                        Notification.Action.Builder(null, KettuStrings.t("Allow once"), allowPi)
+                            .setAuthenticationRequired(true)
+                            .build(),
+                    )
+                }
+            }
+            LiveNotificationActionsSpec.OpenOverview -> {
+                val overviewPi = buildTapPendingIntent(LiveTapTarget.Overview, OVERVIEW_ACTION_REQUEST_CODE)
+                builder.addAction(
+                    Notification.Action.Builder(null, KettuStrings.t("View all requests"), overviewPi).build(),
+                )
+            }
+            is LiveNotificationActionsSpec.DismissTransient -> {
+                val dismissPi = buildDismissPendingIntent(spec.leadKey)
+                builder.addAction(
+                    Notification.Action.Builder(null, KettuStrings.t("Got it"), dismissPi).build(),
+                )
+            }
+        }
+    }
+
     @RequiresApi(Build.VERSION_CODES.BAKLAVA)
     private fun buildActiveProgressStyle(
         state: LiveUpdateState,
         palette: KettuColors,
     ): Notification.ProgressStyle {
-        val waitingColor = palette.limitWarn.toArgb()
+        // D4：WAITING 语义强调色统一采用 Kettu 狐狸橙（attDot），与桌面端与 iOS 灵动岛完全一致
+        val waitingColor = palette.attDot.toArgb()
         val runningColor = palette.control.toArgb()
         val completedColor = palette.ok.toArgb()
         val pendingColor = palette.track.toArgb()
@@ -336,15 +437,13 @@ class LiveUpdatesController(
         }
     }
 
-    private fun accentColorFor(phase: LiveUpdatePhase, palette: KettuColors): Int = when (phase) {
-        LiveUpdatePhase.WAITING -> palette.limitWarn.toArgb()
-        LiveUpdatePhase.RUNNING -> palette.control.toArgb()
-        LiveUpdatePhase.DONE -> palette.ok.toArgb()
-        LiveUpdatePhase.ERROR -> palette.dangerStrong.toArgb()
-        LiveUpdatePhase.IDLE -> palette.fox.toArgb()
-    }
+    private fun accentColorFor(phase: LiveUpdatePhase, palette: KettuColors): Int =
+        resolveLiveAccentColorArgb(phase, palette)
 
-    private fun buildTapPendingIntent(target: LiveTapTarget?): PendingIntent {
+    private fun buildTapPendingIntent(
+        target: LiveTapTarget?,
+        requestCode: Int = LIVE_PROMOTED_NOTIFICATION_ID,
+    ): PendingIntent {
         val intent = when (target) {
             is LiveTapTarget.Session -> KettuNotificationManager.sessionIntent(context, target.hostId, target.sessionId)
             LiveTapTarget.Overview -> Intent(context, MainActivity::class.java).apply {
@@ -357,7 +456,7 @@ class LiveUpdatesController(
         }
         return PendingIntent.getActivity(
             context,
-            LIVE_PROMOTED_NOTIFICATION_ID,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -382,16 +481,84 @@ class LiveUpdatesController(
     }
 }
 
-/** Pure render-ready text fields for an Android 16 Promoted Live Update card. */
+/** Pure render-ready text fields for an Android 16 / ColorOS 16 Promoted Live Update card. */
 internal data class LiveUpdateRenderedContent(
     val title: String,
     val body: String,
     val expandedBody: String,
     val subText: String?,
-    val chipText: String,
+    val chipText: String?,
     val redactedTitle: String,
     val redactedBody: String,
 )
+
+/** 流体云展开卡片上需要挂载的快捷操作按钮规格（纯 JVM 可单测）。 */
+internal sealed interface LiveNotificationActionsSpec {
+    data object None : LiveNotificationActionsSpec
+
+    data class Approval(
+        val hostId: String,
+        val sessionId: String,
+        val requestId: String,
+        val optionId: String,
+        val allowOnceEnabled: Boolean,
+    ) : LiveNotificationActionsSpec
+
+    data object OpenOverview : LiveNotificationActionsSpec
+
+    data class DismissTransient(val leadKey: String?) : LiveNotificationActionsSpec
+}
+
+/** 瞬态 DONE / LIMIT 卡片的满格进度条样式规格（纯 JVM 可单测）。 */
+internal enum class LiveTerminalBarSpec {
+    FullSuccess,
+    FullLimitDanger,
+}
+
+/** D4：统一解析流体云各生命周期语义强调色（WAITING 为狐狸橙 attDot）。 */
+internal fun resolveLiveAccentColorArgb(phase: LiveUpdatePhase, palette: KettuColors): Int = when (phase) {
+    LiveUpdatePhase.WAITING -> palette.attDot.toArgb()
+    LiveUpdatePhase.RUNNING -> palette.control.toArgb()
+    LiveUpdatePhase.DONE -> palette.ok.toArgb()
+    LiveUpdatePhase.ERROR -> palette.dangerStrong.toArgb()
+    LiveUpdatePhase.IDLE -> palette.fox.toArgb()
+}
+
+/** D3 & D5：根据阶段、隐私脱敏与生物识别锁状态，决定流体云展开卡片上的操作按钮。 */
+internal fun resolveLiveNotificationActions(state: LiveUpdateState): LiveNotificationActionsSpec = when (state.phase) {
+    LiveUpdatePhase.WAITING -> when {
+        state.redacted -> LiveNotificationActionsSpec.None
+        state.waitingRequestCount == 1 &&
+            state.leadAllowOnce != null &&
+            !state.leadHostId.isNullOrBlank() &&
+            !state.leadSessionId.isNullOrBlank() -> LiveNotificationActionsSpec.Approval(
+                hostId = state.leadHostId,
+                sessionId = state.leadSessionId,
+                requestId = state.leadAllowOnce.requestId,
+                optionId = state.leadAllowOnce.optionId,
+                allowOnceEnabled = !state.requireBiometricForAllow,
+            )
+        state.waitingRequestCount > 1 -> LiveNotificationActionsSpec.OpenOverview
+        else -> LiveNotificationActionsSpec.None
+    }
+    LiveUpdatePhase.DONE,
+    LiveUpdatePhase.ERROR,
+    -> LiveNotificationActionsSpec.DismissTransient(leadKey = state.leadKey)
+    LiveUpdatePhase.RUNNING,
+    LiveUpdatePhase.IDLE,
+    -> LiveNotificationActionsSpec.None
+}
+
+/** D5：决定瞬态完成/限额卡片是否展示满格进度条（普通错误返回 null 使用 BigTextStyle）。 */
+internal fun resolveTerminalProgressBarSpec(state: LiveUpdateState): LiveTerminalBarSpec? = when (state.phase) {
+    LiveUpdatePhase.DONE -> LiveTerminalBarSpec.FullSuccess
+    LiveUpdatePhase.ERROR -> if (state.limitResetsAtMs != null || !state.limitLabel.isNullOrBlank()) {
+        LiveTerminalBarSpec.FullLimitDanger
+    } else {
+        null
+    }
+    else -> null
+}
 
 /** Semantic color role for one step segment inside [LiveProgressBarSpec.Segmented]. */
 internal enum class LiveProgressSegmentKind {
@@ -460,7 +627,8 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
 
     return when (state.phase) {
         LiveUpdatePhase.WAITING -> {
-            val detail = state.leadDescription?.takeIf { it.isNotBlank() }
+            val detail = state.leadApprovalSummary?.takeIf { it.isNotBlank() }
+                ?: state.leadDescription?.takeIf { it.isNotBlank() }
                 ?: state.leadPlan?.current?.text?.takeIf { it.isNotBlank() }
                 ?: state.leadUserPrompt?.takeIf { it.isNotBlank() }
                 ?: KettuStrings.t("Waiting for approval")
@@ -572,7 +740,7 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
             body = "",
             expandedBody = "",
             subText = null,
-            chipText = "",
+            chipText = null,
             redactedTitle = hostName,
             redactedBody = "",
         )
@@ -636,11 +804,15 @@ internal fun resolveLiveProgressBarSpec(state: LiveUpdateState): LiveProgressBar
     return LiveProgressBarSpec.Indeterminate
 }
 
-private fun buildLiveShortCriticalChip(state: LiveUpdateState, nowMs: Long): String = when (state.phase) {
-    LiveUpdatePhase.WAITING -> if (state.waitingRequestCount > 1) {
-        KettuStrings.tf("%lld wait", state.waitingRequestCount)
-    } else {
-        KettuStrings.t("Needs OK")
+/**
+ * D2：构建 ColorOS 16 / Android 16 居中胶囊右翼的精炼短文案（严格 <= 4 汉字 / <= 7 字符）。
+ * 当单会话处于 RUNNING 且无未完成多步 Plan 时返回 null，让出胶囊右翼给系统原生实时计时器（Chronometer）。
+ */
+internal fun buildLiveShortCriticalChip(state: LiveUpdateState, nowMs: Long): String? = when (state.phase) {
+    LiveUpdatePhase.WAITING -> when {
+        state.redacted -> KettuStrings.tf("%lld wait", state.waitingRequestCount.coerceAtLeast(1))
+        state.waitingRequestCount > 1 -> KettuStrings.tf("%lld wait", state.waitingRequestCount)
+        else -> KettuStrings.t("Needs OK")
     }
     LiveUpdatePhase.RUNNING -> {
         val plan = state.leadPlan
@@ -650,7 +822,7 @@ private fun buildLiveShortCriticalChip(state: LiveUpdateState, nowMs: Long): Str
             state.totalActiveCount >= 2 ->
                 KettuStrings.tf("%lld run", state.totalActiveCount)
             else ->
-                KettuStrings.t("Running")
+                null
         }
     }
     LiveUpdatePhase.DONE -> KettuStrings.t("Done")
@@ -659,10 +831,10 @@ private fun buildLiveShortCriticalChip(state: LiveUpdateState, nowMs: Long): Str
         when {
             shortCountdown != null -> shortCountdown
             state.limitResetsAtMs != null || !state.limitLabel.isNullOrBlank() -> KettuStrings.t("Limit")
-            else -> KettuStrings.t("Error")
+            else -> KettuStrings.t("Failed")
         }
     }
-    LiveUpdatePhase.IDLE -> ""
+    LiveUpdatePhase.IDLE -> null
 }
 
 private fun buildLiveRedactedTitle(state: LiveUpdateState, hostName: String): String = when (state.phase) {
