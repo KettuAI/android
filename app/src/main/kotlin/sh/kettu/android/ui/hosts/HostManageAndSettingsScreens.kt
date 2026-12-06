@@ -548,6 +548,7 @@ private fun AddCustomAgentSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -924,24 +925,32 @@ private fun HostHarnessesManagePage(
                     style = KettuType.navTitle,
                     color = colors.ink,
                 )
-                target.installMethods.orEmpty().forEach { method ->
-                    KettuCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .alpha(if (method.available) 1f else 0.45f)
-                            .clickable(enabled = method.available) {
-                                installMethodTarget = null
-                                runHarnessAction(target.id) {
-                                    host.client.installAgent(target.id, method.id)
-                                }
-                            },
-                    ) {
-                        Text(text = method.label, style = KettuType.rowTitle, color = colors.ink)
-                        Spacer(Modifier.height(4.dp))
-                        Text(text = method.command, style = KettuType.code, color = colors.ink3)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    target.installMethods.orEmpty().forEach { method ->
+                        KettuCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (method.available) 1f else 0.45f)
+                                .clickable(enabled = method.available) {
+                                    installMethodTarget = null
+                                    runHarnessAction(target.id) {
+                                        host.client.installAgent(target.id, method.id)
+                                    }
+                                },
+                        ) {
+                            Text(text = method.label, style = KettuType.rowTitle, color = colors.ink)
+                            Spacer(Modifier.height(4.dp))
+                            Text(text = method.command, style = KettuType.code, color = colors.ink3)
+                        }
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(8.dp))
             }
         }
     }
@@ -2477,7 +2486,7 @@ private fun OwnRelayStatusRow(
                 )
                 if (report.pinned) {
                     KettuTag(
-                        text = KettuStrings.t("Pinned"),
+                        text = KettuStrings.t("Certificate pinned"),
                         color = colors.ink2,
                         background = colors.subtle,
                     )
@@ -4025,7 +4034,7 @@ internal fun MemoryEditorSheet(
                 )
                 if (existing != null) {
                     KettuSegmentedControl(
-                        options = listOf(true to KettuStrings.t("Read"), false to KettuStrings.t("Edit")),
+                        options = listOf(true to KettuStrings.t("Read (preview)"), false to KettuStrings.t("Edit")),
                         selected = previewMode,
                         onSelect = { previewMode = it },
                         modifier = Modifier.width(150.dp),
@@ -4666,29 +4675,37 @@ private fun HostSharingPage(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(text = KettuStrings.t("Choose Cloudflare account"), style = KettuType.navTitle, color = colors.ink)
-                cfChoices.forEach { acc ->
-                    KettuCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                cfChoices = emptyList()
-                                busy = true
-                                scope.launch {
-                                    runCatching { host.client.connectCloudflare(cfToken.trim(), acc.id) }
-                                        .onSuccess { res ->
-                                            if (res is CloudflareConnection.Connected) {
-                                                status = res.status
-                                                cfToken = ""
-                                                app.showToast(KettuStrings.t("Cloudflare connected"))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    cfChoices.forEach { acc ->
+                        KettuCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    cfChoices = emptyList()
+                                    busy = true
+                                    scope.launch {
+                                        runCatching { host.client.connectCloudflare(cfToken.trim(), acc.id) }
+                                            .onSuccess { res ->
+                                                if (res is CloudflareConnection.Connected) {
+                                                    status = res.status
+                                                    cfToken = ""
+                                                    app.showToast(KettuStrings.t("Cloudflare connected"))
+                                                }
                                             }
-                                        }
-                                        .onFailure { error = it.message }
-                                    busy = false
-                                }
-                            },
-                    ) {
-                        Text(text = acc.name, style = KettuType.rowTitle, color = colors.ink)
-                        acc.subdomain?.let { Text(text = "$it.workers.dev", style = KettuType.facts, color = colors.ink3) }
+                                            .onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                        ) {
+                            Text(text = acc.name, style = KettuType.rowTitle, color = colors.ink)
+                            acc.subdomain?.let { Text(text = "$it.workers.dev", style = KettuType.facts, color = colors.ink3) }
+                        }
                     }
                 }
             }
@@ -4952,7 +4969,8 @@ private fun HostReportProblemPage(
                     )
                     val activeSpan = range as? ReportRange.Span
                     if (activeSpan != null) {
-                        val timeFmt = remember { DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()) }
+                        val timeLocale = if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+                        val timeFmt = remember(timeLocale) { DateFormat.getTimeInstance(DateFormat.SHORT, timeLocale) }
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = KettuStrings.tf(
@@ -6106,9 +6124,9 @@ fun HostSettingsScreen(
                             }
                             KettuSegmentedControl(
                                 options = listOf(
-                                    "small" to KettuStrings.t("Small"),
+                                    "small" to KettuStrings.t("Small model"),
                                     "session" to KettuStrings.t("Session"),
-                                    "pinned" to KettuStrings.t("Pinned"),
+                                    "pinned" to KettuStrings.t("Pinned model"),
                                 ),
                                 selected = lmMode,
                                 onSelect = { picked ->

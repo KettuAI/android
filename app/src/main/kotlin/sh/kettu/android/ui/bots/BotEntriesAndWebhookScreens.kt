@@ -269,7 +269,7 @@ fun BotChannelEntryScreen(
                                 )
                                 if (conn?.active == true) {
                                     KettuButton(
-                                        text = if (testing) KettuStrings.t("Testing…") else KettuStrings.t("Test"),
+                                        text = if (testing) KettuStrings.t("Testing connection…") else KettuStrings.t("Test"),
                                         style = KettuButtonStyle.Subtle,
                                         compact = true,
                                         enabled = isOnline && !testing,

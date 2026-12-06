@@ -34,17 +34,17 @@ class HomeRelativeTimeFormatTest {
             val recent = formatShortAgo(tenSecondsAgo, nowMs = nowMs)
             assertEquals("刚刚", recent)
             assertNotEquals("立即重启", recent)
-            assertEquals("5m", formatShortAgo(fiveMinutesAgo, nowMs = nowMs))
-            assertEquals("2h", formatShortAgo(twoHoursAgo, nowMs = nowMs))
-            assertEquals("3d", formatShortAgo(threeDaysAgo, nowMs = nowMs))
+            assertEquals("5 分钟", formatShortAgo(fiveMinutesAgo, nowMs = nowMs))
+            assertEquals("2 小时", formatShortAgo(twoHoursAgo, nowMs = nowMs))
+            assertEquals("3 天", formatShortAgo(threeDaysAgo, nowMs = nowMs))
             assertEquals("", formatShortAgo(0.0, nowMs = nowMs))
         }
 
         withLocale("en") {
             assertEquals("Now", formatShortAgo(tenSecondsAgo, nowMs = nowMs))
-            assertEquals("5m", formatShortAgo(fiveMinutesAgo, nowMs = nowMs))
-            assertEquals("2h", formatShortAgo(twoHoursAgo, nowMs = nowMs))
-            assertEquals("3d", formatShortAgo(threeDaysAgo, nowMs = nowMs))
+            assertEquals("5 min", formatShortAgo(fiveMinutesAgo, nowMs = nowMs))
+            assertEquals("2 h", formatShortAgo(twoHoursAgo, nowMs = nowMs))
+            assertEquals("3 d", formatShortAgo(threeDaysAgo, nowMs = nowMs))
             assertEquals("", formatShortAgo(0.0, nowMs = nowMs))
         }
     }

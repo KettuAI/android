@@ -265,7 +265,7 @@ internal fun MarketDetailSheet(
                             val installLabel = when {
                                 busy -> KettuStrings.t("Installing…")
                                 srv.spec.oauthFlow != null -> KettuStrings.t("Connect")
-                                srv.spec.inputs.isNotEmpty() -> KettuStrings.t("Set up")
+                                srv.spec.inputs.isNotEmpty() -> KettuStrings.t("Set up (action)")
                                 else -> KettuStrings.t("Install MCP server")
                             }
                             KettuButton(
@@ -616,7 +616,7 @@ internal fun MarketDetailSheet(
         AlertDialog(
             onDismissRequest = { showReportDialog = false },
             containerColor = colors.card,
-            title = { Text(KettuStrings.tf("Report %@", target.item.name), style = KettuType.navTitle, color = colors.ink) },
+            title = { Text(KettuStrings.tf("Report listing: %@", target.item.name), style = KettuType.navTitle, color = colors.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -648,7 +648,7 @@ internal fun MarketDetailSheet(
                             reporting = false
                         }
                     },
-                ) { Text(KettuStrings.t("Send report"), color = colors.dangerStrong) }
+                ) { Text(KettuStrings.t("Submit abuse report"), color = colors.dangerStrong) }
             },
             dismissButton = {
                 TextButton(onClick = { showReportDialog = false }) { Text(KettuStrings.t("Cancel"), color = colors.ink2) }
@@ -711,7 +711,7 @@ private fun CommunityWorkflowPreviewCard(
                             Text(text = node.name, style = KettuType.facts.copy(fontWeight = FontWeight.Medium), color = colors.ink)
                             if (node.by == StepBy.YOU || node.youReview) {
                                 KettuTag(
-                                    text = if (node.by == StepBy.YOU) KettuStrings.t("You") else KettuStrings.t("Review"),
+                                    text = if (node.by == StepBy.YOU) KettuStrings.t("You") else KettuStrings.t("Review (step)"),
                                     color = colors.warning,
                                     background = colors.warningTint,
                                 )
@@ -1222,7 +1222,7 @@ internal fun AddMarketItemSheet(
                                                 put("oauth", buildJsonObject { put("flow", oauthFlow) })
                                             }
                                         }
-                                        val label = Uri.parse(pasted).host ?: "Custom MCP"
+                                        val label = Uri.parse(pasted).host ?: KettuStrings.t("Custom MCP")
                                         val srv = MarketServer(
                                             id = "manual:${System.currentTimeMillis()}",
                                             name = MarketServer.nameFor(label, currentServers),

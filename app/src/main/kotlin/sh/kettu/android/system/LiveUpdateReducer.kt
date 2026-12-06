@@ -1,5 +1,6 @@
 package sh.kettu.android.system
 
+import sh.kettu.android.app.KettuStrings
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
@@ -220,10 +221,22 @@ class LiveUpdateReducer {
             val days = totalMinutes / (24L * 60L)
             val hours = (totalMinutes % (24L * 60L)) / 60L
             val minutes = totalMinutes % 60L
+            val isZh = KettuStrings.isChinese()
             return when {
-                days > 0L -> if (hours > 0L) "${days}d ${hours}h" else "${days}d"
-                hours > 0L -> if (minutes > 0L) "${hours}h ${minutes}m" else "${hours}h"
-                else -> "${minutes.coerceAtLeast(1L)}m"
+                days > 0L -> if (isZh) {
+                    if (hours > 0L) "${days} 天 ${hours} 小时" else "${days} 天"
+                } else {
+                    if (hours > 0L) "${days}d ${hours}h" else "${days}d"
+                }
+                hours > 0L -> if (isZh) {
+                    if (minutes > 0L) "${hours} 小时 ${minutes} 分钟" else "${hours} 小时"
+                } else {
+                    if (minutes > 0L) "${hours}h ${minutes}m" else "${hours}h"
+                }
+                else -> {
+                    val m = minutes.coerceAtLeast(1L)
+                    if (isZh) "${m} 分钟" else "${m}m"
+                }
             }
         }
 
@@ -236,10 +249,22 @@ class LiveUpdateReducer {
             val days = totalMinutes / (24L * 60L)
             val hours = (totalMinutes % (24L * 60L)) / 60L
             val minutes = totalMinutes % 60L
+            val isZh = KettuStrings.isChinese()
             return when {
-                days > 0L -> "${days}d${hours}h"
-                hours > 0L -> if (minutes > 0L) "${hours}h${minutes}m" else "${hours}h"
-                else -> "${minutes.coerceAtLeast(1L)}m"
+                days > 0L -> if (isZh) {
+                    if (hours > 0L) "${days}天${hours}时" else "${days}天"
+                } else {
+                    "${days}d${hours}h"
+                }
+                hours > 0L -> if (isZh) {
+                    if (minutes > 0L) "${hours}时${minutes}分" else "${hours}时"
+                } else {
+                    if (minutes > 0L) "${hours}h${minutes}m" else "${hours}h"
+                }
+                else -> {
+                    val m = minutes.coerceAtLeast(1L)
+                    if (isZh) "${m}分" else "${m}m"
+                }
             }
         }
     }

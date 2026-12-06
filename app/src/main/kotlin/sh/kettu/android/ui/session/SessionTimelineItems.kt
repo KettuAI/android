@@ -1504,7 +1504,7 @@ private fun DigestExpandBanner(
         )
         if (!loading) {
             Text(
-                text = KettuStrings.t("Load"),
+                text = KettuStrings.t("Load (action)"),
                 style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.control,
             )
@@ -3348,7 +3348,7 @@ internal fun ThreadRequestTimelineCard(
         is ThreadEntry.Memory -> {
             val e = entry.entry
             val (label, tone) = when (e.status) {
-                MemoryWriteEntry.Status.PROPOSED -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                MemoryWriteEntry.Status.PROPOSED -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
                 MemoryWriteEntry.Status.ACCEPTED, MemoryWriteEntry.Status.WRITTEN -> KettuStrings.t("Remembered") to HistoryTone.Positive
                 MemoryWriteEntry.Status.DECLINED -> KettuStrings.t("Skipped") to HistoryTone.Neutral
                 MemoryWriteEntry.Status.UNDONE -> KettuStrings.t("Undone") to HistoryTone.Neutral
@@ -3420,7 +3420,7 @@ internal fun ThreadRequestTimelineCard(
                 is ProblemReportEntry.Outcome.Sent -> KettuStrings.tf("Sent · report %@", o.reportId) to HistoryTone.Positive
                 ProblemReportEntry.Outcome.Saved -> KettuStrings.t("Saved locally") to HistoryTone.Positive
                 ProblemReportEntry.Outcome.Skipped -> KettuStrings.t("Not sent") to HistoryTone.Neutral
-                null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                null -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
             }
             RequestTimelineCardFrame(
                 icon = KettuIcon.Bug,
@@ -3445,7 +3445,7 @@ internal fun ThreadRequestTimelineCard(
                 MarketPublishEntry.Outcome.Later -> KettuStrings.t("Not now") to HistoryTone.Neutral
                 MarketPublishEntry.Outcome.Expired -> KettuStrings.t("Expired") to HistoryTone.Neutral
                 MarketPublishEntry.Outcome.Ended, MarketPublishEntry.Outcome.Interrupted -> KettuStrings.t("Ended") to HistoryTone.Neutral
-                null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                null -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
             }
             RequestTimelineCardFrame(
                 icon = KettuIcon.Marketplace,
@@ -3470,7 +3470,7 @@ internal fun ThreadRequestTimelineCard(
                 SettingsChangeEntry.Outcome.Expired -> KettuStrings.t("Expired") to HistoryTone.Neutral
                 SettingsChangeEntry.Outcome.Ended -> KettuStrings.t("Ended") to HistoryTone.Neutral
                 is SettingsChangeEntry.Outcome.Failed -> KettuStrings.t("Failed") to HistoryTone.Negative
-                null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                null -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
             }
             val canUndo = (e.outcome as? SettingsChangeEntry.Outcome.Changed)?.let { !it.undone && !it.stale } == true
             RequestTimelineCardFrame(
@@ -3630,7 +3630,7 @@ internal fun ThreadRequestTimelineCard(
             val e = entry.entry
             val d = e.delivery
             val (label, tone) = when {
-                d.awaitsChoice || d.isUnfinished -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                d.awaitsChoice || d.isUnfinished -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
                 d.steps.any { it.state == sh.kettu.kit.model.BotDeliveryStepState.FAILED } ->
                     KettuStrings.t("Failed") to HistoryTone.Negative
                 else -> KettuStrings.t("Done") to HistoryTone.Positive
@@ -3658,7 +3658,7 @@ internal fun WorkflowSuggestionTimelineCard(
     onNavigate: (AppRoute) -> Unit,
 ) {
     val (label, tone) = when (suggestion.answer) {
-        WorkflowSuggestion.Answer.Waiting -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+        WorkflowSuggestion.Answer.Waiting -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
         is WorkflowSuggestion.Answer.Starting -> KettuStrings.t("Starting…") to HistoryTone.Waiting
         is WorkflowSuggestion.Answer.Started -> KettuStrings.t("Started") to HistoryTone.Positive
         is WorkflowSuggestion.Answer.Saved -> KettuStrings.t("Saved") to HistoryTone.Positive
@@ -4200,17 +4200,23 @@ internal fun relativeToProject(path: String, projectFolder: String): String {
 
 internal fun formatShortDuration(ms: Double): String {
     val sec = (ms / 1000.0).toLong().coerceAtLeast(0L)
+    val isZh = KettuStrings.isChinese()
     return when {
         sec < 1L -> "${ms.toInt()}ms"
-        sec < 60L -> "${sec}s"
-        else -> "${sec / 60L}m ${sec % 60L}s"
+        sec < 60L -> if (isZh) "${sec} 秒" else "${sec}s"
+        else -> if (isZh) "${sec / 60L} 分 ${sec % 60L} 秒" else "${sec / 60L}m ${sec % 60L}s"
     }
 }
 
 /** 格式化运行中工具的实时耗时（按秒平稳推进，避免毫秒高频跳动）。 */
 internal fun formatLiveElapsedDuration(elapsedMs: Long): String {
     val sec = (elapsedMs / 1_000L).coerceAtLeast(0L)
-    return if (sec < 60L) "${sec}s" else "${sec / 60L}m ${sec % 60L}s"
+    val isZh = KettuStrings.isChinese()
+    return if (sec < 60L) {
+        if (isZh) "${sec} 秒" else "${sec}s"
+    } else {
+        if (isZh) "${sec / 60L} 分 ${sec % 60L} 秒" else "${sec / 60L}m ${sec % 60L}s"
+    }
 }
 
 private val FENCE_ONLY_LINE_REGEX = Regex("""^\s*`{3,}[A-Za-z0-9_+-]*\s*$""")

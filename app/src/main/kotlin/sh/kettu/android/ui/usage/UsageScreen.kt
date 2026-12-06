@@ -2617,7 +2617,7 @@ private fun RankedBreakdownCard(
                         )
                         if (metrics.kind != UsageMetric.Kind.TOKENS) {
                             Text(
-                                text = "${formatCompactNumber(row.total.toDouble())} tokens",
+                                text = KettuStrings.tf("%@ tokens", formatCompactNumber(row.total.toDouble())),
                                 style = KettuType.tag.tabular,
                                 color = colors.ink3,
                             )
@@ -2869,9 +2869,10 @@ private fun TimeOfDayChartCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    listOf("0h", "6h", "12h", "18h", "24h").forEach { tick ->
+                    val isZh = KettuStrings.isChinese()
+                    listOf(0, 6, 12, 18, 24).forEach { hour ->
                         Text(
-                            text = tick,
+                            text = if (isZh) "${hour}时" else "${hour}h",
                             style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )

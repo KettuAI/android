@@ -317,14 +317,15 @@ object BotV2Labels {
         }
     }
 
-    /** Formats a duration in milliseconds (`18s`, `4m 12s`, `1h 20m`). */
+    /** Formats a duration in milliseconds (`18s` / `18 秒`, `4m 12s` / `4 分 12 秒`, `1h 20m` / `1 小时 20 分钟`). */
     fun formatDurationMs(durationMs: Double?): String {
         if (durationMs == null || durationMs <= 0.0) return ""
         val secs = (durationMs / 1000.0).toLong().coerceAtLeast(1L)
+        val isZh = KettuStrings.isChinese()
         return when {
-            secs < 60L -> "${secs}s"
-            secs < 3600L -> "${secs / 60L}m ${secs % 60L}s"
-            else -> "${secs / 3600L}h ${(secs % 3600L) / 60L}m"
+            secs < 60L -> if (isZh) "${secs} 秒" else "${secs}s"
+            secs < 3600L -> if (isZh) "${secs / 60L} 分 ${secs % 60L} 秒" else "${secs / 60L}m ${secs % 60L}s"
+            else -> if (isZh) "${secs / 3600L} 小时 ${(secs % 3600L) / 60L} 分钟" else "${secs / 3600L}h ${(secs % 3600L) / 60L}m"
         }
     }
 

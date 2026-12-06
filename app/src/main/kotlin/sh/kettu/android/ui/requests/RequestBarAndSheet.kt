@@ -1079,12 +1079,12 @@ internal fun needItemSummaryLine(item: NeedItem, snapshot: RequestStore.Snapshot
             }
             val ask = snapshot.waitingRequestsFor(item.host.id, kind.summary.id).firstOrNull()
             if (ask != null) return requestHeadline(ask, item.hostState.name)
-            return if (connected) KettuStrings.t("Reading the request…") else KettuStrings.t("Waiting for you")
+            return if (connected) KettuStrings.t("Reading the request…") else KettuStrings.t("Waiting for you (board)")
         }
         is NeedItem.Kind.Run -> {
             val ask = snapshot.waitingRequestsFor(item.host.id, kind.sessionId).firstOrNull()
             if (ask != null) return requestHeadline(ask, item.hostState.name)
-            return if (connected) KettuStrings.t("Reading the request…") else KettuStrings.t("Waiting for you")
+            return if (connected) KettuStrings.t("Reading the request…") else KettuStrings.t("Waiting for you (board)")
         }
     }
 }
@@ -1114,7 +1114,7 @@ internal fun taskNeedSummaryLine(
         is TaskNeed.Stuck -> KettuStrings.tf("%@ is stuck", stepName(need.stepId))
         is TaskNeed.Blocked -> KettuStrings.tf("%@ can’t start", stepName(need.stepId))
         is TaskNeed.EndMerge -> KettuStrings.t("The task’s branch didn’t merge at the end")
-        else -> if (connected) KettuStrings.t("Reading what it waits for…") else KettuStrings.t("Waiting for you")
+        else -> if (connected) KettuStrings.t("Reading what it waits for…") else KettuStrings.t("Waiting for you (board)")
     }
 }
 

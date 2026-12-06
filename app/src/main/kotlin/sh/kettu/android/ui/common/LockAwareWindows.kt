@@ -6,9 +6,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,6 +75,13 @@ fun KettuSheetDragHandle(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Computes the top breathing clearance (in dp) applied to every [ModalBottomSheet] so tall sheets
+ * stop comfortably below the status bar and display cutout rather than colliding with system icons.
+ */
+internal fun computeSheetTopClearanceDp(statusAndCutoutTopDp: Float): Float =
+    statusAndCutoutTopDp.coerceAtLeast(24f) + 24f
+
 /** Kettu-styled [androidx.compose.material3.ModalBottomSheet], closed while Kettu is locked. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,9 +104,14 @@ fun ModalBottomSheet(
         DismissWhenLocked(onDismissRequest)
         return
     }
+    val statusAndCutoutTop = WindowInsets.statusBars
+        .union(WindowInsets.displayCutout)
+        .asPaddingValues()
+        .calculateTopPadding()
+    val topClearance = computeSheetTopClearanceDp(statusAndCutoutTop.value).dp
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        modifier = modifier,
+        modifier = Modifier.padding(top = topClearance).then(modifier),
         sheetState = sheetState,
         sheetMaxWidth = sheetMaxWidth,
         shape = shape,

@@ -3484,6 +3484,7 @@ private fun ComposerPlusSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp)
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -3899,7 +3900,7 @@ internal fun compactModeLabel(raw: String): String {
         "bypass" in lower || "full" in lower || "danger" in lower -> KettuStrings.t("Bypass")
         "accept" in lower && "edit" in lower -> KettuStrings.t("Auto-edit")
         "plan" in lower -> KettuStrings.t("Plan")
-        "default" in lower || "ask" in lower -> KettuStrings.t("Ask")
+        "default" in lower || "ask" in lower -> KettuStrings.t("Ask (permission)")
         else -> raw
     }
 }

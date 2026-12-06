@@ -1976,10 +1976,26 @@ class AppModel(val context: Context) {
         if (remainSec <= 0L) return ""
         val hours = remainSec / 3600L
         val mins = (remainSec % 3600L) / 60L
+        val isZh = KettuStrings.isChinese()
         return when {
-            hours >= 24L -> "${hours / 24L}d ${hours % 24L}h"
-            hours > 0L -> "${hours}h ${mins}m"
-            else -> "${mins.coerceAtLeast(1L)}m"
+            hours >= 24L -> {
+                val days = hours / 24L
+                val remHours = hours % 24L
+                if (isZh) {
+                    if (remHours > 0L) "${days} 天 ${remHours} 小时" else "${days} 天"
+                } else {
+                    "${days}d ${remHours}h"
+                }
+            }
+            hours > 0L -> if (isZh) {
+                if (mins > 0L) "${hours} 小时 ${mins} 分钟" else "${hours} 小时"
+            } else {
+                "${hours}h ${mins}m"
+            }
+            else -> {
+                val m = mins.coerceAtLeast(1L)
+                if (isZh) "${m} 分钟" else "${m}m"
+            }
         }
     }
 

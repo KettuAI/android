@@ -166,7 +166,7 @@ internal fun resolveWidgetLimitCard(
         fun toDetail(w: CardWindow): WidgetWindowDetailRow {
             val used = if (w.reached) 100 else w.percent.coerceIn(0, 100)
             return WidgetWindowDetailRow(
-                label = w.limit.widgetBriefLabel,
+                label = localizeWidgetWindowLabel(w.limit.widgetBriefLabel),
                 usedPercent = used,
                 shownPercent = mode.shownPercent(used),
                 level = w.level,
@@ -226,7 +226,7 @@ internal fun resolveWidgetLimitCard(
         rings = listOf(WidgetRingSpec(usedPercent = used, shownPercent = shown, level = level)),
         detailRows = listOf(
             WidgetWindowDetailRow(
-                label = briefLegacyLabel(account.windowLabel),
+                label = localizeWidgetWindowLabel(briefLegacyLabel(account.windowLabel)),
                 usedPercent = used,
                 shownPercent = shown,
                 level = level,
@@ -245,6 +245,17 @@ private fun levelForPercent(usedPercent: Int): PlanLimitLevel = when {
     else -> PlanLimitLevel.OK
 }
 
+private fun localizeWidgetWindowLabel(raw: String): String {
+    if (!KettuStrings.isChinese()) return raw
+    return when (raw) {
+        "5h" -> "5小时"
+        "7d" -> "7天"
+        "30d" -> "30天"
+        "1y" -> "1年"
+        else -> KettuStrings.t(raw)
+    }
+}
+
 private fun briefLegacyLabel(label: String): String = when {
     label.contains("5", ignoreCase = true) && label.contains("hour", ignoreCase = true) -> "5h"
     label.contains("week", ignoreCase = true) || label.contains("7", ignoreCase = true) -> "7d"
@@ -254,15 +265,26 @@ private fun briefLegacyLabel(label: String): String = when {
 
 private fun formatWidgetResetShort(resetsAtMs: Long, nowMs: Long): String {
     val diffSec = max(0L, (resetsAtMs - nowMs) / 1000L)
-    if (diffSec < 60L) return "<1m"
+    val isZh = KettuStrings.isChinese()
+    if (diffSec < 60L) return if (isZh) "<1分" else "<1m"
     val mins = diffSec / 60L
-    if (mins < 60L) return "${mins}m"
+    if (mins < 60L) return if (isZh) "${mins}分" else "${mins}m"
     val hours = mins / 60L
     val remMins = mins % 60L
-    if (hours < 24L) return if (remMins > 0) "${hours}h${remMins}m" else "${hours}h"
+    if (hours < 24L) {
+        return if (isZh) {
+            if (remMins > 0) "${hours}时${remMins}分" else "${hours}小时"
+        } else {
+            if (remMins > 0) "${hours}h${remMins}m" else "${hours}h"
+        }
+    }
     val days = hours / 24L
     val remHours = hours % 24L
-    return if (remHours > 0) "${days}d${remHours}h" else "${days}d"
+    return if (isZh) {
+        if (remHours > 0) "${days}天${remHours}时" else "${days}天"
+    } else {
+        if (remHours > 0) "${days}d${remHours}h" else "${days}d"
+    }
 }
 
 /**
@@ -426,7 +448,11 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = if (mode == PlanLimitDisplayMode.LEFT) KettuStrings.t("Left") else KettuStrings.t("Used"),
+                    text = if (mode == PlanLimitDisplayMode.LEFT) {
+                        KettuStrings.t("Plan limit display: Left")
+                    } else {
+                        KettuStrings.t("Plan limit display: Used")
+                    },
                     style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = ColorProvider(Color(0xFF6E6E6E))),
                 )
             }
@@ -490,7 +516,7 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                             )
                             if (card.severity == WidgetLimitSeverity.BAD) {
                                 Text(
-                                    text = if (card.isReached) KettuStrings.t("Full") else KettuStrings.t("High"),
+                                    text = if (card.isReached) KettuStrings.t("Plan limit: Full") else KettuStrings.t("High"),
                                     style = TextStyle(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -603,7 +629,7 @@ private fun SessionsWidgetContent(snapshot: WidgetSessionsSnapshot) {
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 Text(
-                    text = "+ ${KettuStrings.t("New")}",
+                    text = "+ ${KettuStrings.t("New (create)")}",
                     style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, color = ColorProvider(Color(0xFF1F1F1F))),
                 )
             }

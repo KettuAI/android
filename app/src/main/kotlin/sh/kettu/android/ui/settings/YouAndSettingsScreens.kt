@@ -21,6 +21,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -222,17 +224,19 @@ internal fun formatClientLastSeen(epochMs: Long?): String? {
     if (nowMs - epochMs < 5 * 60_000L) return KettuStrings.t("Now")
     val target = Calendar.getInstance().apply { timeInMillis = epochMs }
     val today = Calendar.getInstance()
+    val isZh = KettuStrings.isChinese()
+    val locale = if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.US
     val sameDay = target.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
         target.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)
     if (sameDay) {
-        return DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(Date(epochMs))
+        return DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(Date(epochMs))
     }
     val yesterday = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
     val isYesterday = target.get(Calendar.YEAR) == yesterday.get(Calendar.YEAR) &&
         target.get(Calendar.DAY_OF_YEAR) == yesterday.get(Calendar.DAY_OF_YEAR)
     if (isYesterday) return KettuStrings.t("Yesterday")
-    val pattern = if (KettuStrings.isChinese()) "M月d日" else "MMM d"
-    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(epochMs))
+    val pattern = if (isZh) "M月d日" else "MMM d"
+    return SimpleDateFormat(pattern, locale).format(Date(epochMs))
 }
 
 /** 在外部浏览器中安全打开确认后的链接。 */
@@ -2817,60 +2821,68 @@ private fun OfficialRelayRegionPickerSheet(
                 }
             }
 
-            KettuCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 15.dp,
-                padding = PaddingValues(0.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OfficialRegionPickerRow(
-                    title = KettuStrings.t("Automatic"),
-                    subtitle = KettuStrings.t("Picks the fastest official region"),
-                    selected = normalizedPref == RelayPreference.Automatic,
-                    trailing = {
-                        KettuTag(
-                            text = KettuStrings.t("Recommended"),
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
-                    },
-                    onClick = { onSelect(RelayPreference.Automatic) },
-                )
-
-                regionRows.forEach { row ->
-                    SettingsRowDivider()
-                    val selected = normalizedPref == RelayPreference.Official(row.regionId)
+                KettuCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 15.dp,
+                    padding = PaddingValues(0.dp),
+                ) {
                     OfficialRegionPickerRow(
-                        title = row.name,
-                        subtitle = if (row.inUse) KettuStrings.t("In use") else null,
-                        selected = selected,
-                        inUse = row.inUse,
+                        title = KettuStrings.t("Automatic"),
+                        subtitle = KettuStrings.t("Picks the fastest official region"),
+                        selected = normalizedPref == RelayPreference.Automatic,
                         trailing = {
-                            val rtt = row.rtt
-                            if (rtt != null) {
-                                KettuTag(
-                                    text = "$rtt ms",
-                                    color = if (rtt < 80) colors.success else colors.ink2,
-                                    background = if (rtt < 80) colors.successTint else colors.subtle,
-                                )
-                            } else if (row.inUse) {
-                                KettuTag(
-                                    text = KettuStrings.t("In use"),
-                                    color = colors.success,
-                                    background = colors.successTint,
-                                )
-                            }
+                            KettuTag(
+                                text = KettuStrings.t("Recommended"),
+                                color = colors.primaryInk,
+                                background = colors.primaryBg,
+                            )
                         },
-                        onClick = { onSelect(RelayPreference.Official(row.regionId)) },
+                        onClick = { onSelect(RelayPreference.Automatic) },
                     )
-                }
-            }
 
-            Text(
-                text = KettuStrings.t("Only localized official Kettu regions are shown here. Owner-hosted relays are configured per computer."),
-                style = KettuType.facts,
-                color = colors.ink3,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
+                    regionRows.forEach { row ->
+                        SettingsRowDivider()
+                        val selected = normalizedPref == RelayPreference.Official(row.regionId)
+                        OfficialRegionPickerRow(
+                            title = row.name,
+                            subtitle = if (row.inUse) KettuStrings.t("In use") else null,
+                            selected = selected,
+                            inUse = row.inUse,
+                            trailing = {
+                                val rtt = row.rtt
+                                if (rtt != null) {
+                                    KettuTag(
+                                        text = "$rtt ms",
+                                        color = if (rtt < 80) colors.success else colors.ink2,
+                                        background = if (rtt < 80) colors.successTint else colors.subtle,
+                                    )
+                                } else if (row.inUse) {
+                                    KettuTag(
+                                        text = KettuStrings.t("In use"),
+                                        color = colors.success,
+                                        background = colors.successTint,
+                                    )
+                                }
+                            },
+                            onClick = { onSelect(RelayPreference.Official(row.regionId)) },
+                        )
+                    }
+                }
+
+                Text(
+                    text = KettuStrings.t("Only localized official Kettu regions are shown here. Owner-hosted relays are configured per computer."),
+                    style = KettuType.facts,
+                    color = colors.ink3,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
         }
     }
 }

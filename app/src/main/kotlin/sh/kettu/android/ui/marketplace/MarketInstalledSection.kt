@@ -640,7 +640,7 @@ private fun InstalledPluginRow(
             ) {
                 if (state == InstalledKettuPlugin.State.NEEDS_SETUP) {
                     KettuButton(
-                        text = KettuStrings.t("Set up"),
+                        text = KettuStrings.t("Set up (action)"),
                         compact = true,
                         onClick = onClick,
                     )
@@ -796,7 +796,7 @@ private fun InstalledMcpServerRow(
                     }
                     hasChanges -> {
                         KettuTag(
-                            text = KettuStrings.t("Review"),
+                            text = KettuStrings.t("Review (step)"),
                             color = Palette.colors.warning,
                             background = Palette.colors.warningTint,
                         )

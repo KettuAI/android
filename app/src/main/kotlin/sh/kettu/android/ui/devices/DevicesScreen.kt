@@ -1037,7 +1037,7 @@ private fun hardwareButtonIcon(button: MobileDeviceButton): KettuIcon = when (bu
 }
 
 private fun hardwareButtonLabel(button: MobileDeviceButton): String = when (button) {
-    MobileDeviceButton.HOME -> KettuStrings.t("Home")
+    MobileDeviceButton.HOME -> KettuStrings.t("Home (button)")
     MobileDeviceButton.BACK -> KettuStrings.t("Back")
     MobileDeviceButton.RECENTS -> KettuStrings.t("Recents")
     MobileDeviceButton.LOCK -> KettuStrings.t("Lock")

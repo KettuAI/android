@@ -817,7 +817,7 @@ private fun FleetHostTrailingStatus(
 
         FleetHostPhase.AwaitingConfirmation -> {
             KettuTag(
-                text = if (item.unsavedFiles > 0) KettuStrings.t("Unsaved files") else KettuStrings.t("Confirm"),
+                text = if (item.unsavedFiles > 0) KettuStrings.t("Unsaved files") else KettuStrings.t("Needs confirm (tag)"),
                 color = if (item.unsavedFiles > 0) colors.danger else colors.att,
                 background = if (item.unsavedFiles > 0) colors.dangerTint else colors.attTint,
             )

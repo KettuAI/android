@@ -432,7 +432,7 @@ fun WorkflowDetailScreen(
                                                 )
                                                 if (node.youReview) {
                                                     KettuTag(
-                                                        text = KettuStrings.t("Review"),
+                                                        text = KettuStrings.t("Review (step)"),
                                                         color = colors.violet,
                                                         background = colors.violetTint,
                                                     )
@@ -762,7 +762,8 @@ internal fun formatWorkflowChangedTimes(
 ): String? {
     fun fmt(ms: Double): String {
         if (exact) {
-            return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.getDefault())
+            val dateLocale = if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+            return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, dateLocale)
                 .format(Date(ms.toLong()))
         }
         val diffSec = ((nowMs - ms) / 1000.0).toLong()

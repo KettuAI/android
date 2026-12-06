@@ -95,7 +95,7 @@ class KettuStringsTest {
                 "Background git fetch" to "后台自动执行 git fetch",
                 "Allow direct LAN connections" to "允许局域网直连",
                 "Allow remote terminal" to "允许远程终端",
-                "Prompt cache TTL" to "Prompt cache 时长",
+                "Prompt cache TTL" to "提示词缓存时长",
                 "Permissions & questions" to "权限审批与提问",
                 "Only when away from computer" to "仅离开电脑时提醒",
                 "Your choices are kept. They apply once Android lets Kettu notify you." to "你的选择会保留，一旦在 Android 中允许 Kettu 发送通知就会生效。",
@@ -152,8 +152,8 @@ class KettuStringsTest {
                 "Kettu · Plan limits" to "Kettu · 套餐限额",
                 "Open Kettu to sync limits" to "打开 Kettu 以同步限额",
                 "All quiet across your computers" to "你的电脑目前一切安静",
-                "Skill" to "技能",
-                "Skills" to "技能",
+                "Skill" to "Skill",
+                "Skills" to "Skills",
                 "Instructions" to "指令",
                 "Other" to "其他",
                 "Customize icon" to "自定义图标",
@@ -211,7 +211,7 @@ class KettuStringsTest {
             assertEquals("移除截图 2", KettuStrings.tf("Remove screenshot %lld", 2))
             assertEquals("预览截图 3", KettuStrings.tf("Preview screenshot %lld", 3))
 
-            assertEquals("1.2k tokens，耗时 3.5 秒", KettuStrings.tf("%@ tokens in %@ s", "1.2k", "3.5"))
+            assertEquals("1.2k token，耗时 3.5 秒", KettuStrings.tf("%@ tokens in %@ s", "1.2k", "3.5"))
             assertEquals("@kettu/demo · 累计 42 次（本周 7 次）", KettuStrings.tf("@%@/%@ · %lld total (%lld this week)", "kettu", "demo", 42, 7))
             assertEquals("未提交：2 · 未推送：1 · 已合并：是", KettuStrings.tf("Uncommitted: %lld · Unpushed: %lld · Merged: %@", 2, 1, KettuStrings.t("Yes")))
             assertEquals("提交 3 个回答", KettuStrings.tf("Submit %d answers", 3))
@@ -254,7 +254,6 @@ class KettuStringsTest {
                 "Computer use",
                 "DevTools Protocol",
                 "Flow",
-                "Flowchart",
                 "Git",
                 "GitHub",
                 "Harness",
@@ -266,12 +265,11 @@ class KettuStringsTest {
                 "MCP",
                 "OAuth",
                 "PR",
-                "Pace",
                 "SSH",
-                "Timeline",
+                "Skill",
+                "Skills",
                 "URL",
                 "Webhook",
-                "tokens",
             )
 
             val callRegex = Regex("""KettuStrings\.tf?\(\s*"((?:\\.|[^"\\])*)"(?:\s*,|\s*\))""")
@@ -322,6 +320,76 @@ class KettuStringsTest {
             assertEquals("Now", KettuStrings.t("Now"))
             assertEquals("Just now", KettuStrings.t("Just now"))
             assertEquals("Restart now", KettuStrings.t("Restart now"))
+            assertEquals("Now", KettuStrings.t("Now (board section)"))
+        } finally {
+            KettuStrings.currentLocale = prev
+        }
+    }
+
+    @Test
+    fun disambiguatedDomainKeysResolveDistinctZhAndEnStrings() {
+        val prev = KettuStrings.currentLocale
+        try {
+            val expectedPairs = listOf(
+                Triple("Pinned", "Pinned", "已置顶"),
+                Triple("Certificate pinned", "Pinned", "已固定证书"),
+                Triple("Pinned model", "Pinned", "指定模型"),
+                Triple("Small model", "Small", "轻量模型"),
+                Triple("Set up (action)", "Set up", "配置"),
+                Triple("Memory", "Memory", "记忆"),
+                Triple("Memory (RAM)", "Memory", "内存"),
+                Triple("Plan limit display: Left", "Left", "剩余"),
+                Triple("Plan limit display: Used", "Used", "已用"),
+                Triple("Plan limit: Full", "Full", "已满"),
+                Triple("Open (state)", "Open", "开放"),
+                Triple("Subscription plan", "Plan", "套餐"),
+                Triple("Now (board section)", "Now", "进行中"),
+                Triple("Now (axis)", "Now", "现在"),
+                Triple("Earlier (board section)", "Earlier", "已结束"),
+                Triple("Waiting for you (board)", "Waiting for you", "等你处理"),
+                Triple("This computer", "This computer", "这台电脑"),
+                Triple("Load (action)", "Load", "加载"),
+                Triple("Source (code)", "Source", "源码"),
+                Triple("Read (mark read)", "Read", "已读"),
+                Triple("Read (preview)", "Read", "阅读"),
+                Triple("Current (branch)", "Current", "当前"),
+                Triple("Runs (mode)", "Runs", "运行方式"),
+                Triple("Ask (permission)", "Ask", "询问"),
+                Triple("Bot task", "Task", "任务"),
+                Triple("Routine", "Routine", "定时任务"),
+                Triple("Pace", "Pace", "节奏"),
+                Triple("Timeline", "Timeline", "时间线"),
+                Triple("Flowchart", "Flowchart", "流程图"),
+                Triple("Enabled", "Enabled", "启用"),
+                Triple("Enabled (status)", "Enabled", "已启用"),
+                Triple("New (added)", "New", "新增"),
+                Triple("New (create)", "New", "新建"),
+                Triple("Notes", "Notes", "笔记"),
+                Triple("Task notes", "Notes", "备注"),
+                Triple("Needs confirm (tag)", "Confirm", "需确认"),
+                Triple("Confirm", "Confirm", "确认"),
+                Triple("Review (step)", "Review", "审阅"),
+                Triple("Active (tasks)", "Active", "进行中"),
+                Triple("Home (button)", "Home", "主屏幕"),
+                Triple("Schedule (routine)", "Schedule", "执行计划"),
+                Triple("Forget computer (action)", "Forget", "忘记"),
+                Triple("Testing connection…", "Testing…", "测试中…"),
+                Triple("Up (folder)", "Up", "上一级"),
+                Triple("Submit abuse report", "Send report", "提交举报"),
+            )
+
+            KettuStrings.currentLocale = "zh-CN"
+            for ((key, _, expectedZh) in expectedPairs) {
+                assertEquals(expectedZh, KettuStrings.t(key), "zh-CN mismatch for key: $key")
+            }
+            assertEquals("举报 Demo", KettuStrings.tf("Report listing: %@", "Demo"))
+            assertEquals("token", KettuStrings.t("tokens"))
+
+            KettuStrings.currentLocale = "en"
+            for ((key, expectedEn, _) in expectedPairs) {
+                assertEquals(expectedEn, KettuStrings.t(key), "en mismatch for key: $key")
+            }
+            assertEquals("Report Demo", KettuStrings.tf("Report listing: %@", "Demo"))
         } finally {
             KettuStrings.currentLocale = prev
         }

@@ -846,7 +846,11 @@ fun McpServerDetailScreen(
                                     selected = callsFailedOnly,
                                     onClick = { callsFailedOnly = true },
                                 )
-                                listOf(1 to "24h", 7 to "7d", 30 to "30d").forEach { (d, label) ->
+                                listOf(
+                                    1 to if (KettuStrings.isChinese()) "24小时" else "24h",
+                                    7 to KettuStrings.t("7d"),
+                                    30 to KettuStrings.t("30d"),
+                                ).forEach { (d, label) ->
                                     MarketFilterChip(
                                         label = label,
                                         selected = callsDays == d,

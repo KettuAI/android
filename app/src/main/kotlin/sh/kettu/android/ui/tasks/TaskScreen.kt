@@ -1516,7 +1516,7 @@ private fun TaskTimelineContent(
             if (view.notes.isNotEmpty()) {
                 item(key = "notes_head") {
                     KettuSectionHeader(
-                        title = KettuStrings.t("Notes"),
+                        title = KettuStrings.t("Task notes"),
                         count = view.notes.size,
                         modifier = Modifier.padding(horizontal = 0.dp),
                     )
@@ -3158,15 +3158,17 @@ private fun formatRoundDuration(startedAt: Double?, endedAt: Double?): String {
     if (startedAt == null || startedAt <= 0.0) return ""
     val end = endedAt ?: System.currentTimeMillis().toDouble()
     val sec = ((end - startedAt) / 1000.0).toLong().coerceAtLeast(0L)
+    val isZh = KettuStrings.isChinese()
     return when {
-        sec < 60L -> "${sec}s"
-        sec < 3600L -> "${sec / 60L}m ${sec % 60L}s"
-        else -> "${sec / 3600L}h ${(sec % 3600L) / 60L}m"
+        sec < 60L -> if (isZh) "${sec} 秒" else "${sec}s"
+        sec < 3600L -> if (isZh) "${sec / 60L} 分 ${sec % 60L} 秒" else "${sec / 60L}m ${sec % 60L}s"
+        else -> if (isZh) "${sec / 3600L} 小时 ${(sec % 3600L) / 60L} 分钟" else "${sec / 3600L}h ${(sec % 3600L) / 60L}m"
     }
 }
 
 private fun formatShortTime(epochMs: Double): String {
     if (epochMs <= 0.0) return ""
-    val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+    val locale = if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+    val fmt = SimpleDateFormat("MM-dd HH:mm", locale)
     return fmt.format(Date(epochMs.toLong()))
 }

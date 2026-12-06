@@ -809,7 +809,7 @@ private fun BotTaskRequestRow(
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = req.title.ifBlank { KettuStrings.t("Task") },
+                        text = req.title.ifBlank { KettuStrings.t("Bot task") },
                         style = KettuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                         color = colors.ink,
                         maxLines = 1,
@@ -1452,7 +1452,7 @@ fun BotTaskDetailScreen(
                             }
                         }
                         Text(
-                            text = req.title.ifBlank { KettuStrings.t("Task") },
+                            text = req.title.ifBlank { KettuStrings.t("Bot task") },
                             style = KettuType.navTitle.copy(fontSize = 18.sp),
                             color = colors.ink,
                         )
@@ -1870,7 +1870,7 @@ fun BotWorkRecordScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 BotFilterChip(KettuStrings.t("All"), statusFilter == "all") { statusFilter = "all" }
-                BotFilterChip(KettuStrings.t("Active"), statusFilter == "active") { statusFilter = "active" }
+                BotFilterChip(KettuStrings.t("Active (tasks)"), statusFilter == "active") { statusFilter = "active" }
                 BotFilterChip(KettuStrings.t("Done"), statusFilter == "done") { statusFilter = "done" }
                 BotFilterChip(KettuStrings.t("Not done"), statusFilter == "failed") { statusFilter = "failed" }
             }

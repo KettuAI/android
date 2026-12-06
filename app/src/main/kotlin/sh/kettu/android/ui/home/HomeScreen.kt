@@ -1861,7 +1861,7 @@ private fun HomeProjectSecondLine(
                 ) {
                     KettuIconView(icon = KettuIcon.Alert, size = 13.dp, tint = colors.danger)
                     val text = if (summary.lastTurn?.reason == LastTurn.Reason.LIMIT) {
-                        val label = limit?.label?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Plan")
+                        val label = limit?.label?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Subscription plan")
                         val reset = limit?.resetsAt?.let { formatLimitResetShort(it, nowMs) }
                         if (reset != null) {
                             "${KettuStrings.tf("%@ limit", label)} · $reset"

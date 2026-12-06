@@ -8,7 +8,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -67,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -92,7 +94,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import sh.kettu.android.app.AppModel
@@ -285,10 +289,14 @@ fun KettuAppRoot(
     val backProgressState = remember { mutableFloatStateOf(0f) }
     val backSwipeEdgeState = remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     var committedBackSnapshot by remember { mutableStateOf<Pair<Float, Int>?>(null) }
+    val backCancelScope = rememberCoroutineScope()
+    var backCancelJob by remember { mutableStateOf<Job?>(null) }
 
     PredictiveBackHandler(
         enabled = ui.phase == AppPhase.Main && currentStack.isNotEmpty(),
     ) { progressFlow ->
+        backCancelJob?.cancel()
+        backCancelJob = null
         try {
             progressFlow.collect { event ->
                 backProgressState.floatValue = event.progress.coerceIn(0f, 1f)
@@ -300,8 +308,34 @@ fun KettuAppRoot(
             backProgressState.floatValue = 0f
             popRoute()
         } catch (e: CancellationException) {
-            backProgressState.floatValue = 0f
+            val startProgress = backProgressState.floatValue
+            val edge = backSwipeEdgeState.intValue
+            if (startProgress > 0.02f && edge != BackEventCompat.EDGE_RIGHT) {
+                backCancelJob = backCancelScope.launch {
+                    try {
+                        animate(
+                            initialValue = startProgress,
+                            targetValue = 0f,
+                            animationSpec = PushPopTransitionSpring,
+                        ) { value, _ ->
+                            backProgressState.floatValue = value.coerceIn(0f, 1f)
+                        }
+                    } finally {
+                        backProgressState.floatValue = 0f
+                    }
+                }
+            } else {
+                backProgressState.floatValue = 0f
+            }
             throw e
+        }
+    }
+
+    LaunchedEffect(ui.section, currentStack) {
+        if (backCancelJob?.isActive == true) {
+            backCancelJob?.cancel()
+            backCancelJob = null
+            backProgressState.floatValue = 0f
         }
     }
 
@@ -475,7 +509,7 @@ private fun HostActionErrorDialogHost(hosts: List<HostModel>) {
 // + overlaid scroll-glass top bar + spring-animated sliding tab dock
 // ============================================================================
 
-private enum class PhoneTransitionKind { Push, Pop, PredictivePopCommit }
+private enum class PhoneTransitionKind { Push, Pop }
 
 private data class ActivePhoneTransition(
     val id: Int,
@@ -483,8 +517,6 @@ private data class ActivePhoneTransition(
     val underlay: PhoneNavEntry,
     val overlay: PhoneNavEntry,
     val initialProgress: Float,
-    val commitProgress: Float = 0f,
-    val swipeEdge: Int = BackEventCompat.EDGE_LEFT,
 )
 
 private enum class PhoneLayerRole { Active, Underlay, Overlay }
@@ -495,8 +527,8 @@ private data class PhoneRenderLayer(
 )
 
 private val PushPopTransitionSpring = spring<Float>(
-    dampingRatio = 0.92f,
-    stiffness = 420f,
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 560f,
 )
 
 @Composable
@@ -537,25 +569,18 @@ private fun PhoneMainShell(
         val nextTop = phoneTopNavEntry(section, currentStack)
         val committedBack = consumeCommittedPredictiveBack()
         val transition = if (currentStack.size < settledStack.size) {
-            if (committedBack != null) {
-                ActivePhoneTransition(
-                    id = ++transitionCounter,
-                    kind = PhoneTransitionKind.PredictivePopCommit,
-                    underlay = nextTop,
-                    overlay = prevTop,
-                    initialProgress = 0f,
-                    commitProgress = committedBack.first,
-                    swipeEdge = committedBack.second,
-                )
+            val initialProgress = if (committedBack != null) {
+                predictiveCommitStartProgress(committedBack.first, committedBack.second)
             } else {
-                ActivePhoneTransition(
-                    id = ++transitionCounter,
-                    kind = PhoneTransitionKind.Pop,
-                    underlay = nextTop,
-                    overlay = prevTop,
-                    initialProgress = 1f,
-                )
+                1f
             }
+            ActivePhoneTransition(
+                id = ++transitionCounter,
+                kind = PhoneTransitionKind.Pop,
+                underlay = nextTop,
+                overlay = prevTop,
+                initialProgress = initialProgress,
+            )
         } else {
             ActivePhoneTransition(
                 id = ++transitionCounter,
@@ -590,12 +615,8 @@ private fun PhoneMainShell(
                 targetValue = 0f,
                 animationSpec = PushPopTransitionSpring,
             )
-            PhoneTransitionKind.PredictivePopCommit -> transitionAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
-            )
         }
-        if (tr.kind == PhoneTransitionKind.Pop || tr.kind == PhoneTransitionKind.PredictivePopCommit) {
+        if (tr.kind == PhoneTransitionKind.Pop) {
             saveableStateHolder.removeState(tr.overlay.stateKey)
         }
         if (activeTransition?.id == tr.id) {
@@ -604,7 +625,12 @@ private fun PhoneMainShell(
     }
 
     val isPredictiveDragging by remember(currentStack) {
-        derivedStateOf { currentStack.isNotEmpty() && predictiveBackProgress.floatValue > 0.001f }
+        derivedStateOf {
+            currentStack.isNotEmpty() && shouldShowPredictiveBackLayer(
+                progress = predictiveBackProgress.floatValue,
+                swipeEdge = predictiveBackSwipeEdge.intValue,
+            )
+        }
     }
 
     val layers = remember(activeTransition, isPredictiveDragging, section, currentStack) {
@@ -629,27 +655,16 @@ private fun PhoneMainShell(
         return when {
             tr != null -> {
                 val value = if (transitionAnimReadyId == tr.id) transitionAnim.value else tr.initialProgress
-                when (tr.kind) {
-                    PhoneTransitionKind.Push,
-                    PhoneTransitionKind.Pop,
-                    -> computePushPopVisuals(progress = value, isDark = colors.isDark)
-                    PhoneTransitionKind.PredictivePopCommit -> computePredictiveCommitVisuals(
-                        fraction = value,
-                        commitProgress = tr.commitProgress,
-                        swipeEdge = tr.swipeEdge,
-                    )
-                }
+                computePushPopVisuals(progress = value, isDark = colors.isDark)
             }
             isPredictiveDragging -> computePredictiveBackVisuals(
                 progress = predictiveBackProgress.floatValue,
                 swipeEdge = predictiveBackSwipeEdge.intValue,
+                isDark = colors.isDark,
             )
             else -> computePushPopVisuals(progress = 1f, isDark = colors.isDark)
         }
     }
-
-    val ambientShadow = Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.09f)
-    val spotShadow = Color.Black.copy(alpha = if (colors.isDark) 0.52f else 0.16f)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -659,12 +674,12 @@ private fun PhoneMainShell(
         val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
 
         layers.forEach { layer ->
-            // Render the soft left-edge drop shadow just behind the sliding overlay screen during push/pop.
+            // Render the feathered left-edge drop shadow just behind the sliding overlay screen.
             if (layer.role == PhoneLayerRole.Overlay) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .width(18.dp)
+                        .width(14.dp)
                         .graphicsLayer {
                             val v = currentVisuals()
                             alpha = v.edgeShadowAlpha
@@ -672,7 +687,10 @@ private fun PhoneMainShell(
                         }
                         .background(
                             Brush.horizontalGradient(
-                                listOf(Color.Transparent, Color.Black),
+                                0f to Color.Transparent,
+                                0.45f to Color.Black.copy(alpha = 0.14f),
+                                0.78f to Color.Black.copy(alpha = 0.48f),
+                                1f to Color.Black,
                             ),
                         ),
                 )
@@ -695,17 +713,8 @@ private fun PhoneMainShell(
                             scaleX = v.overlayScale
                             scaleY = v.overlayScale
                             alpha = v.overlayAlpha
-                            if (v.overlayCornerDp > 0.01f) {
-                                shape = RoundedCornerShape(v.overlayCornerDp.dp)
-                                clip = true
-                            } else {
-                                shape = RectangleShape
-                                clip = false
-                            }
-                            shadowElevation = v.overlayShadowDp.dp.toPx()
-                            ambientShadowColor = ambientShadow
-                            spotShadowColor = spotShadow
                         }
+                        .background(colors.app)
                 }
 
                 Box(modifier = layerModifier) {
