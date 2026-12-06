@@ -1,12 +1,6 @@
 package sh.kettu.android.ui.routines
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -61,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -103,6 +98,8 @@ import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.TypingDotsCapsule
+import sh.kettu.android.ui.common.quantizedPingPongPhase
+import sh.kettu.android.ui.common.remember30FpsTimeMsState
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.cancelRun
 import sh.kettu.kit.client.createRoutine
@@ -1441,17 +1438,15 @@ private fun RoutinesEmptyState(
     }
 }
 
-/** 初次加载扫光骨架列表。 */
+/** Initial loading skeleton list animated on the shared 30 fps clock in graphicsLayer. */
 @Composable
 private fun RoutineSkeletonList() {
     val colors = Palette.colors
-    val transition = rememberInfiniteTransition(label = "routineSkeleton")
-    val alpha by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.78f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-        label = "routineSkeletonAlpha",
-    )
+    val timeMsState = remember30FpsTimeMsState(active = true)
+    val pulseLayer = Modifier.graphicsLayer {
+        val raw = quantizedPingPongPhase(elapsedMs = timeMsState.value, halfPeriodMs = 900L)
+        alpha = 0.35f + 0.43f * raw
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1461,6 +1456,7 @@ private fun RoutineSkeletonList() {
         repeat(4) {
             KettuCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
+                    modifier = pulseLayer,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -1468,7 +1464,7 @@ private fun RoutineSkeletonList() {
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(colors.subtle.copy(alpha = alpha)),
+                            .background(colors.subtle),
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(
@@ -1476,21 +1472,21 @@ private fun RoutineSkeletonList() {
                                 .fillMaxWidth(0.55f)
                                 .height(14.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(colors.subtle.copy(alpha = alpha)),
+                                .background(colors.subtle),
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.85f)
                                 .height(11.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(colors.subtle.copy(alpha = alpha)),
+                                .background(colors.subtle),
                         )
                     }
                     Box(
                         modifier = Modifier
                             .size(40.dp, 22.dp)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(colors.subtle.copy(alpha = alpha)),
+                            .background(colors.subtle),
                     )
                 }
             }

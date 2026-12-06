@@ -51,9 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -79,7 +77,9 @@ import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.isRejectRequestDecision
 import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.routines.RoutineChangeRequestBody
 import sh.kettu.android.ui.routines.routineChangeActionTitle
@@ -148,7 +148,7 @@ fun RequestDock(
 ) {
     if (requests.isEmpty()) return
     val colors = Palette.colors
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberKettuHaptics()
     val safeIndex = activeIndex.coerceIn(0, requests.lastIndex)
     val current = requests[safeIndex]
 
@@ -204,11 +204,11 @@ fun RequestDock(
                         index = safeIndex,
                         count = requests.size,
                         onPrev = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.segmentTick()
                             onSelectIndex((safeIndex - 1 + requests.size) % requests.size)
                         },
                         onNext = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.segmentTick()
                             onSelectIndex((safeIndex + 1) % requests.size)
                         },
                     )
@@ -413,17 +413,26 @@ internal fun RequestInteractiveContent(
     onEditBotChange: ((sh.kettu.android.ui.bots.NewBotPrefill) -> Unit)? = null,
     sessionId: String? = null,
 ) {
+    val haptics = rememberKettuHaptics()
+    val hapticOnAnswer: (String, Map<String, Any?>) -> Unit = { decision, payload ->
+        if (isRejectRequestDecision(decision)) {
+            haptics.reject()
+        } else {
+            haptics.confirm()
+        }
+        onAnswer(decision, payload)
+    }
     when (request) {
-        is ThreadRequest.Permission -> PermissionRequestBody(request, compact, onAnswer)
-        is ThreadRequest.Questions -> QuestionsRequestBody(request, compact, onAnswer)
-        is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(request, compact, onAnswer, onOpenSession)
-        is ThreadRequest.Elicitation -> ElicitationRequestBody(request, compact, onAnswer)
-        is ThreadRequest.DeviceAccess -> DeviceAccessRequestBody(request, compact, onAnswer)
-        is ThreadRequest.ProjectMcp -> ProjectMcpRequestBody(request, compact, onAnswer)
-        is ThreadRequest.HostAccess -> HostAccessRequestBody(request, compact, onAnswer)
-        is ThreadRequest.MemoryProposal -> MemoryProposalRequestBody(request, compact, onAnswer)
-        is ThreadRequest.ControlStep -> ControlStepRequestBody(request, compact, onAnswer)
-        is ThreadRequest.ProjectHooks -> ProjectHooksRequestBody(request, compact, onAnswer)
+        is ThreadRequest.Permission -> PermissionRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.Questions -> QuestionsRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(request, compact, hapticOnAnswer, onOpenSession)
+        is ThreadRequest.Elicitation -> ElicitationRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.DeviceAccess -> DeviceAccessRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.ProjectMcp -> ProjectMcpRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.HostAccess -> HostAccessRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.MemoryProposal -> MemoryProposalRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.ControlStep -> ControlStepRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.ProjectHooks -> ProjectHooksRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.ProblemReport -> ProblemReportRequestBody(
             request = request,
             compact = compact,
@@ -436,28 +445,28 @@ internal fun RequestInteractiveContent(
                 if (onProblemReportSave != null) onProblemReportSave(request) else onOpenSession?.invoke()
             },
             onEdit = { onProblemReportEdit?.invoke(request) },
-            onDecline = { onAnswer("skipped", emptyMap()) },
+            onDecline = { hapticOnAnswer("skipped", emptyMap()) },
         )
-        is ThreadRequest.MarketPublish -> MarketPublishRequestBody(request, compact, onAnswer)
-        is ThreadRequest.SettingsChange -> SettingsChangeRequestBody(request, compact, onAnswer)
-        is ThreadRequest.SurfaceAccess -> SurfaceAccessRequestBody(request, compact, onAnswer)
-        is ThreadRequest.WorkflowProposal -> WorkflowProposalRequestBody(request, compact, onAnswer)
+        is ThreadRequest.MarketPublish -> MarketPublishRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.SettingsChange -> SettingsChangeRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.SurfaceAccess -> SurfaceAccessRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.WorkflowProposal -> WorkflowProposalRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.BotChange -> BotChangeRequestBody(
             request = request,
             compact = compact,
-            onAnswer = onAnswer,
+            onAnswer = hapticOnAnswer,
             onEditFirst = onEditBotChange,
             sessionId = sessionId,
         )
-        is ThreadRequest.BotTargetAccess -> BotTargetAccessRequestBody(request, compact, onAnswer)
-        is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, onAnswer)
-        is ThreadRequest.BotChannelReply -> BotChannelReplyRequestBody(request, compact, onAnswer)
-        is ThreadRequest.BotWorkRequest -> BotWorkRequestBody(request, compact, onAnswer, onOpenSession)
-        is ThreadRequest.BotDelivery -> BotDeliveryRequestBody(request, compact, onAnswer)
+        is ThreadRequest.BotTargetAccess -> BotTargetAccessRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.BotChannelReply -> BotChannelReplyRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.BotWorkRequest -> BotWorkRequestBody(request, compact, hapticOnAnswer, onOpenSession)
+        is ThreadRequest.BotDelivery -> BotDeliveryRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.RoutineChange -> RoutineChangeRequestBody(
             entry = request.entry,
             compact = compact,
-            onAnswer = onAnswer,
+            onAnswer = hapticOnAnswer,
             hostState = hostState,
             onOpenRoutine = onOpenRoutine,
         )
@@ -465,9 +474,9 @@ internal fun RequestInteractiveContent(
             entry = request.entry,
             hostState = hostState,
             compact = compact,
-            onAnswer = onAnswer,
+            onAnswer = hapticOnAnswer,
         )
-        is ThreadRequest.GenUi -> GenUiRequestBody(request, onAnswer, onJumpToEntry, onOpenSession)
+        is ThreadRequest.GenUi -> GenUiRequestBody(request, hapticOnAnswer, onJumpToEntry, onOpenSession)
     }
 }
 

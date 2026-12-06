@@ -27,10 +27,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -104,6 +108,23 @@ val LocalTopBarOverlayPadding = compositionLocalOf { 0.dp }
 val LocalTopBarScrollReporter = compositionLocalOf<((Boolean) -> Unit)?> { null }
 
 /**
+ * Shared refresh action bridge registered by the active primary Usage tab so [PhoneUnifiedTopBar]
+ * renders the Refresh glass button cleanly in the single top bar.
+ */
+@Stable
+class TopBarRefreshActionState {
+    var busy by mutableStateOf(false)
+    var enabled by mutableStateOf(false)
+    var onRefresh by mutableStateOf<(() -> Unit)?>(null)
+}
+
+/**
+ * Provided by [PhoneTabRootContent] so `UsageTabScreen` binds its refresh action directly to the
+ * unified phone top bar instead of rendering a redundant second header bar.
+ */
+val LocalUsageTopBarRefreshState = compositionLocalOf<TopBarRefreshActionState?> { null }
+
+/**
  * Tracks whether a [LazyListState] has scrolled past [threshold] (`4.dp` by default) using
  * [derivedStateOf] so scrolling triggers at most one recomposition when crossing the threshold.
  */
@@ -134,6 +155,7 @@ fun KettuGlassIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    loading: Boolean = false,
     visualSize: Dp = 38.dp,
     touchSize: Dp = 48.dp,
     iconSize: Dp = 18.dp,
@@ -152,6 +174,7 @@ fun KettuGlassIconButton(
     val badgeText = if (badgeCount > 0) SessionNavigationHelpers.formatWaitingBadge(badgeCount) else null
     val interactionSource = remember { MutableInteractionSource() }
     val indication = LocalIndication.current
+    val interactive = enabled && !loading
 
     Box(
         modifier = modifier
@@ -163,7 +186,7 @@ fun KettuGlassIconButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                enabled = enabled,
+                enabled = interactive,
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
@@ -171,10 +194,10 @@ fun KettuGlassIconButton(
         Box(
             modifier = Modifier
                 .size(visualSize)
-                .alpha(if (enabled) 1f else 0.45f)
+                .alpha(if (enabled || loading) 1f else 0.45f)
                 .kettuPressScale(
                     pressedScale = 0.92f,
-                    enabled = enabled,
+                    enabled = interactive,
                     interactionSource = interactionSource,
                 ),
             contentAlignment = Alignment.Center,
@@ -191,11 +214,19 @@ fun KettuGlassIconButton(
                     .indication(interactionSource = interactionSource, indication = indication),
                 contentAlignment = Alignment.Center,
             ) {
-                KettuIconView(
-                    icon = icon,
-                    size = iconSize,
-                    tint = resolvedTint,
-                )
+                if (loading) {
+                    DotMatrix(
+                        size = 14.dp,
+                        color = colors.fox,
+                        animated = true,
+                    )
+                } else {
+                    KettuIconView(
+                        icon = icon,
+                        size = iconSize,
+                        tint = resolvedTint,
+                    )
+                }
             }
 
             if (badgeText != null) {

@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -88,7 +89,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -97,7 +98,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -135,6 +135,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotChangeTimelineCard
 import sh.kettu.android.ui.bots.BotDispatchCard
 import sh.kettu.android.ui.bots.BotHandoffRow
@@ -149,6 +150,8 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.kettuShadow
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuMarkdown
@@ -248,7 +251,7 @@ fun SessionScreen(
     val colors = Palette.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberKettuHaptics()
     val scope = rememberCoroutineScope()
 
     val sessionModel = remember(host.id, sessionRef.sessionId) { host.sessionModel(sessionRef.sessionId) }
@@ -699,7 +702,7 @@ fun SessionScreen(
                 withContext(Dispatchers.IO) { writeReportZipToUri(context, uri, zipBytes) }
                 problemReportFailures.remove(reportRequest.entry.id)
                 sessionModel.answerRequest(reportRequest, "saved", emptyMap()) {
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                    haptics.confirm()
                 }
                 app.showToast(KettuStrings.t("Saved locally"))
                 onSaved()
@@ -730,7 +733,7 @@ fun SessionScreen(
                 problemReportBusy = null
                 problemReportFailures.remove(reportRequest.entry.id)
                 sessionModel.answerRequest(reportRequest, "saved", emptyMap()) {
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                    haptics.confirm()
                 }
                 onSaved()
             },
@@ -766,7 +769,7 @@ fun SessionScreen(
                     "sent",
                     mapOf("reportId" to submitted.id),
                 ) {
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                    haptics.confirm()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1665,9 +1668,7 @@ fun SessionScreen(
                                     replyInstead = sessionState.replyInsteadMode,
                                     onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
                                     onAnswer = { req, decision, payload ->
-                                        sessionModel.answerRequest(req, decision, payload) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                        }
+                                        sessionModel.answerRequest(req, decision, payload)
                                     },
                                     failure = { req ->
                                         sessionState.answers.failure(req)
@@ -2006,7 +2007,7 @@ fun SessionScreen(
                     "sent",
                     mapOf("reportId" to submitted.id),
                 ) {
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                    haptics.confirm()
                 }
             },
             onCopyId = { id ->
@@ -2282,12 +2283,14 @@ private fun MessageOutlineScrubber(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberKettuHaptics()
     val density = LocalDensity.current
 
     var trackHeightPx by remember { mutableIntStateOf(1) }
     var dragging by remember { mutableStateOf(false) }
     var activeIndex by remember { mutableIntStateOf(-1) }
+    var shownIndex by remember { mutableIntStateOf(0) }
+    var shownEntry by remember { mutableStateOf<OutlineEntry?>(null) }
     var pointerY by remember { mutableIntStateOf(0) }
     var shown by remember { mutableStateOf(false) }
 
@@ -2317,37 +2320,65 @@ private fun MessageOutlineScrubber(
     }
 
     Box(modifier = modifier) {
-        // 拖动时在滑块左侧浮显大纲预览气泡
+        // Outline preview bubble beside the scrubber with hairline rim, tabular count, and spring entrance
         val activeEntry = entries.getOrNull(activeIndex)
         if (dragging && activeEntry != null) {
-            val bubbleY = (pointerY - with(density) { 26.dp.roundToPx() })
-                .coerceIn(0, (trackHeightPx - with(density) { 52.dp.roundToPx() }).coerceAtLeast(0))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.toast,
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 26.dp)
-                    .offset { IntOffset(0, bubbleY) }
-                    .widthIn(min = 120.dp, max = 230.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+            shownIndex = activeIndex
+            shownEntry = activeEntry
+        }
+        val bubbleY = (pointerY - with(density) { 26.dp.roundToPx() })
+            .coerceIn(0, (trackHeightPx - with(density) { 52.dp.roundToPx() }).coerceAtLeast(0))
+        val bubbleShape = RoundedCornerShape(12.dp)
+        AnimatedVisibility(
+            visible = dragging && activeEntry != null,
+            enter = fadeIn(tween(110)) + scaleIn(
+                initialScale = 0.88f,
+                transformOrigin = TransformOrigin(1f, 0.5f),
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 580f),
+            ),
+            exit = fadeOut(tween(110)) + scaleOut(
+                targetScale = 0.92f,
+                transformOrigin = TransformOrigin(1f, 0.5f),
+            ),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 26.dp)
+                .offset { IntOffset(0, bubbleY) },
+        ) {
+            shownEntry?.let { preview ->
+                Surface(
+                    shape = bubbleShape,
+                    color = colors.toast,
+                    shadowElevation = 0.dp,
+                    border = BorderStroke(0.5.dp, colors.toastInk.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .kettuShadow(
+                            elevation = 6.dp,
+                            shape = bubbleShape,
+                            ambientAlphaLight = 0.08f,
+                            spotAlphaLight = 0.16f,
+                            ambientAlphaDark = 0.34f,
+                            spotAlphaDark = 0.56f,
+                        )
+                        .widthIn(min = 120.dp, max = 230.dp),
                 ) {
-                    Text(
-                        text = "${activeIndex + 1} / ${entries.size}",
-                        style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.fox,
-                    )
-                    Text(
-                        text = activeEntry.title?.takeIf { it.isNotBlank() } ?: activeEntry.text,
-                        style = KettuType.facts,
-                        color = colors.toastInk,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "${shownIndex + 1} / ${entries.size}",
+                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
+                            color = colors.fox,
+                        )
+                        Text(
+                            text = preview.title?.takeIf { it.isNotBlank() } ?: preview.text,
+                            style = KettuType.facts,
+                            color = colors.toastInk,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -2361,7 +2392,7 @@ private fun MessageOutlineScrubber(
                         val idx = indexForY(offset.y)
                         val target = currentEntries.getOrNull(idx)
                         if (target != null) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.segmentTick()
                             currentOnJump(target)
                         }
                     }
@@ -2375,7 +2406,7 @@ private fun MessageOutlineScrubber(
                                 val idx = indexForY(offset.y)
                                 if (idx != activeIndex && idx >= 0) {
                                     activeIndex = idx
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.segmentFrequentTick()
                                 }
                             },
                             onVerticalDrag = { change, _ ->
@@ -2385,7 +2416,7 @@ private fun MessageOutlineScrubber(
                                 val idx = indexForY(y)
                                 if (idx != activeIndex && idx >= 0) {
                                     activeIndex = idx
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.segmentFrequentTick()
                                 }
                             },
                             onDragEnd = {

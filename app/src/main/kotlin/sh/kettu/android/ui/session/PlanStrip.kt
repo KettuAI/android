@@ -1,11 +1,7 @@
 package sh.kettu.android.ui.session
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -66,6 +62,8 @@ import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.kettuRaised
+import sh.kettu.android.ui.common.quantizedPingPongPhase
+import sh.kettu.android.ui.common.remember30FpsTimeMsState
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
 
@@ -328,22 +326,14 @@ private fun PlanStepMark(
             )
         }
         PlanItem.Status.IN_PROGRESS -> {
-            val alpha = if (isRunning) {
-                val transition = rememberInfiniteTransition(label = "planStepBreathe")
-                val animated by transition.animateFloat(
-                    initialValue = 0.45f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "planStepAlpha",
-                )
-                animated
-            } else {
-                0.85f
-            }
+            val timeMsState = remember30FpsTimeMsState(active = isRunning)
             Canvas(modifier = modifier.size(15.dp)) {
+                val alpha = if (isRunning) {
+                    val raw = quantizedPingPongPhase(elapsedMs = timeMsState.value, halfPeriodMs = 900L)
+                    0.45f + 0.55f * FastOutSlowInEasing.transform(raw)
+                } else {
+                    0.85f
+                }
                 val stroke = 2.dp.toPx()
                 val inset = stroke / 2f
                 val arcSize = Size(size.width - stroke, size.height - stroke)

@@ -1,12 +1,6 @@
 package sh.kettu.android.ui.artifacts
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -37,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
@@ -100,6 +93,8 @@ import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.common.quantizedCyclePhase
+import sh.kettu.android.ui.common.remember30FpsTimeMsState
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.artifactComments
 import sh.kettu.kit.client.artifacts
@@ -570,11 +565,7 @@ fun ArtifactsTabScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(12.dp),
-                                            strokeWidth = 1.6.dp,
-                                            color = colors.ink3,
-                                        )
+                                        DotMatrix(size = 12.dp, color = colors.fox, animated = true)
                                         Text(
                                             text = KettuStrings.t("Reading the artifacts…"),
                                             style = KettuType.facts,
@@ -1828,17 +1819,7 @@ internal fun ArtifactCardPreviewPanel(
     val lineColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
     val strongColor = if (colors.isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.17f)
 
-    val shimmerPhase = if (shimmering) {
-        val transition = rememberInfiniteTransition(label = "artifactShimmer")
-        transition.animateFloat(
-            initialValue = -0.5f,
-            targetValue = 1.5f,
-            animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
-            label = "artifactShimmerX",
-        ).value
-    } else {
-        -1f
-    }
+    val shimmerTimeMs = remember30FpsTimeMsState(active = shimmering)
 
     Box(
         modifier = modifier
@@ -2011,9 +1992,11 @@ internal fun ArtifactCardPreviewPanel(
             }
         }
 
-        // 加载态同步斜向扫光带
+        // Loading diagonal shimmer sweep locked to the shared 30 fps draw-phase clock
         if (shimmering) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val t = quantizedCyclePhase(elapsedMs = shimmerTimeMs.value, periodMs = 1500L, range = 1f)
+                val shimmerPhase = -0.5f + 2f * t
                 val cx = size.width * shimmerPhase
                 val band = size.width * 0.45f
                 val light = Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.72f)

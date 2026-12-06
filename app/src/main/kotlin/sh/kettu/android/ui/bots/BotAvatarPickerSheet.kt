@@ -39,6 +39,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,12 +51,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,11 +69,13 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.kit.model.BotAvatar
 import sh.kettu.kit.model.BotAvatarPalette
 import sh.kettu.kit.model.BotAvatarPreset
@@ -82,6 +83,7 @@ import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private enum class AvatarPickerTab {
     Origami,
@@ -107,7 +109,7 @@ fun BotAvatarPickerSheet(
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberKettuHaptics()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
@@ -133,6 +135,7 @@ fun BotAvatarPickerSheet(
     // Custom photo crop state
     var pickedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var cropScale by remember { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.scale?.toFloat() ?: 1f).coerceIn(1f, 3.5f)) }
+    var lastZoomHapticTick by remember { mutableIntStateOf((cropScale * 10f).roundToInt()) }
     var cropX by remember { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.x?.toFloat() ?: 0f).coerceIn(-0.45f, 0.45f)) }
     var cropY by remember { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.y?.toFloat() ?: 0f).coerceIn(-0.45f, 0.45f)) }
     var uploading by remember { mutableStateOf(false) }
@@ -237,7 +240,7 @@ fun BotAvatarPickerSheet(
                             .size(previewSizeDp)
                             .clip(shape)
                             .background(colors.subtle)
-                            .border(1.dp, colors.line, shape)
+                            .border(0.5.dp, colors.line, shape)
                             .pointerInput(previewSizePx) {
                                 detectTransformGestures { _, pan, zoom, _ ->
                                     val nextScale = (cropScale * zoom).coerceIn(1f, 3.5f)
@@ -282,7 +285,7 @@ fun BotAvatarPickerSheet(
                     BotPaletteSwatchRow(
                         selected = palette,
                         onSelect = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.segmentTick()
                             palette = it
                         },
                     )
@@ -320,7 +323,7 @@ fun BotAvatarPickerSheet(
                                                     shape = cellShape,
                                                 )
                                                 .clickable {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    haptics.segmentTick()
                                                     preset = animal
                                                 }
                                                 .padding(vertical = 8.dp, horizontal = 4.dp),
@@ -365,7 +368,7 @@ fun BotAvatarPickerSheet(
                     BotPaletteSwatchRow(
                         selected = palette,
                         onSelect = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.segmentTick()
                             palette = it
                         },
                     )
@@ -443,7 +446,7 @@ fun BotAvatarPickerSheet(
                                     )
                                     Text(
                                         text = String.format(Locale.US, "%.1fx", cropScale),
-                                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium).tabular,
                                         color = colors.ink3,
                                     )
                                 }
@@ -451,6 +454,11 @@ fun BotAvatarPickerSheet(
                                     value = cropScale,
                                     onValueChange = { next ->
                                         cropScale = next
+                                        val tick = (next * 10f).roundToInt()
+                                        if (tick != lastZoomHapticTick) {
+                                            lastZoomHapticTick = tick
+                                            haptics.segmentTick()
+                                        }
                                         val maxOffset = ((next - 1f) * 0.5f).coerceAtLeast(0.15f)
                                         cropX = cropX.coerceIn(-maxOffset, maxOffset)
                                         cropY = cropY.coerceIn(-maxOffset, maxOffset)
