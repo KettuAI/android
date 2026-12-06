@@ -3,8 +3,11 @@ package sh.kettu.android.ui.artifacts
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -61,12 +64,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,9 +86,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -93,10 +101,12 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -194,7 +204,6 @@ import sh.kettu.kit.model.SlideDeck
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.VersionSummary
 import java.io.ByteArrayInputStream
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -316,7 +325,11 @@ fun ArtifactViewerScreen(
         }
     }
 
-    val fileCache = remember(host.id, artifactId) { ConcurrentHashMap<String, ByteArray>() }
+    val fileCache = remember(host.id, artifactId) {
+        CoalescingArtifactFileCache { ver, path ->
+            host.client.artifactFile(artifactId, ver, path)
+        }
+    }
     val runtimeScript = remember(context) {
         runCatching {
             context.assets.open("page-runtime.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -344,13 +357,8 @@ fun ArtifactViewerScreen(
     val openCommentsCount = threads.count { !it.isResolved }
     val publishedRecord = sharing?.page(artifactId)
 
-    suspend fun fetchArtifactFile(version: Int, path: String): ByteArray {
-        val cacheKey = "$version\u0000$path"
-        fileCache[cacheKey]?.let { return it }
-        val bytes = host.client.artifactFile(artifactId, version, path)
-        fileCache[cacheKey] = bytes
-        return bytes
-    }
+    suspend fun fetchArtifactFile(version: Int, path: String): ByteArray =
+        fileCache.get(version, path)
 
     suspend fun loadContent(version: Int?) {
         loading = true
@@ -594,336 +602,85 @@ fun ArtifactViewerScreen(
             .fillMaxSize()
             .background(colors.app),
     ) {
-        // 顶部查看器工具栏
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.app)
-                .statusBarsPadding(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // 返回按钮
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
-                }
-
-                // 标题与版本号（点击弹出 Versions 版本历史 Sheet）
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { activeSheet = ViewerSheetKind.VERSIONS }
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = titleText,
-                            style = KettuType.navTitle.copy(fontSize = 15.5.sp),
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(17.dp)
-                                .clip(CircleShape)
-                                .background(colors.selected),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            KettuIconView(icon = KettuIcon.ChevronDown, size = 11.dp, tint = colors.ink2)
-                        }
-                    }
-                    val sub = if (viewingEarlier && headVersion != null) {
-                        "v$shownVersion / v$headVersion · $placeName"
-                    } else if (payload is ViewerPayload.Slides) {
-                        val cnt = (payload as ViewerPayload.Slides).deck.slides.size
-                        "${KettuStrings.tf("%lld slides", cnt)} · $placeName"
-                    } else {
-                        "v$shownVersion · $placeName"
-                    }
-                    Text(
-                        text = sub,
-                        style = KettuType.tag.copy(fontSize = 11.5.sp),
-                        color = if (viewingEarlier) colors.warning else colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                // Page 专用视口切换按钮：Mobile 自适应 vs Desktop 1024px 缩放
-                if (payload is ViewerPayload.Page) {
-                    ViewerBarButton(
-                        icon = if (desktopView) KettuIcon.Computer else KettuIcon.Phone,
-                        active = desktopView,
-                        contentDescription = KettuStrings.t("Desktop view"),
-                        onClick = {
-                            desktopView = !desktopView
-                            app.showToast(
-                                if (desktopView) KettuStrings.t("Desktop view (1024px)") else KettuStrings.t("Mobile view"),
-                            )
-                        },
-                    )
-                } else if (payload is ViewerPayload.Document) {
-                    // Document 预览/源码切换按钮
-                    ViewerBarButton(
-                        icon = if (showDocumentSource) KettuIcon.Doc else KettuIcon.Code,
-                        active = showDocumentSource,
-                        contentDescription = KettuStrings.t("Source (code)"),
-                        onClick = { showDocumentSource = !showDocumentSource },
-                    )
-                }
-
-                // 评论按钮 + 未解决数角标
-                Box {
-                    ViewerBarButton(
-                        icon = KettuIcon.Comment,
-                        active = activeSheet == ViewerSheetKind.COMMENTS,
-                        contentDescription = KettuStrings.t("Comments"),
-                        onClick = { activeSheet = ViewerSheetKind.COMMENTS },
-                    )
-                    if (openCommentsCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 2.dp, y = (-2).dp)
-                                .heightIn(min = 16.dp)
-                                .clip(CircleShape)
-                                .background(colors.control)
-                                .padding(horizontal = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (openCommentsCount > 99) "99+" else openCommentsCount.toString(),
-                                style = KettuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
-                            )
-                        }
-                    }
-                }
-
-                // 分享按钮
-                ViewerBarButton(
-                    icon = if (publishedRecord?.access == ShareAccess.PUBLIC) KettuIcon.Globe else KettuIcon.Share,
-                    active = publishedRecord != null,
-                    contentDescription = KettuStrings.t("Share"),
-                    onClick = { activeSheet = ViewerSheetKind.SHARE },
+        // 顶部查看器工具栏（独立子组件，避免巨型 Composable 寄存器溢出）
+        ArtifactViewerTopBar(
+            titleText = titleText,
+            placeName = placeName,
+            shownVersion = shownVersion,
+            headVersion = headVersion,
+            viewingEarlier = viewingEarlier,
+            payload = payload,
+            summary = summary,
+            desktopView = desktopView,
+            showDocumentSource = showDocumentSource,
+            activeSheet = activeSheet,
+            openCommentsCount = openCommentsCount,
+            publishedAccess = publishedRecord?.access,
+            isPublished = publishedRecord != null,
+            moreMenuExpanded = moreMenuExpanded,
+            onBack = onBack,
+            onOpenVersions = { activeSheet = ViewerSheetKind.VERSIONS },
+            onToggleDesktopView = {
+                desktopView = !desktopView
+                app.showToast(
+                    if (desktopView) KettuStrings.t("Desktop view (1024px)") else KettuStrings.t("Mobile view"),
                 )
-
-                // 更多菜单按钮
-                Box {
-                    ViewerBarButton(
-                        icon = KettuIcon.More,
-                        active = moreMenuExpanded,
-                        contentDescription = KettuStrings.t("More"),
-                        onClick = { moreMenuExpanded = true },
-                    )
-                    DropdownMenu(
-                        expanded = moreMenuExpanded,
-                        onDismissRequest = { moreMenuExpanded = false },
-                        containerColor = colors.card,
-                    ) {
-                        if (payload is ViewerPayload.Page) {
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        KettuIconView(icon = KettuIcon.Computer, size = 16.dp, tint = colors.ink2)
-                                        Text(KettuStrings.t("Desktop view"), color = colors.ink)
-                                        if (desktopView) {
-                                            KettuIconView(icon = KettuIcon.Check, size = 15.dp, tint = colors.control)
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    desktopView = !desktopView
-                                },
-                            )
+            },
+            onToggleDocumentSource = { showDocumentSource = !showDocumentSource },
+            onOpenComments = { activeSheet = ViewerSheetKind.COMMENTS },
+            onOpenShare = { activeSheet = ViewerSheetKind.SHARE },
+            onMoreMenuExpandedChange = { moreMenuExpanded = it },
+            onRequestRename = {
+                renameDraft = titleText
+                renameDialogOpen = true
+            },
+            onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
+            onReload = { reloadNonce++ },
+            onUndelete = {
+                scope.launch {
+                    runCatching { host.client.undeleteArtifact(artifactId) }
+                        .onSuccess {
+                            refreshMeta()
+                            app.showToast(KettuStrings.t("Restored"))
                         }
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    KettuIconView(icon = KettuIcon.Rename, size = 16.dp, tint = colors.ink2)
-                                    Text(KettuStrings.t("Rename…"), color = colors.ink)
-                                }
-                            },
-                            onClick = {
-                                moreMenuExpanded = false
-                                renameDraft = titleText
-                                renameDialogOpen = true
-                            },
-                        )
-                        val sid = summary?.sessionId.orEmpty()
-                        if (sid.isNotBlank() && summary?.isImported != true) {
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        KettuIconView(icon = KettuIcon.Chat, size = 16.dp, tint = colors.ink2)
-                                        Text(KettuStrings.t("Open session"), color = colors.ink)
-                                    }
-                                },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
-                                },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    KettuIconView(icon = KettuIcon.Refresh, size = 16.dp, tint = colors.ink2)
-                                    Text(KettuStrings.t("Reload"), color = colors.ink)
-                                }
-                            },
-                            onClick = {
-                                moreMenuExpanded = false
-                                reloadNonce++
-                            },
-                        )
-                        HorizontalDivider(color = colors.line, thickness = 0.5.dp)
-                        if (summary?.deletedAt != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        KettuIconView(icon = KettuIcon.Undo, size = 16.dp, tint = colors.control)
-                                        Text(KettuStrings.t("Restore"), color = colors.control)
-                                    }
-                                },
-                                onClick = {
-                                    moreMenuExpanded = false
+                        .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                }
+            },
+            onDelete = {
+                scope.launch {
+                    runCatching { host.client.deleteArtifact(artifactId, permanently = false) }
+                        .onSuccess {
+                            app.showToast(
+                                message = KettuStrings.t("Moved to Recently deleted"),
+                                actionLabel = KettuStrings.t("Undo"),
+                                onAction = {
                                     scope.launch {
                                         runCatching { host.client.undeleteArtifact(artifactId) }
-                                            .onSuccess {
-                                                refreshMeta()
-                                                app.showToast(KettuStrings.t("Restored"))
-                                            }
-                                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
                                     }
                                 },
                             )
-                        } else {
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        KettuIconView(icon = KettuIcon.Trash, size = 16.dp, tint = colors.dangerStrong)
-                                        Text(KettuStrings.t("Move to Recently deleted"), color = colors.dangerStrong)
-                                    }
-                                },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    scope.launch {
-                                        runCatching { host.client.deleteArtifact(artifactId, permanently = false) }
-                                            .onSuccess {
-                                                app.showToast(
-                                                    message = KettuStrings.t("Moved to Recently deleted"),
-                                                    actionLabel = KettuStrings.t("Undo"),
-                                                    onAction = {
-                                                        scope.launch {
-                                                            runCatching { host.client.undeleteArtifact(artifactId) }
-                                                        }
-                                                    },
-                                                )
-                                                onBack()
-                                            }
-                                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
-                                    }
-                                },
-                            )
+                            onBack()
                         }
-                    }
+                        .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
                 }
-            }
-
-            // 查看历史版本提示条
-            if (viewingEarlier && headVersion != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.warningTint)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SelectionContainer(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = KettuStrings.tf("Showing v%lld of %lld", shownVersion, headVersion),
-                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                            color = colors.warning,
-                        )
-                    }
-                    Text(
-                        text = KettuStrings.t("Restore"),
-                        style = KettuType.buttonSmall,
-                        color = colors.control,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                scope.launch {
-                                    runCatching {
-                                        host.client.restoreArtifactVersion(artifactId, shownVersion, headVersion)
-                                    }.onSuccess {
-                                        pickedVersion = null
-                                        refreshMeta()
-                                        loadContent(null)
-                                        app.showToast(KettuStrings.t("Restored as new version"))
-                                    }.onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
-                                }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                    Text(
-                        text = KettuStrings.t("Latest"),
-                        style = KettuType.buttonSmall,
-                        color = colors.ink2,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                pickedVersion = null
-                                scope.launch { loadContent(null) }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+            },
+            onRestoreEarlier = { head ->
+                scope.launch {
+                    runCatching {
+                        host.client.restoreArtifactVersion(artifactId, shownVersion, head)
+                    }.onSuccess {
+                        pickedVersion = null
+                        refreshMeta()
+                        loadContent(null)
+                        app.showToast(KettuStrings.t("Restored as new version"))
+                    }.onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
                 }
-            }
-            HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-        }
+            },
+            onBackToLatest = {
+                pickedVersion = null
+                scope.launch { loadContent(null) }
+            },
+        )
 
         // 主体内容隔离查看区
         Box(
@@ -1047,9 +804,457 @@ fun ArtifactViewerScreen(
     }
 
     // ------------------------------------------------------------------------
-    // Sheets：Versions / Comments / Share
+    // Sheets 与弹窗（独立子组件，降低主屏幕函数体积）
     // ------------------------------------------------------------------------
+    ArtifactViewerSheetsAndDialogs(
+        app = app,
+        host = host,
+        hostName = hostUi.name,
+        artifactId = artifactId,
+        titleText = titleText,
+        summary = summary,
+        versions = versions,
+        shownVersion = shownVersion,
+        headVersion = headVersion,
+        threads = threads,
+        activeSessions = activeSessions,
+        sharing = sharing,
+        currentCanvasPage = currentCanvasPage,
+        activeSheet = activeSheet,
+        renameDialogOpen = renameDialogOpen,
+        renameDraft = renameDraft,
+        canvasPinDraft = canvasPinDraft,
+        canvasPinCommentText = canvasPinCommentText,
+        pendingConsentPrompt = pendingConsentPrompt,
+        hostConsentQueue = hostConsentQueue,
+        pendingExternalLink = pendingExternalLink,
+        onDismissSheet = { activeSheet = null },
+        onSelectVersion = { ver ->
+            pickedVersion = if (ver == headVersion) null else ver
+            scope.launch { loadContent(pickedVersion) }
+        },
+        onRestoreVersion = { ver ->
+            val base = headVersion ?: ver
+            scope.launch {
+                runCatching { host.client.restoreArtifactVersion(artifactId, ver, base) }
+                    .onSuccess {
+                        pickedVersion = null
+                        refreshMeta()
+                        loadContent(null)
+                        app.showToast(KettuStrings.t("Restored as new version"))
+                    }
+                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+            }
+        },
+        onRefreshComments = {
+            threads = runCatching { host.client.artifactComments(artifactId) }.getOrDefault(threads)
+        },
+        onOpenSession = { sid ->
+            activeSheet = null
+            onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
+        },
+        onSharingUpdated = { sharing = it },
+        onRequestOpenExternal = { url -> pendingExternalLink = url },
+        onDismissRename = { renameDialogOpen = false },
+        onRenameDraftChange = { renameDraft = it },
+        onConfirmRename = { next ->
+            renameDialogOpen = false
+            scope.launch {
+                runCatching { host.client.renameArtifact(artifactId, next) }
+                    .onSuccess { refreshMeta() }
+                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+            }
+        },
+        onDismissCanvasPin = { canvasPinDraft = null },
+        onCanvasPinCommentChange = { canvasPinCommentText = it },
+        onConfirmCanvasPin = { pin, body ->
+            val anchor = CommentAnchor(
+                version = headVersion ?: shownVersion,
+                path = pin.path,
+                page = pin.page,
+                offset = null,
+                tag = "canvas",
+                text = "@(${pin.worldX.roundToInt()},${pin.worldY.roundToInt()})",
+            )
+            canvasPinDraft = null
+            scope.launch {
+                runCatching { host.client.comment(artifactId, anchor, body) }
+                    .onSuccess {
+                        threads = runCatching { host.client.artifactComments(artifactId) }.getOrDefault(threads)
+                        app.showToast(KettuStrings.t("Comment added"))
+                    }
+                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+            }
+        },
+        onAnswerHostConsent = { ask, allow ->
+            hostConsentQueue.remove(ask)
+            scope.launch { runCatching { host.client.answerConsent(ask.requestId, allow = allow) } }
+        },
+        onDismissExternalLink = { pendingExternalLink = null },
+        onConfirmExternalLink = { url ->
+            pendingExternalLink = null
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        },
+    )
+}
 
+/** 顶部查看器工具栏与历史版本提示条。 */
+@Composable
+private fun ArtifactViewerTopBar(
+    titleText: String,
+    placeName: String,
+    shownVersion: Int,
+    headVersion: Int?,
+    viewingEarlier: Boolean,
+    payload: ViewerPayload?,
+    summary: ArtifactSummary?,
+    desktopView: Boolean,
+    showDocumentSource: Boolean,
+    activeSheet: ViewerSheetKind?,
+    openCommentsCount: Int,
+    publishedAccess: ShareAccess?,
+    isPublished: Boolean,
+    moreMenuExpanded: Boolean,
+    onBack: () -> Unit,
+    onOpenVersions: () -> Unit,
+    onToggleDesktopView: () -> Unit,
+    onToggleDocumentSource: () -> Unit,
+    onOpenComments: () -> Unit,
+    onOpenShare: () -> Unit,
+    onMoreMenuExpandedChange: (Boolean) -> Unit,
+    onRequestRename: () -> Unit,
+    onOpenSession: (String) -> Unit,
+    onReload: () -> Unit,
+    onUndelete: () -> Unit,
+    onDelete: () -> Unit,
+    onRestoreEarlier: (Int) -> Unit,
+    onBackToLatest: () -> Unit,
+) {
+    val colors = Palette.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.app)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(colors.card)
+                    .border(0.5.dp, colors.line, CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenVersions)
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = titleText,
+                        style = KettuType.navTitle.copy(fontSize = 15.5.sp),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(17.dp)
+                            .clip(CircleShape)
+                            .background(colors.selected),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.ChevronDown, size = 11.dp, tint = colors.ink2)
+                    }
+                }
+                val sub = when {
+                    viewingEarlier && headVersion != null -> "v$shownVersion / v$headVersion · $placeName"
+                    payload is ViewerPayload.Slides -> {
+                        "${KettuStrings.tf("%lld slides", payload.deck.slides.size)} · $placeName"
+                    }
+                    else -> "v$shownVersion · $placeName"
+                }
+                Text(
+                    text = sub,
+                    style = KettuType.tag.copy(fontSize = 11.5.sp),
+                    color = if (viewingEarlier) colors.warning else colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (payload is ViewerPayload.Page) {
+                ViewerBarButton(
+                    icon = if (desktopView) KettuIcon.Computer else KettuIcon.Phone,
+                    active = desktopView,
+                    contentDescription = KettuStrings.t("Desktop view"),
+                    onClick = onToggleDesktopView,
+                )
+            } else if (payload is ViewerPayload.Document) {
+                ViewerBarButton(
+                    icon = if (showDocumentSource) KettuIcon.Doc else KettuIcon.Code,
+                    active = showDocumentSource,
+                    contentDescription = KettuStrings.t("Source (code)"),
+                    onClick = onToggleDocumentSource,
+                )
+            }
+
+            Box {
+                ViewerBarButton(
+                    icon = KettuIcon.Comment,
+                    active = activeSheet == ViewerSheetKind.COMMENTS,
+                    contentDescription = KettuStrings.t("Comments"),
+                    onClick = onOpenComments,
+                )
+                if (openCommentsCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-2).dp)
+                            .heightIn(min = 16.dp)
+                            .clip(CircleShape)
+                            .background(colors.control)
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (openCommentsCount > 99) "99+" else openCommentsCount.toString(),
+                            style = KettuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+
+            ViewerBarButton(
+                icon = if (publishedAccess == ShareAccess.PUBLIC) KettuIcon.Globe else KettuIcon.Share,
+                active = isPublished,
+                contentDescription = KettuStrings.t("Share"),
+                onClick = onOpenShare,
+            )
+
+            Box {
+                ViewerBarButton(
+                    icon = KettuIcon.More,
+                    active = moreMenuExpanded,
+                    contentDescription = KettuStrings.t("More"),
+                    onClick = { onMoreMenuExpandedChange(true) },
+                )
+                DropdownMenu(
+                    expanded = moreMenuExpanded,
+                    onDismissRequest = { onMoreMenuExpandedChange(false) },
+                    containerColor = colors.card,
+                ) {
+                    if (payload is ViewerPayload.Page) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    KettuIconView(icon = KettuIcon.Computer, size = 16.dp, tint = colors.ink2)
+                                    Text(KettuStrings.t("Desktop view"), color = colors.ink)
+                                    if (desktopView) {
+                                        KettuIconView(icon = KettuIcon.Check, size = 15.dp, tint = colors.control)
+                                    }
+                                }
+                            },
+                            onClick = {
+                                onMoreMenuExpandedChange(false)
+                                onToggleDesktopView()
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KettuIconView(icon = KettuIcon.Rename, size = 16.dp, tint = colors.ink2)
+                                Text(KettuStrings.t("Rename…"), color = colors.ink)
+                            }
+                        },
+                        onClick = {
+                            onMoreMenuExpandedChange(false)
+                            onRequestRename()
+                        },
+                    )
+                    val sid = summary?.sessionId.orEmpty()
+                    if (sid.isNotBlank() && summary?.isImported != true) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    KettuIconView(icon = KettuIcon.Chat, size = 16.dp, tint = colors.ink2)
+                                    Text(KettuStrings.t("Open session"), color = colors.ink)
+                                }
+                            },
+                            onClick = {
+                                onMoreMenuExpandedChange(false)
+                                onOpenSession(sid)
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KettuIconView(icon = KettuIcon.Refresh, size = 16.dp, tint = colors.ink2)
+                                Text(KettuStrings.t("Reload"), color = colors.ink)
+                            }
+                        },
+                        onClick = {
+                            onMoreMenuExpandedChange(false)
+                            onReload()
+                        },
+                    )
+                    HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                    if (summary?.deletedAt != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    KettuIconView(icon = KettuIcon.Undo, size = 16.dp, tint = colors.control)
+                                    Text(KettuStrings.t("Restore"), color = colors.control)
+                                }
+                            },
+                            onClick = {
+                                onMoreMenuExpandedChange(false)
+                                onUndelete()
+                            },
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    KettuIconView(icon = KettuIcon.Trash, size = 16.dp, tint = colors.dangerStrong)
+                                    Text(KettuStrings.t("Move to Recently deleted"), color = colors.dangerStrong)
+                                }
+                            },
+                            onClick = {
+                                onMoreMenuExpandedChange(false)
+                                onDelete()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (viewingEarlier && headVersion != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.warningTint)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = KettuStrings.tf("Showing v%lld of %lld", shownVersion, headVersion),
+                        style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.warning,
+                    )
+                }
+                Text(
+                    text = KettuStrings.t("Restore"),
+                    style = KettuType.buttonSmall,
+                    color = colors.control,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onRestoreEarlier(headVersion) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Text(
+                    text = KettuStrings.t("Latest"),
+                    style = KettuType.buttonSmall,
+                    color = colors.ink2,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onBackToLatest)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+    }
+}
+
+/** 查看器底部 Sheet 与各类确认弹窗。 */
+@Composable
+private fun ArtifactViewerSheetsAndDialogs(
+    app: AppModel,
+    host: HostModel,
+    hostName: String,
+    artifactId: String,
+    titleText: String,
+    summary: ArtifactSummary?,
+    versions: List<VersionSummary>,
+    shownVersion: Int,
+    headVersion: Int?,
+    threads: List<CommentThread>,
+    activeSessions: List<ArtifactSession>,
+    sharing: SharingStatus?,
+    currentCanvasPage: Pair<CommentAnchor.Page, String>?,
+    activeSheet: ViewerSheetKind?,
+    renameDialogOpen: Boolean,
+    renameDraft: String,
+    canvasPinDraft: CanvasPinDraft?,
+    canvasPinCommentText: String,
+    pendingConsentPrompt: RuntimeCapabilityPrompt?,
+    hostConsentQueue: List<ArtifactConsentAsk>,
+    pendingExternalLink: String?,
+    onDismissSheet: () -> Unit,
+    onSelectVersion: (Int) -> Unit,
+    onRestoreVersion: (Int) -> Unit,
+    onRefreshComments: suspend () -> Unit,
+    onOpenSession: (String) -> Unit,
+    onSharingUpdated: (SharingStatus) -> Unit,
+    onRequestOpenExternal: (String) -> Unit,
+    onDismissRename: () -> Unit,
+    onRenameDraftChange: (String) -> Unit,
+    onConfirmRename: (String) -> Unit,
+    onDismissCanvasPin: () -> Unit,
+    onCanvasPinCommentChange: (String) -> Unit,
+    onConfirmCanvasPin: (CanvasPinDraft, String) -> Unit,
+    onAnswerHostConsent: (ArtifactConsentAsk, Boolean) -> Unit,
+    onDismissExternalLink: () -> Unit,
+    onConfirmExternalLink: (String) -> Unit,
+) {
+    val colors = Palette.colors
     when (activeSheet) {
         ViewerSheetKind.VERSIONS -> {
             VersionsBottomSheet(
@@ -1058,24 +1263,9 @@ fun ArtifactViewerScreen(
                 shownVersion = shownVersion,
                 headVersion = headVersion,
                 inTrash = summary?.deletedAt != null,
-                onSelectVersion = { ver ->
-                    pickedVersion = if (ver == headVersion) null else ver
-                    scope.launch { loadContent(pickedVersion) }
-                },
-                onRestoreVersion = { ver ->
-                    val base = headVersion ?: ver
-                    scope.launch {
-                        runCatching { host.client.restoreArtifactVersion(artifactId, ver, base) }
-                            .onSuccess {
-                                pickedVersion = null
-                                refreshMeta()
-                                loadContent(null)
-                                app.showToast(KettuStrings.t("Restored as new version"))
-                            }
-                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
-                    }
-                },
-                onDismiss = { activeSheet = null },
+                onSelectVersion = onSelectVersion,
+                onRestoreVersion = onRestoreVersion,
+                onDismiss = onDismissSheet,
             )
         }
         ViewerSheetKind.COMMENTS -> {
@@ -1090,14 +1280,9 @@ fun ArtifactViewerScreen(
                 activeSessions = activeSessions,
                 defaultPage = currentCanvasPage?.first,
                 defaultPath = currentCanvasPage?.second ?: ArtifactPaths.ENTRY,
-                onRefreshComments = {
-                    threads = runCatching { host.client.artifactComments(artifactId) }.getOrDefault(threads)
-                },
-                onOpenSession = { sid ->
-                    activeSheet = null
-                    onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
-                },
-                onDismiss = { activeSheet = null },
+                onRefreshComments = onRefreshComments,
+                onOpenSession = onOpenSession,
+                onDismiss = onDismissSheet,
             )
         }
         ViewerSheetKind.SHARE -> {
@@ -1109,24 +1294,23 @@ fun ArtifactViewerScreen(
                 shownVersion = shownVersion,
                 headVersion = headVersion,
                 sharing = sharing,
-                onSharingUpdated = { sharing = it },
-                onRequestOpenExternal = { url -> pendingExternalLink = url },
-                onDismiss = { activeSheet = null },
+                onSharingUpdated = onSharingUpdated,
+                onRequestOpenExternal = onRequestOpenExternal,
+                onDismiss = onDismissSheet,
             )
         }
         null -> Unit
     }
 
-    // 重命名弹窗
     if (renameDialogOpen) {
         AlertDialog(
-            onDismissRequest = { renameDialogOpen = false },
+            onDismissRequest = onDismissRename,
             containerColor = colors.card,
             title = { Text(KettuStrings.t("Rename artifact"), style = KettuType.navTitle, color = colors.ink) },
             text = {
                 KettuDialogTextField(
                     value = renameDraft,
-                    onValueChange = { if (it.length <= Artifacts.TITLE_CHARS) renameDraft = it },
+                    onValueChange = { if (it.length <= Artifacts.TITLE_CHARS) onRenameDraftChange(it) },
                     placeholder = KettuStrings.t("Title"),
                     singleLine = true,
                 )
@@ -1134,31 +1318,22 @@ fun ArtifactViewerScreen(
             confirmButton = {
                 TextButton(
                     enabled = renameDraft.trim().isNotEmpty(),
-                    onClick = {
-                        val next = renameDraft.trim()
-                        renameDialogOpen = false
-                        scope.launch {
-                            runCatching { host.client.renameArtifact(artifactId, next) }
-                                .onSuccess { refreshMeta() }
-                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
-                        }
-                    },
+                    onClick = { onConfirmRename(renameDraft.trim()) },
                 ) {
                     Text(KettuStrings.t("Rename"), color = colors.control)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renameDialogOpen = false }) {
+                TextButton(onClick = onDismissRename) {
                     Text(KettuStrings.t("Cancel"), color = colors.ink2)
                 }
             },
         )
     }
 
-    // 画布长按放图钉新建评论弹窗
     canvasPinDraft?.let { pin ->
         AlertDialog(
-            onDismissRequest = { canvasPinDraft = null },
+            onDismissRequest = onDismissCanvasPin,
             containerColor = colors.card,
             title = { Text(KettuStrings.t("Add a comment here"), style = KettuType.navTitle, color = colors.ink) },
             text = {
@@ -1173,7 +1348,7 @@ fun ArtifactViewerScreen(
                     Text(text = locDesc, style = KettuType.facts, color = colors.ink3)
                     KettuDialogTextField(
                         value = canvasPinCommentText,
-                        onValueChange = { canvasPinCommentText = it },
+                        onValueChange = onCanvasPinCommentChange,
                         placeholder = KettuStrings.t("Write a comment…"),
                         singleLine = false,
                         minLines = 2,
@@ -1184,39 +1359,19 @@ fun ArtifactViewerScreen(
             confirmButton = {
                 TextButton(
                     enabled = canvasPinCommentText.trim().isNotEmpty(),
-                    onClick = {
-                        val body = canvasPinCommentText.trim()
-                        val anchor = CommentAnchor(
-                            version = headVersion ?: shownVersion,
-                            path = pin.path,
-                            page = pin.page,
-                            offset = null,
-                            tag = "canvas",
-                            text = "@(${pin.worldX.roundToInt()},${pin.worldY.roundToInt()})",
-                        )
-                        canvasPinDraft = null
-                        scope.launch {
-                            runCatching { host.client.comment(artifactId, anchor, body) }
-                                .onSuccess {
-                                    threads = runCatching { host.client.artifactComments(artifactId) }.getOrDefault(threads)
-                                    app.showToast(KettuStrings.t("Comment added"))
-                                }
-                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
-                        }
-                    },
+                    onClick = { onConfirmCanvasPin(pin, canvasPinCommentText.trim()) },
                 ) {
                     Text(KettuStrings.t("Post"), color = colors.control)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { canvasPinDraft = null }) {
+                TextButton(onClick = onDismissCanvasPin) {
                     Text(KettuStrings.t("Cancel"), color = colors.ink2)
                 }
             },
         )
     }
 
-    // 页面 Runtime 能力请求权限确认弹窗（本地拦截）
     pendingConsentPrompt?.let { prompt ->
         AlertDialog(
             onDismissRequest = { prompt.onAnswer(false) },
@@ -1236,7 +1391,6 @@ fun ArtifactViewerScreen(
         )
     }
 
-    // 主机下发的 artifacts.consentAsked 权限询问弹窗
     hostConsentQueue.firstOrNull()?.let { ask ->
         val askTitle = if (ask.capability == "sample") {
             KettuStrings.tf("Let “%@” ask %@?", ask.title, ask.agent ?: KettuStrings.t("your agent"))
@@ -1246,56 +1400,37 @@ fun ArtifactViewerScreen(
         val askMsg = if (ask.capability == "sample") {
             KettuStrings.tf(
                 "Each question runs in a hidden session on %@ with no tools: it can't read or change files or run commands.",
-                hostUi.name,
+                hostName,
             )
         } else {
             KettuStrings.tf(
                 "The page can read any file in this project on %@, but can't change them or send them anywhere.",
-                hostUi.name,
+                hostName,
             )
         }
         AlertDialog(
-            onDismissRequest = {
-                hostConsentQueue.remove(ask)
-                scope.launch { runCatching { host.client.answerConsent(ask.requestId, allow = false) } }
-            },
+            onDismissRequest = { onAnswerHostConsent(ask, false) },
             containerColor = colors.card,
             title = { Text(askTitle, style = KettuType.navTitle, color = colors.ink) },
             text = { Text(askMsg, style = KettuType.body, color = colors.ink2) },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        hostConsentQueue.remove(ask)
-                        scope.launch { runCatching { host.client.answerConsent(ask.requestId, allow = true) } }
-                    },
-                ) {
+                TextButton(onClick = { onAnswerHostConsent(ask, true) }) {
                     Text(KettuStrings.t("Allow"), color = colors.control)
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        hostConsentQueue.remove(ask)
-                        scope.launch { runCatching { host.client.answerConsent(ask.requestId, allow = false) } }
-                    },
-                ) {
+                TextButton(onClick = { onAnswerHostConsent(ask, false) }) {
                     Text(KettuStrings.t("Don’t allow"), color = colors.ink2)
                 }
             },
         )
     }
 
-    // 打开外部链接前的安全确认弹窗
     pendingExternalLink?.let { url ->
         LinkConfirmationDialog(
             url = url,
-            onConfirm = {
-                pendingExternalLink = null
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }
-            },
-            onDismiss = { pendingExternalLink = null },
+            onConfirm = { onConfirmExternalLink(url) },
+            onDismiss = onDismissExternalLink,
         )
     }
 }
@@ -1304,14 +1439,19 @@ fun ArtifactViewerScreen(
 // 1. 隔离沙箱 WebView（Page / HTML）
 // ============================================================================
 
-private const val ARTIFACT_SANDBOX_HOST = "kettu-artifact.local"
+/** 主文档快照，供 WebViewClient 在 IO 线程安全响应主 HTML 与版本路径匹配。 */
+private data class ArtifactMainDocumentState(
+    val version: Int,
+    val entryPath: String,
+    val htmlBytes: ByteArray,
+)
 
 /**
  * 隔离沙箱 WebView：
- * - 彻底禁用 file:// 本地文件访问与跨域读取
+ * - 显式指定 MATCH_PARENT 布局参数，避免 Compose AndroidViewHolder 以 WRAP_CONTENT 触发 Chromium 0px 布局高度塌陷
+ * - 彻底禁用 file:// 本地文件访问与跨域读取，并统一经虚拟 HTTPS 域名拦截主文档与同版本附属资源
  * - 自动注入 assets/page-runtime.js 并挂载 @JavascriptInterface 拦截 /_kettu/v1 受控能力请求
- * - 支持 Mobile 自适应宽度与 Desktop 1024px 完整缩放视图切换
- * - 拦截相对路径资源，从主机按需加载同版本附属静态文件
+ * - 支持 Mobile 自适应宽度、Desktop 1024px 视图与画布单页聚焦宽度精准适配
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
@@ -1328,148 +1468,208 @@ private fun SandboxedArtifactWebView(
     entryPath: String = ArtifactPaths.ENTRY,
     fixedViewportWidth: Int? = null,
 ) {
-    val context = LocalContext.current
+    val density = LocalDensity.current
     val mark = remember(version, entryPath, html) { ArtifactSource.newMark() }
-    val cleanEntryPath = entryPath.trimStart('/')
-    val baseUrl = "https://$ARTIFACT_SANDBOX_HOST/_kettu/v/$version/$cleanEntryPath"
-    val targetDesktopWidth = fixedViewportWidth?.takeIf { it > 520 } ?: if (desktopView) 1024 else null
+    val cleanEntryPath = entryPath.trimStart('/').ifEmpty { ArtifactPaths.ENTRY }
+    val pageUrl = remember(version, cleanEntryPath) { buildArtifactSandboxUrl(version, cleanEntryPath) }
+    val targetViewportWidth = fixedViewportWidth?.takeIf { it > 0 } ?: if (desktopView) 1024 else null
 
-    // 注入安全策略、桌面/画框视口、源码偏移标与 page-runtime.js + @JavascriptInterface 桥接适配
-    val preparedHtml = remember(html, version, targetDesktopWidth, runtimeScript, mark, cleanEntryPath) {
-        val marked = ArtifactSource.markSources(html, mark)
-        val viewportMeta = if (targetDesktopWidth != null) {
-            """<meta name="viewport" content="width=$targetDesktopWidth, initial-scale=0.35, minimum-scale=0.2, maximum-scale=3.0, user-scalable=yes">"""
-        } else {
-            """<meta name="viewport" content="width=device-width, initial-scale=1.0">"""
-        }
-        val escapedPath = cleanEntryPath.replace("'", "\\'")
-        val bridgeShim = """
-            <script>(function(){
-              const pending = new Map();
-              window.__kettuBridgeResolve = function(reqId, jsonStr) {
-                const cb = pending.get(reqId);
-                if (!cb) return;
-                pending.delete(reqId);
-                try { cb.resolve(new Response(jsonStr, { status: 200, headers: { 'Content-Type': 'application/json' } })); }
-                catch (e) { cb.reject(e); }
-              };
-              const origFetch = window.fetch.bind(window);
-              window.fetch = function(input, init) {
-                const url = typeof input === 'string' ? input : (input && input.url) || '';
-                if (url === '/_kettu/v1' || url.endsWith('/_kettu/v1')) {
-                  const body = (init && typeof init.body === 'string') ? init.body : '{}';
-                  if (window.KettuRuntimeBridge && typeof window.KettuRuntimeBridge.postRuntime === 'function') {
-                    return new Promise((resolve, reject) => {
-                      const reqId = 'b_' + Date.now() + '_' + Math.random().toString(36).slice(2);
-                      pending.set(reqId, { resolve, reject });
-                      window.KettuRuntimeBridge.postRuntime(reqId, body);
-                    });
-                  }
-                }
-                return origFetch(input, init);
-              };
-              $runtimeScript
-              if (typeof __kettuRuntime !== 'undefined' && __kettuRuntime.start) {
-                __kettuRuntime.start({ v: ${ArtifactRuntime.VERSION}, transport: 'fetch', path: '$escapedPath', mark: '$mark' });
-              }
-              document.currentScript && document.currentScript.remove();
-            })();</script>
-        """.trimIndent()
-        val withViewport = Artifacts.withHeadStart(marked, viewportMeta)
-        Artifacts.withHeadStart(withViewport, bridgeShim)
+    val preparedHtml = remember(html, version, targetViewportWidth, runtimeScript, mark, cleanEntryPath) {
+        prepareSandboxedArtifactHtml(
+            rawHtml = html,
+            entryPath = cleanEntryPath,
+            runtimeScript = runtimeScript,
+            mark = mark,
+            targetViewportWidth = targetViewportWidth,
+        )
     }
+
+    val currentFetchFile by rememberUpdatedState(fetchFile)
+    val currentOnRuntimeMessage by rememberUpdatedState(onRuntimeMessage)
+    val currentOnExternalLink by rememberUpdatedState(onExternalLink)
+    val mainDocRef = remember {
+        AtomicReference(
+            ArtifactMainDocumentState(
+                version = version,
+                entryPath = cleanEntryPath,
+                htmlBytes = preparedHtml.toByteArray(Charsets.UTF_8),
+            ),
+        )
+    }
+    mainDocRef.set(
+        ArtifactMainDocumentState(
+            version = version,
+            entryPath = cleanEntryPath,
+            htmlBytes = preparedHtml.toByteArray(Charsets.UTF_8),
+        ),
+    )
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedKey by remember { mutableStateOf("") }
+    var renderRecoveryNonce by remember { mutableIntStateOf(0) }
 
-    val screenWidthPx = context.resources.displayMetrics.widthPixels
+    BoxWithConstraints(modifier = modifier.background(Color.White)) {
+        val containerWidthPx = with(density) { maxWidth.toPx() }.roundToInt().coerceAtLeast(1)
 
-    AndroidView(
-        modifier = modifier.background(Color.White),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    // 严格禁用 file:// 与 content:// 本地文件读写访问，防止沙箱逃逸
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = false
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    setSupportMultipleWindows(false)
-                    javaScriptCanOpenWindowsAutomatically = false
-                    displayZoomControls = false
-                }
-                addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun postRuntime(reqId: String, bodyJson: String) {
-                            onRuntimeMessage(bodyJson) { responseJson ->
-                                post {
-                                    val safeResp = KettuJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(responseJson))
-                                    val safeId = KettuJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(reqId))
-                                    evaluateJavascript("window.__kettuBridgeResolve && window.__kettuBridgeResolve($safeId, $safeResp);", null)
+        key(renderRecoveryNonce) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        // 必须显式指定 MATCH_PARENT，防止 Chromium 将默认 WRAP_CONTENT 视为 0px 初始包含块高度导致白屏
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        setBackgroundColor(AndroidColor.WHITE)
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            cacheMode = WebSettings.LOAD_NO_CACHE
+                            // 严格禁用 file:// 与 content:// 本地文件读写访问，防止沙箱逃逸
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            allowFileAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            allowUniversalAccessFromFileURLs = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            setSupportMultipleWindows(false)
+                            javaScriptCanOpenWindowsAutomatically = false
+                            displayZoomControls = false
+                        }
+                        addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun postRuntime(reqId: String, bodyJson: String) {
+                                    currentOnRuntimeMessage(bodyJson) { responseJson ->
+                                        post {
+                                            val safeResp = KettuJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(responseJson))
+                                            val safeId = KettuJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(reqId))
+                                            evaluateJavascript("window.__kettuBridgeResolve && window.__kettuBridgeResolve($safeId, $safeResp);", null)
+                                        }
+                                    }
+                                }
+                            },
+                            "KettuRuntimeBridge",
+                        )
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val url = request?.url?.toString() ?: return true
+                                if (url.startsWith("https://$ARTIFACT_SANDBOX_HOST/")) return false
+                                if (
+                                    KettuLink.isKettuUri(url) ||
+                                    url.startsWith("http://") ||
+                                    url.startsWith("https://") ||
+                                    url.startsWith("mailto:")
+                                ) {
+                                    currentOnExternalLink(url)
+                                }
+                                return true
+                            }
+
+                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                val uri = request?.url ?: return null
+                                val snapshot = mainDocRef.get()
+                                return when (
+                                    val plan = planArtifactIntercept(
+                                        scheme = uri.scheme,
+                                        host = uri.host,
+                                        encodedPath = uri.encodedPath,
+                                        expectedVersion = snapshot.version,
+                                        expectedEntryPath = snapshot.entryPath,
+                                    )
+                                ) {
+                                    ArtifactInterceptPlan.Forbidden -> WebResourceResponse(
+                                        "text/plain",
+                                        "UTF-8",
+                                        403,
+                                        "Forbidden",
+                                        artifactSecurityHeaders(isHtml = false),
+                                        ByteArrayInputStream(ByteArray(0)),
+                                    )
+                                    ArtifactInterceptPlan.MainDocument -> WebResourceResponse(
+                                        "text/html",
+                                        "UTF-8",
+                                        200,
+                                        "OK",
+                                        artifactSecurityHeaders(isHtml = true),
+                                        ByteArrayInputStream(snapshot.htmlBytes),
+                                    )
+                                    is ArtifactInterceptPlan.StaticFile -> {
+                                        val bytes = runCatching {
+                                            runBlocking(Dispatchers.IO) { currentFetchFile(plan.version, plan.path) }
+                                        }.getOrNull() ?: return WebResourceResponse(
+                                            "text/plain",
+                                            "UTF-8",
+                                            404,
+                                            "Not Found",
+                                            artifactSecurityHeaders(isHtml = false),
+                                            ByteArrayInputStream(ByteArray(0)),
+                                        )
+                                        val mime = normalizeArtifactMimeType(ArtifactPaths.contentType(plan.path))
+                                        val encoding = artifactResponseEncoding(mime)
+                                        WebResourceResponse(
+                                            mime,
+                                            encoding,
+                                            200,
+                                            "OK",
+                                            artifactSecurityHeaders(isHtml = ArtifactPaths.isHtml(plan.path)),
+                                            ByteArrayInputStream(bytes),
+                                        )
+                                    }
+                                    is ArtifactInterceptPlan.LocalEmpty -> WebResourceResponse(
+                                        "text/plain",
+                                        "UTF-8",
+                                        plan.statusCode,
+                                        plan.reason,
+                                        artifactSecurityHeaders(isHtml = false),
+                                        ByteArrayInputStream(ByteArray(0)),
+                                    )
+                                    ArtifactInterceptPlan.PassThrough -> null
                                 }
                             }
-                        }
-                    },
-                    "KettuRuntimeBridge",
-                )
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val url = request?.url?.toString() ?: return true
-                        if (url.startsWith("https://$ARTIFACT_SANDBOX_HOST/")) return false
-                        if (
-                            KettuLink.isKettuUri(url) ||
-                            url.startsWith("http://") ||
-                            url.startsWith("https://") ||
-                            url.startsWith("mailto:")
-                        ) {
-                            onExternalLink(url)
-                        }
-                        return true
-                    }
 
-                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                        val uri = request?.url ?: return null
-                        if (uri.scheme == "file" || uri.scheme == "content") {
-                            return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                // 渲染进程意外退出时重建 WebView，避免整机闪退
+                                lastLoadedKey = ""
+                                webViewRef = null
+                                renderRecoveryNonce++
+                                return true
+                            }
                         }
-                        if (uri.host != ARTIFACT_SANDBOX_HOST) return null
-                        val served = ArtifactPaths.served(uri.encodedPath ?: return null) ?: return null
-                        if (served.path == cleanEntryPath) return null
-                        val bytes = runCatching {
-                            runBlocking(Dispatchers.IO) { fetchFile(served.version, served.path) }
-                        }.getOrNull() ?: return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-                        val mime = ArtifactPaths.contentType(served.path).substringBefore(';')
-                        return WebResourceResponse(mime, "UTF-8", ByteArrayInputStream(bytes))
+                        webViewRef = this
                     }
-                }
-                webViewRef = this
-            }
-        },
-        update = { web ->
-            val useWide = targetDesktopWidth != null
-            web.settings.useWideViewPort = useWide
-            web.settings.loadWithOverviewMode = useWide
-            web.settings.setSupportZoom(useWide)
-            web.settings.builtInZoomControls = useWide
-            if (targetDesktopWidth != null) {
-                val scalePct = ((screenWidthPx * 100f) / targetDesktopWidth.toFloat()).roundToInt().coerceIn(20, 100)
-                web.setInitialScale(scalePct)
-            } else {
-                web.setInitialScale(0)
-            }
-            val loadKey = "$version|$cleanEntryPath|$targetDesktopWidth|${preparedHtml.hashCode()}"
-            if (lastLoadedKey != loadKey) {
-                lastLoadedKey = loadKey
-                web.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
-            }
-        },
-    )
+                },
+                update = { web ->
+                    val useWide = targetViewportWidth != null
+                    web.settings.useWideViewPort = useWide
+                    web.settings.loadWithOverviewMode = useWide
+                    web.settings.setSupportZoom(useWide)
+                    web.settings.builtInZoomControls = useWide
+                    if (targetViewportWidth != null) {
+                        val scalePct = ((containerWidthPx * 100f) / targetViewportWidth.toFloat())
+                            .roundToInt()
+                            .coerceIn(10, 400)
+                        web.setInitialScale(scalePct)
+                    } else {
+                        web.setInitialScale(0)
+                    }
+                    val loadKey = "$renderRecoveryNonce|$version|$cleanEntryPath|$targetViewportWidth|$containerWidthPx|${preparedHtml.hashCode()}"
+                    if (lastLoadedKey != loadKey) {
+                        lastLoadedKey = loadKey
+                        web.scrollTo(0, 0)
+                        web.loadUrl(pageUrl)
+                    }
+                },
+                onRelease = { web ->
+                    web.stopLoading()
+                    web.destroy()
+                    if (webViewRef === web) webViewRef = null
+                },
+            )
+        }
+    }
 
     // 当评论图钉更新时同步给页面叠加层
     LaunchedEffect(pins, webViewRef) {
@@ -1483,13 +1683,6 @@ private fun SandboxedArtifactWebView(
                 "window.postMessage({v:1,kind:'select-pins',pins:[$arr]}, '*');",
                 null,
             )
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.destroy()
-            webViewRef = null
         }
     }
 }
@@ -2206,14 +2399,18 @@ private fun InteractiveCanvasArtifactView(
                 ) {
                     val pageFile = placed.page.file
                     if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices) {
-                        CanvasFramePreviewWebView(
-                            version = version,
-                            pageFile = pageFile,
-                            pageWidthCss = placed.page.width.toInt().coerceAtLeast(64),
-                            renderedWidthPx = frameWidthPx,
-                            fetchFile = fetchFile,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        key(placed.page.id ?: pageFile) {
+                            CanvasFramePreviewWebView(
+                                version = version,
+                                pageFile = pageFile,
+                                pageWidthCss = placed.page.width.toInt().coerceAtLeast(64),
+                                pageHeightCss = placed.page.height.toInt().coerceAtLeast(64),
+                                renderedWidthPx = frameWidthPx,
+                                renderedHeightPx = frameHeightPx,
+                                fetchFile = fetchFile,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     } else {
                         Column(
                             modifier = Modifier
@@ -2515,18 +2712,26 @@ private fun InteractiveCanvasArtifactView(
     }
 }
 
-/** 画布画框内嵌只读缩略预览 WebView：拦截同版本相对资源并按画框宽度等比缩放，且不抢占画布平移缩放手势。 */
+/**
+ * 画布画框内嵌只读缩略预览 WebView：
+ * - 以受限分辨率的稳定基准尺寸（MATCH_PARENT 确定宽高，避免 0px 塌陷与高频重排）渲染原画板宽度
+ * - 外层通过 GPU `graphicsLayer` 实时等比缩放贴合画框尺寸，缩放/拖拽期间零重排且清晰不裁切
+ * - 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透
+ */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 private fun CanvasFramePreviewWebView(
     version: Int,
     pageFile: String,
     pageWidthCss: Int,
+    pageHeightCss: Int,
     renderedWidthPx: Float,
+    renderedHeightPx: Float,
     fetchFile: suspend (Int, String) -> ByteArray,
     modifier: Modifier = Modifier,
 ) {
-    val cleanPath = pageFile.trimStart('/')
+    val density = LocalDensity.current
+    val cleanPath = pageFile.trimStart('/').ifEmpty { ArtifactPaths.ENTRY }
     var html by remember(version, cleanPath) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(version, cleanPath) {
@@ -2549,81 +2754,182 @@ private fun CanvasFramePreviewWebView(
         return
     }
 
-    val baseUrl = "https://$ARTIFACT_SANDBOX_HOST/_kettu/v/$version/$cleanPath"
+    val pageUrl = remember(version, cleanPath) { buildArtifactSandboxUrl(version, cleanPath) }
     val preparedHtml = remember(rawHtml, pageWidthCss) {
-        val viewportMeta = """<meta name="viewport" content="width=$pageWidthCss, initial-scale=1.0, user-scalable=no">"""
-        val lockStyle = """<style>html,body{overflow:hidden !important;pointer-events:none !important;}</style>"""
-        Artifacts.withHeadStart(Artifacts.withHeadStart(rawHtml, viewportMeta), lockStyle)
+        prepareCanvasFramePreviewHtml(rawHtml = rawHtml, pageWidthCss = pageWidthCss)
     }
-    var loadedKey by remember { mutableStateOf("") }
-    var lastScalePct by remember { mutableIntStateOf(-1) }
+    val surface = remember(pageWidthCss, pageHeightCss, density.density) {
+        computeCanvasPreviewSurfaceSize(
+            pageWidthCss = pageWidthCss,
+            pageHeightCss = pageHeightCss,
+            density = density.density,
+        )
+    }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            // 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透到外层 Compose
-            object : WebView(ctx) {
-                override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
-                override fun onTouchEvent(event: android.view.MotionEvent?): Boolean = false
-            }.apply {
-                isClickable = false
-                isFocusable = false
-                isFocusableInTouchMode = false
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = false
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    setSupportZoom(false)
-                    builtInZoomControls = false
-                    displayZoomControls = false
-                }
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
-
-                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                        val uri = request?.url ?: return null
-                        if (uri.scheme == "file" || uri.scheme == "content") {
-                            return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-                        }
-                        if (uri.host != ARTIFACT_SANDBOX_HOST) return null
-                        val served = ArtifactPaths.served(uri.encodedPath ?: return null) ?: return null
-                        if (served.path == cleanPath) return null
-                        val bytes = runCatching {
-                            runBlocking(Dispatchers.IO) { fetchFile(served.version, served.path) }
-                        }.getOrNull() ?: return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-                        val mime = ArtifactPaths.contentType(served.path).substringBefore(';')
-                        return WebResourceResponse(mime, "UTF-8", ByteArrayInputStream(bytes))
-                    }
-                }
-            }
-        },
-        update = { web ->
-            val scalePct = ((renderedWidthPx * 100f) / pageWidthCss.toFloat()).roundToInt().coerceIn(8, 300)
-            if (abs(scalePct - lastScalePct) >= 2) {
-                lastScalePct = scalePct
-                web.setInitialScale(scalePct)
-            }
-            val key = "$version|$cleanPath|${preparedHtml.hashCode()}"
-            if (loadedKey != key) {
-                loadedKey = key
-                web.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { web ->
-            web.stopLoading()
-            web.destroy()
-        },
+    val currentFetchFile by rememberUpdatedState(fetchFile)
+    val mainDocRef = remember {
+        AtomicReference(
+            ArtifactMainDocumentState(
+                version = version,
+                entryPath = cleanPath,
+                htmlBytes = preparedHtml.toByteArray(Charsets.UTF_8),
+            ),
+        )
+    }
+    mainDocRef.set(
+        ArtifactMainDocumentState(
+            version = version,
+            entryPath = cleanPath,
+            htmlBytes = preparedHtml.toByteArray(Charsets.UTF_8),
+        ),
     )
+
+    var loadedKey by remember { mutableStateOf("") }
+    var renderRecoveryNonce by remember { mutableIntStateOf(0) }
+
+    val scaleX = (renderedWidthPx / surface.widthPx.toFloat()).coerceAtLeast(0.01f)
+    val scaleY = (renderedHeightPx / surface.heightPx.toFloat()).coerceAtLeast(0.01f)
+
+    Layout(
+        modifier = modifier,
+        content = {
+            key(renderRecoveryNonce, surface.widthPx, surface.heightPx) {
+                AndroidView(
+                    modifier = Modifier.graphicsLayer {
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        this.scaleX = scaleX
+                        this.scaleY = scaleY
+                    },
+                    factory = { ctx ->
+                        // 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透到外层 Compose
+                        object : WebView(ctx) {
+                            override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
+                            override fun onTouchEvent(event: android.view.MotionEvent?): Boolean = false
+                        }.apply {
+                            // 显式指定确定像素尺寸，避免默认 WRAP_CONTENT 导致 Chromium 将 html/body 高度塌陷为 0px
+                            layoutParams = ViewGroup.LayoutParams(surface.widthPx, surface.heightPx)
+                            setBackgroundColor(AndroidColor.TRANSPARENT)
+                            isClickable = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                cacheMode = WebSettings.LOAD_NO_CACHE
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                allowUniversalAccessFromFileURLs = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                // 允许内部应用 overview/initialScale 缩放，同时禁用缩放控件并透传所有手势
+                                setSupportZoom(true)
+                                builtInZoomControls = false
+                                displayZoomControls = false
+                            }
+                            isVerticalScrollBarEnabled = false
+                            isHorizontalScrollBarEnabled = false
+                            setInitialScale(surface.initialScalePercent)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+
+                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                    val uri = request?.url ?: return null
+                                    val snapshot = mainDocRef.get()
+                                    return when (
+                                        val plan = planArtifactIntercept(
+                                            scheme = uri.scheme,
+                                            host = uri.host,
+                                            encodedPath = uri.encodedPath,
+                                            expectedVersion = snapshot.version,
+                                            expectedEntryPath = snapshot.entryPath,
+                                        )
+                                    ) {
+                                        ArtifactInterceptPlan.Forbidden -> WebResourceResponse(
+                                            "text/plain",
+                                            "UTF-8",
+                                            403,
+                                            "Forbidden",
+                                            artifactSecurityHeaders(isHtml = false),
+                                            ByteArrayInputStream(ByteArray(0)),
+                                        )
+                                        ArtifactInterceptPlan.MainDocument -> WebResourceResponse(
+                                            "text/html",
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            artifactSecurityHeaders(isHtml = true),
+                                            ByteArrayInputStream(snapshot.htmlBytes),
+                                        )
+                                        is ArtifactInterceptPlan.StaticFile -> {
+                                            val bytes = runCatching {
+                                                runBlocking(Dispatchers.IO) { currentFetchFile(plan.version, plan.path) }
+                                            }.getOrNull() ?: return WebResourceResponse(
+                                                "text/plain",
+                                                "UTF-8",
+                                                404,
+                                                "Not Found",
+                                                artifactSecurityHeaders(isHtml = false),
+                                                ByteArrayInputStream(ByteArray(0)),
+                                            )
+                                            val mime = normalizeArtifactMimeType(ArtifactPaths.contentType(plan.path))
+                                            val encoding = artifactResponseEncoding(mime)
+                                            WebResourceResponse(
+                                                mime,
+                                                encoding,
+                                                200,
+                                                "OK",
+                                                artifactSecurityHeaders(isHtml = ArtifactPaths.isHtml(plan.path)),
+                                                ByteArrayInputStream(bytes),
+                                            )
+                                        }
+                                        is ArtifactInterceptPlan.LocalEmpty -> WebResourceResponse(
+                                            "text/plain",
+                                            "UTF-8",
+                                            plan.statusCode,
+                                            plan.reason,
+                                            artifactSecurityHeaders(isHtml = false),
+                                            ByteArrayInputStream(ByteArray(0)),
+                                        )
+                                        ArtifactInterceptPlan.PassThrough -> null
+                                    }
+                                }
+
+                                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                    loadedKey = ""
+                                    renderRecoveryNonce++
+                                    return true
+                                }
+                            }
+                        }
+                    },
+                    update = { web ->
+                        val key = "$renderRecoveryNonce|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}"
+                        if (loadedKey != key) {
+                            loadedKey = key
+                            web.setInitialScale(surface.initialScalePercent)
+                            web.loadUrl(pageUrl)
+                        }
+                    },
+                    onRelease = { web ->
+                        web.stopLoading()
+                        web.destroy()
+                    },
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val w = constraints.maxWidth.coerceAtLeast(1)
+        val h = constraints.maxHeight.coerceAtLeast(1)
+        val childConstraints = Constraints.fixed(surface.widthPx, surface.heightPx)
+        val placeable = measurables.firstOrNull()?.measure(childConstraints)
+        layout(w, h) {
+            placeable?.place(0, 0)
+        }
+    }
 }
 
 /** 画布单页全屏聚焦交互视图（完整沙箱 WebView，支持交互点击、上下页切换与返回画布）。 */
