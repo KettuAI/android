@@ -414,4 +414,147 @@ class MarkdownMathParserTest {
             parsePlainTextLinks("**raw** $artUrl and [View]($artUrl) (\$10)"),
         )
     }
+
+    @Test
+    fun `parses backslash parens and brackets inline including screenshot bold list and table`() {
+        val boldItem = "**二阶行列式因子 \\(D_2\\)** 取整个矩阵的行列式"
+        assertEquals(
+            listOf(
+                InlineMdNode.Bold(
+                    listOf(
+                        InlineMdNode.Text("二阶行列式因子 "),
+                        InlineMdNode.Math("D_2"),
+                    ),
+                ),
+                InlineMdNode.Text(" 取整个矩阵的行列式"),
+            ),
+            parseInlineMarkdown(boldItem),
+        )
+
+        val paragraph = "把最高次项的系数化为 \\(1\\)。公因式只有非零常数时，\\(D_1\\) 就写成 \\(1\\)。"
+        assertEquals(
+            listOf(
+                InlineMdNode.Text("把最高次项的系数化为 "),
+                InlineMdNode.Math("1"),
+                InlineMdNode.Text("。公因式只有非零常数时，"),
+                InlineMdNode.Math("D_1"),
+                InlineMdNode.Text(" 就写成 "),
+                InlineMdNode.Math("1"),
+                InlineMdNode.Text("。"),
+            ),
+            parseInlineMarkdown(paragraph),
+        )
+
+        val tableMd = listOf(
+            "| 矩阵 | \\(D_1\\) | \\(D_2\\) |",
+            "| --- | --- | --- |",
+            "| \\(\\lambda I-M\\) | \\(1\\) | \\((\\lambda - 2)^2\\) |",
+            "| \\(\\lambda I-D\\) | \\(\\lambda - 2\\) | \\((\\lambda - 2)^2\\) |",
+        ).joinToString("\n")
+        val blocks = parseMarkdownBlocks(tableMd)
+        assertEquals(1, blocks.size)
+        val table = blocks.single() as MdBlock.Table
+        assertEquals(listOf(InlineMdNode.Math("D_1")), parseInlineMarkdown(table.headers[1]))
+        assertEquals(listOf(InlineMdNode.Math("D_2")), parseInlineMarkdown(table.headers[2]))
+        assertEquals(listOf(InlineMdNode.Math("\\lambda I-M")), parseInlineMarkdown(table.rows[0][0]))
+        assertEquals(listOf(InlineMdNode.Math("1")), parseInlineMarkdown(table.rows[0][1]))
+        assertEquals(listOf(InlineMdNode.Math("(\\lambda - 2)^2")), parseInlineMarkdown(table.rows[0][2]))
+        assertEquals(listOf(InlineMdNode.Math("\\lambda - 2")), parseInlineMarkdown(table.rows[1][1]))
+    }
+
+    @Test
+    fun `parses inline and display bracket maths and protects escapes and code`() {
+        val inlineBrackets = "行内 \\[a + b\\] 与 \\[c + d\\] 都在同一行。"
+        val inlineBlocks = parseMarkdownBlocks(inlineBrackets)
+        assertEquals(listOf(MdBlock.Paragraph(inlineBrackets)), inlineBlocks)
+        assertEquals(
+            listOf(
+                InlineMdNode.Text("行内 "),
+                InlineMdNode.Math("a + b"),
+                InlineMdNode.Text(" 与 "),
+                InlineMdNode.Math("c + d"),
+                InlineMdNode.Text(" 都在同一行。"),
+            ),
+            parseInlineMarkdown(inlineBrackets),
+        )
+
+        val displayMd = listOf(
+            "推导：",
+            "\\[ \\det(\\lambda I - M) = (\\lambda - 2)^2 \\]",
+            "",
+            "\\[",
+            "A = \\begin{pmatrix} 2 & 1 \\\\ 0 & 2 \\end{pmatrix}",
+            "\\]",
+            "",
+            "```tex",
+            "\\[",
+            "stay code",
+            "\\]",
+            "```",
+        ).joinToString("\n")
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph("推导："),
+                MdBlock.MathBlock("\\det(\\lambda I - M) = (\\lambda - 2)^2"),
+                MdBlock.MathBlock("A = \\begin{pmatrix} 2 & 1 \\\\ 0 & 2 \\end{pmatrix}"),
+                MdBlock.CodeBlock("tex", "\\[\nstay code\n\\]"),
+            ),
+            parseMarkdownBlocks(displayMd),
+        )
+
+        // 转义反斜杠与行内代码内的公式标记保持原文。
+        val escaped = parseInlineMarkdown("代码 `\\(x\\)` 与转义 \\\\(y\\) 以及 \\\\[z\\\\] 和 \\\\\$w\$")
+        assertEquals(
+            listOf(
+                InlineMdNode.Text("代码 "),
+                InlineMdNode.Code("\\(x\\)"),
+                InlineMdNode.Text(" 与转义 \\\\(y\\) 以及 \\\\[z\\\\] 和 \\\\"),
+                InlineMdNode.Math("w"),
+            ),
+            escaped,
+        )
+
+        // 粗体与删除线内部包含 `*` / `~` 运算符的单 `$` 与 `\(...\)` 公式不会被截断。
+        assertEquals(
+            listOf(
+                InlineMdNode.Bold(
+                    listOf(
+                        InlineMdNode.Text("乘法 "),
+                        InlineMdNode.Math("a ** b"),
+                        InlineMdNode.Text(" 与 "),
+                        InlineMdNode.Math("c ** d"),
+                    ),
+                ),
+            ),
+            parseInlineMarkdown("**乘法 \$a ** b\$ 与 \\(c ** d\\)**"),
+        )
+    }
+
+    @Test
+    fun `incremental parser stays consistent across streaming bracket display and inline math`() {
+        val full = listOf(
+            "前面段落",
+            "\\[",
+            "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+            "\\]",
+            "",
+            "\\[a\\] and \\[b\\] stay inline.",
+            "",
+            "\\[ E = mc^2 \\]",
+            "",
+            "结尾段落。",
+        ).joinToString("\n")
+
+        val parser = IncrementalMarkdownParser()
+        var pos = 0
+        while (pos < full.length) {
+            pos = (pos + 2).coerceAtMost(full.length)
+            val prefix = full.substring(0, pos)
+            assertEquals(
+                parseMarkdownBlocks(prefix),
+                parser.parse(prefix),
+                "流式前缀长度 $pos 处增量解析结果与全量解析不一致",
+            )
+        }
+    }
 }

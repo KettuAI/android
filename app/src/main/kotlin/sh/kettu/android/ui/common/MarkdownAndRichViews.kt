@@ -342,6 +342,24 @@ private fun parseMarkdownTail(text: String, startOffset: Int): TailParseResult {
             // 未闭合的多行 `$$` 不能提前提交，需等待闭合 `$$` 到达后重新解析
             canCommit = false
         }
+        // 块级 `\[ ... \]` 公式（单行或多行，对齐桌面端 `fenceBracketMath`）。
+        if (trimmed.startsWith("\\[")) {
+            val bracketMatch = matchDisplayBracketMathBlock(lines, i)
+            if (bracketMatch != null) {
+                out.add(MdBlock.MathBlock(bracketMatch.latex))
+                if (spans[bracketMatch.endLineIndex].hasNewline) {
+                    commitUpTo(spans[bracketMatch.endLineIndex].nextLineStart)
+                } else {
+                    // 闭合 `\]` 所在行尚未换行，后续流式文本可能追加同行正文使其退化为行内公式，暂不提交。
+                    canCommit = false
+                }
+                i = bracketMatch.endLineIndex + 1
+                continue
+            }
+            if (isPotentialUnclosedBracketMathStart(lines, i)) {
+                canCommit = false
+            }
+        }
         // Horizontal rule
         if (RULE_REGEX.matches(trimmed)) {
             out.add(MdBlock.Rule)
@@ -447,7 +465,7 @@ private fun parseMarkdownTail(text: String, startOffset: Int): TailParseResult {
             ) {
                 break
             }
-            if (t == "$$") {
+            if (t == "$$" || isPotentialUnclosedBracketMathStart(lines, i)) {
                 hasUnclosedDisplayMath = true
             }
             pLines.add(lines[i])
