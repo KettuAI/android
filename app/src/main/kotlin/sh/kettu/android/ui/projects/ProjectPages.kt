@@ -1771,15 +1771,14 @@ private fun ProjectBotsAtWorkSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.app,
-        dragHandle = null,
+        containerColor = colors.desk,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1787,7 +1786,7 @@ private fun ProjectBotsAtWorkSheet(
             ) {
                 Text(
                     text = KettuStrings.t("Active Bots"),
-                    style = KettuType.navTitle.copy(fontSize = 17.sp),
+                    style = KettuType.navTitle.copy(fontSize = 16.sp),
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
                 )
@@ -1803,9 +1802,13 @@ private fun ProjectBotsAtWorkSheet(
                 )
             } else {
                 items.forEach { item ->
-                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                    KettuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 16.dp,
+                        borderColor = colors.lineSubtle,
+                        padding = PaddingValues(14.dp),
+                    ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
@@ -2007,9 +2010,11 @@ fun ProjectWorktreeSettingsScreen(
         ) {
             when {
                 loadError != null -> {
-                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                    KettuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        padding = PaddingValues(16.dp),
+                    ) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(text = loadError!!, style = KettuType.body, color = colors.danger)
@@ -2032,9 +2037,11 @@ fun ProjectWorktreeSettingsScreen(
                 }
                 else -> {
                     if (!allowed) {
-                        KettuCard(modifier = Modifier.fillMaxWidth()) {
+                        KettuCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            padding = PaddingValues(14.dp),
+                        ) {
                             Row(
-                                modifier = Modifier.padding(14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
@@ -2114,11 +2121,12 @@ fun ProjectWorktreeSettingsScreen(
                     }
 
                     // First message waits for setup toggle
-                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                    KettuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        padding = PaddingValues(14.dp),
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -2150,9 +2158,11 @@ fun ProjectWorktreeSettingsScreen(
                     }
 
                     // Cleanup info note
-                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                    KettuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        padding = PaddingValues(14.dp),
+                    ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
@@ -2226,7 +2236,11 @@ fun ProjectWorktreesScreen(
                 }
             } else {
                 item(key = "wt_card") {
-                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                    KettuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 16.dp,
+                        padding = PaddingValues(0.dp),
+                    ) {
                         sortedPaths.forEachIndexed { idx, path ->
                             val group = worktreesByPath[path].orEmpty()
                             val tree: SessionWorktree = group.first()

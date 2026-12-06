@@ -901,7 +901,7 @@ fun PluginHomeScreen(
         ModalBottomSheet(
             onDismissRequest = { showToolAgentsSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.card,
+            containerColor = colors.desk,
         ) {
             Column(
                 modifier = Modifier
