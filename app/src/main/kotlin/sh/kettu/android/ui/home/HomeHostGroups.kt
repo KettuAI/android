@@ -77,6 +77,7 @@ import sh.kettu.android.ui.main.ComputerDot
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
 import sh.kettu.kit.model.HomeProjectSorter
+import sh.kettu.kit.model.HomeProjectStyle
 import sh.kettu.kit.model.HomeSequenceOrder
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.Relay
@@ -265,16 +266,21 @@ internal fun HomeProjectsSectionBar(
     several: Boolean,
     grouped: Boolean,
     editing: Boolean,
+    style: HomeProjectStyle,
     layout: HomeProjectLayout,
     sort: HomeProjectSort,
     showEmptyProjects: Boolean,
     hiddenEmptyCount: Int,
     allCollapsed: Boolean,
+    allProjectsCollapsed: Boolean,
+    hasCollapsibleProjects: Boolean,
     hostCount: Int,
+    onSelectStyle: (HomeProjectStyle) -> Unit,
     onSelectLayout: (HomeProjectLayout) -> Unit,
     onSelectSort: (HomeProjectSort) -> Unit,
     onToggleShowEmpty: () -> Unit,
     onToggleCollapseAll: () -> Unit,
+    onToggleCollapseAllProjects: () -> Unit,
     onEnterEditOrder: () -> Unit,
     onDoneEditing: () -> Unit,
     onOpenArchived: () -> Unit,
@@ -329,15 +335,20 @@ internal fun HomeProjectsSectionBar(
             several = several,
             grouped = grouped,
             editing = editing,
+            style = style,
             layout = layout,
             sort = sort,
             showEmptyProjects = showEmptyProjects,
             allCollapsed = allCollapsed,
+            allProjectsCollapsed = allProjectsCollapsed,
+            hasCollapsibleProjects = hasCollapsibleProjects,
             hostCount = hostCount,
+            onSelectStyle = onSelectStyle,
             onSelectLayout = onSelectLayout,
             onSelectSort = onSelectSort,
             onToggleShowEmpty = onToggleShowEmpty,
             onToggleCollapseAll = onToggleCollapseAll,
+            onToggleCollapseAllProjects = onToggleCollapseAllProjects,
             onEnterEditOrder = onEnterEditOrder,
             onDoneEditing = onDoneEditing,
             onOpenArchived = onOpenArchived,
@@ -374,21 +385,26 @@ private fun HomeDisplayStatusPill(
     }
 }
 
-/** 方案 M1：Projects 标题行右侧的展示配置菜单，承载布局、排序、空项目显示、批量折叠与编辑顺序。 */
+/** 方案 M1 扩展：Projects 标题行右侧的展示配置菜单，承载样式切换、布局分组、排序、空项目显示、批量折叠与编辑顺序。 */
 @Composable
 internal fun HomeProjectsDisplayMenu(
     several: Boolean,
     grouped: Boolean,
     editing: Boolean,
+    style: HomeProjectStyle,
     layout: HomeProjectLayout,
     sort: HomeProjectSort,
     showEmptyProjects: Boolean,
     allCollapsed: Boolean,
+    allProjectsCollapsed: Boolean,
+    hasCollapsibleProjects: Boolean,
     hostCount: Int,
+    onSelectStyle: (HomeProjectStyle) -> Unit,
     onSelectLayout: (HomeProjectLayout) -> Unit,
     onSelectSort: (HomeProjectSort) -> Unit,
     onToggleShowEmpty: () -> Unit,
     onToggleCollapseAll: () -> Unit,
+    onToggleCollapseAllProjects: () -> Unit,
     onEnterEditOrder: () -> Unit,
     onDoneEditing: () -> Unit,
     onOpenArchived: () -> Unit,
@@ -428,7 +444,44 @@ internal fun HomeProjectsDisplayMenu(
             expanded = mainMenuOpen,
             onDismissRequest = { mainMenuOpen = false },
         ) {
-            // 分节 1：多台电脑且范围为 All 时提供「按电脑分组 / 平铺列表」
+            // 分节 1（单机与多机均常驻）：项目列表 ↔ 展开树样式单选组
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = KettuStrings.t("Project list"),
+                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                        color = colors.ink,
+                    )
+                },
+                leadingIcon = { KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.ink) },
+                trailingIcon = if (style == HomeProjectStyle.DRILLDOWN) {
+                    { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
+                } else null,
+                onClick = {
+                    mainMenuOpen = false
+                    onSelectStyle(HomeProjectStyle.DRILLDOWN)
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = KettuStrings.t("Expandable tree"),
+                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                        color = colors.ink,
+                    )
+                },
+                leadingIcon = { KettuIconView(icon = KettuIcon.FolderOpen, size = 16.dp, tint = colors.ink) },
+                trailingIcon = if (style == HomeProjectStyle.TREE) {
+                    { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
+                } else null,
+                onClick = {
+                    mainMenuOpen = false
+                    onSelectStyle(HomeProjectStyle.TREE)
+                },
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+
+            // 分节 2：多台电脑且范围为 All 时提供「按电脑分组 / 平铺列表」
             if (several) {
                 DropdownMenuItem(
                     text = {
@@ -467,7 +520,7 @@ internal fun HomeProjectsDisplayMenu(
                 HorizontalDivider(thickness = 0.5.dp, color = colors.line)
             }
 
-            // 分节 2：排序方式、显示空项目、批量折叠/展开
+            // 分节 3：排序方式、显示空项目、批量折叠/展开
             DropdownMenuItem(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -498,7 +551,7 @@ internal fun HomeProjectsDisplayMenu(
                         color = colors.ink,
                     )
                 },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.ink) },
+                leadingIcon = { KettuIconView(icon = KettuIcon.Eye, size = 16.dp, tint = colors.ink) },
                 trailingIcon = if (showEmptyProjects) {
                     { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
                 } else null,
@@ -507,7 +560,34 @@ internal fun HomeProjectsDisplayMenu(
                     onToggleShowEmpty()
                 },
             )
-            if (grouped && hostCount > 1) {
+            if (style == HomeProjectStyle.TREE && hasCollapsibleProjects) {
+                // 展开树模式下（单机与多机均常驻）：一键折叠/展开当前所有可见非空项目
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (allProjectsCollapsed) {
+                                KettuStrings.t("Expand all projects")
+                            } else {
+                                KettuStrings.t("Collapse all projects")
+                            },
+                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                            color = colors.ink,
+                        )
+                    },
+                    leadingIcon = {
+                        KettuIconView(
+                            icon = if (allProjectsCollapsed) KettuIcon.Expand else KettuIcon.Shrink,
+                            size = 16.dp,
+                            tint = colors.ink,
+                        )
+                    },
+                    onClick = {
+                        mainMenuOpen = false
+                        onToggleCollapseAllProjects()
+                    },
+                )
+            } else if (style == HomeProjectStyle.DRILLDOWN && grouped && hostCount > 1) {
+                // 两层列表 + 多机分组态：保留主机分组头批量折叠/展开
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -532,7 +612,7 @@ internal fun HomeProjectsDisplayMenu(
 
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
 
-            // 分节 3：编辑顺序与已归档会话
+            // 分节 4：编辑顺序与已归档会话
             DropdownMenuItem(
                 text = {
                     Text(

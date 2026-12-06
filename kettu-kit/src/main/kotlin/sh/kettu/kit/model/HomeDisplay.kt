@@ -21,6 +21,23 @@ enum class HomeProjectLayout(val rawValue: String) {
 }
 
 /**
+ * 首页项目区的浏览样式偏好（两层项目列表 ↔ 桌面同款展开树），与 [HomeProjectLayout] 正交。
+ */
+enum class HomeProjectStyle(val rawValue: String) {
+    /** 两层项目列表（默认）：单项目两行摘要，点击进入项目详情页。 */
+    DRILLDOWN("drilldown"),
+
+    /** 桌面同款展开树：点击项目行就地展开子会话，一步直达会话。 */
+    TREE("tree");
+
+    companion object {
+        /** 从持久化原始值解析浏览样式，未知或空值回退为两层项目列表。 */
+        fun fromRawValue(raw: String?): HomeProjectStyle =
+            entries.firstOrNull { it.rawValue == raw } ?: DRILLDOWN
+    }
+}
+
+/**
  * 首页项目区域的排序方式偏好。
  */
 enum class HomeProjectSort(val rawValue: String) {
@@ -46,9 +63,94 @@ enum class HomeProjectSort(val rawValue: String) {
 object HomeDisplayStorageKeys {
     const val HOST_ORDER = "homeHostOrder"
     const val PROJECT_LAYOUT = "homeProjectLayout"
+    const val PROJECT_STYLE = "homeProjectStyle"
     const val PROJECT_SORT = "homeProjectSort"
     const val SHOW_EMPTY_PROJECTS = "homeShowEmptyProjects"
     const val FLAT_PROJECT_ORDER = "homeFlatProjectOrder"
+}
+
+/** 展开树每个项目默认展示的根会话/任务条数上限（与桌面端侧边栏 `ROWS_SHOWN = 5` 一致）。 */
+const val HOME_TREE_ROWS_SHOWN: Int = 5
+
+/**
+ * 生成首页展开树单个项目在 `homeFolds` 中的持久化键名，避免与主机分组键 `host:<hostId>` 冲突。
+ * 无项目（[projectPath] 为 `null`）统一使用 `:none` 占位，与 iOS / HarmonyOS 三端保持一致。
+ */
+fun homeProjectFoldKey(hostId: String, projectPath: String?): String =
+    "project:$hostId/${projectPath ?: ":none"}"
+
+/**
+ * 首页展开树项目默认展开判定用的轻量元数据描述符。
+ *
+ * @property id 项目在折叠映射中的稳定键（通常为 [homeProjectFoldKey]）。
+ * @property isEmpty 该项目是否尚无任何根会话/任务。
+ * @property hasActiveAttention 该项目是否存在等待审批（waiting）或正在运行（running）的会话/任务。
+ */
+data class HomeTreeProjectMeta(
+    val id: String,
+    val isEmpty: Boolean,
+    val hasActiveAttention: Boolean,
+)
+
+/**
+ * 批量解析首页展开树各可见项目的最终展开状态映射。
+ *
+ * 规则（与三端规格严格对齐）：
+ * 1. 空项目恒为 `false`（不可展开，点击直接进入项目页）；
+ * 2. 若 [savedFolds] 存在该项目的显式值，以显式值为准；
+ * 3. 否则进入默认展开判定：
+ *    - 若任意非空项目存在活跃状态（[HomeTreeProjectMeta.hasActiveAttention] 为 `true`），
+ *      则仅默认展开这些活跃项目；
+ *    - 若全局均无活跃状态，则默认展开前 [defaultOpenLimit]（默认 2）个非空项目，其余折叠。
+ */
+fun resolveHomeTreeExpanded(
+    projects: List<HomeTreeProjectMeta>,
+    savedFolds: Map<String, Boolean>,
+    defaultOpenLimit: Int = 2,
+): Map<String, Boolean> {
+    if (projects.isEmpty()) return emptyMap()
+    val anyActive = projects.any { !it.isEmpty && it.hasActiveAttention }
+    val defaultTopIds = if (anyActive) {
+        emptySet()
+    } else {
+        projects.asSequence()
+            .filterNot { it.isEmpty }
+            .take(defaultOpenLimit.coerceAtLeast(0))
+            .map { it.id }
+            .toHashSet()
+    }
+    val result = LinkedHashMap<String, Boolean>(projects.size * 2)
+    for (project in projects) {
+        result[project.id] = if (project.isEmpty) {
+            false
+        } else {
+            savedFolds[project.id] ?: if (anyActive) {
+                project.hasActiveAttention
+            } else {
+                project.id in defaultTopIds
+            }
+        }
+    }
+    return result
+}
+
+/**
+ * 展开树子会话截断保活纯函数（复用桌面端 `ROWS_SHOWN = 5` 规则）。
+ *
+ * - 若总数不超过 [maxShown]，原样返回全部；
+ * - 否则保留索引 `< maxShown` 的项，以及排在后面但 [keepInSight] 为 `true`（waiting 或 running）的项，
+ *   整体保持原顺序不变。
+ */
+fun <T> limitHomeTreeRows(
+    items: List<T>,
+    maxShown: Int = HOME_TREE_ROWS_SHOWN,
+    keepInSight: (T) -> Boolean,
+): List<T> {
+    val limit = maxShown.coerceAtLeast(0)
+    if (items.size <= limit) return items
+    return items.filterIndexed { index, item ->
+        index < limit || keepInSight(item)
+    }
 }
 
 /**

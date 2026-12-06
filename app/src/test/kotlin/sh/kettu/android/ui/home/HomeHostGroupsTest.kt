@@ -10,6 +10,8 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
+import sh.kettu.kit.model.HomeProjectStyle
+import sh.kettu.kit.model.homeProjectFoldKey
 import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.DirectAddress
 import sh.kettu.kit.remote.HostReach
@@ -85,9 +87,10 @@ class HomeHostGroupsTest {
     }
 
     @Test
-    fun `AppUiState 默认展示偏好与主机折叠键语义符合三端规格`() {
+    fun `AppUiState 默认展示偏好与主机及项目折叠键语义符合三端规格`() {
         val state = AppUiState()
         assertEquals(HomeProjectLayout.COMPUTER, state.homeProjectLayout)
+        assertEquals(HomeProjectStyle.DRILLDOWN, state.homeProjectStyle)
         assertEquals(HomeProjectSort.CUSTOM, state.homeProjectSort)
         assertTrue(state.homeShowEmptyProjects)
         assertTrue(state.hostOrder.isEmpty())
@@ -101,6 +104,12 @@ class HomeHostGroupsTest {
         val collapsed = state.copy(homeFolds = mapOf(key to false))
         assertFalse(collapsed.isHomeFoldOpen(key, defaultOpen = true))
         assertTrue(collapsed.isHomeFoldOpen(homeHostFoldKey("host-b"), defaultOpen = true))
+
+        // 项目折叠键与主机折叠键命名空间完全隔离
+        val projectKey = homeProjectFoldKey("host-a", "/work/kettu")
+        val noProjectKey = homeProjectFoldKey("host-a", null)
+        assertEquals("project:host-a//work/kettu", projectKey)
+        assertEquals("project:host-a/:none", noProjectKey)
     }
 
     @Test
@@ -110,6 +119,12 @@ class HomeHostGroupsTest {
             KettuStrings.currentLocale = "zh-CN"
             assertEquals("按电脑分组", KettuStrings.t("By computer"))
             assertEquals("平铺列表", KettuStrings.t("Flat list"))
+            assertEquals("项目列表", KettuStrings.t("Project list"))
+            assertEquals("展开树", KettuStrings.t("Expandable tree"))
+            assertEquals("折叠全部项目", KettuStrings.t("Collapse all projects"))
+            assertEquals("展开全部项目", KettuStrings.t("Expand all projects"))
+            assertEquals("打开项目", KettuStrings.t("Open project"))
+            assertEquals("全部 18", KettuStrings.tf("All %lld", 18))
             assertEquals("排序方式", KettuStrings.t("Sort by"))
             assertEquals("最近活跃", KettuStrings.t("Recent activity"))
             assertEquals("显示空项目", KettuStrings.t("Show empty projects"))
