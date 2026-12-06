@@ -14,24 +14,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.bottomSafeResidualPadding
 
 /**
  * Shared bottom translucent fade backdrop behind floating Liquid Glass composer trays and request
  * docks across Session, New Session, Bot Chat, and Task screens:
- * softens messages gliding behind the glass tray without a hard divider line, keeps drop shadows
- * cleanly unclipped, and lets live backdrop blur sample the thread underneath.
+ * - Softens messages gliding behind the upper half of the glass tray without a hard divider line.
+ * - Reaches opaque [surfaceColor] across the lower tray margin and bottom safe-area inset so
+ *   scrolled thread lines never peek beneath the rounded bottom edge of the floating tray.
  */
 @Composable
 fun ComposerBottomBackdrop(
     modifier: Modifier = Modifier,
     fadeHeight: Dp = 18.dp,
     surfaceColor: Color = Palette.colors.app,
+    applyBottomInsets: Boolean = false,
+    minBottomWhenNoNavBar: Dp = 14.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val isDark = Palette.colors.isDark
     val baseAlpha = surfaceColor.alpha
-    val bottomAlpha = baseAlpha * if (isDark) 0.70f else 0.74f
-    val midAlpha = bottomAlpha * 0.42f
 
     Box(modifier = modifier.fillMaxWidth()) {
         Box(
@@ -39,16 +40,25 @@ fun ComposerBottomBackdrop(
                 .matchParentSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to surfaceColor.copy(alpha = 0f),
-                        0.32f to surfaceColor.copy(alpha = midAlpha),
-                        1f to surfaceColor.copy(alpha = bottomAlpha),
+                        0.00f to surfaceColor.copy(alpha = 0f),
+                        0.22f to surfaceColor.copy(alpha = baseAlpha * 0.24f),
+                        0.50f to surfaceColor.copy(alpha = baseAlpha * 0.78f),
+                        0.72f to surfaceColor.copy(alpha = baseAlpha),
+                        1.00f to surfaceColor.copy(alpha = baseAlpha),
                     ),
                 ),
         )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = (fadeHeight * 0.45f).coerceAtLeast(0.dp)),
+                .padding(top = (fadeHeight * 0.45f).coerceAtLeast(0.dp))
+                .then(
+                    if (applyBottomInsets) {
+                        Modifier.bottomSafeResidualPadding(minBottomWhenNoNavBar = minBottomWhenNoNavBar)
+                    } else {
+                        Modifier
+                    },
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             content = content,
         )

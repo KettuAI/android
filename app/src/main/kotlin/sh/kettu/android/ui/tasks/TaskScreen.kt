@@ -1347,11 +1347,8 @@ private fun TaskTimelineContent(
     val colors = Palette.colors
     val density = LocalDensity.current
     val hazeState = rememberKettuHazeState()
-    val imeVisible by rememberImeVisibleState()
-    val closedBottomClearanceDp = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 14.dp)
     var bottomTrayHeightPx by remember { mutableIntStateOf(0) }
-    val listBottomPadding = with(density) { bottomTrayHeightPx.toDp() } +
-        (if (imeVisible) 10.dp else closedBottomClearanceDp + 10.dp)
+    val listBottomPadding = with(density) { bottomTrayHeightPx.toDp() } + 10.dp
     val summaryByStep = remember(view.summary.steps) { view.summary.steps.associateBy { it.id } }
     val roundsByStep = remember(view.rounds) { view.rounds.groupBy { it.stepId } }
     val needsByStep = remember(view.needs) { view.needs.groupBy { it.stepIdOrNull } }
@@ -1546,10 +1543,11 @@ private fun TaskTimelineContent(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
+                .imePadding()
                 .onSizeChanged { bottomTrayHeightPx = it.height },
             fadeHeight = 16.dp,
             surfaceColor = colors.app,
+            applyBottomInsets = true,
         ) {
             val canSendNote = noteDraft.isNotBlank() && !busy
             val sendInteraction = remember { MutableInteractionSource() }

@@ -1035,7 +1035,7 @@ private fun PhoneFloatingBottomBar(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .padding(horizontal = if (showLabels) 6.dp else 5.dp, vertical = 5.dp),
             ) {
                 val tabWidth = maxWidth / tabs.size
                 val indicatorOffsetState = animateDpAsState(
@@ -1141,7 +1141,11 @@ private fun PhoneFloatingBottomBar(
                 .clickable(onClick = onNewSession),
             contentAlignment = Alignment.Center,
         ) {
-            KettuIconView(icon = KettuIcon.Plus, size = 23.dp, tint = colors.ink)
+            KettuIconView(
+                icon = KettuIcon.Plus,
+                size = if (showLabels) 23.dp else 22.dp,
+                tint = colors.ink,
+            )
         }
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +24,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,8 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -70,8 +71,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -82,6 +87,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -113,15 +119,16 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.theme.AgentMark
+import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuColors
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AlertDialog
-import sh.kettu.android.ui.common.ConcentricLimitRings
-import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.ContextPie
+import sh.kettu.android.ui.common.DashedFolderMark
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuGlassStyle
@@ -131,7 +138,6 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SiteIconBadge
-import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.kettuRaised
@@ -142,6 +148,7 @@ import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.client.searchMentions
 import sh.kettu.kit.model.ActiveSpeed
+import sh.kettu.kit.model.CardWindow
 import sh.kettu.kit.model.ComposerChipExtractor
 import sh.kettu.kit.model.ComposerGitHubChip
 import sh.kettu.kit.model.ComposerTrayFoldPolicy
@@ -152,9 +159,9 @@ import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.GitHubIssue
 import sh.kettu.kit.model.GitHubReference
 import sh.kettu.kit.model.IssueLookup
-import sh.kettu.kit.model.OutputSpeed
 import sh.kettu.kit.model.PastedText
 import sh.kettu.kit.model.PathFilter
+import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.PluginMention
 import sh.kettu.kit.model.PluginMentionDecl
@@ -178,13 +185,17 @@ import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.UnsentMessage
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.activeSpeed
-import sh.kettu.kit.model.cardWindows
 import sh.kettu.kit.model.holding
+import sh.kettu.kit.model.lengthMs
+import sh.kettu.kit.model.model
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
+import sh.kettu.kit.model.scope
 import sh.kettu.kit.model.shownEffortLabel
 import sh.kettu.kit.model.switches
+import sh.kettu.kit.model.tightest
 import java.util.Locale
+import kotlin.math.roundToInt
 
 // ============================================================================
 // 会话底部灰色托盘与白色圆角卡片输入区（1:1 复刻 iOS Composer.swift）
@@ -397,7 +408,6 @@ fun ComposerTray(
     var showFilePickerSheet by remember { mutableStateOf(false) }
     var showCommandsSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
-    var showSteerMenu by remember { mutableStateOf(false) }
     var queuePresentation by remember(sessionState.ref.sessionId) {
         mutableStateOf(QueuePresentationState(expanded = false))
     }
@@ -596,7 +606,7 @@ fun ComposerTray(
         }
     }
 
-    // Resolve plan limits isolated to the active model pool (matches iOS PlanLimit.holding)
+    // Resolve the tightest plan-limit window isolated to the active model pool
     val currentAgent = remember(agentId, hostState.agents) {
         hostState.agents.firstOrNull { it.id == agentId }
     }
@@ -607,14 +617,6 @@ fun ComposerTray(
             } else {
                 null
             }
-    }
-    val limitRatios = remember(currentAgent, activeModelForLimits) {
-        val nowMs = System.currentTimeMillis().toDouble()
-        currentAgent?.limits
-            ?.holding(activeModelForLimits)
-            ?.cardWindows(nowMs)
-            ?.map { it.percent / 100f }
-            ?: emptyList()
     }
     val usage = sessionState.sessionUsage
 
@@ -629,17 +631,10 @@ fun ComposerTray(
     val density = LocalDensity.current
 
     ComposerBottomBackdrop(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(
-                if (applyBottomInsets) {
-                    Modifier.bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
-                } else {
-                    Modifier
-                },
-            ),
+        modifier = modifier.fillMaxWidth(),
         fadeHeight = 16.dp,
         surfaceColor = colors.app,
+        applyBottomInsets = applyBottomInsets,
     ) {
 
         // 1. 「Reply instead」返回请求卡片提示条
@@ -812,6 +807,7 @@ fun ComposerTray(
         }
         val resolvedProjectName = resolvedProject?.name
         val resolvedProjectIcon = resolvedProject?.icon
+        val resolvedProjectIsRepo = resolvedProject?.isRepository == true
         val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
             resolvePromptCacheSnapshot(
                 session = view,
@@ -831,6 +827,11 @@ fun ComposerTray(
                 delay(waitMs)
             }
         }
+        val tightestLimitWindow = remember(currentAgent, activeModelForLimits, cacheNowMs) {
+            currentAgent?.limits
+                ?.holding(activeModelForLimits)
+                ?.tightest(cacheNowMs.toDouble())
+        }
         val promptCacheIndicator = remember(
             promptCacheSnapshot,
             isRunning,
@@ -848,21 +849,20 @@ fun ComposerTray(
             projectFolder,
             resolvedProjectName,
             isScratch,
-            limitRatios,
+            tightestLimitWindow,
             planDisplayMode,
             usage,
-            sessionState.outputSpeed,
             promptCacheIndicator,
+            KettuStrings.currentLocale,
         ) {
             buildComposerFooterModel(
                 hostName = hostState.name,
                 projectFolder = projectFolder,
                 projectName = resolvedProjectName,
                 isScratch = isScratch,
-                limitRatios = limitRatios,
-                showRemainingLimits = planDisplayMode.showsRemaining,
+                tightestLimit = tightestLimitWindow,
+                planDisplayMode = planDisplayMode,
                 usage = usage,
-                outputSpeed = sessionState.outputSpeed,
                 promptCache = promptCacheIndicator,
             )
         }
@@ -873,8 +873,12 @@ fun ComposerTray(
             footer = {
                 ComposerFooterRow(
                     model = footerModel,
+                    hostPlatform = hostState.platform,
                     linkVisual = hostState.linkVisual,
+                    isOnline = isOnline,
                     projectIcon = resolvedProjectIcon,
+                    isRepository = resolvedProjectIsRepo,
+                    isScratch = isScratch,
                     horizontalPadding = trayFooterHorizontalPadding,
                     onClick = { showSessionInfo = true },
                 )
@@ -883,7 +887,7 @@ fun ComposerTray(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 7.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 5.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // 7.1 Selected image thumbnails, file cards, upload progress, and attachment errors
@@ -893,6 +897,7 @@ fun ComposerTray(
                 errors = sessionState.attachmentErrors,
                 onRemoveAttachment = { sessionModel.removeAttachment(it) },
                 onDismissErrors = { sessionModel.dismissAttachmentErrors() },
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
 
             // 7.1b Annotations, collapsed long pastes, mentioned files, plugin mentions, browser pages, and GitHub PR/Issue chips
@@ -1008,6 +1013,7 @@ fun ComposerTray(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
                     .heightIn(min = 26.dp, max = 148.dp)
                     .then(
                         if (visibleSuggestion != null) {
@@ -1143,50 +1149,37 @@ fun ComposerTray(
                 }
             }
 
-            // 7.3 操作控制行：+ 按钮 + 权限模式胶囊 + 模型胶囊 + 发送/排队/停止圆钮
+            // 7.3 Control row: bare +, bare icon-only mode, right-aligned bare model chip, and trailing actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                // Leading `+` button (48dp touch target, tactile press scale)
-                val moreActionsLabel = KettuStrings.t("Attachments and tools")
-                val plusInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            contentDescription = moreActionsLabel
-                            role = Role.Button
-                        }
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = plusInteraction,
-                            indication = null,
-                            enabled = !isArchived,
-                        ) {
+                ComposerPlusButton(
+                    contentDescription = KettuStrings.t("Attachments and tools"),
+                    enabled = !isArchived,
+                    onClick = {
+                        haptics.contextClick()
+                        showPlusSheet = true
+                    },
+                )
+
+                if (modeOption != null) {
+                    val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
+                    val modeName = modeOption.valueName
+                    ComposerModeIconButton(
+                        modeValue = modeValue,
+                        modeName = modeName,
+                        open = showModePicker,
+                        enabled = !isArchived,
+                        onClick = {
                             haptics.contextClick()
-                            showPlusSheet = true
+                            showModePicker = true
                         },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .kettuPressScale(
-                                pressedScale = 0.92f,
-                                enabled = !isArchived,
-                                interactionSource = plusInteraction,
-                            )
-                            .clip(CircleShape)
-                            .background(colors.subtle),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KettuIconView(icon = KettuIcon.Plus, size = 16.dp, tint = colors.ink2)
-                    }
+                    )
                 }
 
-                // Scrollable middle pills strip (permission mode + model/speed/effort)
+                // Right-aligned bare model chip (no horizontalScroll clipping; shrinks speed badge before ellipsizing)
                 val currentModelName = modelOption?.let { opt ->
                     val curVal = (opt.value as? ConfigValue.Text)?.value
                     val choice = opt.choices?.firstOrNull { it.value == curVal }
@@ -1197,212 +1190,60 @@ fun ComposerTray(
                 } else {
                     effortOption?.let(::shownEffortLabel)
                 }
-                val pillsScroll = rememberScrollState()
 
-                BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                BoxWithConstraints(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
                     val availableWidth = maxWidth
-                    val pillsContent: @Composable (Boolean) -> Unit = { compactSpeed ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (modeOption != null) {
-                                val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                                val modeName = modeOption.valueName
-                                val dangerous = isFullAccessMode(modeValue, modeName)
-                                ComposerPillButton(
-                                    icon = {
-                                        KettuIconView(
-                                            icon = permissionModeIcon(modeValue, modeName),
-                                            size = 13.dp,
-                                            tint = if (dangerous) colors.dangerStrong else colors.iconInk,
-                                        )
-                                    },
-                                    label = compactModeLabel(modeName),
-                                    tint = if (dangerous) colors.dangerStrong else colors.ink2,
-                                    bg = if (dangerous) colors.dangerTint else colors.subtle,
-                                    onClick = { showModePicker = true },
-                                )
-                            }
-
-                            ModelComposerPill(
-                                agentId = agentId,
-                                modelName = currentModelName,
-                                activeSpeed = activeSpeed,
-                                effortLabel = effortSuffix,
-                                ultracodeOn = ultracodeOn,
-                                compactSpeed = compactSpeed,
-                                onClick = { showModelPicker = true },
-                            )
-                        }
+                    val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
+                        ModelComposerPill(
+                            agentId = agentId,
+                            modelName = currentModelName,
+                            activeSpeed = activeSpeed,
+                            effortLabel = effortSuffix,
+                            ultracodeOn = ultracodeOn,
+                            compactSpeed = compactSpeed,
+                            online = isOnline,
+                            open = showModelPicker,
+                            onClick = { showModelPicker = true },
+                        )
                     }
-
                     if (activeSpeed?.isSelect == true) {
                         HorizontalFitOrCompact(
                             availableWidth = availableWidth,
-                            modifier = Modifier.horizontalScroll(pillsScroll),
-                            full = { pillsContent(false) },
-                            compact = { pillsContent(true) },
+                            full = { modelChip(false) },
+                            compact = { modelChip(true) },
                         )
                     } else {
-                        Box(modifier = Modifier.horizontalScroll(pillsScroll)) {
-                            pillsContent(false)
-                        }
+                        modelChip(false)
                     }
                 }
 
-                // Trailing send / queue / steer / stop controls
-                val showRunningSend = isRunning && hasPayload && !isArchived
-                val compactHitWidth = if (showRunningSend) 42.dp else 48.dp
-
-                AnimatedVisibility(
-                    visible = showRunningSend,
-                    enter = expandHorizontally(expandFrom = Alignment.End) + fadeIn(tween(150)),
-                    exit = shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut(tween(120)),
-                ) {
-                    val primaryLabel = if (steersByDefault) {
-                        KettuStrings.t("Send now")
-                    } else {
-                        KettuStrings.t("Queue next")
-                    }
-                    val runningFace = if (steersByDefault) SendFace.Steer else SendFace.Queue
-                    val queueInteraction = remember { MutableInteractionSource() }
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .size(width = compactHitWidth, height = 44.dp)
-                                .semantics {
-                                    contentDescription = primaryLabel
-                                    role = Role.Button
-                                }
-                                .clip(CircleShape)
-                                .combinedClickable(
-                                    interactionSource = queueInteraction,
-                                    indication = null,
-                                    onClick = {
-                                        haptics.confirm()
-                                        dispatchDefaultSend()
-                                    },
-                                    onLongClick = {
-                                        haptics.longPress()
-                                        showSteerMenu = true
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ComposerSendFace(
-                                face = runningFace,
-                                modifier = Modifier.kettuPressScale(
-                                    pressedScale = 0.90f,
-                                    interactionSource = queueInteraction,
-                                ),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showSteerMenu,
-                            onDismissRequest = { showSteerMenu = false },
-                            modifier = Modifier.background(colors.raised),
-                        ) {
-                            val menuOrder = if (steersByDefault) {
-                                listOf(RunningSendMode.STEER, RunningSendMode.QUEUE)
-                            } else {
-                                listOf(RunningSendMode.QUEUE, RunningSendMode.STEER)
-                            }
-                            menuOrder.forEach { mode ->
-                                if (mode == RunningSendMode.STEER) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = KettuStrings.t("Send now"),
-                                                    style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                                    color = colors.fox,
-                                                )
-                                                Text(
-                                                    text = KettuStrings.t("Sends it into this turn straight away"),
-                                                    style = KettuType.tag,
-                                                    color = colors.ink3,
-                                                )
-                                            }
-                                        },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.Bolt, size = 16.dp, tint = colors.fox) },
-                                        onClick = {
-                                            showSteerMenu = false
-                                            haptics.confirm()
-                                            dispatchSend(steerNow = true)
-                                        },
-                                    )
-                                } else {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = KettuStrings.t("Queue it"),
-                                                    style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                                    color = colors.ink,
-                                                )
-                                                Text(
-                                                    text = KettuStrings.t("Sends when this turn ends"),
-                                                    style = KettuType.tag,
-                                                    color = colors.ink3,
-                                                )
-                                            }
-                                        },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = colors.control) },
-                                        onClick = {
-                                            showSteerMenu = false
-                                            haptics.confirm()
-                                            dispatchSend(steerNow = false)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Primary trailing face: Stop while running, Send/Idle when idle (smooth face crossfade)
-                val sendEnabled = hasPayload && !isArchived && !uploading
-                val trailingFace = when {
-                    isRunning -> SendFace.Stop
-                    sendEnabled -> SendFace.Send
-                    else -> SendFace.Idle
-                }
-                val trailingLabel = if (isRunning) KettuStrings.t("Stop") else KettuStrings.t("Send")
-                val trailingEnabled = isRunning || sendEnabled
-                val trailingInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(width = compactHitWidth, height = 44.dp)
-                        .semantics {
-                            contentDescription = trailingLabel
-                            role = Role.Button
-                        }
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = trailingInteraction,
-                            indication = null,
-                            enabled = trailingEnabled,
-                        ) {
-                            if (isRunning) {
-                                haptics.reject()
-                                sessionModel.stopTurn()
-                            } else {
-                                haptics.confirm()
-                                dispatchSend(steerNow = false)
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    ComposerSendFace(
-                        face = trailingFace,
-                        modifier = Modifier.kettuPressScale(
-                            pressedScale = 0.90f,
-                            enabled = trailingEnabled,
-                            interactionSource = trailingInteraction,
-                        ),
-                    )
-                }
+                // Trailing action controls: primary fixed on rightmost edge; separate Stop slides in on the left
+                val actionState = resolveComposerActionControls(
+                    isRunning = isRunning,
+                    hasPayload = hasPayload,
+                    canSendPayload = !uploading && !isArchived,
+                    steersByDefault = steersByDefault,
+                    isArchived = isArchived,
+                )
+                ComposerActionControls(
+                    state = actionState,
+                    steersByDefault = steersByDefault,
+                    onSendDefault = {
+                        haptics.confirm()
+                        dispatchDefaultSend()
+                    },
+                    onSendExplicit = { steerNow ->
+                        haptics.confirm()
+                        dispatchSend(steerNow = steerNow)
+                    },
+                    onStop = {
+                        haptics.reject()
+                        sessionModel.stopTurn()
+                    },
+                )
             }
         }
         }
@@ -2265,36 +2106,376 @@ private fun ComposerGitHubLinkChip(
     }
 }
 
+/**
+ * Bare muted `+` attachments/tools button inside the composer control row (no circular pill fill),
+ * with a `34dp × 40dp` hit area and subtle press hover tint.
+ */
 @Composable
-internal fun ComposerPillButton(
-    icon: @Composable () -> Unit,
-    label: String,
-    tint: Color,
-    bg: Color,
-    trailingChevron: Boolean = false,
+internal fun ComposerPlusButton(
+    contentDescription: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val colors = Palette.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    Box(
         modifier = modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+            .size(width = 34.dp, height = 40.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .semantics {
+                this.contentDescription = contentDescription
+                role = Role.Button
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        icon()
-        Text(
-            text = label,
-            style = KettuType.pill,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (trailingChevron) {
-            KettuIconView(icon = KettuIcon.ChevronDown, size = 12.dp, tint = tint.copy(alpha = 0.7f))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .kettuPressScale(
+                    pressedScale = 0.90f,
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                )
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isPressed) colors.hover else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            KettuIconView(
+                icon = KettuIcon.Plus,
+                size = 20.dp,
+                tint = colors.threadMuted,
+            )
+        }
+    }
+}
+
+/**
+ * Bare icon-only permission mode button inside the composer control row:
+ * transparent at rest, subtle `colors.hover` fill only while pressed or open, red alert glyph
+ * for Full access and primary ink glyph for all other modes.
+ */
+@Composable
+internal fun ComposerModeIconButton(
+    modeValue: String,
+    modeName: String,
+    open: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val dangerous = isFullAccessMode(modeValue, modeName)
+    val a11yLabel = KettuStrings.tf("Mode, %@", modeName)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    Box(
+        modifier = modifier
+            .size(width = 34.dp, height = 40.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .semantics {
+                contentDescription = a11yLabel
+                role = Role.Button
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .kettuPressScale(
+                    pressedScale = 0.92f,
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                )
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isPressed || open) colors.hover else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            KettuIconView(
+                icon = permissionModeIcon(modeValue, modeName),
+                size = 18.dp,
+                tint = if (dangerous) colors.dangerStrong else colors.ink,
+            )
+        }
+    }
+}
+
+/** Agent mark with a crisp bottom-end green online indicator dot while its computer is connected. */
+@Composable
+internal fun OnlineAgentMark(
+    agentId: String,
+    size: Dp = 16.dp,
+    online: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center,
+    ) {
+        AgentMark(agentId = agentId, size = size)
+        if (online) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 2.dp, y = 2.dp)
+                    .size((size / 3f).coerceAtLeast(5.dp))
+                    .clip(CircleShape)
+                    .background(colors.online)
+                    .border(1.5.dp, colors.composerCard, CircleShape),
+            )
+        }
+    }
+}
+
+/** Shortens verbose effort labels for the compact composer model trigger (e.g. "Extra high" -> "Extra"). */
+internal fun compactComposerEffortLabel(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.equals("Extra high", ignoreCase = true) -> "Extra"
+        trimmed.equals("Extra-high", ignoreCase = true) -> "Extra"
+        else -> trimmed
+    }
+}
+
+/** Resolved layout & interaction state for the composer's trailing Stop and Send/Queue controls. */
+internal data class ComposerActionControlsState(
+    val showSeparateStop: Boolean,
+    val primaryFace: SendFace,
+    val primaryEnabled: Boolean,
+    val primaryShowsRunningMenu: Boolean,
+)
+
+/**
+ * Resolves the trailing composer controls so the primary action is ALWAYS anchored on the
+ * rightmost edge and a separate Stop circle slides in to its left only when running with a
+ * sendable draft payload.
+ */
+internal fun resolveComposerActionControls(
+    isRunning: Boolean,
+    hasPayload: Boolean,
+    canSendPayload: Boolean,
+    steersByDefault: Boolean,
+    isArchived: Boolean = false,
+): ComposerActionControlsState {
+    val showSeparateStop = isRunning && hasPayload && canSendPayload && !isArchived
+    val primaryFace = when {
+        showSeparateStop -> if (steersByDefault) SendFace.Steer else SendFace.Queue
+        isRunning -> SendFace.Stop
+        hasPayload && canSendPayload && !isArchived -> SendFace.Send
+        else -> SendFace.Idle
+    }
+    val primaryEnabled = when (primaryFace) {
+        SendFace.Idle -> false
+        SendFace.Stop -> !isArchived
+        SendFace.Send, SendFace.Queue, SendFace.Steer -> canSendPayload && !isArchived
+    }
+    return ComposerActionControlsState(
+        showSeparateStop = showSeparateStop,
+        primaryFace = primaryFace,
+        primaryEnabled = primaryEnabled,
+        primaryShowsRunningMenu = showSeparateStop,
+    )
+}
+
+/**
+ * Shared trailing composer action cluster:
+ * - Primary circular button (`Send` / `Idle` / `Stop` / `Queue` / `Steer`) stays anchored on the
+ *   rightmost edge.
+ * - Separate `Stop` button slides in on the left (`8dp` gap) when running with a sendable draft.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun ComposerActionControls(
+    state: ComposerActionControlsState,
+    steersByDefault: Boolean,
+    onSendDefault: () -> Unit,
+    onSendExplicit: (steerNow: Boolean) -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val haptics = rememberKettuHaptics()
+    var showRunningMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.primaryShowsRunningMenu) {
+        if (!state.primaryShowsRunningMenu) showRunningMenu = false
+    }
+
+    val hitWidth = if (state.showSeparateStop) 38.dp else 40.dp
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Separate Stop button slides in cleanly to the LEFT of the primary Queue/Steer button.
+        AnimatedVisibility(
+            visible = state.showSeparateStop,
+            enter = expandHorizontally(expandFrom = Alignment.End, animationSpec = tween(160)) +
+                scaleIn(initialScale = 0.85f, animationSpec = tween(160)) +
+                fadeIn(tween(160)),
+            exit = shrinkHorizontally(shrinkTowards = Alignment.End, animationSpec = tween(120)) +
+                scaleOut(targetScale = 0.85f, animationSpec = tween(120)) +
+                fadeOut(tween(120)),
+        ) {
+            val stopLabel = KettuStrings.t("Stop")
+            val stopInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .size(width = 38.dp, height = 40.dp)
+                    .semantics {
+                        contentDescription = stopLabel
+                        role = Role.Button
+                    }
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = stopInteraction,
+                        indication = null,
+                        onClick = onStop,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                ComposerSendFace(
+                    face = SendFace.Stop,
+                    modifier = Modifier.kettuPressScale(
+                        pressedScale = 0.90f,
+                        interactionSource = stopInteraction,
+                    ),
+                )
+            }
+        }
+
+        // Primary button is ALWAYS anchored on the rightmost edge.
+        val primaryLabel = when (state.primaryFace) {
+            SendFace.Stop -> KettuStrings.t("Stop")
+            SendFace.Queue -> KettuStrings.t("Queue it")
+            SendFace.Steer -> KettuStrings.t("Send now")
+            SendFace.Send, SendFace.Idle -> KettuStrings.t("Send")
+        }
+        val primaryInteraction = remember { MutableInteractionSource() }
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(width = hitWidth, height = 40.dp)
+                    .semantics {
+                        contentDescription = primaryLabel
+                        role = Role.Button
+                    }
+                    .clip(CircleShape)
+                    .then(
+                        if (state.primaryShowsRunningMenu) {
+                            Modifier.combinedClickable(
+                                interactionSource = primaryInteraction,
+                                indication = null,
+                                enabled = state.primaryEnabled,
+                                onClick = onSendDefault,
+                                onLongClick = {
+                                    haptics.longPress()
+                                    showRunningMenu = true
+                                },
+                            )
+                        } else {
+                            Modifier.clickable(
+                                interactionSource = primaryInteraction,
+                                indication = null,
+                                enabled = state.primaryEnabled,
+                            ) {
+                                if (state.primaryFace == SendFace.Stop) {
+                                    onStop()
+                                } else {
+                                    onSendDefault()
+                                }
+                            }
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                ComposerSendFace(
+                    face = state.primaryFace,
+                    modifier = Modifier.kettuPressScale(
+                        pressedScale = 0.90f,
+                        enabled = state.primaryEnabled,
+                        interactionSource = primaryInteraction,
+                    ),
+                )
+            }
+
+            if (state.primaryShowsRunningMenu) {
+                DropdownMenu(
+                    expanded = showRunningMenu,
+                    onDismissRequest = { showRunningMenu = false },
+                    modifier = Modifier.background(colors.raised),
+                ) {
+                    val menuOrder = if (steersByDefault) {
+                        listOf(RunningSendMode.STEER, RunningSendMode.QUEUE)
+                    } else {
+                        listOf(RunningSendMode.QUEUE, RunningSendMode.STEER)
+                    }
+                    menuOrder.forEach { mode ->
+                        if (mode == RunningSendMode.STEER) {
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = KettuStrings.t("Send now"),
+                                            style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                            color = colors.fox,
+                                        )
+                                        Text(
+                                            text = KettuStrings.t("Sends it into this turn straight away"),
+                                            style = KettuType.tag,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                },
+                                leadingIcon = { KettuIconView(icon = KettuIcon.Bolt, size = 16.dp, tint = colors.fox) },
+                                onClick = {
+                                    showRunningMenu = false
+                                    onSendExplicit(true)
+                                },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = KettuStrings.t("Queue it"),
+                                            style = KettuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                        )
+                                        Text(
+                                            text = KettuStrings.t("Sends when this turn ends"),
+                                            style = KettuType.tag,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                },
+                                leadingIcon = { KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = colors.control) },
+                                onClick = {
+                                    showRunningMenu = false
+                                    onSendExplicit(false)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2317,9 +2498,9 @@ internal fun formatModelAccessibilityLabel(
 }
 
 /**
- * Composer model trigger pill: agent mark, model name, active speed indicator (blue bolt for
- * legacy boolean Fast mode, or accent/warning badge for multi-tier `service-tier`), optional
- * effort or Ultracode suffix, and trailing chevron.
+ * Bare composer model trigger (transparent at rest, subtle `colors.hover` fill only when pressed
+ * or open): online agent mark, medium ink model name, optional speed indicator, muted effort or
+ * Ultracode suffix, and always-visible trailing chevron.
  */
 @Composable
 internal fun ModelComposerPill(
@@ -2331,53 +2512,86 @@ internal fun ModelComposerPill(
     compactSpeed: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    online: Boolean = true,
+    open: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
     val a11yLabel = formatModelAccessibilityLabel(
         modelName = modelName,
         activeSpeed = activeSpeed,
         effortLabel = if (ultracodeOn) "Ultracode" else effortLabel,
     )
+    val displayEffort = effortLabel?.takeIf { it.isNotBlank() }?.let(::compactComposerEffortLabel)
+    val modelTextStyle = KettuType.facts.copy(
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+    )
+    val effortTextStyle = KettuType.facts.copy(
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Normal,
+    )
+
     Row(
         modifier = modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(colors.subtle)
-            .semantics(mergeDescendants = true) { contentDescription = a11yLabel }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isPressed || open) colors.hover else Color.Transparent)
+            .alpha(if (enabled) 1f else 0.5f)
+            .semantics(mergeDescendants = true) {
+                contentDescription = a11yLabel
+                role = Role.Button
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        AgentMark(agentId = agentId, size = 14.dp)
-        Text(
-            text = modelName,
-            style = KettuType.pill,
-            color = colors.ink,
-            maxLines = 1,
-            softWrap = false,
-        )
-        if (activeSpeed != null) {
-            SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
-        }
-        if (ultracodeOn) {
+        OnlineAgentMark(agentId = agentId, size = 16.dp, online = online)
+        Row(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
             Text(
-                text = "Ultracode",
-                style = KettuType.pill.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ultra,
+                text = modelName,
+                style = modelTextStyle,
+                color = colors.ink,
                 maxLines = 1,
-                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
-        } else if (!effortLabel.isNullOrBlank()) {
-            Text(
-                text = effortLabel,
-                style = KettuType.pill,
-                color = colors.ink3,
-                maxLines = 1,
-                softWrap = false,
-            )
+            if (activeSpeed != null) {
+                SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
+            }
+            if (ultracodeOn) {
+                Text(
+                    text = "Ultracode",
+                    style = modelTextStyle,
+                    color = colors.ultra,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            } else if (!displayEffort.isNullOrBlank()) {
+                Text(
+                    text = displayEffort,
+                    style = effortTextStyle,
+                    color = colors.threadMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
-        KettuIconView(icon = KettuIcon.ChevronDown, size = 12.dp, tint = colors.ink.copy(alpha = 0.7f))
+        KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.threadFaint)
     }
 }
 
@@ -2400,7 +2614,7 @@ internal fun SpeedTierIndicator(
     if (!speed.isSelect || (compact && !speed.isUltrafast)) {
         KettuIconView(
             icon = KettuIcon.Bolt,
-            size = 13.dp,
+            size = 14.dp,
             tint = fg,
             modifier = Modifier.clearAndSetSemantics {},
         )
@@ -2435,7 +2649,7 @@ internal fun SpeedTierIndicator(
 
 /**
  * Measures [full] first; when it fits within [availableWidth], places [full], otherwise
- * subcomposes and places [compact] (matching SwiftUI's horizontal `ViewThatFits`).
+ * subcomposes and measures [compact] bounded to [availableWidth] so trailing chevrons never clip.
  */
 @Composable
 internal fun HorizontalFitOrCompact(
@@ -2445,16 +2659,17 @@ internal fun HorizontalFitOrCompact(
     compact: @Composable () -> Unit,
 ) {
     SubcomposeLayout(modifier = modifier) { constraints ->
-        val limitPx = availableWidth.roundToPx()
+        val limitPx = availableWidth.roundToPx().coerceAtLeast(0)
         val unconstrained = constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity)
         val fullPlaceables = subcompose("full", full).map { it.measure(unconstrained) }
         val fullWidth = fullPlaceables.maxOfOrNull { it.width } ?: 0
         val chosen = if (fullWidth <= limitPx) {
             fullPlaceables
         } else {
-            subcompose("compact", compact).map { it.measure(unconstrained) }
+            val bounded = constraints.copy(minWidth = 0, maxWidth = limitPx)
+            subcompose("compact", compact).map { it.measure(bounded) }
         }
-        val width = chosen.maxOfOrNull { it.width } ?: 0
+        val width = (chosen.maxOfOrNull { it.width } ?: 0).coerceAtMost(limitPx)
         val height = chosen.maxOfOrNull { it.height } ?: 0
         layout(width.coerceAtLeast(constraints.minWidth), height.coerceAtLeast(constraints.minHeight)) {
             chosen.forEach { it.placeRelative(0, 0) }
@@ -2463,10 +2678,10 @@ internal fun HorizontalFitOrCompact(
 }
 
 // ============================================================================
-// Composer footer status strip (leading host/project, trailing usage metrics)
+// Composer bottom tray row (`placeRow`: leading host/project, trailing metrics)
 // ============================================================================
 
-/** Horizontal slot order of the composer footer, matching desktop and iOS. */
+/** Horizontal slot order of the composer tray row. */
 internal enum class ComposerFooterSlot {
     PLACE,
     METRICS,
@@ -2477,43 +2692,98 @@ internal val COMPOSER_FOOTER_SLOT_ORDER: List<ComposerFooterSlot> = listOf(
     ComposerFooterSlot.METRICS,
 )
 
-/** Ordered usage indicators displayed on the trailing side of the composer footer. */
+/** Compact duration name shown beside the plan-limit ring in the composer tray (e.g. `"5h"`, `"7d"`). */
+internal fun planLimitShortName(limit: PlanLimit): String {
+    val length = limit.lengthMs
+    if (limit.model != null && length != null && length >= 3_600_000.0) {
+        if (length == 5.0 * 3_600_000.0) return KettuStrings.t("5h")
+        if (length == 7.0 * 86_400_000.0) return KettuStrings.t("7d")
+        val hours = (length / 3_600_000.0).roundToInt()
+        return if (hours % 24 == 0) {
+            val days = hours / 24
+            if (KettuStrings.isChinese()) "${days}天" else "${days}d"
+        } else {
+            if (KettuStrings.isChinese()) "${hours}小时" else "${hours}h"
+        }
+    }
+    return planLimitBarName(limit)
+}
+
+/** Full short window label including optional model scope (e.g. `"Opus 7d"` or `"5h"`). */
+internal fun planLimitBarName(limit: PlanLimit): String {
+    val lengthName = planLimitLengthName(limit)
+    val scope = limit.scope
+    return if (!scope.isNullOrBlank()) "$scope $lengthName" else lengthName
+}
+
+private fun planLimitLengthName(limit: PlanLimit): String = when (limit.window) {
+    "five_hour", "rolling" -> KettuStrings.t("5h")
+    "seven_day", "weekly" -> KettuStrings.t("7d")
+    "monthly" -> KettuStrings.t("30d")
+    "annual" -> KettuStrings.t("1y")
+    else -> {
+        val length = limit.lengthMs
+        if (length != null && length >= 60_000.0) {
+            val minutes = (length / 60_000.0).toInt()
+            when {
+                minutes % 1440 == 0 -> {
+                    val days = minutes / 1440
+                    if (KettuStrings.isChinese()) "${days}天" else "${days}d"
+                }
+                minutes % 60 == 0 -> {
+                    val hours = minutes / 60
+                    if (KettuStrings.isChinese()) "${hours}小时" else "${hours}h"
+                }
+                else -> KettuStrings.tf("%lldm", minutes)
+            }
+        } else {
+            limit.label.substringAfterLast(" \u00B7 ").ifBlank { limit.label }
+        }
+    }
+}
+
+/** Ordered usage indicators displayed on the trailing side of the composer bottom tray row. */
 internal sealed interface ComposerFooterMetric {
-    data class Speed(val tokensPerSecond: Int) : ComposerFooterMetric
-    data class Limits(
-        val ratios: List<Float>,
+    data class Limit(
+        val usedShare: Float,
+        val displayShare: Float,
+        val displayPercent: Int,
+        val shortName: String,
+        val fullName: String,
         val showRemaining: Boolean = false,
     ) : ComposerFooterMetric
+
     data class Cache(val indicator: PromptCacheFooterIndicator) : ComposerFooterMetric
-    data class Context(val share: Float, val percent: Int) : ComposerFooterMetric
-    data object Info : ComposerFooterMetric
+
+    data class Context(
+        val share: Float,
+        val percent: Int,
+        val pending: Boolean = false,
+    ) : ComposerFooterMetric
 }
 
-/** Structured presentation model for the composer footer row. */
+/** Structured presentation model for the composer bottom tray row. */
 internal data class ComposerFooterModel(
     val slots: List<ComposerFooterSlot>,
-    val placeLabel: String,
+    val hostName: String,
+    val projectSegment: String,
     val metrics: List<ComposerFooterMetric>,
-)
-
-/** Computed horizontal placement for the composer footer slots. */
-internal data class ComposerFooterLayoutPlan(
-    val leadingWidthPx: Int,
-    val trailingWidthPx: Int,
-    val leadingX: Int,
-    val trailingX: Int,
-    val showSpeed: Boolean,
-)
-
-/** Progressive degradation tiers for trailing footer metrics on constrained widths. */
-internal enum class ComposerFooterMetricsTier {
-    FULL,
-    NO_SPEED,
-    COMPACT_CACHE,
-    NO_CACHE,
+) {
+    val placeLabel: String
+        get() = when {
+            hostName.isNotEmpty() && projectSegment.isNotEmpty() -> "$hostName \u00B7 $projectSegment"
+            hostName.isNotEmpty() -> hostName
+            else -> projectSegment
+        }
 }
 
-/** Computed horizontal placement and active degradation tier for the composer footer row. */
+/** Progressive degradation tiers for trailing tray metrics on constrained widths. */
+internal enum class ComposerFooterMetricsTier {
+    FULL,
+    COMPACT_LIMIT,
+}
+
+/** Computed horizontal placement and active degradation tier for the composer tray row. */
 internal data class ComposerFooterTierPlan(
     val tier: ComposerFooterMetricsTier,
     val leadingWidthPx: Int,
@@ -2523,19 +2793,18 @@ internal data class ComposerFooterTierPlan(
 )
 
 /**
- * Builds the composer footer model with host/project on the leading side and usage metrics
- * (optional TPS, optional plan limit rings, optional prompt cache pill, and context pie/percent
- * or info icon) on the trailing side, matching the desktop and iOS tray order.
+ * Builds the composer bottom tray row model with host/project on the leading side and up to three
+ * trailing items: tightest [CardWindow] gauge (`7d 5%`), alert-only prompt cache notice, and
+ * context usage pie (`90%` or `—`). Throughput (`tok/s`) lives only in Session Info / TurnEndRow.
  */
 internal fun buildComposerFooterModel(
     hostName: String,
     projectFolder: String,
     projectName: String? = null,
     isScratch: Boolean = false,
-    limitRatios: List<Float>,
-    showRemainingLimits: Boolean = false,
+    tightestLimit: CardWindow? = null,
+    planDisplayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
     usage: SessionUsage?,
-    outputSpeed: OutputSpeed?,
     promptCache: PromptCacheFooterIndicator? = null,
 ): ComposerFooterModel {
     val trimmedHost = hostName.trim()
@@ -2549,51 +2818,50 @@ internal fun buildComposerFooterModel(
         !projectName.isNullOrBlank() -> projectName.trim()
         else -> folderName
     }
-    val placeLabel = when {
-        trimmedHost.isNotEmpty() && projectSegment.isNotEmpty() -> "$trimmedHost \u00B7 $projectSegment"
-        trimmedHost.isNotEmpty() -> trimmedHost
-        else -> projectSegment
-    }
 
     val metrics = buildList {
-        val rate = outputSpeed?.last?.let { sample ->
-            if (sample.ms > 0.0) (sample.tokens * 1000.0 / sample.ms).toInt() else null
-        }
-        if (rate != null && rate > 0) {
-            add(ComposerFooterMetric.Speed(rate))
-        }
-        if (limitRatios.isNotEmpty()) {
-            add(ComposerFooterMetric.Limits(limitRatios, showRemaining = showRemainingLimits))
+        if (tightestLimit != null) {
+            val usedPct = if (tightestLimit.reached) 100 else tightestLimit.percent.coerceIn(0, 100)
+            val displayPct = tightestLimit.shownPercent(planDisplayMode)
+            add(
+                ComposerFooterMetric.Limit(
+                    usedShare = usedPct / 100f,
+                    displayShare = tightestLimit.shownShare(planDisplayMode).toFloat(),
+                    displayPercent = displayPct,
+                    shortName = planLimitShortName(tightestLimit.limit),
+                    fullName = planLimitBarName(tightestLimit.limit),
+                    showRemaining = planDisplayMode.showsRemaining,
+                ),
+            )
         }
         if (promptCache != null) {
             add(ComposerFooterMetric.Cache(promptCache))
         }
-        if (usage != null && usage.size > 0) {
+        if (usage != null && (usage.size > 0 || usage.pending == true)) {
+            val pending = usage.pending == true
+            val share = if (!pending && usage.size > 0) usage.share.toFloat() else 0f
             add(
                 ComposerFooterMetric.Context(
-                    share = usage.share.toFloat(),
-                    percent = (usage.share * 100.0).toInt(),
+                    share = share,
+                    percent = (share * 100f).roundToInt(),
+                    pending = pending,
                 ),
             )
-        } else {
-            add(ComposerFooterMetric.Info)
         }
     }
 
     return ComposerFooterModel(
         slots = COMPOSER_FOOTER_SLOT_ORDER,
-        placeLabel = placeLabel,
+        hostName = trimmedHost,
+        projectSegment = projectSegment,
         metrics = metrics,
     )
 }
 
 /**
- * Resolves non-overlapping horizontal bounds for the leading host/project label and the trailing
- * usage metrics group across progressive fallback tiers:
- * 1. Keep full metrics when the leading label still receives at least [minLeadingWidthPx].
- * 2. Otherwise step through [tierWidthsPx] (drop speed, compact cache label, drop cache) and pick
- *    the first tier that fits cleanly.
- * 3. On extreme narrow viewports where no tier fits, clamp the most compact tier safely.
+ * Resolves non-overlapping horizontal bounds for the leading host/project items and the trailing
+ * metrics across progressive fallback tiers (`FULL` with limit window name -> `COMPACT_LIMIT` with
+ * percentage-only limit gauge) while keeping the leading place readable.
  */
 internal fun resolveComposerFooterTierPlan(
     totalWidthPx: Int,
@@ -2620,76 +2888,239 @@ internal fun resolveComposerFooterTierPlan(
     )
 }
 
-/**
- * Resolves non-overlapping horizontal bounds for the leading host/project label and the trailing
- * usage metrics group.
- *
- * The trailing group is measured first and anchored to the trailing edge so long host or project
- * names truncate cleanly with an ellipsis on the left without displacing metrics. On very narrow
- * viewports or oversized font scales where full metrics would squeeze the leading label below
- * [minLeadingWidthPx], the secondary TPS indicator drops first while primary indicators (plan
- * limits and context usage) remain visible.
- */
-internal fun resolveComposerFooterLayout(
-    totalWidthPx: Int,
-    gapPx: Int,
-    minLeadingWidthPx: Int,
-    fullTrailingWidthPx: Int,
-    compactTrailingWidthPx: Int,
-    hasSpeed: Boolean,
-): ComposerFooterLayoutPlan {
-    val safeTotal = totalWidthPx.coerceAtLeast(0)
-    val safeGap = gapPx.coerceAtLeast(0)
-    val safeMinLeading = minLeadingWidthPx.coerceAtLeast(0)
-    val safeFullTrailing = fullTrailingWidthPx.coerceAtLeast(0)
-    val safeCompactTrailing = compactTrailingWidthPx.coerceAtLeast(0)
-
-    val dropSpeed = hasSpeed &&
-        safeCompactTrailing < safeFullTrailing &&
-        safeFullTrailing + safeGap + safeMinLeading > safeTotal
-    val showSpeed = hasSpeed && !dropSpeed
-    val preferredTrailing = if (showSpeed) safeFullTrailing else safeCompactTrailing
-    val trailingWidth = preferredTrailing.coerceAtMost(safeTotal)
-    val leadingWidth = (safeTotal - trailingWidth - safeGap).coerceAtLeast(0)
-    val trailingX = (safeTotal - trailingWidth).coerceAtLeast(0)
-
-    return ComposerFooterLayoutPlan(
-        leadingWidthPx = leadingWidth,
-        trailingWidthPx = trailingWidth,
-        leadingX = 0,
-        trailingX = trailingX,
-        showSpeed = showSpeed,
-    )
+/** Crisp 5dp-7dp connection signal dot (solid for online/active/failed, stroked ring for offline). */
+@Composable
+internal fun TraySignalDot(
+    state: HostLinkVisual,
+    size: Dp = 5.dp,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    Canvas(modifier = modifier.size(size)) {
+        val r = this.size.minDimension / 2f
+        val center = Offset(this.size.width / 2f, this.size.height / 2f)
+        when (state) {
+            HostLinkVisual.Online -> drawCircle(color = colors.online, radius = r, center = center)
+            HostLinkVisual.Connecting -> drawCircle(color = colors.control, radius = r, center = center)
+            HostLinkVisual.Reconnecting -> drawCircle(color = colors.warning, radius = r, center = center)
+            HostLinkVisual.Failed -> drawCircle(color = colors.dangerStrong, radius = r, center = center)
+            HostLinkVisual.Offline -> {
+                val strokePx = 1.2.dp.toPx()
+                drawCircle(
+                    color = colors.ink3,
+                    radius = (r - strokePx / 2f).coerceAtLeast(0.5f),
+                    center = center,
+                    style = Stroke(width = strokePx),
+                )
+            }
+        }
+    }
 }
 
-private fun metricsForTier(
-    metrics: List<ComposerFooterMetric>,
-    tier: ComposerFooterMetricsTier,
-): Pair<List<ComposerFooterMetric>, Boolean> = when (tier) {
-    ComposerFooterMetricsTier.FULL -> metrics to false
-    ComposerFooterMetricsTier.NO_SPEED -> metrics.filterNot { it is ComposerFooterMetric.Speed } to false
-    ComposerFooterMetricsTier.COMPACT_CACHE -> metrics.filterNot { it is ComposerFooterMetric.Speed } to true
-    ComposerFooterMetricsTier.NO_CACHE -> metrics.filterNot {
-        it is ComposerFooterMetric.Speed || it is ComposerFooterMetric.Cache
-    } to false
+/** Host OS icon (`14dp`) with a `5dp` corner connection signal dot anchored at top-end. */
+@Composable
+internal fun HostSystemIconWithSignal(
+    platform: String?,
+    signal: HostLinkVisual,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    Box(
+        modifier = modifier.padding(end = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        HostSystemIcon(
+            system = platform,
+            size = 14.dp,
+            tint = colors.iconInk,
+        )
+        TraySignalDot(
+            state = signal,
+            size = 5.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 3.dp, y = (-2).dp),
+        )
+    }
+}
+
+/** Offline / reconnecting status pill rendered on the right of the composer tray row. */
+@Composable
+internal fun TrayConnectionBadge(
+    signal: HostLinkVisual,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val label = when (signal) {
+        HostLinkVisual.Connecting -> KettuStrings.t("Connecting…")
+        HostLinkVisual.Reconnecting -> KettuStrings.t("Reconnecting…")
+        HostLinkVisual.Offline -> KettuStrings.t("Offline")
+        HostLinkVisual.Failed -> KettuStrings.t("Failed")
+        HostLinkVisual.Online -> KettuStrings.t("Online")
+    }
+    val fg = when (signal) {
+        HostLinkVisual.Connecting -> colors.primaryInk
+        HostLinkVisual.Reconnecting -> colors.warning
+        HostLinkVisual.Offline -> colors.ink3
+        HostLinkVisual.Failed -> colors.danger
+        HostLinkVisual.Online -> colors.online
+    }
+    val bg = when (signal) {
+        HostLinkVisual.Connecting -> colors.primaryBg
+        HostLinkVisual.Reconnecting -> colors.warningTint
+        HostLinkVisual.Offline -> colors.selected
+        HostLinkVisual.Failed -> colors.dangerTint
+        HostLinkVisual.Online -> colors.successTint
+    }
+
+    Row(
+        modifier = modifier
+            .height(22.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .clearAndSetSemantics { contentDescription = label }
+            .padding(start = 7.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        TraySignalDot(state = signal, size = 7.dp)
+        Text(
+            text = label,
+            style = KettuType.tag.copy(
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/** Single tightest plan-limit ring (`15dp`, `2.3dp` stroke) matching iOS `LimitRing`. */
+@Composable
+internal fun PlanLimitSingleRing(
+    usedShare: Float,
+    displayShare: Float,
+    modifier: Modifier = Modifier,
+    size: Dp = 15.dp,
+    strokeWidth: Dp = 2.3.dp,
+) {
+    val colors = Palette.colors
+    val used = usedShare.coerceIn(0f, 1f)
+    val sweep = displayShare.coerceIn(0f, 1f)
+    val arcColor = when {
+        used >= 0.90f -> colors.limitBad
+        used >= 0.70f -> colors.limitWarn
+        else -> colors.limitOk
+    }
+    Canvas(modifier = modifier.size(size)) {
+        val sw = strokeWidth.toPx()
+        val inset = sw / 2f
+        val diameter = (this.size.minDimension - sw).coerceAtLeast(1f)
+        drawArc(
+            color = colors.ringTrack,
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(diameter, diameter),
+            style = Stroke(width = sw),
+        )
+        if (sweep > 0f) {
+            drawArc(
+                color = arcColor,
+                startAngle = -90f,
+                sweepAngle = 360f * sweep,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(diameter, diameter),
+                style = Stroke(width = sw, cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+
+/**
+ * Balanced two-item leading layout for the tray row: renders both host and project at their natural
+ * widths when they fit, and shares space fairly without starving the longer label when constrained.
+ */
+@Composable
+internal fun TwoPartTrayPlaceLayout(
+    gap: Dp = 10.dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(modifier = modifier, content = content) { measurables, constraints ->
+        if (measurables.isEmpty()) {
+            return@Layout layout(0, constraints.minHeight) {}
+        }
+        val maxW = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        if (measurables.size == 1 || maxW == Constraints.Infinity) {
+            val placeables = measurables.map { it.measure(loose) }
+            val gapPx = if (placeables.size > 1) gap.roundToPx() else 0
+            val w = placeables.sumOf { it.width } + gapPx * (placeables.size - 1)
+            val h = maxOf(placeables.maxOfOrNull { it.height } ?: 0, constraints.minHeight)
+            return@Layout layout(w.coerceAtMost(maxW), h) {
+                var x = 0
+                placeables.forEach { p ->
+                    p.placeRelative(x, (h - p.height) / 2)
+                    x += p.width + gapPx
+                }
+            }
+        }
+        val gapPx = gap.roundToPx()
+        val budget = (maxW - gapPx).coerceAtLeast(0)
+        val nat0 = measurables[0].maxIntrinsicWidth(constraints.maxHeight)
+        val nat1 = measurables[1].maxIntrinsicWidth(constraints.maxHeight)
+        val (w0, w1) = if (nat0 + nat1 <= budget) {
+            nat0 to nat1
+        } else {
+            val half = budget / 2
+            when {
+                nat0 <= half -> nat0 to (budget - nat0).coerceAtLeast(0)
+                nat1 <= half -> (budget - nat1).coerceAtLeast(0) to nat1
+                else -> half to (budget - half)
+            }
+        }
+        val p0 = measurables[0].measure(loose.copy(maxWidth = w0))
+        val p1 = measurables[1].measure(loose.copy(maxWidth = w1))
+        val totalW = (p0.width + gapPx + p1.width).coerceAtMost(maxW)
+        val h = maxOf(p0.height, p1.height, constraints.minHeight)
+        layout(totalW, h) {
+            p0.placeRelative(0, (h - p0.height) / 2)
+            p1.placeRelative(p0.width + gapPx, (h - p1.height) / 2)
+        }
+    }
 }
 
 @Composable
-private fun ComposerFooterRow(
+internal fun ComposerFooterRow(
     model: ComposerFooterModel,
+    hostPlatform: String?,
     linkVisual: HostLinkVisual,
+    isOnline: Boolean,
     projectIcon: ProjectIcon?,
+    isRepository: Boolean,
+    isScratch: Boolean,
     horizontalPadding: Dp,
     onClick: () -> Unit,
 ) {
+    val isConnectingOrReconnecting = linkVisual == HostLinkVisual.Connecting || linkVisual == HostLinkVisual.Reconnecting
+    val projectDimmed = !isOnline && !isConnectingOrReconnecting
+
     SubcomposeLayout(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 34.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = 7.dp),
+            .padding(horizontal = horizontalPadding),
     ) { constraints ->
         val gapPx = 8.dp.roundToPx()
-        val minLeadingPx = 72.dp.roundToPx()
+        val minLeadingPx = 110.dp.roundToPx()
+        val minRowHeightPx = 34.dp.roundToPx()
         val unconstrained = Constraints(
             minWidth = 0,
             maxWidth = Constraints.Infinity,
@@ -2697,74 +3128,108 @@ private fun ComposerFooterRow(
             maxHeight = constraints.maxHeight,
         )
 
-        val hasSpeed = model.metrics.any { it is ComposerFooterMetric.Speed }
-        val cacheMetric = model.metrics.firstOrNull { it is ComposerFooterMetric.Cache } as? ComposerFooterMetric.Cache
-        val hasCompactCache = cacheMetric != null && cacheMetric.indicator.compactLabel != cacheMetric.indicator.label
+        val hasCacheAlert = model.metrics.any { it is ComposerFooterMetric.Cache }
+        val hasLimit = model.metrics.any { it is ComposerFooterMetric.Limit }
 
-        val candidateTiers = buildList {
-            add(ComposerFooterMetricsTier.FULL)
-            if (hasSpeed) add(ComposerFooterMetricsTier.NO_SPEED)
-            if (hasCompactCache) add(ComposerFooterMetricsTier.COMPACT_CACHE)
-            if (cacheMetric != null) add(ComposerFooterMetricsTier.NO_CACHE)
-        }
+        val chosenTrailing: List<androidx.compose.ui.layout.Placeable>
+        val plan: ComposerFooterTierPlan
+        val totalWidth: Int
 
-        val measuredByTier = LinkedHashMap<ComposerFooterMetricsTier, List<androidx.compose.ui.layout.Placeable>>()
-        val tierWidths = ArrayList<Pair<ComposerFooterMetricsTier, Int>>(candidateTiers.size)
-
-        val firstMetrics = metricsForTier(model.metrics, ComposerFooterMetricsTier.FULL)
-        val fullPlaceables = subcompose("trailing_full") {
-            ComposerFooterMetricsRow(metrics = firstMetrics.first, compactCache = firstMetrics.second)
-        }.map { it.measure(unconstrained) }
-        val fullWidth = fullPlaceables.maxOfOrNull { it.width } ?: 0
-        measuredByTier[ComposerFooterMetricsTier.FULL] = fullPlaceables
-        tierWidths.add(ComposerFooterMetricsTier.FULL to fullWidth)
-
-        val totalWidth = if (constraints.hasBoundedWidth) {
-            constraints.maxWidth
-        } else {
-            (fullWidth + gapPx + minLeadingPx).coerceAtLeast(constraints.minWidth)
-        }
-
-        // Only measure progressively more compact tiers when the previous tier overflows budget.
-        if (fullWidth + gapPx + minLeadingPx > totalWidth) {
-            for (idx in 1 until candidateTiers.size) {
-                val tier = candidateTiers[idx]
-                val (tierMetrics, compactCache) = metricsForTier(model.metrics, tier)
-                if (tierMetrics.isEmpty()) continue
-                val placeables = subcompose("trailing_${tier.name}") {
-                    ComposerFooterMetricsRow(metrics = tierMetrics, compactCache = compactCache)
-                }.map { it.measure(unconstrained) }
-                val width = placeables.maxOfOrNull { it.width } ?: 0
-                measuredByTier[tier] = placeables
-                tierWidths.add(tier to width)
-                if (width + gapPx + minLeadingPx <= totalWidth) break
+        if (!isOnline) {
+            val badgePlaceables = subcompose("trailing_offline") {
+                TrayConnectionBadge(signal = linkVisual)
+            }.map { it.measure(unconstrained) }
+            val badgeWidth = badgePlaceables.maxOfOrNull { it.width } ?: 0
+            totalWidth = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                (badgeWidth + gapPx + minLeadingPx).coerceAtLeast(constraints.minWidth)
             }
-        }
-
-        val plan = resolveComposerFooterTierPlan(
-            totalWidthPx = totalWidth,
-            gapPx = gapPx,
-            minLeadingWidthPx = minLeadingPx,
-            tierWidthsPx = tierWidths,
-        )
-
-        val chosenRaw = measuredByTier[plan.tier] ?: fullPlaceables
-        val chosenRawWidth = chosenRaw.maxOfOrNull { it.width } ?: 0
-        val chosenTrailing = if (chosenRawWidth <= totalWidth) {
-            chosenRaw
+            plan = resolveComposerFooterTierPlan(
+                totalWidthPx = totalWidth,
+                gapPx = gapPx,
+                minLeadingWidthPx = minLeadingPx,
+                tierWidthsPx = listOf(ComposerFooterMetricsTier.FULL to badgeWidth),
+            )
+            chosenTrailing = badgePlaceables
+        } else if (model.metrics.isEmpty()) {
+            totalWidth = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                minLeadingPx.coerceAtLeast(constraints.minWidth)
+            }
+            plan = ComposerFooterTierPlan(
+                tier = ComposerFooterMetricsTier.FULL,
+                leadingWidthPx = totalWidth,
+                trailingWidthPx = 0,
+                leadingX = 0,
+                trailingX = totalWidth,
+            )
+            chosenTrailing = emptyList()
         } else {
-            val (clampedMetrics, compactCache) = metricsForTier(model.metrics, plan.tier)
-            subcompose("trailing_clamped_${plan.tier.name}") {
-                ComposerFooterMetricsRow(metrics = clampedMetrics, compactCache = compactCache)
-            }.map { it.measure(constraints.copy(minWidth = 0, maxWidth = plan.trailingWidthPx)) }
+            val fullShowsLimitName = !hasCacheAlert
+            val fullPlaceables = subcompose("trailing_full") {
+                ComposerFooterMetricsRow(
+                    metrics = model.metrics,
+                    showLimitWindowName = fullShowsLimitName,
+                )
+            }.map { it.measure(unconstrained) }
+            val fullWidth = fullPlaceables.maxOfOrNull { it.width } ?: 0
+
+            totalWidth = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                (fullWidth + gapPx + minLeadingPx).coerceAtLeast(constraints.minWidth)
+            }
+
+            val measuredByTier = LinkedHashMap<ComposerFooterMetricsTier, List<androidx.compose.ui.layout.Placeable>>()
+            val tierWidths = ArrayList<Pair<ComposerFooterMetricsTier, Int>>(2)
+            measuredByTier[ComposerFooterMetricsTier.FULL] = fullPlaceables
+            tierWidths.add(ComposerFooterMetricsTier.FULL to fullWidth)
+
+            if (hasLimit && fullShowsLimitName && fullWidth + gapPx + minLeadingPx > totalWidth) {
+                val compactPlaceables = subcompose("trailing_compact_limit") {
+                    ComposerFooterMetricsRow(
+                        metrics = model.metrics,
+                        showLimitWindowName = false,
+                    )
+                }.map { it.measure(unconstrained) }
+                val compactWidth = compactPlaceables.maxOfOrNull { it.width } ?: 0
+                measuredByTier[ComposerFooterMetricsTier.COMPACT_LIMIT] = compactPlaceables
+                tierWidths.add(ComposerFooterMetricsTier.COMPACT_LIMIT to compactWidth)
+            }
+
+            plan = resolveComposerFooterTierPlan(
+                totalWidthPx = totalWidth,
+                gapPx = gapPx,
+                minLeadingWidthPx = minLeadingPx,
+                tierWidthsPx = tierWidths,
+            )
+            val chosenRaw = measuredByTier[plan.tier] ?: fullPlaceables
+            val chosenRawWidth = chosenRaw.maxOfOrNull { it.width } ?: 0
+            chosenTrailing = if (chosenRawWidth <= totalWidth) {
+                chosenRaw
+            } else {
+                subcompose("trailing_clamped") {
+                    ComposerFooterMetricsRow(
+                        metrics = model.metrics,
+                        showLimitWindowName = false,
+                    )
+                }.map { it.measure(constraints.copy(minWidth = 0, maxWidth = plan.trailingWidthPx)) }
+            }
         }
 
         val leadingPlaceables = if (plan.leadingWidthPx > 0) {
             subcompose("leading_place") {
                 ComposerFooterPlaceRow(
+                    hostPlatform = hostPlatform,
                     linkVisual = linkVisual,
-                    placeLabel = model.placeLabel,
+                    hostName = model.hostName,
+                    projectSegment = model.projectSegment,
                     projectIcon = projectIcon,
+                    isRepository = isRepository,
+                    isScratch = isScratch,
+                    projectDimmed = projectDimmed,
                 )
             }.map {
                 it.measure(
@@ -2781,6 +3246,7 @@ private fun ComposerFooterRow(
         }
 
         val height = maxOf(
+            minRowHeightPx,
             leadingPlaceables.maxOfOrNull { it.height } ?: 0,
             chosenTrailing.maxOfOrNull { it.height } ?: 0,
             constraints.minHeight,
@@ -2811,125 +3277,178 @@ private fun ComposerFooterRow(
 
 @Composable
 private fun ComposerFooterPlaceRow(
+    hostPlatform: String?,
     linkVisual: HostLinkVisual,
-    placeLabel: String,
-    projectIcon: ProjectIcon? = null,
+    hostName: String,
+    projectSegment: String,
+    projectIcon: ProjectIcon?,
+    isRepository: Boolean,
+    isScratch: Boolean,
+    projectDimmed: Boolean,
 ) {
     val colors = Palette.colors
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.Start),
-    ) {
-        ConnectionStatusDot(state = linkVisual, size = 6.dp)
-        if (projectIcon != null) {
-            ProjectIconMark(
-                icon = projectIcon,
-                size = 12.dp,
-                defaultTint = colors.ink3,
-                iconDefaultTint = colors.ink3,
-            )
+    val trayTextStyle = KettuType.facts.copy(fontSize = 12.5.sp, lineHeight = 16.sp)
+
+    TwoPartTrayPlaceLayout(gap = 10.dp) {
+        if (hostName.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                HostSystemIconWithSignal(
+                    platform = hostPlatform,
+                    signal = linkVisual,
+                )
+                Text(
+                    text = hostName,
+                    style = trayTextStyle,
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        Text(
-            text = placeLabel,
-            style = KettuType.tag,
-            color = colors.ink3,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-    }
-}
-
-@Composable
-private fun ComposerFooterMetricsRow(
-    metrics: List<ComposerFooterMetric>,
-    compactCache: Boolean = false,
-) {
-    val colors = Palette.colors
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-    ) {
-        metrics.forEach { metric ->
-            when (metric) {
-                is ComposerFooterMetric.Speed -> {
-                    Text(
-                        text = "${metric.tokensPerSecond} tok/s",
-                        style = KettuType.tag,
-                        color = colors.faint,
-                        maxLines = 1,
-                        softWrap = false,
+        if (projectSegment.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (isScratch) {
+                    DashedFolderMark(
+                        size = 15.dp,
+                        color = colors.iconInk,
+                        modifier = Modifier.alpha(if (projectDimmed) 0.5f else 1f),
+                    )
+                } else {
+                    ProjectIconMark(
+                        icon = projectIcon,
+                        size = 15.dp,
+                        iconDefaultTint = colors.iconInk,
+                        isRepository = isRepository,
+                        modifier = Modifier.alpha(if (projectDimmed) 0.5f else 1f),
                     )
                 }
-
-                is ComposerFooterMetric.Limits -> {
-                    ConcentricLimitRings(
-                        ratios = metric.ratios,
-                        size = 18.dp,
-                        strokeWidth = 2.dp,
-                        showRemaining = metric.showRemaining,
-                    )
-                }
-
-                is ComposerFooterMetric.Cache -> {
-                    PromptCacheFooterPill(
-                        indicator = metric.indicator,
-                        compact = compactCache,
-                    )
-                }
-
-                is ComposerFooterMetric.Context -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        ContextPie(fraction = metric.share, size = 14.dp)
-                        Text(
-                            text = "${metric.percent}%",
-                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink2,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-
-                ComposerFooterMetric.Info -> {
-                    KettuIconView(icon = KettuIcon.Info, size = 13.dp, tint = colors.faint)
-                }
+                Text(
+                    text = projectSegment,
+                    style = trayTextStyle,
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun PromptCacheFooterPill(
-    indicator: PromptCacheFooterIndicator,
-    compact: Boolean,
+internal fun ComposerFooterMetricsRow(
+    metrics: List<ComposerFooterMetric>,
+    showLimitWindowName: Boolean = true,
 ) {
     val colors = Palette.colors
-    val isWarning = indicator.tone == PromptCacheTone.WARNING
-    val backgroundColor = if (isWarning) colors.warningTint else colors.selected
-    val iconColor = if (isWarning) colors.warning else colors.ink3
-    val textColor = if (isWarning) colors.warning else colors.ink2
+    val metricTextStyle = KettuType.facts.copy(fontSize = 12.5.sp, lineHeight = 16.sp).tabular
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+    ) {
+        metrics.forEach { metric ->
+            when (metric) {
+                is ComposerFooterMetric.Limit -> {
+                    val a11y = if (metric.showRemaining) {
+                        KettuStrings.tf("%@ limit, %lld%% left", metric.fullName, metric.displayPercent)
+                    } else {
+                        KettuStrings.tf("%@ limit, %lld%% used", metric.fullName, metric.displayPercent)
+                    }
+                    Row(
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = a11y },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        PlanLimitSingleRing(
+                            usedShare = metric.usedShare,
+                            displayShare = metric.displayShare,
+                            size = 15.dp,
+                            strokeWidth = 2.3.dp,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            if (showLimitWindowName && metric.shortName.isNotEmpty()) {
+                                Text(
+                                    text = metric.shortName,
+                                    style = metricTextStyle,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Text(
+                                text = "${metric.displayPercent}%",
+                                style = metricTextStyle,
+                                color = colors.ink2,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+
+                is ComposerFooterMetric.Cache -> {
+                    CacheTrayIndicatorRow(indicator = metric.indicator)
+                }
+
+                is ComposerFooterMetric.Context -> {
+                    val a11y = if (metric.pending) {
+                        KettuStrings.t("Context · waiting for next reply")
+                    } else {
+                        KettuStrings.tf("Context %lld%% used", metric.percent)
+                    }
+                    Row(
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = a11y },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        ContextPie(fraction = metric.share, size = 15.dp)
+                        Text(
+                            text = if (metric.pending) "\u2014" else "${metric.percent}%",
+                            style = metricTextStyle,
+                            color = colors.ink2,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Borderless amber prompt-cache alert indicator shown only on ending/expired/drop while idle. */
+@Composable
+internal fun CacheTrayIndicatorRow(
+    indicator: PromptCacheFooterIndicator,
+) {
+    val colors = Palette.colors
     val icon = when (indicator.iconKind) {
         PromptCacheIconKind.TIMER -> KettuIcon.Timer
         PromptCacheIconKind.DATABASE -> KettuIcon.Database
     }
     Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(backgroundColor)
-            .clearAndSetSemantics { contentDescription = indicator.contentDescription }
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+        modifier = Modifier.clearAndSetSemantics { contentDescription = indicator.contentDescription },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
     ) {
-        KettuIconView(icon = icon, size = 11.dp, tint = iconColor)
+        KettuIconView(icon = icon, size = 12.dp, tint = colors.warning)
         Text(
-            text = if (compact) indicator.compactLabel else indicator.label,
-            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-            color = textColor,
+            text = indicator.label,
+            style = KettuType.facts.copy(
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+            ).tabular,
+            color = colors.warning,
             maxLines = 1,
             softWrap = false,
         )

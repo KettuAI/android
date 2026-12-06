@@ -5,6 +5,7 @@ import android.view.RoundedCorner
 import android.view.View
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -279,6 +280,25 @@ fun Modifier.bottomSafeWithImePadding(minBottomWhenNoNavBar: Dp = 14.dp): Modifi
     val navBottom = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)
     val insets = remember(imeBottom, navBottom, cornerFloorDp) {
         imeBottom.union(navBottom).union(WindowInsets(bottom = cornerFloorDp))
+    }
+    return this.windowInsetsPadding(insets)
+}
+
+/**
+ * Residual bottom safe inset (`max(navBottom, cornerFloor) - imeBottom`, clamped at 0) for chrome
+ * inside a backdrop whose outer container already applies `Modifier.imePadding()`.
+ *
+ * This lets the backdrop paint seamlessly all the way to the display bottom edge when the keyboard
+ * is closed (preventing scrolled content from peeking beneath rounded floating trays) while
+ * keeping total lift equal to `max(imeBottom, navBottom, cornerFloor)` at every IME animation frame.
+ */
+@Composable
+fun Modifier.bottomSafeResidualPadding(minBottomWhenNoNavBar: Dp = 14.dp): Modifier {
+    val cornerFloorDp = rememberCornerBottomFloorDp(minBottomWhenNoNavBar)
+    val imeBottom = WindowInsets.ime.only(WindowInsetsSides.Bottom)
+    val navBottom = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)
+    val insets = remember(imeBottom, navBottom, cornerFloorDp) {
+        navBottom.union(WindowInsets(bottom = cornerFloorDp)).exclude(imeBottom)
     }
     return this.windowInsetsPadding(insets)
 }

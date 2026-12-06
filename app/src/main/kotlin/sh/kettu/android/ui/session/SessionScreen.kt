@@ -392,6 +392,8 @@ fun SessionScreen(
         },
         hostName = hostState.name,
         openOn = openOnCount,
+        isRepository = resolvedProject?.isRepository == true,
+        isScratch = isScratch,
     )
 
     // 分组后的对话时间线与本地兜底大纲（按用户轮次增量复用，避免流式期间全表重建）
@@ -866,8 +868,6 @@ fun SessionScreen(
     // RequestDock, and concentric Liquid Glass ComposerTray.
     val hazeState = rememberKettuHazeState()
     val density = LocalDensity.current
-    val imeVisible by rememberImeVisibleState()
-    val closedBottomClearanceDp = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 14.dp)
     var bottomTrayHeightPx by remember(sessionRef) { mutableIntStateOf(0) }
     val bottomTrayHeightDp = with(density) { bottomTrayHeightPx.toDp() }
     val lastTurnFailed = remember(sessionState.entries, sessionState.isRunning) {
@@ -1053,7 +1053,7 @@ fun SessionScreen(
         // 3. Conversation viewport + live Haze source + floating PlanStrip, JumpButton & bottom tray
         val openFailure = sessionState.error?.takeIf { sessionState.thread == null }
         val threadBottomPadding = if (openFailure == null) {
-            bottomTrayHeightDp + (if (imeVisible) 10.dp else closedBottomClearanceDp + 10.dp)
+            bottomTrayHeightDp + 10.dp
         } else {
             18.dp
         }
@@ -1609,39 +1609,35 @@ fun SessionScreen(
                 )
             }
 
-            // Sibling 2: floating bottom chrome overlay (JumpButton + WaitingBelowChip + glass tray)
+            // Sibling 2: floating bottom chrome overlay (centered JumpButton / WaitingBelowChip + glass tray)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp),
-                horizontalAlignment = Alignment.End,
+                    .imePadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Jump controls float above the bottom tray without feeding back into afterContentPadding.
+                // Jump controls float centered above the bottom tray without feeding back into afterContentPadding.
                 val jumpVisible = !isNearBottom && timelineItems.isNotEmpty()
-                val waitingBelow = pendingRequests.isNotEmpty()
+                val waitingBelow = pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode
                 val jumpState = resolveJumpButtonState(
-                    hasPendingRequests = waitingBelow,
+                    hasPendingRequests = pendingRequests.isNotEmpty(),
                     lastTurnFailed = lastTurnFailed,
                     isRunning = sessionState.isRunning,
                     hasNewBelow = hasNewBelow,
                 )
                 androidx.compose.animation.AnimatedVisibility(
                     visible = jumpVisible,
-                    enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.92f, animationSpec = tween(150)),
-                    exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
-                    modifier = Modifier.padding(end = 14.dp, bottom = 6.dp),
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)),
+                    exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)),
+                    modifier = Modifier.padding(bottom = 12.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (waitingBelow) {
-                            WaitingBelowChip(
-                                label = KettuStrings.t("Waiting below"),
-                                onClick = { jumpToBottom(animated = true) },
-                            )
-                        }
+                    if (waitingBelow) {
+                        WaitingBelowChip(
+                            label = KettuStrings.t("Waiting below"),
+                            onClick = { jumpToBottom(animated = true) },
+                        )
+                    } else {
                         SessionJumpButton(
                             state = jumpState,
                             onClick = { jumpToBottom(animated = true) },
@@ -1660,6 +1656,7 @@ fun SessionScreen(
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
                                 surfaceColor = colors.app,
+                                applyBottomInsets = true,
                             ) {
                                 RequestDock(
                                     requests = pendingRequests,
@@ -1702,6 +1699,7 @@ fun SessionScreen(
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
                                 surfaceColor = colors.app,
+                                applyBottomInsets = true,
                             ) {
                                 ArchivedSessionBottomBar(
                                     connected = isOnline,
@@ -1713,6 +1711,7 @@ fun SessionScreen(
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
                                 surfaceColor = colors.app,
+                                applyBottomInsets = true,
                             ) {
                                 sh.kettu.android.ui.bots.BotWorkReadOnlyBar(
                                     sessionId = sessionRef.sessionId,
@@ -1740,7 +1739,7 @@ fun SessionScreen(
                                     showSideChat = true
                                 },
                                 onOpenLink = { url -> handleMarkdownLink(url) },
-                                applyBottomInsets = false,
+                                applyBottomInsets = true,
                             )
                         }
                     }

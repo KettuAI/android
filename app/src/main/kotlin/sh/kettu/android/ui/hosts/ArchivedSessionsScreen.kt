@@ -78,11 +78,11 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LocalDustCoordinator
+import sh.kettu.android.ui.common.DashedFolderMark
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.dustAnchor
-import sh.kettu.android.ui.home.DashedFolderMark
 import sh.kettu.android.ui.home.SessionAgentBubble
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.formatRelativeClock
@@ -412,10 +412,11 @@ fun ArchivedSessionsRedesignScreen(
                                 leading = {
                                     when (val pf = projectFilter) {
                                         ArchivedProjectFilter.All -> KettuIconView(icon = KettuIcon.Folder, size = 14.dp, tint = colors.ink2)
-                                        ArchivedProjectFilter.NoProject -> DashedFolderMark(color = colors.primaryInk, size = 14.dp)
+                                        ArchivedProjectFilter.NoProject -> DashedFolderMark(size = 14.dp, color = colors.primaryInk)
                                         is ArchivedProjectFilter.Project -> ProjectIconMark(
                                             icon = hostState.projectIcon(pf.path),
                                             size = 14.dp,
+                                            isRepository = hostState.project(pf.path)?.isRepository == true,
                                         )
                                     }
                                 },
@@ -453,10 +454,11 @@ fun ArchivedSessionsRedesignScreen(
                                         },
                                         leadingIcon = {
                                             when (val f = facet.filter) {
-                                                ArchivedProjectFilter.NoProject -> DashedFolderMark(color = colors.ink3, size = 15.dp)
+                                                ArchivedProjectFilter.NoProject -> DashedFolderMark(size = 15.dp, color = colors.iconInk)
                                                 is ArchivedProjectFilter.Project -> ProjectIconMark(
                                                     icon = hostState.projectIcon(f.path),
                                                     size = 15.dp,
+                                                    isRepository = hostState.project(f.path)?.isRepository == true,
                                                 )
                                                 ArchivedProjectFilter.All -> KettuIconView(icon = KettuIcon.Folder, size = 15.dp, tint = colors.ink2)
                                             }
@@ -635,6 +637,7 @@ fun ArchivedSessionsRedesignScreen(
                                 summary = summary,
                                 projectLabel = if (summary.scratch) KettuStrings.t("No project") else hostState.projectName(summary.projectPath),
                                 projectIcon = if (summary.scratch) null else hostState.projectIcon(summary.projectPath),
+                                projectIsRepository = !summary.scratch && hostState.projects.firstOrNull { it.path == summary.projectPath }?.isRepository == true,
                                 searchWords = searchWords,
                                 online = online,
                                 selecting = selecting,
@@ -844,6 +847,7 @@ private fun ArchivedSessionRowItem(
     summary: SessionSummary,
     projectLabel: String,
     projectIcon: sh.kettu.kit.model.ProjectIcon?,
+    projectIsRepository: Boolean,
     searchWords: List<String>,
     online: Boolean,
     selecting: Boolean,
@@ -959,9 +963,14 @@ private fun ArchivedSessionRowItem(
                                 KettuTag(text = summary.bot?.botName ?: KettuStrings.t("Bot"))
                             }
                             if (summary.scratch) {
-                                DashedFolderMark(color = colors.ink3, size = 12.dp)
+                                DashedFolderMark(size = 12.dp, color = colors.ink3)
                             } else {
-                                ProjectIconMark(icon = projectIcon, size = 12.dp, defaultTint = colors.ink3)
+                                ProjectIconMark(
+                                    icon = projectIcon,
+                                    size = 12.dp,
+                                    defaultTint = colors.ink3,
+                                    isRepository = projectIsRepository,
+                                )
                             }
                             Text(
                                 text = highlightQuery(projectLabel, searchWords, colors.attTint, colors.ink3),

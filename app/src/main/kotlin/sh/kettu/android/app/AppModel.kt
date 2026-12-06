@@ -140,7 +140,7 @@ data class AppUiState(
     val preferredRelay: RelayPreference = RelayPreference.Automatic,
     val appearance: AppearanceMode = AppearanceMode.System,
     val textSizeStep: TextSizeStep? = null,
-    val showTabBarLabels: Boolean = true,
+    val showTabBarLabels: Boolean = false,
     val language: String = "system",
     val languageVersion: Int = 0,
     val appIcon: KettuAppIcon = KettuAppIcon.Default,
@@ -384,7 +384,7 @@ class AppModel(val context: Context) {
             preferredRelay = loadNormalizedOfficialPreference(),
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
-            showTabBarLabels = prefs.getBoolean("showTabBarLabels", true),
+            showTabBarLabels = prefs.getBoolean(KEY_SHOW_TAB_BAR_LABELS, false),
             language = prefs.getString("language", "system") ?: "system",
             appIcon = AppIconSwitcher.current(context),
             chosenDeviceName = prefs.getString("chosenDeviceName", null),
@@ -868,9 +868,9 @@ class AppModel(val context: Context) {
         _state.update { it.copy(textSizeStep = step) }
     }
 
-    /** 控制手机端底部悬浮导航栏是否展示图标下方的文字标签（默认仅图标，与 iOS 一致）。 */
+    /** Controls whether the phone floating bottom tab bar shows text labels beneath icons (defaults to icon-only). */
     fun setShowTabBarLabels(show: Boolean) {
-        prefs.edit().putBoolean("showTabBarLabels", show).apply()
+        prefs.edit().putBoolean(KEY_SHOW_TAB_BAR_LABELS, show).apply()
         _state.update { it.copy(showTabBarLabels = show) }
     }
 
@@ -2022,6 +2022,7 @@ class AppModel(val context: Context) {
         private const val KEY_HOME_BOT_ORDER = "homeBotOrder"
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
+        private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val COLD_START_LINK_WAIT_MS = 2_500L
         private val PAIRING_HOSTS = setOf("kettu.sh", "app.kettu.sh")
