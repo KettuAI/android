@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,7 +38,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -95,6 +93,7 @@ import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
@@ -103,6 +102,7 @@ import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
+import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.kit.client.addTaskNote
@@ -280,8 +280,7 @@ fun TaskScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
-            .navigationBarsPadding()
-            .imePadding(),
+            .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp),
     ) {
         // 顶部导航栏：分段进度环 + 标题 + 副标题 + 任务操作菜单
         TaskTopBar(
@@ -528,12 +527,11 @@ fun TaskScreen(
             containerColor = colors.card,
             title = { Text(KettuStrings.t("Rename task"), style = KettuType.navTitle, color = colors.ink) },
             text = {
-                OutlinedTextField(
+                KettuDialogTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
+                    placeholder = KettuStrings.t("Title"),
                     singleLine = true,
-                    placeholder = { Text(KettuStrings.t("Title")) },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
@@ -774,8 +772,7 @@ fun TaskDocumentScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
-            .navigationBarsPadding()
-            .imePadding(),
+            .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp),
     ) {
         SecondaryTopBar(
             title = stepTitle,

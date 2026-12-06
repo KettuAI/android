@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +38,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.kit.model.PromptSuggestion
 import kotlin.math.roundToInt
 
@@ -163,7 +163,6 @@ internal fun SuggestionInlineOverlay(
             DropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
-                modifier = Modifier.background(colors.card),
             ) {
                 DropdownMenuItem(
                     text = { Text(KettuStrings.t("Edit this"), style = KettuType.body, color = colors.ink) },

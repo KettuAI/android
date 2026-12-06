@@ -28,7 +28,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,18 +68,21 @@ import sh.kettu.android.theme.KettuMonoFont
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.DustKey
 import sh.kettu.android.ui.common.DustPart
+import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.dustAnchor
 import sh.kettu.android.ui.session.SessionBackButton
 import sh.kettu.kit.model.BotChat
@@ -581,7 +583,7 @@ fun BotPageScreen(
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
@@ -648,12 +650,11 @@ fun BotPageScreen(
             containerColor = colors.card,
             title = { Text(KettuStrings.t("Rename chat"), style = KettuType.navTitle, color = colors.ink) },
             text = {
-                OutlinedTextField(
+                KettuDialogTextField(
                     value = renameText,
                     onValueChange = { renameText = it },
+                    placeholder = KettuStrings.t("Chat title"),
                     singleLine = true,
-                    placeholder = { Text(KettuStrings.t("Chat title")) },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             dismissButton = {
@@ -968,7 +969,7 @@ private fun BotMetricTile(
                 }
                 Text(
                     text = value,
-                    style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                    style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold).tabular,
                     color = valueColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1262,7 +1263,7 @@ private fun BotChatRowItem(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             if (timeText.isNotBlank()) {
-                                Text(text = timeText, style = KettuType.tag, color = colors.faint)
+                                Text(text = timeText, style = KettuType.tag.tabular, color = colors.faint)
                             }
                             if (isWaiting) {
                                 Text(
@@ -1464,7 +1465,7 @@ fun BotPausedCallsSheet(
                                 )
                                 Text(
                                     text = BotV2Labels.formatRelativeTime(call.at),
-                                    style = KettuType.tag,
+                                    style = KettuType.tag.tabular,
                                     color = colors.faint,
                                 )
                             }

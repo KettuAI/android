@@ -79,4 +79,23 @@ class ScreenCornerInsetsTest {
             assertEquals(expectedLift, totalLift, 0.01f, "键盘高度 ${ime}dp 时总底距应平滑等于 $expectedLift")
         }
     }
+
+    @Test
+    fun `layout-phase corner floor union equals full geometric bottom lift`() {
+        for (radius in listOf(0f, 24f, 44f, 60f)) {
+            val floor = computeCornerBottomFloorDp(bottomCornerRadiusDp = radius, minBottomWhenNoNavBarDp = 14f)
+            for (nav in listOf(0f, 16f, 24f)) {
+                for (ime in listOf(0f, 8f, 20f, 300f)) {
+                    val expected = computeBottomCornerSafeInsets(
+                        navBottomDp = nav,
+                        imeBottomDp = ime,
+                        bottomCornerRadiusDp = radius,
+                        minBottomWhenNoNavBarDp = 14f,
+                    )
+                    val unionLift = maxOf(ime, nav, floor)
+                    assertEquals(ime + expected.bottomPadding.value, unionLift, 0.01f)
+                }
+            }
+        }
+    }
 }

@@ -482,8 +482,8 @@ fun KettuMarkdown(
     val parser = remember { IncrementalMarkdownParser() }
     val blocks = remember(markdown) { parser.parse(markdown) }
     val colors = Palette.colors
-    // 1:1 对齐 iOS ReplyType：15.5sp 系统字体 + 25.5sp 舒适黄金行高
-    val proseStyle = KettuType.body.copy(fontSize = 15.5.sp, lineHeight = 25.5.sp)
+    // Match ReplyType: 16sp system body text with 1.65x line height (26.4sp).
+    val proseStyle = KettuType.body.copy(fontSize = 16.sp, lineHeight = 26.4.sp)
 
     SelectionContainer {
         Column(
@@ -497,7 +497,7 @@ fun KettuMarkdown(
                             1 -> 19.sp
                             2 -> 17.5.sp
                             3 -> 16.5.sp
-                            else -> 15.5.sp
+                            else -> 16.sp
                         }
                         if (blockIdx > 0) Spacer(Modifier.height(4.dp))
                         InlineMarkdownText(

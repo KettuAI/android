@@ -53,7 +53,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -127,6 +126,7 @@ import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
@@ -1124,12 +1124,11 @@ fun ArtifactViewerScreen(
             containerColor = colors.card,
             title = { Text(KettuStrings.t("Rename artifact"), style = KettuType.navTitle, color = colors.ink) },
             text = {
-                OutlinedTextField(
+                KettuDialogTextField(
                     value = renameDraft,
                     onValueChange = { if (it.length <= Artifacts.TITLE_CHARS) renameDraft = it },
+                    placeholder = KettuStrings.t("Title"),
                     singleLine = true,
-                    placeholder = { Text(KettuStrings.t("Title")) },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
@@ -1172,13 +1171,13 @@ fun ArtifactViewerScreen(
                         append("(${pin.worldX.roundToInt()}, ${pin.worldY.roundToInt()})")
                     }
                     Text(text = locDesc, style = KettuType.facts, color = colors.ink3)
-                    OutlinedTextField(
+                    KettuDialogTextField(
                         value = canvasPinCommentText,
                         onValueChange = { canvasPinCommentText = it },
-                        placeholder = { Text(KettuStrings.t("Write a comment…")) },
+                        placeholder = KettuStrings.t("Write a comment…"),
+                        singleLine = false,
                         minLines = 2,
                         maxLines = 5,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             },

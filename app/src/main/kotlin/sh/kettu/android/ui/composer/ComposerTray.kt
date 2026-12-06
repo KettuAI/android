@@ -119,7 +119,8 @@ import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SiteIconBadge
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
-import sh.kettu.android.ui.common.rememberBottomCornerMetrics
+import sh.kettu.android.ui.common.rememberBottomRowHorizontalPadding
+import sh.kettu.android.ui.common.rememberImeVisibleState
 import sh.kettu.android.ui.marketplace.MarketIconTile
 import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
@@ -462,8 +463,13 @@ fun ComposerTray(
     }
     val usage = sessionState.sessionUsage
 
-    val cornerMetrics = rememberBottomCornerMetrics(minBottomWhenNoNavBar = 14.dp, baseHorizontal = 18.dp)
-    val foldFooterForSoftIme = ComposerTrayFoldPolicy.shouldFoldFooter(softImeVisible = cornerMetrics.imeVisible)
+    val imeVisible by rememberImeVisibleState()
+    val footerHorizontalPadding = rememberBottomRowHorizontalPadding(
+        minBottomWhenNoNavBar = 14.dp,
+        baseHorizontal = 18.dp,
+        imeVisible = imeVisible,
+    )
+    val foldFooterForSoftIme = ComposerTrayFoldPolicy.shouldFoldFooter(softImeVisible = imeVisible)
     val density = LocalDensity.current
 
     ComposerBottomBackdrop(
@@ -533,7 +539,7 @@ fun ComposerTray(
                 paused = view?.queuePaused == true,
                 isRunning = sessionState.isRunning,
                 expanded = queuePresentation.expanded,
-                imeVisible = cornerMetrics.imeVisible,
+                imeVisible = imeVisible,
                 sendingPromptId = sessionState.sendingQueuedPromptId,
                 ownDeviceName = hostState.deviceName,
                 sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
@@ -1247,7 +1253,7 @@ fun ComposerTray(
                 model = footerModel,
                 linkVisual = hostState.linkVisual,
                 projectIcon = resolvedProjectIcon,
-                horizontalPadding = cornerMetrics.bottomRowHorizontalPadding,
+                horizontalPadding = footerHorizontalPadding,
                 onClick = { showSessionInfo = true },
             )
         }

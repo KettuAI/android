@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,6 +82,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.bots.BotPanelSection
 import sh.kettu.android.ui.bots.BotSettingsTab
@@ -96,6 +96,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
@@ -389,7 +390,7 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = realProjectCount.toString(),
-                            style = KettuType.facts,
+                            style = KettuType.facts.tabular,
                             color = colors.ink3,
                         )
                     }
@@ -615,7 +616,7 @@ fun HomeScreen(
                             if (archivedCount > 0) {
                                 Text(
                                     text = archivedCount.toString(),
-                                    style = KettuType.facts,
+                                    style = KettuType.facts.tabular,
                                     color = colors.ink3,
                                 )
                             }
@@ -716,7 +717,7 @@ private fun HomeGreetingHeader(
     ) {
         Text(
             text = titleText,
-            style = KettuType.hello.copy(fontSize = 24.sp, fontWeight = FontWeight.SemiBold),
+            style = KettuType.hello,
             color = colors.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -774,7 +775,7 @@ private fun HomeGreetingHeader(
                         CompactHarnessMarks(requestAgents)
                         Text(
                             text = KettuStrings.tf("%d need you", requestsCount),
-                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
                             color = colors.ink,
                         )
                     }
@@ -783,7 +784,7 @@ private fun HomeGreetingHeader(
                         CompactHarnessMarks(runningAgents)
                         Text(
                             text = KettuStrings.tf("%d running", runningCount),
-                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
                             color = colors.ink,
                         )
                     }
@@ -793,7 +794,7 @@ private fun HomeGreetingHeader(
                         }
                         Text(
                             text = KettuStrings.tf("%d ready", readyCount),
-                            style = KettuType.facts,
+                            style = KettuType.facts.tabular,
                             color = colors.ink2,
                         )
                     }
@@ -937,7 +938,7 @@ private fun HomeBotsStrip(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = bots.size.toString(),
-                    style = KettuType.facts,
+                    style = KettuType.facts.tabular,
                     color = colors.ink3,
                 )
             }
@@ -1604,7 +1605,7 @@ private fun HomeProjectRowItem(
                             }
                             Text(
                                 text = clockText,
-                                style = KettuType.facts,
+                                style = KettuType.facts.tabular,
                                 color = colors.ink3,
                             )
                         }

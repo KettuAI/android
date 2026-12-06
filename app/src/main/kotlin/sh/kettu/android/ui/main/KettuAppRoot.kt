@@ -58,7 +58,6 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -100,11 +99,17 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuToastBar
 import sh.kettu.android.ui.common.LocalDustCoordinator
+import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.RowDustHostOverlay
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.kettuHazeSource
+import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.rememberDustCoordinator
+import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.home.HomeScreen
 import sh.kettu.android.ui.hosts.PairingRequestSheetHost
 import sh.kettu.android.ui.requests.FloatingRequestBar
@@ -478,50 +483,58 @@ private fun PhoneMainShell(
         return
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.app),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            PhoneUnifiedTopBar(
-                app = app,
-                section = section,
-                profile = profile,
-                overviewAttention = overviewAttention,
-                onOpenYou = { onNavigate(AppRoute.You) },
-                onOpenOverview = { onNavigate(AppRoute.Overview) },
-                onOpenSearch = { onNavigate(AppRoute.Search) },
-                onNavigate = onNavigate,
-            )
-            Box(modifier = Modifier.weight(1f)) {
-                PrimarySectionContent(
-                    section = section,
+    val hazeState = rememberKettuHazeState()
+
+    CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.app),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                PhoneUnifiedTopBar(
                     app = app,
+                    section = section,
+                    profile = profile,
+                    overviewAttention = overviewAttention,
+                    onOpenYou = { onNavigate(AppRoute.You) },
+                    onOpenOverview = { onNavigate(AppRoute.Overview) },
+                    onOpenSearch = { onNavigate(AppRoute.Search) },
                     onNavigate = onNavigate,
                 )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .kettuHazeSource(hazeState),
+                ) {
+                    PrimarySectionContent(
+                        section = section,
+                        app = app,
+                        onNavigate = onNavigate,
+                    )
+                }
             }
-        }
 
-        // Bottom overlay stack: floating RequestBar directly above the 4-Tab capsule + Compose button
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FloatingRequestBar(
-                app = app,
-                visible = true,
-            )
-            PhoneFloatingBottomBar(
-                section = section,
-                showLabels = showTabBarLabels,
-                onSelectSection = onSelectSection,
-                onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+            // Bottom overlay stack: floating RequestBar directly above the 4-Tab capsule + Compose button
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FloatingRequestBar(
+                    app = app,
+                    visible = true,
+                )
+                PhoneFloatingBottomBar(
+                    section = section,
+                    showLabels = showTabBarLabels,
+                    onSelectSection = onSelectSection,
+                    onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
         }
     }
 }
@@ -581,10 +594,13 @@ private fun PhoneUnifiedTopBar(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                            .clip(CircleShape)
-                            .background(colors.card.copy(alpha = 0.94f))
-                            .border(0.5.dp, colors.line, CircleShape),
+                            .kettuPressScale()
+                            .kettuGlass(
+                                shape = CircleShape,
+                                style = KettuGlassStyle.Surface,
+                                hazeState = null,
+                                shadowElevation = 3.dp,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         KettuIconView(icon = KettuIcon.Overview, size = 17.dp, tint = colors.ink)
@@ -616,10 +632,13 @@ private fun PhoneUnifiedTopBar(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                            .clip(CircleShape)
-                            .background(colors.card.copy(alpha = 0.94f))
-                            .border(0.5.dp, colors.line, CircleShape),
+                            .kettuPressScale()
+                            .kettuGlass(
+                                shape = CircleShape,
+                                style = KettuGlassStyle.Surface,
+                                hazeState = null,
+                                shadowElevation = 3.dp,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         KettuIconView(icon = KettuIcon.Plus, size = 17.dp, tint = colors.ink)
@@ -641,10 +660,13 @@ private fun PhoneUnifiedTopBar(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                        .clip(CircleShape)
-                        .background(colors.card.copy(alpha = 0.94f))
-                        .border(0.5.dp, colors.line, CircleShape),
+                        .kettuPressScale()
+                        .kettuGlass(
+                            shape = CircleShape,
+                            style = KettuGlassStyle.Surface,
+                            hazeState = null,
+                            shadowElevation = 3.dp,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Search, size = 17.dp, tint = colors.ink)
@@ -725,15 +747,16 @@ private fun PhoneFloatingBottomBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 左侧 4-Tab 浅色半透毛玻璃感胶囊
-        Surface(
+        // Floating frosted-glass 4-tab dock capsule
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .height(dockHeight)
-                .shadow(elevation = 10.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.12f))
-                .border(0.5.dp, colors.line, CircleShape),
-            shape = CircleShape,
-            color = colors.card.copy(alpha = 0.94f),
+                .kettuGlass(
+                    shape = CircleShape,
+                    style = KettuGlassStyle.Surface,
+                    shadowElevation = 10.dp,
+                ),
         ) {
             Row(
                 modifier = Modifier
@@ -754,7 +777,7 @@ private fun PhoneFloatingBottomBar(
                                 this.selected = selected
                             }
                             .clip(CircleShape)
-                            .background(if (selected) colors.subtle else Color.Transparent)
+                            .background(if (selected) colors.subtle.copy(alpha = 0.85f) else Color.Transparent)
                             .clickable { onSelectSection(tabSection) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -785,25 +808,25 @@ private fun PhoneFloatingBottomBar(
             }
         }
 
-        // 右侧独立圆形新建会话 `+` 按钮：与左侧 Tab 胶囊保持完全一致的浅/深色半透玻璃材质
+        // Detached frosted-glass circular "+" compose button
         val newSessionLabel = KettuStrings.t("New session")
-        Surface(
+        Box(
             modifier = Modifier
                 .size(dockHeight)
                 .semantics {
                     contentDescription = newSessionLabel
                     role = Role.Button
                 }
-                .shadow(elevation = 10.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.12f))
-                .border(0.5.dp, colors.line, CircleShape)
-                .clip(CircleShape)
+                .kettuPressScale()
+                .kettuGlass(
+                    shape = CircleShape,
+                    style = KettuGlassStyle.Surface,
+                    shadowElevation = 10.dp,
+                )
                 .clickable(onClick = onNewSession),
-            shape = CircleShape,
-            color = colors.card.copy(alpha = 0.94f),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                KettuIconView(icon = KettuIcon.Plus, size = 23.dp, tint = colors.ink)
-            }
+            KettuIconView(icon = KettuIcon.Plus, size = 23.dp, tint = colors.ink)
         }
     }
 }

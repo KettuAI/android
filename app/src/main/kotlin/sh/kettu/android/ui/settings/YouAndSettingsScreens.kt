@@ -111,6 +111,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.TextSizeStep
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.ConcentricLimitRings
 import sh.kettu.android.ui.common.ConnectionStatusDot
@@ -541,7 +542,7 @@ internal fun SettingsItemRow(
         } else if (!value.isNullOrBlank()) {
             Text(
                 text = value,
-                style = KettuType.facts.copy(fontSize = 14.sp),
+                style = KettuType.facts.copy(fontSize = 14.sp).tabular,
                 color = valueColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -673,9 +674,9 @@ internal fun AccountLimitBarView(
             Text(
                 text = value,
                 style = if (large) {
-                    KettuType.facts.copy(fontSize = 14.sp)
+                    KettuType.facts.copy(fontSize = 14.sp).tabular
                 } else {
-                    KettuType.tag.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    KettuType.tag.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium).tabular
                 },
                 color = if (large) colors.ink2 else colors.ink,
                 maxLines = 1,
