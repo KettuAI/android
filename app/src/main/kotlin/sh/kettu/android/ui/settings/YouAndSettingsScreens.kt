@@ -54,8 +54,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -65,7 +63,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,7 +92,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -123,6 +119,7 @@ import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.AccountAvatar
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.ConcentricLimitRings
 import sh.kettu.android.ui.common.ConnectionStatusDot
@@ -133,6 +130,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuGlassStyle
+import sh.kettu.android.ui.common.KettuStepSlider
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
@@ -719,39 +717,18 @@ internal fun SettingsToggleRow(
     }
 }
 
-/** 圆形用户头像（有头像 URL 则使用 Coil 加载，否则回退首字母徽章）。 */
+/** Circular account avatar backed by Kettu's unified slate-gradient fallback. */
 @Composable
 internal fun AccountAvatarView(
     name: String,
     avatarUrl: String?,
     size: Dp,
 ) {
-    val colors = Palette.colors
-    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "K"
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(colors.primaryBg)
-            .border(0.5.dp, colors.line, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (!avatarUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = avatarUrl,
-                contentDescription = name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Text(
-                text = initial,
-                fontSize = (size.value * 0.40f).sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.primaryInk,
-            )
-        }
-    }
+    AccountAvatar(
+        name = name,
+        avatarUrl = avatarUrl,
+        size = size,
+    )
 }
 
 /** 账号套餐配额条（设备数 / 云存储），1:1 复刻 iOS AccountLimitBar。 */
@@ -3640,12 +3617,9 @@ private fun AppearanceSettingsSubScreen(
     val ui by app.state.collectAsState()
     val colors = Palette.colors
 
-    // 7 档文字大小滑块位置（未手调时默认显示标准档 Large = index 3）
+    // 7-step text size slider index (defaults to standard Large = index 3 when following system).
     val effectiveStepIndex = ui.textSizeStep?.index ?: TextSizeStep.Large.index
-    var sliderPos by remember(effectiveStepIndex) { mutableFloatStateOf(effectiveStepIndex.toFloat()) }
-    val previewStep = remember(sliderPos) {
-        TextSizeStep.fromIndex(sliderPos.roundToInt().coerceIn(0, TextSizeStep.entries.lastIndex)) ?: TextSizeStep.Large
-    }
+    val previewStep = TextSizeStep.fromIndex(effectiveStepIndex) ?: TextSizeStep.Large
 
     SettingsLazyPage(
         title = KettuStrings.t("Appearance"),
@@ -3693,7 +3667,6 @@ private fun AppearanceSettingsSubScreen(
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
                                         app.setTextSizeStep(null)
-                                        sliderPos = TextSizeStep.Large.index.toFloat()
                                     }
                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
@@ -3711,7 +3684,7 @@ private fun AppearanceSettingsSubScreen(
 
                     Spacer(Modifier.height(14.dp))
 
-                    // 7 档滑块 + 刻度与当前档位标签
+                    // Custom 7-step Kettu slider with raised thumb and tactile segment ticks
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3725,24 +3698,15 @@ private fun AppearanceSettingsSubScreen(
                             fontWeight = FontWeight.Medium,
                             color = colors.ink3,
                         )
-                        Slider(
-                            value = sliderPos,
-                            onValueChange = { next ->
-                                sliderPos = next
-                                val snapped = TextSizeStep.fromIndex(next.roundToInt().coerceIn(0, 6))
+                        KettuStepSlider(
+                            value = effectiveStepIndex,
+                            steps = TextSizeStep.entries.size,
+                            onValueChange = { idx ->
+                                val snapped = TextSizeStep.fromIndex(idx)
                                 if (snapped != null && snapped != ui.textSizeStep) {
                                     app.setTextSizeStep(snapped)
                                 }
                             },
-                            valueRange = 0f..6f,
-                            steps = 5,
-                            colors = SliderDefaults.colors(
-                                thumbColor = colors.control,
-                                activeTrackColor = colors.control,
-                                inactiveTrackColor = colors.track,
-                                activeTickColor = Color.White.copy(alpha = 0.7f),
-                                inactiveTickColor = colors.ink3.copy(alpha = 0.4f),
-                            ),
                             modifier = Modifier.weight(1f),
                         )
                         Text(
@@ -3767,7 +3731,7 @@ private fun AppearanceSettingsSubScreen(
                         )
                         Text(
                             text = "${(previewStep.scale * 100).roundToInt()}%",
-                            style = KettuType.mono.copy(fontSize = 12.5.sp),
+                            style = KettuType.mono.copy(fontSize = 12.5.sp).tabular,
                             color = colors.ink3,
                         )
                     }

@@ -72,7 +72,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -85,7 +84,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -133,6 +131,7 @@ import sh.kettu.android.ui.common.AttentionCountBadge
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.KettuButton
@@ -266,7 +265,7 @@ fun BotChatScreen(
     val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberKettuHaptics()
     val scope = rememberCoroutineScope()
 
     val appState by app.state.collectAsState()
@@ -534,7 +533,7 @@ fun BotChatScreen(
                 withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) }
             }
         }
-        val onAdded = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+        val onAdded = { haptics.contextClick() }
         if (sessionModel != null) {
             sessionModel.attachBatch(loads = loads, onAdded = onAdded)
         } else {
@@ -584,7 +583,7 @@ fun BotChatScreen(
     fun sendBotMessage(steerNow: Boolean = false) {
         if (!hasDraftPayload || activeUploading > 0 || preSessionState.sending) return
         if (sessionModel != null) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            haptics.confirm()
             sessionModel.send(steerNow = steerNow)
         } else {
             botComposer.sendFirstChatMessage(
@@ -592,9 +591,10 @@ fun BotChatScreen(
                 chatId = activeChatId,
                 agentOptions = hostState.agentOptions,
                 onSuccess = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.confirm()
                 },
                 onFailure = { msg ->
+                    haptics.reject()
                     app.showToast(msg)
                 },
             )
@@ -1266,7 +1266,7 @@ fun BotChatScreen(
                                 val sid = currentItem.workSessionId
                                 if (target != null && sid != null && req != null) {
                                     target.answers.answer(sid, req, "allow_once") {
-                                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        haptics.confirm()
                                     }
                                 } else {
                                     openWorkSession(currentItem.targetHost?.id, sid)
@@ -1277,7 +1277,7 @@ fun BotChatScreen(
                                 val sid = currentItem.workSessionId
                                 if (target != null && sid != null && req != null) {
                                     target.answers.answer(sid, req, "reject_once") {
-                                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        haptics.reject()
                                     }
                                 } else {
                                     openWorkSession(currentItem.targetHost?.id, sid)
@@ -1303,9 +1303,7 @@ fun BotChatScreen(
                             replyInstead = sessionState.replyInsteadMode,
                             onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
                             onAnswer = { req, decision, payload ->
-                                sessionModel.answerRequest(req, decision, payload) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                }
+                                sessionModel.answerRequest(req, decision, payload)
                             },
                             failure = { req -> sessionState.answers.failure(req) },
                             hostState = hostState,
@@ -1381,7 +1379,7 @@ fun BotChatScreen(
                             if (!host.isOnline) {
                                 app.showToast(KettuStrings.t("Computer is offline"))
                             } else {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.contextClick()
                                 showPlusSheet = true
                             }
                         },
@@ -2160,7 +2158,7 @@ private fun BotComposerBar(
     applyBottomInsets: Boolean = true,
 ) {
     val colors = Palette.colors
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberKettuHaptics()
     val imeVisible by rememberImeVisibleState()
     var showSteerMenu by remember { mutableStateOf(false) }
 
@@ -2314,7 +2312,6 @@ private fun BotComposerBar(
                     keyboardActions = KeyboardActions(
                         onSend = {
                             if (returnToSend && canReturnSubmit) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSend(if (isRunning) steersByDefault else false)
                             }
                         },
@@ -2338,7 +2335,6 @@ private fun BotComposerBar(
                                 ),
                             )
                             if (action == ReturnKeyAction.SUBMIT) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSend(if (isRunning) steersByDefault else false)
                                 true
                             } else {
@@ -2501,11 +2497,10 @@ private fun BotComposerBar(
                                         interactionSource = queueInteraction,
                                         indication = null,
                                         onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onSend(steersByDefault)
                                         },
                                         onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            haptics.longPress()
                                             showSteerMenu = true
                                         },
                                     ),
@@ -2602,10 +2597,9 @@ private fun BotComposerBar(
                                 enabled = trailingEnabled,
                             ) {
                                 if (isRunning) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    haptics.reject()
                                     onStop()
                                 } else {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSend(false)
                                 }
                             },

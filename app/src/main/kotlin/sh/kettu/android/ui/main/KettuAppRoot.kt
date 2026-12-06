@@ -82,7 +82,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -92,7 +91,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.decodeFromString
@@ -113,6 +111,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.AccountAvatar
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AppUpdateDialogHost
 import sh.kettu.android.ui.common.AttentionCountBadge
@@ -126,8 +125,10 @@ import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
+import sh.kettu.android.ui.common.LocalUsageTopBarRefreshState
 import sh.kettu.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
 import sh.kettu.android.ui.common.RowDustHostOverlay
+import sh.kettu.android.ui.common.TopBarRefreshActionState
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuHazeSource
@@ -135,6 +136,7 @@ import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.kettuShadow
 import sh.kettu.android.ui.common.rememberDustCoordinator
 import sh.kettu.android.ui.common.rememberKettuHazeState
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.home.HomeScreen
 import sh.kettu.android.ui.hosts.PairingRequestSheetHost
 import sh.kettu.android.ui.newsession.NewSessionScreen
@@ -770,6 +772,7 @@ private fun PhoneTabRootContent(
 ) {
     val colors = Palette.colors
     val hazeState = rememberKettuHazeState()
+    val usageTopBarRefresh = remember { TopBarRefreshActionState() }
     var topBarScrolled by remember { mutableStateOf(false) }
 
     LaunchedEffect(section) {
@@ -788,6 +791,7 @@ private fun PhoneTabRootContent(
         LocalKettuHazeState provides hazeState,
         LocalTopBarOverlayPadding provides topBarOverlayPadding,
         LocalTopBarScrollReporter provides { scrolled -> topBarScrolled = scrolled },
+        LocalUsageTopBarRefreshState provides usageTopBarRefresh,
     ) {
         Box(
             modifier = Modifier
@@ -916,6 +920,16 @@ private fun PhoneUnifiedTopBar(
                     onClick = { onNavigate(AppRoute.NewRoutine(app.state.value.hostFilter)) },
                     iconSize = 18.dp,
                 )
+            } else if (section == AppSection.Usage) {
+                val usageRefresh = LocalUsageTopBarRefreshState.current
+                KettuGlassIconButton(
+                    icon = KettuIcon.Refresh,
+                    contentDescription = KettuStrings.t("Refresh"),
+                    onClick = { usageRefresh?.onRefresh?.invoke() },
+                    enabled = usageRefresh?.enabled == true,
+                    loading = usageRefresh?.busy == true,
+                    iconSize = 18.dp,
+                )
             }
             KettuGlassIconButton(
                 icon = KettuIcon.Search,
@@ -948,7 +962,6 @@ private fun UserAvatarButton(
     profile: AccountProfile?,
     onClick: () -> Unit,
 ) {
-    val colors = Palette.colors
     val accountLabel = KettuStrings.t("Account")
     val interactionSource = remember { MutableInteractionSource() }
     val indication = LocalIndication.current
@@ -970,31 +983,15 @@ private fun UserAvatarButton(
             modifier = Modifier
                 .size(38.dp)
                 .kettuPressScale(pressedScale = 0.92f, interactionSource = interactionSource)
-                .kettuShadow(elevation = 4.dp, shape = CircleShape)
-                .clip(CircleShape)
-                .background(colors.subtle)
-                .border(0.5.dp, colors.line, CircleShape)
-                .indication(interactionSource = interactionSource, indication = indication),
+                .kettuShadow(elevation = 4.dp, shape = CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            val avatar = profile?.avatarUrl
-            if (!avatar.isNullOrBlank()) {
-                AsyncImage(
-                    model = avatar,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else if (profile != null) {
-                val initial = profile.displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "K"
-                Text(
-                    text = initial,
-                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                )
-            } else {
-                KettuIconView(icon = KettuIcon.User, size = 18.dp, tint = colors.ink2)
-            }
+            AccountAvatar(
+                name = profile?.displayName,
+                avatarUrl = profile?.avatarUrl,
+                size = 38.dp,
+                modifier = Modifier.indication(interactionSource = interactionSource, indication = indication),
+            )
         }
     }
 }
@@ -1009,6 +1006,7 @@ private fun PhoneFloatingBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val haptics = rememberKettuHaptics()
     val tabs = listOf(
         Triple(AppSection.Sessions, KettuStrings.t("Sessions"), KettuIcon.Sessions),
         Triple(AppSection.Artifacts, KettuStrings.t("Artifacts"), KettuIcon.Artifacts),
@@ -1091,7 +1089,10 @@ private fun PhoneFloatingBottomBar(
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                ) { onSelectSection(tabSection) },
+                                ) {
+                                    haptics.segmentTick()
+                                    onSelectSection(tabSection)
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(

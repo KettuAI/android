@@ -72,7 +72,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -87,7 +86,6 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -128,6 +126,7 @@ import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuRaise
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
@@ -353,7 +352,7 @@ fun ComposerTray(
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberKettuHaptics()
     val scope = rememberCoroutineScope()
 
     val sessionState by sessionModel.state.collectAsState()
@@ -435,7 +434,7 @@ fun ComposerTray(
         }
         sessionModel.attachBatch(
             loads = loads,
-            onAdded = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+            onAdded = { haptics.contextClick() },
         )
     }
 
@@ -746,7 +745,7 @@ fun ComposerTray(
                     turns = rewound.turns,
                     busy = sessionState.puttingBack || !isOnline || isArchived,
                     onPutBack = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.contextClick()
                         sessionModel.putBackRewound()
                     },
                 )
@@ -763,7 +762,7 @@ fun ComposerTray(
                 commands = inlineCommands,
                 onPick = { cmd ->
                     sessionModel.updateDraft("/${cmd.name} ")
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.contextClick()
                 },
             )
         }
@@ -785,14 +784,14 @@ fun ComposerTray(
                     textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
                     sessionModel.updateDraft(replaced)
                     sessionModel.addPageMention(tab)
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.contextClick()
                 },
                 onPickFile = { path ->
                     val replaced = replaceTrailingAtQuery(draft, "@$path ")
                     textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
                     sessionModel.updateDraft(replaced)
                     sessionModel.addSharedFile(path)
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.contextClick()
                 },
                 onPickPlugin = { group, item ->
                     val ref = group.toRef(item)
@@ -800,7 +799,7 @@ fun ComposerTray(
                     textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
                     sessionModel.updateDraft(replaced)
                     sessionModel.addPluginMention(ref)
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.contextClick()
                 },
             )
         }
@@ -1024,7 +1023,7 @@ fun ComposerTray(
                                         totalDragX += dragAmount
                                         if (!triggered && totalDragX >= swipeAcceptThresholdPx) {
                                             triggered = true
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            haptics.threshold()
                                             acceptVisibleSuggestion()
                                         }
                                     },
@@ -1046,7 +1045,7 @@ fun ComposerTray(
                             val pastedText = extractInsertedSegment(draft, incoming)
                             if (pastedText.length > PASTE_COLLAPSE_THRESHOLD) {
                                 sessionModel.addPaste(pastedText)
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.contextClick()
                                 return@BasicTextField
                             }
                         }
@@ -1065,7 +1064,7 @@ fun ComposerTray(
                     keyboardActions = KeyboardActions(
                         onSend = {
                             if (returnToSend && canReturnSubmit) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.confirm()
                                 dispatchDefaultSend()
                             }
                         },
@@ -1083,7 +1082,7 @@ fun ComposerTray(
                                 !keyEvent.isMetaPressed &&
                                 !keyEvent.isAltPressed
                             ) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.contextClick()
                                 acceptVisibleSuggestion()
                                 return@onPreviewKeyEvent true
                             }
@@ -1102,7 +1101,7 @@ fun ComposerTray(
                                 ),
                             )
                             if (action == ReturnKeyAction.SUBMIT) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.confirm()
                                 dispatchDefaultSend()
                                 true
                             } else {
@@ -1117,11 +1116,11 @@ fun ComposerTray(
                         textStyle = KettuType.body,
                         onAccept = { acceptVisibleSuggestion() },
                         onSendNow = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.confirm()
                             sessionModel.sendSuggestion(visibleSuggestion, runningMode = runningSendMode)
                         },
                         onDismiss = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.contextClick()
                             sessionModel.dismissSuggestion()
                         },
                     )
@@ -1166,7 +1165,7 @@ fun ComposerTray(
                             indication = null,
                             enabled = !isArchived,
                         ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.contextClick()
                             showPlusSheet = true
                         },
                     contentAlignment = Alignment.Center,
@@ -1281,11 +1280,11 @@ fun ComposerTray(
                                     interactionSource = queueInteraction,
                                     indication = null,
                                     onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        haptics.confirm()
                                         dispatchDefaultSend()
                                     },
                                     onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptics.longPress()
                                         showSteerMenu = true
                                     },
                                 ),
@@ -1329,6 +1328,7 @@ fun ComposerTray(
                                         leadingIcon = { KettuIconView(icon = KettuIcon.Bolt, size = 16.dp, tint = colors.fox) },
                                         onClick = {
                                             showSteerMenu = false
+                                            haptics.confirm()
                                             dispatchSend(steerNow = true)
                                         },
                                     )
@@ -1351,6 +1351,7 @@ fun ComposerTray(
                                         leadingIcon = { KettuIconView(icon = KettuIcon.Queue, size = 16.dp, tint = colors.control) },
                                         onClick = {
                                             showSteerMenu = false
+                                            haptics.confirm()
                                             dispatchSend(steerNow = false)
                                         },
                                     )
@@ -1384,10 +1385,10 @@ fun ComposerTray(
                             enabled = trailingEnabled,
                         ) {
                             if (isRunning) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.reject()
                                 sessionModel.stopTurn()
                             } else {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.confirm()
                                 dispatchSend(steerNow = false)
                             }
                         },

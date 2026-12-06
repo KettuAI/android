@@ -672,7 +672,7 @@ fun DevicesPanelScreen(
                             .aspectRatio(aspect, matchHeightConstraintsFirst = true)
                             .clip(RoundedCornerShape(18.dp))
                             .background(Color.Black)
-                            .border(1.dp, colors.lineStrong, RoundedCornerShape(18.dp))
+                            .border(0.5.dp, colors.lineStrong, RoundedCornerShape(18.dp))
                             .onSizeChanged { canvasPxSize = it }
                             .pointerInput(activeDeviceId, agentOperating) {
                                 if (activeDeviceId == null || agentOperating) return@pointerInput

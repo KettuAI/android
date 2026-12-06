@@ -51,6 +51,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.kit.model.BotExportResult
 import sh.kettu.kit.model.BotView
 import java.io.File
@@ -71,6 +72,7 @@ fun BotDeleteSheet(
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
+    val haptics = rememberKettuHaptics()
     val scope = rememberCoroutineScope()
 
     var keepSessions by remember(bot.id) { mutableStateOf(true) }
@@ -98,8 +100,10 @@ fun BotDeleteSheet(
                 }
             }.onSuccess {
                 exported = true
+                haptics.confirm()
                 onToast(KettuStrings.t("Backup exported"))
             }.onFailure { err ->
+                haptics.reject()
                 error = err.message ?: KettuStrings.t("Couldn't save it")
             }
             exporting = false
@@ -126,6 +130,7 @@ fun BotDeleteSheet(
                 }
                 .onFailure { err ->
                     exporting = false
+                    haptics.reject()
                     error = err.message ?: KettuStrings.t("Export failed")
                 }
         }
@@ -268,6 +273,7 @@ fun BotDeleteSheet(
                 enabled = host.isOnline && !deleting && !exporting,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
+                    haptics.reject()
                     deleting = true
                     error = null
                     scope.launch {
@@ -278,6 +284,7 @@ fun BotDeleteSheet(
                             }
                             .onFailure { err ->
                                 deleting = false
+                                haptics.reject()
                                 error = err.message ?: KettuStrings.t("Delete failed")
                             }
                     }

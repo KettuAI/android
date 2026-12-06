@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -14,20 +16,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -41,42 +46,57 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.compose.AsyncImage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -92,11 +112,13 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Kettu 标志性柔和方形蓝色开关（42×26 dp，无焦点圈）。
- * 支持点击切换与手指跟手拖动，按住时滑块微放大，拖过中线松手才提交并触发轻震。
+ * Soft-square Kettu switch (`42x26 dp`, `9.dp` track radius, `7.dp` thumb radius, `2.dp` inset):
+ * widens its white thumb (`22.dp -> 28.dp`) immediately on pointer down, blends track color
+ * continuously while dragging, settles with a spring, and fires semantic toggle haptics.
  */
 @Composable
 fun KettuSwitch(
@@ -106,82 +128,135 @@ fun KettuSwitch(
     enabled: Boolean = true,
 ) {
     val colors = Palette.colors
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberKettuHaptics()
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
     val trackW = 42.dp
     val trackH = 26.dp
-    val thumbW = 20.dp
-    val thumbH = 20.dp
-    val pad = 3.dp
-    val maxOffsetPx = with(density) { (trackW - thumbW - pad * 2).toPx() }
+    val inset = 2.dp
+    val restThumbW = 22.dp
+    val heldThumbW = 28.dp
+    val thumbH = 22.dp
+    val trackShape = RoundedCornerShape(9.dp)
+    val thumbShape = RoundedCornerShape(7.dp)
+    val heldTravelPx = with(density) { (trackW - inset * 2 - heldThumbW).toPx() }.coerceAtLeast(1f)
+    val dragThresholdPx = with(density) { 3.dp.toPx() }
 
+    val currentChecked by rememberUpdatedState(checked)
+    val currentOnCheckedChange by rememberUpdatedState(onCheckedChange)
+
+    var pressed by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
-    var dragOffsetPx by remember { mutableFloatStateOf(if (checked) maxOffsetPx else 0f) }
+    val progress = remember { Animatable(if (checked) 1f else 0f) }
 
-    val visualChecked = if (dragging) dragOffsetPx >= maxOffsetPx / 2f else checked
-    val trackColor by animateColorAsState(
-        targetValue = if (visualChecked) colors.switchOn else colors.track,
-        animationSpec = tween(160),
-        label = "switchTrack",
+    LaunchedEffect(checked, dragging) {
+        if (!dragging) {
+            progress.animateTo(
+                targetValue = if (checked) 1f else 0f,
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 460f),
+            )
+        }
+    }
+
+    val thumbWidth by animateDpAsState(
+        targetValue = if (pressed) heldThumbW else restThumbW,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 560f),
+        label = "switchThumbWidth",
     )
-    val animatedOffset by animateDpAsState(
-        targetValue = if (checked) (trackW - thumbW - pad * 2) else 0.dp,
-        animationSpec = spring(stiffness = 500f, dampingRatio = 0.78f),
-        label = "switchThumb",
-    )
-    val offsetDp = if (dragging) with(density) { dragOffsetPx.coerceIn(0f, maxOffsetPx).toDp() } else animatedOffset
-    val thumbScalePad by animateDpAsState(
-        targetValue = if (dragging) 1.dp else 0.dp,
-        animationSpec = tween(100),
-        label = "switchPress",
-    )
+
+    val clampedProgress = progress.value.coerceIn(0f, 1f)
+    val blendedTrackColor = lerp(colors.track, colors.switchOn, clampedProgress)
+    val thumbTravel = trackW - inset * 2 - thumbWidth
+    val thumbOffsetX = inset + thumbTravel * clampedProgress
 
     Box(
         modifier = modifier
             .size(trackW, trackH)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (enabled) trackColor else trackColor.copy(alpha = 0.45f))
+            .alpha(if (enabled) 1f else 0.45f)
+            .semantics {
+                role = Role.Switch
+                toggleableState = ToggleableState(checked)
+            }
             .then(
                 if (enabled) {
-                    Modifier
-                        .pointerInput(checked) {
-                            detectTapGestures {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onCheckedChange(!checked)
+                    Modifier.pointerInput(heldTravelPx, dragThresholdPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            pressed = true
+                            val startX = if (currentChecked) heldTravelPx else 0f
+                            val touchSlop = viewConfiguration.touchSlop
+                            var hasDragged = false
+                            var lastProgress = if (currentChecked) 1f else 0f
+                            var cancelledByScroll = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (!cancelledByScroll && !change.isConsumed) {
+                                            change.consume()
+                                            val next = if (hasDragged) lastProgress >= 0.5f else !currentChecked
+                                            pressed = false
+                                            dragging = false
+                                            if (next != currentChecked) {
+                                                haptics.toggle(next)
+                                                currentOnCheckedChange(next)
+                                            }
+                                        }
+                                        break
+                                    }
+                                    val dx = change.position.x - down.position.x
+                                    val dy = change.position.y - down.position.y
+                                    if (!hasDragged) {
+                                        if (abs(dy) > touchSlop && abs(dy) > abs(dx)) {
+                                            cancelledByScroll = true
+                                            break
+                                        }
+                                        if (abs(dx) > dragThresholdPx) {
+                                            hasDragged = true
+                                            dragging = true
+                                            change.consume()
+                                            lastProgress = ((startX + dx) / heldTravelPx).coerceIn(0f, 1f)
+                                            scope.launch { progress.snapTo(lastProgress) }
+                                        }
+                                    } else {
+                                        change.consume()
+                                        lastProgress = ((startX + dx) / heldTravelPx).coerceIn(0f, 1f)
+                                        scope.launch { progress.snapTo(lastProgress) }
+                                    }
+                                }
+                            } finally {
+                                pressed = false
+                                dragging = false
                             }
                         }
-                        .pointerInput(checked) {
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    dragging = true
-                                    dragOffsetPx = if (checked) maxOffsetPx else 0f
-                                },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(0f, maxOffsetPx)
-                                },
-                                onDragEnd = {
-                                    val next = dragOffsetPx >= maxOffsetPx / 2f
-                                    dragging = false
-                                    if (next != checked) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onCheckedChange(next)
-                                    }
-                                },
-                                onDragCancel = { dragging = false },
-                            )
-                        }
+                    }
                 } else {
                     Modifier
                 },
-            )
-            .padding(pad),
+            ),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             modifier = Modifier
-                .offset(x = offsetDp)
-                .size(width = thumbW + thumbScalePad * 2, height = thumbH + thumbScalePad)
-                .clip(RoundedCornerShape(6.dp))
+                .fillMaxSize()
+                .clip(trackShape)
+                .background(blendedTrackColor),
+        )
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(thumbOffsetX.roundToPx(), 0) }
+                .size(width = thumbWidth, height = thumbH)
+                .kettuShadow(
+                    elevation = 1.5.dp,
+                    shape = thumbShape,
+                    ambientAlphaLight = 0.08f,
+                    spotAlphaLight = 0.22f,
+                    ambientAlphaDark = 0.28f,
+                    spotAlphaDark = 0.45f,
+                )
+                .clip(thumbShape)
                 .background(Color.White),
         )
     }
@@ -212,6 +287,25 @@ internal fun quantizedCyclePhase(
     }
     val mod = snappedMs % periodMs
     return (mod.toDouble() / periodMs.toDouble()).toFloat() * range
+}
+
+/**
+ * Maps elapsed milliseconds quantized at 30 fps into a triangle wave (`0f -> 1f -> 0f`) reversing
+ * every [halfPeriodMs], ideal for draw-phase breathing and skeleton pulse animations.
+ */
+internal fun quantizedPingPongPhase(
+    elapsedMs: Long,
+    halfPeriodMs: Long,
+    frameIntervalMs: Long = DOT_FRAME_INTERVAL_MS,
+): Float {
+    if (halfPeriodMs <= 0L) return 0f
+    val cycle = quantizedCyclePhase(
+        elapsedMs = elapsedMs,
+        periodMs = halfPeriodMs * 2L,
+        range = 2f,
+        frameIntervalMs = frameIntervalMs,
+    )
+    return if (cycle <= 1f) cycle else (2f - cycle).coerceIn(0f, 1f)
 }
 
 /** 查询系统动画时长缩放是否启用；用户关闭动画（`ANIMATOR_DURATION_SCALE <= 0`）时停止轮询。 */
@@ -267,7 +361,7 @@ private val STATIC_ZERO_TIME_STATE: State<Long> = object : State<Long> {
  * 订阅 30 fps 共享动画时钟；当 [active] 为 false、系统动画缩放已关闭或页面不在前台时返回静态 0 并不启动轮询。
  */
 @Composable
-private fun remember30FpsTimeMsState(active: Boolean): State<Long> {
+internal fun remember30FpsTimeMsState(active: Boolean): State<Long> {
     val context = LocalContext.current
     val systemAnimEnabled = remember(context) { isSystemAnimationEnabled(context) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -733,10 +827,10 @@ fun KettuButton(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (loading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(if (compact) 13.dp else 15.dp),
-                    strokeWidth = 2.dp,
+                DotMatrix(
+                    size = if (compact) 13.dp else 15.dp,
                     color = fg.copy(alpha = effectiveAlpha),
+                    animated = true,
                 )
                 Spacer(Modifier.width(6.dp))
             } else if (icon != null) {
@@ -760,7 +854,7 @@ fun KettuButton(
     }
 }
 
-/** 柔和灰底滑动分段控件。 */
+/** Soft neutral segmented control with a spring-animated sliding raised thumb and tactile tick. */
 @Composable
 fun <T> KettuSegmentedControl(
     options: List<Pair<T, String>>,
@@ -769,59 +863,386 @@ fun <T> KettuSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    Row(
+    val haptics = rememberKettuHaptics()
+    val count = options.size.coerceAtLeast(1)
+    val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val itemHorizontalPadding = if (options.size >= 5) 4.dp else 8.dp
+    val thumbShape = RoundedCornerShape(9.dp)
+
+    Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(11.dp))
             .background(colors.subtle)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(2.dp),
     ) {
-        val itemHorizontalPadding = if (options.size >= 5) 4.dp else 8.dp
-        options.forEach { (value, label) ->
-            val isSelected = value == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) colors.raised else Color.Transparent)
-                    .clickable { onSelect(value) }
-                    .padding(horizontal = itemHorizontalPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = KettuType.buttonSmall.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = if (isSelected) colors.ink else colors.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(32.dp),
+        ) {
+            val segmentWidth = maxWidth / count
+            val thumbOffsetState = animateDpAsState(
+                targetValue = segmentWidth * selectedIndex,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
+                label = "segmentedControlThumb",
+            )
+
+            if (options.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(thumbOffsetState.value.roundToPx(), 0) }
+                        .width(segmentWidth)
+                        .fillMaxHeight()
+                        .kettuRaised(
+                            raise = KettuRaise.Card,
+                            shape = thumbShape,
+                            fill = colors.raised,
+                        ),
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                options.forEach { (value, label) ->
+                    val isSelected = value == selected
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) colors.ink else colors.ink2,
+                        animationSpec = tween(durationMillis = 140),
+                        label = "segmentedItemText",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(thumbShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                if (value != selected) {
+                                    haptics.segmentTick()
+                                }
+                                onSelect(value)
+                            }
+                            .padding(horizontal = itemHorizontalPadding),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = KettuType.buttonSmall.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-/** 白色分组卡片 + 极细发丝描边。 */
+/** Raised surface card (`18.dp` corners, `0.5.dp` calibrated hairline ring, soft contact shadow). */
 @Composable
 fun KettuCard(
     modifier: Modifier = Modifier,
     backgroundColor: Color = Palette.colors.card,
-    borderColor: Color = Palette.colors.line,
-    cornerRadius: Dp = 14.dp,
+    borderColor: Color = Color.Unspecified,
+    cornerRadius: Dp = 18.dp,
     padding: PaddingValues = PaddingValues(14.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val colors = Palette.colors
     val shape = RoundedCornerShape(cornerRadius)
+    val resolvedBorder = if (borderColor == colors.line) Color.Unspecified else borderColor
     Column(
         modifier = modifier
-            .clip(shape)
-            .background(backgroundColor)
-            .border(0.5.dp, borderColor, shape)
+            .kettuRaised(
+                raise = KettuRaise.Card,
+                shape = shape,
+                fill = backgroundColor,
+                borderColor = resolvedBorder,
+            )
             .padding(padding),
         content = content,
     )
+}
+
+private val AccountAvatarGradientTop = Color(0xFF3B4552)
+private val AccountAvatarGradientBottom = Color(0xFF1A212A)
+
+/**
+ * Unified circular account avatar: renders a crisp photo when [avatarUrl] is present, backed by
+ * Kettu's signature vertical slate gradient with uppercase initial or person glyph and a subtle
+ * `0.5.dp` white rim.
+ */
+@Composable
+fun AccountAvatar(
+    name: String?,
+    avatarUrl: String?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val initial = name?.trim()?.firstOrNull()?.uppercaseChar()?.toString()
+    val rimColor = Color.White.copy(alpha = 0.18f)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(AccountAvatarGradientTop, AccountAvatarGradientBottom),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (initial != null) {
+            Text(
+                text = initial,
+                fontSize = (size.value * 0.42f).sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+            )
+        } else {
+            KettuIconView(
+                icon = KettuIcon.User,
+                size = size * 0.46f,
+                tint = Color.White,
+            )
+        }
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(0.5.dp, rimColor, CircleShape),
+        )
+    }
+}
+
+/** Maps a normalized `[0f, 1f]` track fraction to the nearest discrete index in `0 until steps`. */
+internal fun stepIndexForFraction(fraction: Float, steps: Int): Int {
+    val lastIndex = (steps - 1).coerceAtLeast(1)
+    return (fraction.coerceIn(0f, 1f) * lastIndex).roundToInt().coerceIn(0, lastIndex)
+}
+
+/**
+ * Discrete stepped Kettu slider (`4.dp` rounded track, `6.dp` step detents, `22.dp` white raised
+ * thumb with `0.92f` press scale, tap + horizontal drag support, and semantic segment ticks).
+ */
+@Composable
+fun KettuStepSlider(
+    value: Int,
+    steps: Int,
+    onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = Palette.colors
+    val haptics = rememberKettuHaptics()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    val safeSteps = steps.coerceAtLeast(2)
+    val lastIndex = safeSteps - 1
+    val clampedValue = value.coerceIn(0, lastIndex)
+    val currentValue by rememberUpdatedState(clampedValue)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val thumbSize = 22.dp
+    val thumbFraction by animateFloatAsState(
+        targetValue = clampedValue.toFloat() / lastIndex.toFloat(),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 620f),
+        label = "kettuStepSliderThumb",
+    )
+
+    BoxWithConstraints(
+        modifier = modifier
+            .height(36.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = clampedValue.toFloat(),
+                    range = 0f..lastIndex.toFloat(),
+                    steps = (safeSteps - 2).coerceAtLeast(0),
+                )
+                if (enabled) {
+                    setProgress { target ->
+                        val next = target.roundToInt().coerceIn(0, lastIndex)
+                        if (next != currentValue) {
+                            haptics.segmentTick()
+                            currentOnValueChange(next)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val thumbRadiusPx = with(density) { (thumbSize / 2).toPx() }
+        val trackWidthPx = (constraints.maxWidth.toFloat() - thumbRadiusPx * 2f).coerceAtLeast(1f)
+        val dragThresholdPx = with(density) { 4.dp.toPx() }
+
+        fun stepForX(x: Float): Int =
+            stepIndexForFraction((x - thumbRadiusPx) / trackWidthPx, safeSteps)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (enabled) {
+                        Modifier.pointerInput(trackWidthPx, safeSteps) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val press = PressInteraction.Press(down.position)
+                                scope.launch { interactionSource.emit(press) }
+                                val touchSlop = viewConfiguration.touchSlop
+                                var dragging = false
+                                var cancelledByScroll = false
+                                var activeStep = currentValue
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            if (!cancelledByScroll && !dragging && !change.isConsumed) {
+                                                change.consume()
+                                                val tappedStep = stepForX(change.position.x)
+                                                if (tappedStep != activeStep) {
+                                                    activeStep = tappedStep
+                                                    haptics.segmentTick()
+                                                    currentOnValueChange(tappedStep)
+                                                }
+                                            }
+                                            break
+                                        }
+                                        val dx = change.position.x - down.position.x
+                                        val dy = change.position.y - down.position.y
+                                        if (!dragging) {
+                                            if (abs(dy) > touchSlop && abs(dy) > abs(dx)) {
+                                                cancelledByScroll = true
+                                                break
+                                            }
+                                            if (abs(dx) > dragThresholdPx) {
+                                                dragging = true
+                                                change.consume()
+                                                val nextStep = stepForX(change.position.x)
+                                                if (nextStep != activeStep) {
+                                                    activeStep = nextStep
+                                                    haptics.segmentTick()
+                                                    currentOnValueChange(nextStep)
+                                                }
+                                            }
+                                        } else {
+                                            change.consume()
+                                            val nextStep = stepForX(change.position.x)
+                                            if (nextStep != activeStep) {
+                                                activeStep = nextStep
+                                                haptics.segmentTick()
+                                                currentOnValueChange(nextStep)
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    scope.launch {
+                                        interactionSource.emit(
+                                            if (cancelledByScroll) {
+                                                PressInteraction.Cancel(press)
+                                            } else {
+                                                PressInteraction.Release(press)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val trackH = 4.dp.toPx()
+                val trackTop = (size.height - trackH) / 2f
+                val corner = CornerRadius(trackH / 2f, trackH / 2f)
+                val startX = thumbRadiusPx
+                val endX = (size.width - thumbRadiusPx).coerceAtLeast(startX)
+                val span = (endX - startX).coerceAtLeast(1f)
+                val activeWidth = (span * thumbFraction).coerceIn(0f, span)
+
+                // Inactive track
+                drawRoundRect(
+                    color = colors.track,
+                    topLeft = Offset(startX, trackTop),
+                    size = Size(span, trackH),
+                    cornerRadius = corner,
+                )
+                // Active track fill
+                if (activeWidth > 0.5f) {
+                    drawRoundRect(
+                        color = colors.control,
+                        topLeft = Offset(startX, trackTop),
+                        size = Size(activeWidth, trackH),
+                        cornerRadius = corner,
+                    )
+                }
+                // Discrete 6.dp step detents
+                val dotRadius = 3.dp.toPx()
+                val innerDotRadius = 1.6.dp.toPx()
+                val centerY = size.height / 2f
+                val inactiveInnerColor = colors.ink3.copy(alpha = if (colors.isDark) 0.34f else 0.22f)
+                for (i in 0..lastIndex) {
+                    val x = startX + span * (i.toFloat() / lastIndex.toFloat())
+                    val isActive = i <= clampedValue
+                    drawCircle(
+                        color = if (isActive) colors.control else colors.track,
+                        radius = dotRadius,
+                        center = Offset(x, centerY),
+                    )
+                    if (!isActive) {
+                        drawCircle(
+                            color = inactiveInnerColor,
+                            radius = innerDotRadius,
+                            center = Offset(x, centerY),
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset((trackWidthPx * thumbFraction).roundToInt(), 0)
+                    }
+                    .size(thumbSize)
+                    .kettuPressScale(
+                        pressedScale = 0.92f,
+                        enabled = enabled,
+                        interactionSource = interactionSource,
+                    )
+                    .kettuRaised(
+                        raise = KettuRaise.Control,
+                        shape = CircleShape,
+                        fill = Color.White,
+                    ),
+            )
+        }
+    }
 }
 
 /** 分组小标题（灰色 13.5sp，可带右侧数量或操作）。 */
@@ -1087,7 +1508,7 @@ fun KettuDialogTextField(
             .heightIn(min = 44.dp)
             .clip(shape)
             .background(colors.subtle, shape)
-            .border(width = if (focused) 1.dp else 0.75.dp, color = borderColor, shape = shape)
+            .border(width = if (focused) 1.dp else 0.5.dp, color = borderColor, shape = shape)
             .padding(horizontal = 13.dp, vertical = 11.dp),
         enabled = enabled,
         singleLine = singleLine,
