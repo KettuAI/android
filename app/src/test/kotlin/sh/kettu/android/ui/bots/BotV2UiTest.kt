@@ -169,6 +169,12 @@ class BotV2UiTest {
             assertEquals("2m 5s", BotV2Labels.formatDurationMs(125_000.0))
             assertEquals("1h 1m", BotV2Labels.formatDurationMs(3_660_000.0))
 
+            KettuStrings.currentLocale = "zh-CN"
+            assertEquals("45 秒", BotV2Labels.formatDurationMs(45_000.0))
+            assertEquals("2 分 5 秒", BotV2Labels.formatDurationMs(125_000.0))
+            assertEquals("1 小时 1 分钟", BotV2Labels.formatDurationMs(3_660_000.0))
+            KettuStrings.currentLocale = "en"
+
             assertEquals("…/Dev/app", BotV2Labels.shortenGrantPath("/Users/alice/Dev/app"))
             assertEquals(
                 "kettu",

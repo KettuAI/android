@@ -794,7 +794,7 @@ fun HostDashboardScreen(
                         onBack()
                     },
                 ) {
-                    Text(KettuStrings.t("Forget"), color = colors.dangerStrong, fontWeight = FontWeight.SemiBold)
+                    Text(KettuStrings.t("Forget computer (action)"), color = colors.dangerStrong, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -1072,7 +1072,7 @@ fun HostLoadScreen(
                                 color = colors.control,
                             )
                             ChartLegendItem(
-                                label = KettuStrings.t("Memory"),
+                                label = KettuStrings.t("Memory (RAM)"),
                                 value = "${load.memory.percent.roundToInt()}%",
                                 color = memLineColor,
                             )
@@ -1103,15 +1103,16 @@ fun HostLoadScreen(
                         )
 
                         Spacer(Modifier.height(6.dp))
-                        val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+                        val chartLocale = if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+                        val fmt = remember(chartLocale) { SimpleDateFormat("HH:mm", chartLocale) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            val startText = filtered.firstOrNull()?.receivedAtMillis?.let { fmt.format(Date(it)) } ?: "-${window.label}"
+                            val startText = filtered.firstOrNull()?.receivedAtMillis?.let { fmt.format(Date(it)) } ?: "-${KettuStrings.t(window.label)}"
                             Text(text = startText, style = KettuType.tag, color = colors.faint)
                             Text(text = "50%", style = KettuType.tag, color = colors.faint)
-                            Text(text = KettuStrings.t("Now"), style = KettuType.tag, color = colors.faint)
+                            Text(text = KettuStrings.t("Now (axis)"), style = KettuType.tag, color = colors.faint)
                         }
                     }
                 }
@@ -1732,7 +1733,7 @@ private fun AddProjectPathBrowserSheet(
                 val parent = currentFolder.trimEnd('/', '\\').substringBeforeLast('/', "")
                 if (parent.isNotEmpty() && parent != currentFolder) {
                     Text(
-                        text = KettuStrings.t("Up"),
+                        text = KettuStrings.t("Up (folder)"),
                         style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.primaryInk,
                         modifier = Modifier

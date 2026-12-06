@@ -2155,7 +2155,7 @@ private fun WorktreeSheetContent(
                                 )
                                 if (b.current) {
                                     KettuTag(
-                                        text = KettuStrings.t("Current"),
+                                        text = KettuStrings.t("Current (branch)"),
                                         color = colors.control,
                                         background = colors.controlTint,
                                     )

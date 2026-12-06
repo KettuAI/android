@@ -777,7 +777,7 @@ fun BotPageScreen(
             bot = bot,
             onDispatched = { req ->
                 showQuickDispatch = false
-                app.showToast(KettuStrings.tf("Dispatched “%@”", req.title.ifBlank { KettuStrings.t("Task") }))
+                app.showToast(KettuStrings.tf("Dispatched “%@”", req.title.ifBlank { KettuStrings.t("Bot task") }))
                 onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, req.id))
             },
             onDismiss = { showQuickDispatch = false },

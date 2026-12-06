@@ -577,7 +577,7 @@ private fun McpChangeFactsContent(
                             )
                         }
                     }
-                    McpDockFactRow(label = KettuStrings.t("Runs")) {
+                    McpDockFactRow(label = KettuStrings.t("Runs (mode)")) {
                         val runsText = when {
                             !server.remote -> KettuStrings.t("Kettu starts it on this computer, in each session’s folder")
                             server.transport == "sse" -> KettuStrings.t("Remote, over SSE")

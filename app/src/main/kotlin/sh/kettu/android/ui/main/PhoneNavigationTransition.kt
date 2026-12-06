@@ -62,29 +62,30 @@ internal data class PhoneTransitionVisuals(
     val edgeShadowAlpha: Float,
 )
 
-internal const val PUSH_POP_PARALLAX_FRACTION = 0.24f
-internal const val PREDICTIVE_BACK_PARALLAX_FRACTION = 0.12f
-internal const val NAV_UNDERLAY_MAX_SCRIM_ALPHA = 0.14f
-internal const val PREDICTIVE_BACK_MAX_TRANSLATION_DP = 36f
-internal const val PREDICTIVE_BACK_MIN_SCALE = 0.92f
-internal const val PREDICTIVE_BACK_MAX_CORNER_DP = 28f
+internal const val PUSH_POP_PARALLAX_FRACTION = 0.16f
+internal const val PREDICTIVE_LEFT_MAX_SLIDE_FRACTION = 0.55f
+internal const val NAV_UNDERLAY_MAX_SCRIM_ALPHA_LIGHT = 0.06f
+internal const val NAV_UNDERLAY_MAX_SCRIM_ALPHA_DARK = 0.22f
+internal const val NAV_EDGE_SHADOW_MAX_ALPHA_LIGHT = 0.08f
+internal const val NAV_EDGE_SHADOW_MAX_ALPHA_DARK = 0.24f
 
 /**
- * Computes push/pop parallax transforms for progress [progress] in `0f..1f`:
+ * Computes full-bleed horizontal push/pop parallax transforms for [progress] in `0f..1f`:
  * - `0f`: overlay off-screen right (`+100%`), underlay at rest (`0%`, scrim `0`).
- * - `1f`: overlay settled (`0%`), underlay shifted `-24%` with `14%` dark scrim.
+ * - `1f`: overlay settled (`0%`), underlay shifted `-16%` with subtle theme-tuned scrim.
  */
 internal fun computePushPopVisuals(
     progress: Float,
     isDark: Boolean,
 ): PhoneTransitionVisuals {
     val p = progress.coerceIn(0f, 1f)
-    val maxEdgeShadow = if (isDark) 0.34f else 0.12f
+    val maxScrim = if (isDark) NAV_UNDERLAY_MAX_SCRIM_ALPHA_DARK else NAV_UNDERLAY_MAX_SCRIM_ALPHA_LIGHT
+    val maxEdgeShadow = if (isDark) NAV_EDGE_SHADOW_MAX_ALPHA_DARK else NAV_EDGE_SHADOW_MAX_ALPHA_LIGHT
     // Fade the left-edge drop shadow smoothly to zero at both endpoints so settled screens cast none.
     val edgeVisibility = (4f * p * (1f - p)).coerceIn(0f, 1f)
     return PhoneTransitionVisuals(
         underlayOffsetFraction = -PUSH_POP_PARALLAX_FRACTION * p,
-        underlayScrimAlpha = NAV_UNDERLAY_MAX_SCRIM_ALPHA * p,
+        underlayScrimAlpha = maxScrim * p,
         overlayOffsetFraction = 1f - p,
         overlayOffsetDp = 0f,
         overlayScale = 1f,
@@ -96,55 +97,42 @@ internal fun computePushPopVisuals(
 }
 
 /**
- * Computes Android 14+ predictive-back transforms while the user drags with [progress] in `0f..1f`:
- * - Underlay reveals smoothly from `-12%` parallax & `14%` scrim toward `0`.
- * - Overlay shifts `±36.dp`, scales `1f -> 0.92f`, clips to `0 -> 28.dp` rounded corners,
- *   and casts a soft calibrated shadow.
+ * Returns whether the 2-layer predictive-back drag stack should mount beneath the top screen.
+ * Right-edge drags keep the active screen full-bleed so system edge-arrow affordances never fight
+ * counter-directional card motion; releasing still runs a crisp rightward full-bleed Pop.
+ */
+internal fun shouldShowPredictiveBackLayer(
+    progress: Float,
+    swipeEdge: Int,
+): Boolean = swipeEdge != BackEventCompat.EDGE_RIGHT && progress > 0.001f
+
+/**
+ * Computes full-bleed horizontal predictive-back transforms while the user drags with [progress]
+ * in `0f..1f`:
+ * - Left-edge drags slide the full-bleed overlay smoothly rightward up to 55% of the screen width
+ *   using the exact same curve as [computePushPopVisuals] for C1 handoff continuity on commit.
+ * - Right-edge drags stay settled at `progress = 1f` with no shrinking card or corner clipping.
  */
 internal fun computePredictiveBackVisuals(
     progress: Float,
     swipeEdge: Int,
+    isDark: Boolean,
 ): PhoneTransitionVisuals {
-    val g = progress.coerceIn(0f, 1f)
-    val edgeSign = if (swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-    val remaining = 1f - g
-    return PhoneTransitionVisuals(
-        underlayOffsetFraction = -PREDICTIVE_BACK_PARALLAX_FRACTION * remaining,
-        underlayScrimAlpha = NAV_UNDERLAY_MAX_SCRIM_ALPHA * remaining,
-        overlayOffsetFraction = 0f,
-        overlayOffsetDp = edgeSign * g * PREDICTIVE_BACK_MAX_TRANSLATION_DP,
-        overlayScale = 1f - (1f - PREDICTIVE_BACK_MIN_SCALE) * g,
-        overlayCornerDp = g * PREDICTIVE_BACK_MAX_CORNER_DP,
-        overlayAlpha = 1f,
-        overlayShadowDp = g * 16f,
-        edgeShadowAlpha = 0f,
-    )
+    if (swipeEdge == BackEventCompat.EDGE_RIGHT) {
+        return computePushPopVisuals(progress = 1f, isDark = isDark)
+    }
+    val pushProgress = 1f - (progress.coerceIn(0f, 1f) * PREDICTIVE_LEFT_MAX_SLIDE_FRACTION)
+    return computePushPopVisuals(progress = pushProgress, isDark = isDark)
 }
 
 /**
- * Computes the post-commit exit animation after a predictive-back gesture commits at
- * [commitProgress], flying the scaled/rounded overlay off the swiped edge while the real underlay
- * finishes settling cleanly to `0`.
+ * Maps a committed predictive-back gesture ([commitProgress], [swipeEdge]) into the exact
+ * starting `progress` (`0f..1f`) for the unified full-bleed [computePushPopVisuals] Pop animation.
  */
-internal fun computePredictiveCommitVisuals(
-    fraction: Float,
+internal fun predictiveCommitStartProgress(
     commitProgress: Float,
     swipeEdge: Int,
-): PhoneTransitionVisuals {
-    val t = fraction.coerceIn(0f, 1f)
-    val startG = commitProgress.coerceIn(0f, 1f)
-    val start = computePredictiveBackVisuals(progress = startG, swipeEdge = swipeEdge)
-    val edgeSign = if (swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-    val remaining = 1f - t
-    return PhoneTransitionVisuals(
-        underlayOffsetFraction = start.underlayOffsetFraction * remaining,
-        underlayScrimAlpha = start.underlayScrimAlpha * remaining,
-        overlayOffsetFraction = edgeSign * 0.28f * t,
-        overlayOffsetDp = start.overlayOffsetDp,
-        overlayScale = start.overlayScale - 0.04f * t,
-        overlayCornerDp = start.overlayCornerDp.coerceAtLeast(18f),
-        overlayAlpha = (1f - t * 1.15f).coerceIn(0f, 1f),
-        overlayShadowDp = start.overlayShadowDp * remaining,
-        edgeShadowAlpha = 0f,
-    )
+): Float {
+    if (swipeEdge == BackEventCompat.EDGE_RIGHT) return 1f
+    return (1f - commitProgress.coerceIn(0f, 1f) * PREDICTIVE_LEFT_MAX_SLIDE_FRACTION).coerceIn(0f, 1f)
 }

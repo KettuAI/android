@@ -161,7 +161,7 @@ fun BotMemoryView(
         if (proposals.isNotEmpty()) {
             item(key = "proposals_hdr") {
                 Text(
-                    text = KettuStrings.t("Waiting for you"),
+                    text = KettuStrings.t("Waiting for you (board)"),
                     style = KettuType.section.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.att,
                     modifier = Modifier.padding(horizontal = 4.dp),

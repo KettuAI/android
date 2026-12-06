@@ -2,6 +2,7 @@ package sh.kettu.android.ui.main
 
 import androidx.activity.BackEventCompat
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -33,68 +34,87 @@ class PhoneNavigationTransitionTest {
     }
 
     @Test
-    fun `push and pop visuals interpolate parallax, scrim, slide, and edge shadow`() {
+    fun `push and pop visuals stay full-bleed opaque with calibrated light and dark scrims`() {
         val start = computePushPopVisuals(progress = 0f, isDark = false)
         assertEquals(0f, start.underlayOffsetFraction, 1e-4f)
         assertEquals(0f, start.underlayScrimAlpha, 1e-4f)
         assertEquals(1f, start.overlayOffsetFraction, 1e-4f)
         assertEquals(0f, start.edgeShadowAlpha, 1e-4f)
+        assertEquals(1f, start.overlayAlpha, 1e-4f)
+        assertEquals(1f, start.overlayScale, 1e-4f)
+        assertEquals(0f, start.overlayCornerDp, 1e-4f)
+        assertEquals(0f, start.overlayShadowDp, 1e-4f)
 
         val midLight = computePushPopVisuals(progress = 0.5f, isDark = false)
         assertEquals(-PUSH_POP_PARALLAX_FRACTION * 0.5f, midLight.underlayOffsetFraction, 1e-4f)
-        assertEquals(NAV_UNDERLAY_MAX_SCRIM_ALPHA * 0.5f, midLight.underlayScrimAlpha, 1e-4f)
+        assertEquals(NAV_UNDERLAY_MAX_SCRIM_ALPHA_LIGHT * 0.5f, midLight.underlayScrimAlpha, 1e-4f)
         assertEquals(0.5f, midLight.overlayOffsetFraction, 1e-4f)
-        assertEquals(0.12f, midLight.edgeShadowAlpha, 1e-4f)
+        assertEquals(NAV_EDGE_SHADOW_MAX_ALPHA_LIGHT, midLight.edgeShadowAlpha, 1e-4f)
+        assertEquals(1f, midLight.overlayAlpha, 1e-4f)
+        assertEquals(1f, midLight.overlayScale, 1e-4f)
+        assertEquals(0f, midLight.overlayCornerDp, 1e-4f)
+        assertEquals(0f, midLight.overlayShadowDp, 1e-4f)
 
         val midDark = computePushPopVisuals(progress = 0.5f, isDark = true)
-        assertEquals(0.34f, midDark.edgeShadowAlpha, 1e-4f)
+        assertEquals(NAV_UNDERLAY_MAX_SCRIM_ALPHA_DARK * 0.5f, midDark.underlayScrimAlpha, 1e-4f)
+        assertEquals(NAV_EDGE_SHADOW_MAX_ALPHA_DARK, midDark.edgeShadowAlpha, 1e-4f)
 
-        val end = computePushPopVisuals(progress = 1f, isDark = false)
-        assertEquals(-PUSH_POP_PARALLAX_FRACTION, end.underlayOffsetFraction, 1e-4f)
-        assertEquals(NAV_UNDERLAY_MAX_SCRIM_ALPHA, end.underlayScrimAlpha, 1e-4f)
-        assertEquals(0f, end.overlayOffsetFraction, 1e-4f)
-        assertEquals(0f, end.edgeShadowAlpha, 1e-4f)
+        val endLight = computePushPopVisuals(progress = 1f, isDark = false)
+        assertEquals(-PUSH_POP_PARALLAX_FRACTION, endLight.underlayOffsetFraction, 1e-4f)
+        assertEquals(NAV_UNDERLAY_MAX_SCRIM_ALPHA_LIGHT, endLight.underlayScrimAlpha, 1e-4f)
+        assertEquals(0f, endLight.overlayOffsetFraction, 1e-4f)
+        assertEquals(0f, endLight.edgeShadowAlpha, 1e-4f)
     }
 
     @Test
-    fun `predictive back visuals reveal underlay and transform overlay for left and right edges`() {
-        val atZero = computePredictiveBackVisuals(progress = 0f, swipeEdge = BackEventCompat.EDGE_LEFT)
-        assertEquals(-PREDICTIVE_BACK_PARALLAX_FRACTION, atZero.underlayOffsetFraction, 1e-4f)
-        assertEquals(NAV_UNDERLAY_MAX_SCRIM_ALPHA, atZero.underlayScrimAlpha, 1e-4f)
-        assertEquals(0f, atZero.overlayOffsetDp, 1e-4f)
-        assertEquals(1f, atZero.overlayScale, 1e-4f)
-        assertEquals(0f, atZero.overlayCornerDp, 1e-4f)
+    fun `left-edge predictive back slides full-bleed with C1 continuity into Pop commit`() {
+        assertFalse(shouldShowPredictiveBackLayer(progress = 0f, swipeEdge = BackEventCompat.EDGE_LEFT))
+        assertTrue(shouldShowPredictiveBackLayer(progress = 0.05f, swipeEdge = BackEventCompat.EDGE_LEFT))
 
-        val leftFull = computePredictiveBackVisuals(progress = 1f, swipeEdge = BackEventCompat.EDGE_LEFT)
-        assertEquals(0f, leftFull.underlayOffsetFraction, 1e-4f)
-        assertEquals(0f, leftFull.underlayScrimAlpha, 1e-4f)
-        assertEquals(PREDICTIVE_BACK_MAX_TRANSLATION_DP, leftFull.overlayOffsetDp, 1e-4f)
-        assertEquals(PREDICTIVE_BACK_MIN_SCALE, leftFull.overlayScale, 1e-4f)
-        assertEquals(PREDICTIVE_BACK_MAX_CORNER_DP, leftFull.overlayCornerDp, 1e-4f)
-        assertEquals(16f, leftFull.overlayShadowDp, 1e-4f)
+        val atZero = computePredictiveBackVisuals(progress = 0f, swipeEdge = BackEventCompat.EDGE_LEFT, isDark = false)
+        assertEquals(computePushPopVisuals(progress = 1f, isDark = false), atZero)
 
-        val rightMid = computePredictiveBackVisuals(progress = 0.5f, swipeEdge = BackEventCompat.EDGE_RIGHT)
-        assertEquals(-PREDICTIVE_BACK_MAX_TRANSLATION_DP * 0.5f, rightMid.overlayOffsetDp, 1e-4f)
+        val dragProgress = 0.6f
+        val leftMid = computePredictiveBackVisuals(
+            progress = dragProgress,
+            swipeEdge = BackEventCompat.EDGE_LEFT,
+            isDark = false,
+        )
+        val commitStart = predictiveCommitStartProgress(
+            commitProgress = dragProgress,
+            swipeEdge = BackEventCompat.EDGE_LEFT,
+        )
+        val popStart = computePushPopVisuals(progress = commitStart, isDark = false)
+
+        // Exact C1 visual continuity between the final drag frame and the first Pop frame.
+        assertEquals(leftMid, popStart)
+        assertEquals(dragProgress * PREDICTIVE_LEFT_MAX_SLIDE_FRACTION, leftMid.overlayOffsetFraction, 1e-4f)
+        assertEquals(1f, leftMid.overlayAlpha, 1e-4f)
+        assertEquals(1f, leftMid.overlayScale, 1e-4f)
+        assertEquals(0f, leftMid.overlayCornerDp, 1e-4f)
+        assertEquals(0f, leftMid.overlayShadowDp, 1e-4f)
+        assertTrue(leftMid.edgeShadowAlpha > 0f)
     }
 
     @Test
-    fun `predictive back commit finishes settling underlay and fades out overlay`() {
-        val start = computePredictiveCommitVisuals(
-            fraction = 0f,
-            commitProgress = 0.6f,
-            swipeEdge = BackEventCompat.EDGE_LEFT,
-        )
-        val end = computePredictiveCommitVisuals(
-            fraction = 1f,
-            commitProgress = 0.6f,
-            swipeEdge = BackEventCompat.EDGE_LEFT,
-        )
+    fun `right-edge predictive back stays settled during drag and starts clean full-bleed Pop`() {
+        assertFalse(shouldShowPredictiveBackLayer(progress = 0.5f, swipeEdge = BackEventCompat.EDGE_RIGHT))
 
-        assertTrue(start.underlayOffsetFraction < 0f)
-        assertEquals(1f, start.overlayAlpha, 1e-4f)
-        assertEquals(0f, end.underlayOffsetFraction, 1e-4f)
-        assertEquals(0f, end.underlayScrimAlpha, 1e-4f)
-        assertEquals(0f, end.overlayAlpha, 1e-4f)
-        assertTrue(end.overlayOffsetFraction > 0f)
+        val rightMid = computePredictiveBackVisuals(
+            progress = 0.5f,
+            swipeEdge = BackEventCompat.EDGE_RIGHT,
+            isDark = true,
+        )
+        assertEquals(computePushPopVisuals(progress = 1f, isDark = true), rightMid)
+        assertEquals(1f, rightMid.overlayAlpha, 1e-4f)
+        assertEquals(1f, rightMid.overlayScale, 1e-4f)
+        assertEquals(0f, rightMid.overlayCornerDp, 1e-4f)
+        assertEquals(0f, rightMid.overlayShadowDp, 1e-4f)
+
+        val commitStart = predictiveCommitStartProgress(
+            commitProgress = 0.7f,
+            swipeEdge = BackEventCompat.EDGE_RIGHT,
+        )
+        assertEquals(1f, commitStart, 1e-4f)
     }
 }

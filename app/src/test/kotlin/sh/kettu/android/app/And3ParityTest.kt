@@ -134,67 +134,84 @@ class And3ParityTest {
 
     @Test
     fun `resolveWidgetLimitCard builds dual concentric rings and respects Used vs Left display mode`() {
-        val nowMs = 1_765_000_000_000.0
-        val account = WidgetPlanAccount(
-            name = "Claude Code",
-            plan = "Max",
-            windowLabel = "5-hour",
-            percent = 28,
-            hostId = "h1",
-            agentId = "claude",
-            limits = listOf(
-                PlanLimit(
-                    window = "five_hour",
-                    label = "5-hour",
-                    usedPercent = 28.0,
+        val prevLocale = KettuStrings.currentLocale
+        try {
+            KettuStrings.currentLocale = "en"
+            val nowMs = 1_765_000_000_000.0
+            val account = WidgetPlanAccount(
+                name = "Claude Code",
+                plan = "Max",
+                windowLabel = "5-hour",
+                percent = 28,
+                hostId = "h1",
+                agentId = "claude",
+                limits = listOf(
+                    PlanLimit(
+                        window = "five_hour",
+                        label = "5-hour",
+                        usedPercent = 28.0,
+                    ),
+                    PlanLimit(
+                        window = "weekly",
+                        label = "Weekly",
+                        usedPercent = 76.0,
+                    ),
                 ),
-                PlanLimit(
-                    window = "weekly",
-                    label = "Weekly",
-                    usedPercent = 76.0,
-                ),
-            ),
-        )
+            )
 
-        val usedCard = resolveWidgetLimitCard(account, PlanLimitDisplayMode.USED, nowMs)
-        assertEquals("Claude", usedCard.title)
-        assertEquals("Max", usedCard.tier)
-        assertTrue(usedCard.isDual)
-        assertEquals(2, usedCard.rings.size)
-        // Outer ring = 7d (76% used, WARN), Inner ring = 5h (28% used, OK)
-        assertEquals(76, usedCard.rings[0].shownPercent)
-        assertEquals(PlanLimitLevel.WARN, usedCard.rings[0].level)
-        assertEquals(28, usedCard.rings[1].shownPercent)
-        assertEquals(PlanLimitLevel.OK, usedCard.rings[1].level)
-        assertEquals(28, usedCard.primaryShownPercent)
-        assertEquals(WidgetLimitSeverity.WARN, usedCard.severity)
-        assertEquals(listOf("7d", "5h"), usedCard.detailRows.map { it.label })
+            val usedCard = resolveWidgetLimitCard(account, PlanLimitDisplayMode.USED, nowMs)
+            assertEquals("Claude", usedCard.title)
+            assertEquals("Max", usedCard.tier)
+            assertTrue(usedCard.isDual)
+            assertEquals(2, usedCard.rings.size)
+            // Outer ring = 7d (76% used, WARN), Inner ring = 5h (28% used, OK)
+            assertEquals(76, usedCard.rings[0].shownPercent)
+            assertEquals(PlanLimitLevel.WARN, usedCard.rings[0].level)
+            assertEquals(28, usedCard.rings[1].shownPercent)
+            assertEquals(PlanLimitLevel.OK, usedCard.rings[1].level)
+            assertEquals(28, usedCard.primaryShownPercent)
+            assertEquals(WidgetLimitSeverity.WARN, usedCard.severity)
+            assertEquals(listOf("7d", "5h"), usedCard.detailRows.map { it.label })
 
-        val leftCard = resolveWidgetLimitCard(account, PlanLimitDisplayMode.LEFT, nowMs)
-        assertTrue(leftCard.isDual)
-        // Remaining flips displayed percentages (24% left on 7d, 72% left on 5h) while preserving severity color.
-        assertEquals(24, leftCard.rings[0].shownPercent)
-        assertEquals(PlanLimitLevel.WARN, leftCard.rings[0].level)
-        assertEquals(72, leftCard.rings[1].shownPercent)
-        assertEquals(72, leftCard.primaryShownPercent)
-        assertEquals(WidgetLimitSeverity.WARN, leftCard.severity)
+            KettuStrings.currentLocale = "zh-CN"
+            val zhCard = resolveWidgetLimitCard(account, PlanLimitDisplayMode.USED, nowMs)
+            assertEquals(listOf("7天", "5小时"), zhCard.detailRows.map { it.label })
+
+            KettuStrings.currentLocale = "en"
+            val leftCard = resolveWidgetLimitCard(account, PlanLimitDisplayMode.LEFT, nowMs)
+            assertTrue(leftCard.isDual)
+            // Remaining flips displayed percentages (24% left on 7d, 72% left on 5h) while preserving severity color.
+            assertEquals(24, leftCard.rings[0].shownPercent)
+            assertEquals(PlanLimitLevel.WARN, leftCard.rings[0].level)
+            assertEquals(72, leftCard.rings[1].shownPercent)
+            assertEquals(72, leftCard.primaryShownPercent)
+            assertEquals(WidgetLimitSeverity.WARN, leftCard.severity)
+        } finally {
+            KettuStrings.currentLocale = prevLocale
+        }
     }
 
     @Test
     fun `resolveWidgetLimitCard falls back cleanly for legacy single-window snapshots`() {
-        val legacy = WidgetPlanAccount(
-            name = "Codex",
-            plan = "Plus",
-            windowLabel = "Weekly",
-            percent = 94,
-            resetText = "2d",
-        )
-        val card = resolveWidgetLimitCard(legacy, PlanLimitDisplayMode.USED, 1_765_000_000_000.0)
-        assertFalse(card.isDual)
-        assertEquals(1, card.rings.size)
-        assertEquals(94, card.rings.first().shownPercent)
-        assertEquals(WidgetLimitSeverity.BAD, card.severity)
-        assertEquals("7d", card.detailRows.first().label)
+        val prevLocale = KettuStrings.currentLocale
+        try {
+            KettuStrings.currentLocale = "en"
+            val legacy = WidgetPlanAccount(
+                name = "Codex",
+                plan = "Plus",
+                windowLabel = "Weekly",
+                percent = 94,
+                resetText = "2d",
+            )
+            val card = resolveWidgetLimitCard(legacy, PlanLimitDisplayMode.USED, 1_765_000_000_000.0)
+            assertFalse(card.isDual)
+            assertEquals(1, card.rings.size)
+            assertEquals(94, card.rings.first().shownPercent)
+            assertEquals(WidgetLimitSeverity.BAD, card.severity)
+            assertEquals("7d", card.detailRows.first().label)
+        } finally {
+            KettuStrings.currentLocale = prevLocale
+        }
     }
 
     @Test

@@ -814,7 +814,7 @@ fun FileViewerScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (previewKind != null && effectiveSourceText != null) {
                         Text(
-                            text = if (isPreviewRendered) KettuStrings.t("Source") else KettuStrings.t("Preview"),
+                            text = if (isPreviewRendered) KettuStrings.t("Source (code)") else KettuStrings.t("Preview"),
                             style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.primaryInk,
                             modifier = Modifier

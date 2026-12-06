@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import sh.kettu.android.app.KettuStrings
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -210,7 +211,7 @@ class DustCoordinator(
                     },
                     settle = { _, _ -> },
                     onError = { err ->
-                        val msg = err.message ?: "Failed to delete chat"
+                        val msg = err.message ?: KettuStrings.t("Failed to delete chat")
                         host.reportActionError(msg)
                         onError(msg)
                     },

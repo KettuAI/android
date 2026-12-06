@@ -1177,7 +1177,7 @@ private fun ProjectTreeNodeItem(
             ),
             SwipeRowAction(
                 icon = KettuIcon.CheckDouble,
-                label = if (session.isUnread) KettuStrings.t("Read") else KettuStrings.t("Unread"),
+                label = if (session.isUnread) KettuStrings.t("Read (mark read)") else KettuStrings.t("Unread"),
                 backgroundColor = colors.control,
                 onClick = { onMarkSessionReadToggle(session) },
             ),
@@ -1346,7 +1346,7 @@ private fun ProjectTreeNodeItem(
                                             suggestion.title ?: suggestion.task,
                                         )
                                         waitingAsk != null -> requestHeadline(waitingAsk)
-                                        else -> KettuStrings.t("Waiting for you")
+                                        else -> KettuStrings.t("Waiting for you (board)")
                                     }
                                     KettuIconView(icon = askIcon, size = 13.dp, tint = colors.attDot)
                                     Text(
@@ -1379,7 +1379,7 @@ private fun ProjectTreeNodeItem(
                                 }
                                 session?.lastTurn?.reason == LastTurn.Reason.LIMIT -> {
                                     val lim = session.lastTurn?.limit
-                                    val label = lim?.label?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Plan")
+                                    val label = lim?.label?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Subscription plan")
                                     val reset = lim?.resetsAt?.let { formatLimitResetShort(it, nowMs) }
                                     Text(
                                         text = if (reset != null) "${KettuStrings.tf("%@ limit", label)} · $reset"

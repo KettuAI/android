@@ -688,7 +688,7 @@ fun ArtifactViewerScreen(
                     ViewerBarButton(
                         icon = if (showDocumentSource) KettuIcon.Doc else KettuIcon.Code,
                         active = showDocumentSource,
-                        contentDescription = KettuStrings.t("Source"),
+                        contentDescription = KettuStrings.t("Source (code)"),
                         onClick = { showDocumentSource = !showDocumentSource },
                     )
                 }

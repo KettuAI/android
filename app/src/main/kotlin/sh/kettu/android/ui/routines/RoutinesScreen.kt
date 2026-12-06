@@ -3286,9 +3286,14 @@ private fun ScheduleEditorCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             val quickMinutes = if (intervalUseHours) {
-                                listOf(60 to "1h", 120 to "2h", 180 to "3h", 240 to "4h", 360 to "6h", 720 to "12h")
+                                listOf(60, 120, 180, 240, 360, 720).map { mins ->
+                                    val hrs = mins / 60
+                                    mins to if (isZh) "${hrs} 小时" else "${hrs}h"
+                                }
                             } else {
-                                listOf(5 to "5m", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m", 90 to "90m")
+                                listOf(5, 15, 30, 45, 60, 90).map { mins ->
+                                    mins to if (isZh) "${mins} 分钟" else "${mins}m"
+                                }
                             }
                             quickMinutes.forEach { (mins, label) ->
                                 FilterChipPill(
@@ -3418,7 +3423,7 @@ private fun ScheduleEditorCard(
                                 color = colors.ink3,
                             )
                             if (item.shift == ScheduledRun.Shift.GAP) {
-                                KettuTag(text = "DST", color = colors.warning, background = colors.warningTint)
+                                KettuTag(text = KettuStrings.t("DST"), color = colors.warning, background = colors.warningTint)
                             }
                         }
                     }

@@ -1696,7 +1696,7 @@ private fun ToolDiffReviewItem(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     val (tagLabel, tagInk, tagBg) = when (diff.kind) {
-                        SessionMcpToolDiff.Kind.ADDED -> Triple(KettuStrings.t("New"), colors.primaryInk, colors.primaryBg)
+                        SessionMcpToolDiff.Kind.ADDED -> Triple(KettuStrings.t("New (added)"), colors.primaryInk, colors.primaryBg)
                         SessionMcpToolDiff.Kind.CHANGED -> Triple(KettuStrings.t("Changed"), colors.warning, colors.warningTint)
                         SessionMcpToolDiff.Kind.REMOVED -> Triple(KettuStrings.t("Removed"), colors.ink2, colors.subtle)
                     }

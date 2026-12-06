@@ -3549,7 +3549,7 @@ private fun BotChangeRequestBody(
         val subtitleParts = buildList {
             add(
                 when (entry.action) {
-                    BotChangeEntry.Action.CREATE -> KettuStrings.t("New")
+                    BotChangeEntry.Action.CREATE -> KettuStrings.t("New (create)")
                     BotChangeEntry.Action.UPDATE -> KettuStrings.t("Update")
                     BotChangeEntry.Action.DELETE -> KettuStrings.t("Delete")
                     BotChangeEntry.Action.ROLE_EDIT -> "ROLE.md"

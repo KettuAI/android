@@ -331,12 +331,14 @@ internal fun TaskSummary.toSegmentStates(): List<SegmentStepState> =
 internal fun formatRelativeClock(epochMs: Double, nowMs: Long = System.currentTimeMillis()): String {
     if (epochMs <= 0.0) return ""
     val diffSec = ((nowMs - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
+    val isZh = KettuStrings.isChinese()
+    val locale = if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.US
     return when {
         diffSec < 60L -> KettuStrings.t("Now")
         diffSec < 3600L -> KettuStrings.tf("%lld min", diffSec / 60L)
-        diffSec < 86_400L -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMs.toLong()))
+        diffSec < 86_400L -> SimpleDateFormat("HH:mm", locale).format(Date(epochMs.toLong()))
         diffSec < 7 * 86_400L -> KettuStrings.tf("%lld d", diffSec / 86_400L)
-        else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(epochMs.toLong()))
+        else -> SimpleDateFormat(if (isZh) "M月d日" else "MMM d", locale).format(Date(epochMs.toLong()))
     }
 }
 
@@ -346,9 +348,9 @@ internal fun formatShortAgo(epochMs: Double, nowMs: Long = System.currentTimeMil
     val diffSec = ((nowMs - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
     return when {
         diffSec < 60L -> KettuStrings.t("Now")
-        diffSec < 3600L -> "${diffSec / 60L}m"
-        diffSec < 86_400L -> "${diffSec / 3600L}h"
-        else -> "${diffSec / 86_400L}d"
+        diffSec < 3600L -> KettuStrings.tf("%lld min", diffSec / 60L)
+        diffSec < 86_400L -> KettuStrings.tf("%lld h", diffSec / 3600L)
+        else -> KettuStrings.tf("%lld d", diffSec / 86_400L)
     }
 }
 
@@ -356,10 +358,11 @@ internal fun formatElapsedSince(startedAtMs: Double): String {
     val diffSec = ((System.currentTimeMillis() - startedAtMs.toLong()) / 1000L).coerceAtLeast(0L)
     val mins = diffSec / 60L
     val secs = diffSec % 60L
+    val isZh = KettuStrings.isChinese()
     return when {
-        mins >= 60L -> "${mins / 60L}h ${mins % 60L}m"
-        mins > 0L -> "${mins}m ${secs}s"
-        else -> "${secs}s"
+        mins >= 60L -> if (isZh) "${mins / 60L} 小时 ${mins % 60L} 分钟" else "${mins / 60L}h ${mins % 60L}m"
+        mins > 0L -> if (isZh) "${mins} 分 ${secs} 秒" else "${mins}m ${secs}s"
+        else -> if (isZh) "${secs} 秒" else "${secs}s"
     }
 }
 
@@ -411,7 +414,7 @@ internal fun formatAbnormalTurnLine(
     if (lastTurn == null) return null
     return when (lastTurn.reason) {
         LastTurn.Reason.LIMIT -> {
-            val label = lastTurn.limit?.label?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Plan")
+            val label = lastTurn.limit?.label?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Subscription plan")
             val reset = lastTurn.limit?.resetsAt
                 ?.let { formatLimitResetTime(it, nowMs = nowMs, zoneId = zoneId) }
                 ?.takeIf { it.isNotBlank() }

@@ -1192,7 +1192,7 @@ private fun BotSettingsEntriesTab(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = if (wh.enabled) KettuStrings.t("Enabled") else KettuStrings.t("Disabled"),
+                                    text = if (wh.enabled) KettuStrings.t("Enabled (status)") else KettuStrings.t("Disabled"),
                                     style = KettuType.tag,
                                     color = if (wh.enabled) colors.success else colors.ink3,
                                 )

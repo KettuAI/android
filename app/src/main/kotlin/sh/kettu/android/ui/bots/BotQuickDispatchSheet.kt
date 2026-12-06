@@ -278,7 +278,7 @@ fun BotQuickDispatchSheet(
             }
 
             // Task title & prompt
-            BotFormSectionCard(title = KettuStrings.t("Task")) {
+            BotFormSectionCard(title = KettuStrings.t("Bot task")) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -395,7 +395,7 @@ fun BotQuickDispatchSheet(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     val opt = selectedOption ?: return@KettuButton
-                    val cleanTitle = derivedTitle.ifBlank { KettuStrings.t("Task") }
+                    val cleanTitle = derivedTitle.ifBlank { KettuStrings.t("Bot task") }
                     dispatching = true
                     error = null
                     scope.launch {

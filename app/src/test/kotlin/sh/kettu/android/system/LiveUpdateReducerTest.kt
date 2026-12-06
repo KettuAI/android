@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import sh.kettu.android.app.KettuStrings
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
@@ -202,9 +203,19 @@ class LiveUpdateReducerTest {
         assertEquals(LiveUpdatePhase.ERROR, state.phase)
         assertEquals("5-hour", state.limitLabel)
         assertEquals(resetsAt, state.limitResetsAtMs)
-        assertEquals("1h 20m", LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, now))
-        assertEquals("1h20m", LiveUpdateReducer.formatShortLimitCountdown(state.limitResetsAtMs, now))
-        assertNull(LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, resetsAt + 1_000L))
+        val prevLocale = KettuStrings.currentLocale
+        try {
+            KettuStrings.currentLocale = "en"
+            assertEquals("1h 20m", LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, now))
+            assertEquals("1h20m", LiveUpdateReducer.formatShortLimitCountdown(state.limitResetsAtMs, now))
+            assertNull(LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, resetsAt + 1_000L))
+
+            KettuStrings.currentLocale = "zh-CN"
+            assertEquals("1 小时 20 分钟", LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, now))
+            assertEquals("1时20分", LiveUpdateReducer.formatShortLimitCountdown(state.limitResetsAtMs, now))
+        } finally {
+            KettuStrings.currentLocale = prevLocale
+        }
     }
 
     @Test

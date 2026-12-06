@@ -434,7 +434,7 @@ private fun DiscoverServerRow(
 ) {
     val actionLabel = when {
         server.spec.oauthFlow != null -> KettuStrings.t("Connect")
-        server.spec.inputs.isNotEmpty() -> KettuStrings.t("Set up")
+        server.spec.inputs.isNotEmpty() -> KettuStrings.t("Set up (action)")
         else -> KettuStrings.t("Install")
     }
     val sub = buildList {

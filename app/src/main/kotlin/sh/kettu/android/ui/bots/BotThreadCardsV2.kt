@@ -163,7 +163,7 @@ private fun BotReceiptJobRow(
 ) {
     val colors = Palette.colors
     val status = liveRequest?.status ?: job.status
-    val title = (liveRequest?.title ?: job.title).ifBlank { KettuStrings.t("Task") }
+    val title = (liveRequest?.title ?: job.title).ifBlank { KettuStrings.t("Bot task") }
     val projectLabel = when {
         job.workspace == true -> KettuStrings.t("Bot space")
         job.projectName.isNotBlank() -> job.projectName
