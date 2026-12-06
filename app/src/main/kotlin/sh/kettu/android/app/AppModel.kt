@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +38,7 @@ import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
+import sh.kettu.android.system.LivePendingApproval
 import sh.kettu.android.system.LiveSessionDigest
 import sh.kettu.android.system.LiveSessionSnapshot
 import sh.kettu.android.system.LiveUpdateMarkdown
@@ -94,6 +96,7 @@ import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SiteIconStore
 import sh.kettu.kit.push.HostAttention
@@ -363,6 +366,8 @@ class AppModel(val context: Context) {
     private val liveOutputsFetchedPlanByKey = LinkedHashMap<String, String>()
     private val liveOutputsFetchedTerminalByKey = LinkedHashMap<String, String>()
     private val liveDigestInFlightKeys = LinkedHashSet<String>()
+    /** 记录各会话最新待审批请求的快捷操作载荷与可读摘要，供流体云展开卡片挂载快捷审批按钮。 */
+    private val livePendingApprovalsByKey = java.util.concurrent.ConcurrentHashMap<String, LivePendingApproval>()
 
     init {
         KettuStrings.currentLocale = _state.value.language
@@ -457,6 +462,12 @@ class AppModel(val context: Context) {
                 syncWidgetsAndLiveNotifications()
             }
         }
+        // 当用户切换「允许前需生物识别验证」开关时，立即同步刷新流体云展开卡上的「允许一次」按钮可见性
+        scope.launch {
+            lock.confirmApprovals.drop(1).collect {
+                syncWidgetsAndLiveNotifications()
+            }
+        }
     }
 
     /**
@@ -484,6 +495,16 @@ class AppModel(val context: Context) {
             }
             val hostName = host.state.value.name
             if (attention.kind == HostAttention.Kind.PERMISSION) {
+                // 缓存主会话最新待审批摘要与 allowOnce 载荷，以便流体云展开卡同步挂载快捷「拒绝 / 允许一次」按钮
+                val approvalKey = "${host.id}:${attention.sessionId}"
+                val cleanBody = attention.body.trim().takeIf { it.isNotEmpty() }
+                if (attention.allowOnce != null || cleanBody != null) {
+                    livePendingApprovalsByKey[approvalKey] = LivePendingApproval(
+                        allowOnce = attention.allowOnce,
+                        summary = cleanBody,
+                    )
+                    syncWidgetsAndLiveNotifications()
+                }
                 notifications.showApprovalNotification(
                     hostId = host.id,
                     hostName = hostName,
@@ -1889,11 +1910,19 @@ class AppModel(val context: Context) {
 
         val snapshots = ArrayList<LiveSessionSnapshot>()
         val presentKeys = LinkedHashSet<String>()
+        val waitingKeys = LinkedHashSet<String>()
         for (h in allHosts) {
             val hostState = h.state.value
             val choices = h.cachedNotificationChoices
             val agentNames = hostState.agents.associate { it.id to it.name }
             for (s in hostState.sessions) {
+                val key = "${h.id}:${s.id}"
+                val isSessionWaiting = s.permissionCount > 0 || s.status == SessionStatus.AWAITING_PERMISSION
+                if (isSessionWaiting) {
+                    waitingKeys.add(key)
+                } else {
+                    livePendingApprovalsByKey.remove(key)
+                }
                 val snap = LiveSessionSnapshot(
                     hostId = h.id,
                     hostName = hostState.name,
@@ -1916,11 +1945,13 @@ class AppModel(val context: Context) {
                     isShowingInForeground = h.isShowing(s.id),
                     choices = choices,
                     hostOnline = h.isOnline,
+                    pendingApproval = if (isSessionWaiting) livePendingApprovalsByKey[key] else null,
                 )
                 snapshots.add(snap)
                 presentKeys.add(snap.key)
             }
         }
+        livePendingApprovalsByKey.keys.retainAll(waitingKeys)
 
         pruneLiveDigests(presentKeys)
         val liveFeatureEnabled = notifications.enabled && notifications.liveUpdatesEnabled && notifications.hasPermission()
@@ -1934,6 +1965,7 @@ class AppModel(val context: Context) {
                     appInForeground = appInForeground,
                     showLockScreenDetails = notifications.showLockScreenDetails,
                     nowMs = nowMs,
+                    requireBiometricForAllow = lock.confirmApprovals.value,
                 )
             } else {
                 liveUpdateReducer.reset()
@@ -2191,6 +2223,7 @@ class AppModel(val context: Context) {
         liveOutputsFetchedPlanByKey.keys.removeAll { it.startsWith(prefix) }
         liveOutputsFetchedTerminalByKey.keys.removeAll { it.startsWith(prefix) }
         liveDigestInFlightKeys.removeAll { it.contains(prefix) }
+        livePendingApprovalsByKey.keys.removeAll { it.startsWith(prefix) }
     }
 
     private fun clearAllLiveDigests() {
@@ -2199,6 +2232,7 @@ class AppModel(val context: Context) {
         liveOutputsFetchedPlanByKey.clear()
         liveOutputsFetchedTerminalByKey.clear()
         liveDigestInFlightKeys.clear()
+        livePendingApprovalsByKey.clear()
     }
 
     private fun formatResetCountdown(resetsAtMs: Double): String {

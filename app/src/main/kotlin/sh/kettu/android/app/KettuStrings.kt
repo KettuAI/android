@@ -7679,6 +7679,7 @@ object KettuStrings {
         m["Video"] = "视频"
         m["Video, %@"] = "视频，%@"
         m["View"] = "查看"
+        m["View all requests"] = "打开总览"
         m["View as others"] = "以别人的视角看"
         m["View changes"] = "查看更改"
         m["View file"] = "查看文件"
