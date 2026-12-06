@@ -77,6 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -86,12 +87,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.ParentDataModifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -102,7 +102,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -2154,6 +2154,20 @@ private fun InteractiveCanvasArtifactView(
             panY = (viewportH - ph * fitZ) / 2f - placed.y.toFloat() * fitZ
         }
 
+        fun zoomAroundViewportCenter(factor: Float) {
+            val next = computeCanvasZoomAroundAnchor(
+                currentZoom = zoom,
+                currentPanX = panX,
+                currentPanY = panY,
+                zoomFactor = factor,
+                anchorX = viewportW / 2f,
+                anchorY = viewportH / 2f,
+            )
+            zoom = next.zoom
+            panX = next.panX
+            panY = next.panY
+        }
+
         LaunchedEffect(activeSheetId, layout, viewportW, viewportH) {
             if (!initialized && (layout.pages.isNotEmpty() || layout.notes.isNotEmpty())) {
                 initialized = true
@@ -2165,13 +2179,22 @@ private fun InteractiveCanvasArtifactView(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
                 .pointerInput(activeSheetId, layout) {
                     detectTransformGestures { centroid, pan, gestureZoom, _ ->
-                        val nextZoom = (zoom * gestureZoom).coerceIn(0.10f, 3.0f)
-                        val ratio = nextZoom / zoom
-                        panX = centroid.x - (centroid.x - panX) * ratio + pan.x
-                        panY = centroid.y - (centroid.y - panY) * ratio + pan.y
-                        zoom = nextZoom
+                        val next = computeCanvasZoomAroundAnchor(
+                            currentZoom = zoom,
+                            currentPanX = panX,
+                            currentPanY = panY,
+                            zoomFactor = gestureZoom,
+                            anchorX = centroid.x,
+                            anchorY = centroid.y,
+                            panDeltaX = pan.x,
+                            panDeltaY = pan.y,
+                        )
+                        zoom = next.zoom
+                        panX = next.panX
+                        panY = next.panY
                     }
                 }
                 .pointerInput(activeSheetId, layout) {
@@ -2312,7 +2335,7 @@ private fun InteractiveCanvasArtifactView(
                 }
             }
 
-            // 2) 页面画框节点（PlacedPage）：顶部画框名 + 尺寸标签 + 内嵌真实 WebView 缩略预览（最多 8 个实时视图，对齐 iOS liveLimit）
+            // 2) 页面画框、便签与图钉：放入无界画布世界层，彻底绕开父 Box 屏幕宽高钳制导致放大裁切
             val livePageIndices = remember(layout.pages, selectedPageIndex, panX, panY, zoom, viewportW, viewportH) {
                 val centerWorldX = ((viewportW / 2f) - panX) / zoom
                 val centerWorldY = ((viewportH / 2f) - panY) / zoom
@@ -2332,226 +2355,239 @@ private fun InteractiveCanvasArtifactView(
                     .toSet()
             }
 
-            layout.pages.forEachIndexed { idx, placed ->
-                val sx = (placed.x.toFloat() * zoom + panX).roundToInt()
-                val sy = (placed.y.toFloat() * zoom + panY).roundToInt()
-                val frameWidthPx = (placed.page.width.toFloat() * zoom).coerceAtLeast(24f)
-                val frameHeightPx = (placed.page.height.toFloat() * zoom).coerceAtLeast(24f)
-                val wDp = with(density) { frameWidthPx.toDp() }
-                val hDp = with(density) { frameHeightPx.toDp() }
-                val isSelected = idx == selectedPageIndex
-                val drawingAgent = activeSessions.firstOrNull {
-                    it.editing && (it.focus?.page == placed.page.id || it.focus?.path == placed.page.file)
-                }
-                val pageTitle = placed.page.name ?: KettuStrings.tf("Page %lld", placed.page.number)
-                val labelOffsetY = with(density) { 22.dp.roundToPx() }
+            val stickyBg = if (colors.isDark) Color(0xFF5A4812) else Color(0xFFFFF0B3)
+            val stickyInk = if (colors.isDark) Color(0xFFFDEEB5) else Color(0xFF4D3B00)
+            val coordRegex = remember { Regex("""@\((-?\d+),(-?\d+)\)""") }
 
-                // 画框正上方标题与尺寸（始终保持屏幕清晰字号，不随缩放糊掉）
-                if (wDp >= 64.dp) {
-                    Row(
-                        modifier = Modifier
-                            .offset { IntOffset(sx, sy - labelOffsetY) }
-                            .width(wDp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = pageTitle,
-                            style = KettuType.tag.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (isSelected) colors.control else colors.ink2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (isSelected && wDp >= 120.dp) {
-                            Text(
-                                text = "${placed.page.width.toInt()}×${placed.page.height.toInt()}",
-                                style = KettuType.tag.copy(fontSize = 10.sp),
-                                color = colors.faint,
-                                maxLines = 1,
-                            )
-                        }
+            CanvasWorldStage(modifier = Modifier.fillMaxSize()) {
+                layout.pages.forEachIndexed { idx, placed ->
+                    val frame = computeCanvasWorldFrameBounds(
+                        worldX = placed.x,
+                        worldY = placed.y,
+                        worldWidth = placed.page.width,
+                        worldHeight = placed.page.height,
+                        zoom = zoom,
+                        panX = panX,
+                        panY = panY,
+                    )
+                    val wDp = with(density) { frame.widthPx.toDp() }
+                    val isSelected = idx == selectedPageIndex
+                    val drawingAgent = activeSessions.firstOrNull {
+                        it.editing && (it.focus?.page == placed.page.id || it.focus?.path == placed.page.file)
                     }
-                }
+                    val pageTitle = placed.page.name ?: KettuStrings.tf("Page %lld", placed.page.number)
+                    val labelOffsetY = with(density) { 22.dp.roundToPx() }
 
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(sx, sy) }
-                        .size(width = wDp, height = hDp)
-                        .shadow(if (isSelected) 10.dp else 4.dp, RoundedCornerShape(8.dp))
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (placed.page.blank) colors.subtle else Color.White)
-                        .border(
-                            width = if (isSelected) 2.dp else 0.75.dp,
-                            color = if (isSelected) colors.control else colors.line,
-                            shape = RoundedCornerShape(8.dp),
-                        )
-                        .clickable {
-                            if (selectedPageIndex == idx && !placed.page.blank && !placed.page.file.isNullOrBlank()) {
-                                focusedPageIndex = idx
-                            } else {
-                                selectedPageIndex = idx
-                            }
-                        },
-                ) {
-                    val pageFile = placed.page.file
-                    if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices) {
-                        key(placed.page.id ?: pageFile) {
-                            CanvasFramePreviewWebView(
-                                version = version,
-                                pageFile = pageFile,
-                                pageWidthCss = placed.page.width.toInt().coerceAtLeast(64),
-                                pageHeightCss = placed.page.height.toInt().coerceAtLeast(64),
-                                renderedWidthPx = frameWidthPx,
-                                renderedHeightPx = frameHeightPx,
-                                fetchFile = fetchFile,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                    // 画框正上方标题与尺寸（始终保持屏幕清晰字号，且宽度随完整画框尺寸铺开不提前截断）
+                    if (wDp >= 64.dp) {
+                        Row(
+                            modifier = Modifier.canvasWorldPlacement(
+                                x = frame.leftPx,
+                                y = frame.topPx - labelOffsetY,
+                                fixedWidthPx = frame.widthPx,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
                                 text = pageTitle,
-                                style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.ink,
+                                style = KettuType.tag.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (isSelected) colors.control else colors.ink2,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
-                            Text(
-                                text = "${placed.page.width.toInt()}×${placed.page.height.toInt()}",
-                                style = KettuType.tag,
-                                color = colors.ink3,
-                                maxLines = 1,
-                            )
-                            if (placed.page.blank) {
-                                Spacer(Modifier.height(4.dp))
+                            if (isSelected && wDp >= 120.dp) {
                                 Text(
-                                    text = KettuStrings.t("Drawing…"),
-                                    style = KettuType.tag,
+                                    text = "${placed.page.width.toInt()}×${placed.page.height.toInt()}",
+                                    style = KettuType.tag.copy(fontSize = 10.sp),
                                     color = colors.faint,
+                                    maxLines = 1,
                                 )
                             }
                         }
                     }
 
-                    // Agent 正在绘制该画框时的名牌徽章
-                    if (drawingAgent != null) {
-                        val aid = host.sessionSummary(drawingAgent.sessionId)?.agentId
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .clip(CircleShape)
-                                .background(colors.inkFill)
-                                .clickable { onOpenSession(drawingAgent.sessionId) }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (aid != null) AgentMark(agentId = aid, size = 12.dp)
-                            Text(
-                                text = artifactHostAgentName(host, aid),
-                                style = KettuType.tag,
-                                color = colors.onFill,
+                    Box(
+                        modifier = Modifier
+                            .canvasWorldPlacement(
+                                x = frame.leftPx,
+                                y = frame.topPx,
+                                fixedWidthPx = frame.widthPx,
+                                fixedHeightPx = frame.heightPx,
                             )
-                        }
-                    }
-                }
-            }
-
-            // 3) 便签卡片与文本框节点（Sticky / Text）
-            val stickyBg = if (colors.isDark) Color(0xFF5A4812) else Color(0xFFFFF0B3)
-            val stickyInk = if (colors.isDark) Color(0xFFFDEEB5) else Color(0xFF4D3B00)
-            for (note in layout.notes) {
-                when (val k = note.kind) {
-                    is CanvasNote.Kind.Sticky -> {
-                        val sx = (k.x.toFloat() * zoom + panX).roundToInt()
-                        val sy = (k.y.toFloat() * zoom + panY).roundToInt()
-                        val wDp = with(density) { (k.width.toFloat() * zoom).coerceIn(64f, 420f).toDp() }
-                        val hDp = with(density) { (CanvasNote.stickyHeight(k.width).toFloat() * zoom).coerceIn(48f, 360f).toDp() }
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(sx, sy) }
-                                .widthIn(min = wDp, max = wDp)
-                                .heightIn(min = hDp)
-                                .shadow(4.dp, RoundedCornerShape(4.dp))
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(stickyBg)
-                                .alpha(if (k.done) 0.6f else 1f)
-                                .padding(8.dp),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = k.text,
-                                    style = KettuType.facts.copy(fontSize = (13f * zoom.coerceIn(0.75f, 1.3f)).sp),
-                                    color = stickyInk,
+                            .shadow(if (isSelected) 10.dp else 4.dp, RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (placed.page.blank) colors.subtle else Color.White)
+                            .border(
+                                width = if (isSelected) 2.dp else 0.75.dp,
+                                color = if (isSelected) colors.control else colors.line,
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .clickable {
+                                if (selectedPageIndex == idx && !placed.page.blank && !placed.page.file.isNullOrBlank()) {
+                                    focusedPageIndex = idx
+                                } else {
+                                    selectedPageIndex = idx
+                                }
+                            },
+                    ) {
+                        val pageFile = placed.page.file
+                        if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices) {
+                            key(placed.page.id ?: pageFile) {
+                                CanvasFramePreviewWebView(
+                                    version = version,
+                                    pageFile = pageFile,
+                                    pageWidthCss = placed.page.width.toInt().coerceAtLeast(64),
+                                    pageHeightCss = placed.page.height.toInt().coerceAtLeast(64),
+                                    renderedWidthPx = frame.widthPx,
+                                    renderedHeightPx = frame.heightPx,
+                                    fetchFile = fetchFile,
+                                    modifier = Modifier.fillMaxSize(),
                                 )
-                                note.by?.let { by ->
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = pageTitle,
+                                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${placed.page.width.toInt()}×${placed.page.height.toInt()}",
+                                    style = KettuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                )
+                                if (placed.page.blank) {
+                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = by,
+                                        text = KettuStrings.t("Drawing…"),
                                         style = KettuType.tag,
-                                        color = stickyInk.copy(alpha = 0.7f),
+                                        color = colors.faint,
                                     )
                                 }
                             }
-                            if (k.done) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.ok),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    KettuIconView(icon = KettuIcon.Check, size = 10.dp, tint = Color.White)
-                                }
+                        }
+
+                        // Agent 正在绘制该画框时的名牌徽章
+                        if (drawingAgent != null) {
+                            val aid = host.sessionSummary(drawingAgent.sessionId)?.agentId
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.inkFill)
+                                    .clickable { onOpenSession(drawingAgent.sessionId) }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (aid != null) AgentMark(agentId = aid, size = 12.dp)
+                                Text(
+                                    text = artifactHostAgentName(host, aid),
+                                    style = KettuType.tag,
+                                    color = colors.onFill,
+                                )
                             }
                         }
                     }
-                    is CanvasNote.Kind.Text -> {
-                        val sx = (k.x.toFloat() * zoom + panX).roundToInt()
-                        val sy = (k.y.toFloat() * zoom + panY).roundToInt()
-                        Text(
-                            text = k.text,
-                            fontSize = (k.size.toFloat() * zoom).coerceIn(10f, 44f).sp,
-                            fontWeight = FontWeight.Medium,
-                            color = canvasNoteColor(note.color, colors.isDark),
-                            modifier = Modifier.offset { IntOffset(sx, sy) },
+                }
+
+                // 3) 便签卡片与文本框节点（Sticky / Text）
+                for (note in layout.notes) {
+                    when (val k = note.kind) {
+                        is CanvasNote.Kind.Sticky -> {
+                            val sx = (k.x.toFloat() * zoom + panX).roundToInt()
+                            val sy = (k.y.toFloat() * zoom + panY).roundToInt()
+                            val wDp = with(density) { (k.width.toFloat() * zoom).coerceIn(64f, 420f).toDp() }
+                            val hDp = with(density) { (CanvasNote.stickyHeight(k.width).toFloat() * zoom).coerceIn(48f, 360f).toDp() }
+                            Box(
+                                modifier = Modifier
+                                    .canvasWorldPlacement(x = sx, y = sy)
+                                    .widthIn(min = wDp, max = wDp)
+                                    .heightIn(min = hDp)
+                                    .shadow(4.dp, RoundedCornerShape(4.dp))
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(stickyBg)
+                                    .alpha(if (k.done) 0.6f else 1f)
+                                    .padding(8.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = k.text,
+                                        style = KettuType.facts.copy(fontSize = (13f * zoom.coerceIn(0.75f, 1.3f)).sp),
+                                        color = stickyInk,
+                                    )
+                                    note.by?.let { by ->
+                                        Text(
+                                            text = by,
+                                            style = KettuType.tag,
+                                            color = stickyInk.copy(alpha = 0.7f),
+                                        )
+                                    }
+                                }
+                                if (k.done) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.ok),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        KettuIconView(icon = KettuIcon.Check, size = 10.dp, tint = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                        is CanvasNote.Kind.Text -> {
+                            val sx = (k.x.toFloat() * zoom + panX).roundToInt()
+                            val sy = (k.y.toFloat() * zoom + panY).roundToInt()
+                            Text(
+                                text = k.text,
+                                fontSize = (k.size.toFloat() * zoom).coerceIn(10f, 44f).sp,
+                                fontWeight = FontWeight.Medium,
+                                color = canvasNoteColor(note.color, colors.isDark),
+                                modifier = Modifier.canvasWorldPlacement(x = sx, y = sy),
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+
+                // 4) 画布评论图钉展示（解析 @x,y 坐标或挂靠目标页面右上角）
+                threads.forEachIndexed { idx, thread ->
+                    val match = coordRegex.find(thread.anchor.text)
+                    val worldPos: Pair<Double, Double>? = if (match != null) {
+                        match.groupValues[1].toDouble() to match.groupValues[2].toDouble()
+                    } else {
+                        val page = thread.anchor.page?.let { p -> layout.pages.firstOrNull { it.page.number == p.number } }
+                            ?: layout.pages.firstOrNull()
+                        page?.let { (it.x + it.page.width - 18.0 - (idx % 4) * 28.0) to (it.y + 18.0) }
+                    }
+                    if (worldPos != null) {
+                        val sx = (worldPos.first.toFloat() * zoom + panX).roundToInt() - 12
+                        val sy = (worldPos.second.toFloat() * zoom + panY).roundToInt() - 12
+                        CommentPinBadge(
+                            number = idx + 1,
+                            resolved = thread.isResolved,
+                            modifier = Modifier
+                                .canvasWorldPlacement(x = sx, y = sy)
+                                .clickable(onClick = onTapPin),
                         )
                     }
-                    else -> Unit
-                }
-            }
-
-            // 4) 画布评论图钉展示（解析 @x,y 坐标或挂靠目标页面右上角）
-            val coordRegex = remember { Regex("""@\((-?\d+),(-?\d+)\)""") }
-            threads.forEachIndexed { idx, thread ->
-                val match = coordRegex.find(thread.anchor.text)
-                val worldPos: Pair<Double, Double>? = if (match != null) {
-                    match.groupValues[1].toDouble() to match.groupValues[2].toDouble()
-                } else {
-                    val page = thread.anchor.page?.let { p -> layout.pages.firstOrNull { it.page.number == p.number } }
-                        ?: layout.pages.firstOrNull()
-                    page?.let { (it.x + it.page.width - 18.0 - (idx % 4) * 28.0) to (it.y + 18.0) }
-                }
-                if (worldPos != null) {
-                    val sx = (worldPos.first.toFloat() * zoom + panX).roundToInt() - 12
-                    val sy = (worldPos.second.toFloat() * zoom + panY).roundToInt() - 12
-                    CommentPinBadge(
-                        number = idx + 1,
-                        resolved = thread.isResolved,
-                        modifier = Modifier
-                            .offset { IntOffset(sx, sy) }
-                            .clickable(onClick = onTapPin),
-                    )
                 }
             }
         }
@@ -2607,7 +2643,7 @@ private fun InteractiveCanvasArtifactView(
                 tint = colors.ink2,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable { zoom = (zoom * 0.8f).coerceAtLeast(0.1f) }
+                    .clickable { zoomAroundViewportCenter(0.8f) }
                     .padding(6.dp),
             )
             Text(
@@ -2625,7 +2661,7 @@ private fun InteractiveCanvasArtifactView(
                 tint = colors.ink2,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable { zoom = (zoom * 1.25f).coerceAtMost(3.0f) }
+                    .clickable { zoomAroundViewportCenter(1.25f) }
                     .padding(6.dp),
             )
             if (layout.pages.isNotEmpty()) {
@@ -2712,10 +2748,157 @@ private fun InteractiveCanvasArtifactView(
     }
 }
 
+/** 画布世界元素的无界布局指令：绕开父视口最大宽高钳制，按画布变换后的真实像素尺寸测量并按左上角摆放。 */
+private data class CanvasWorldPlacement(
+    val x: Int,
+    val y: Int,
+    val fixedWidthPx: Int? = null,
+    val fixedHeightPx: Int? = null,
+)
+
+private data class CanvasWorldPlacementModifier(
+    val placement: CanvasWorldPlacement,
+) : ParentDataModifier {
+    override fun Density.modifyParentData(parentData: Any?): Any = placement
+}
+
+private fun Modifier.canvasWorldPlacement(
+    x: Int,
+    y: Int,
+    fixedWidthPx: Int? = null,
+    fixedHeightPx: Int? = null,
+): Modifier = this.then(
+    CanvasWorldPlacementModifier(
+        CanvasWorldPlacement(
+            x = x,
+            y = y,
+            fixedWidthPx = fixedWidthPx,
+            fixedHeightPx = fixedHeightPx,
+        ),
+    ),
+)
+
+/**
+ * 无界画布世界层：
+ * - 自身尺寸严格贴合画布可视区并通过 `clipToBounds` 裁切溢出边缘；
+ * - 对内部画框、标题、便签等子项传入无上限（或指定精确像素）约束，
+ *   彻底避免 Compose `Modifier.size`/`Modifier.width` 被屏幕宽高钳制导致放大裁切，
+ *   同时避免 `requiredSize` 超屏时触发的自动居中偏移。
+ */
+@Composable
+private fun CanvasWorldStage(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = modifier.clipToBounds(),
+        content = content,
+    ) { measurables, constraints ->
+        val stageWidth = constraints.maxWidth.coerceAtLeast(1)
+        val stageHeight = constraints.maxHeight.coerceAtLeast(1)
+        val unboundedConstraints = Constraints()
+        val placements = measurables.map { measurable ->
+            val spec = measurable.parentData as? CanvasWorldPlacement
+            val childConstraints = when {
+                spec?.fixedWidthPx != null && spec.fixedHeightPx != null ->
+                    Constraints.fixed(
+                        spec.fixedWidthPx.coerceAtLeast(1),
+                        spec.fixedHeightPx.coerceAtLeast(1),
+                    )
+                spec?.fixedWidthPx != null ->
+                    Constraints(
+                        minWidth = spec.fixedWidthPx.coerceAtLeast(1),
+                        maxWidth = spec.fixedWidthPx.coerceAtLeast(1),
+                        minHeight = 0,
+                        maxHeight = Constraints.Infinity,
+                    )
+                else -> unboundedConstraints
+            }
+            measurable.measure(childConstraints) to spec
+        }
+        layout(stageWidth, stageHeight) {
+            placements.forEach { (placeable, spec) ->
+                placeable.place(spec?.x ?: 0, spec?.y ?: 0)
+            }
+        }
+    }
+}
+
+/**
+ * 画布画框原生等比缩放容器：
+ * - 容器自身尺寸跟随画框实时缩放像素（例如放大到 2192×1550），确保 `AndroidViewHolder` 覆盖完整画框范围，
+ *   当画框大幅平移滑出屏幕左侧/顶部时，原生 `ViewGroup.getChildVisibleRect` 仍能结合 `webView` 缩放矩阵
+ *   精确计算可见瓦片区域，杜绝放大拖动后的局部白块或瓦片裁切；
+ * - 内部子 `WebView` 尺寸始终锁定在受限基准尺寸 `surfaceWidthPx × surfaceHeightPx`，缩放期间零 Chromium 重排；
+ * - 透传全部触控事件，确保外层画布手势 100% 流畅响应。
+ */
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+private class CanvasScaledWebContainer(
+    context: Context,
+    private val surfaceWidthPx: Int,
+    private val surfaceHeightPx: Int,
+    val webView: WebView,
+) : ViewGroup(context) {
+    init {
+        clipChildren = false
+        clipToPadding = false
+        isClickable = false
+        isFocusable = false
+        isFocusableInTouchMode = false
+        addView(webView, LayoutParams(surfaceWidthPx, surfaceHeightPx))
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
+
+    override fun onTouchEvent(event: android.view.MotionEvent?): Boolean = false
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val containerWidth = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val containerHeight = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+        if (
+            webView.measuredWidth != surfaceWidthPx ||
+            webView.measuredHeight != surfaceHeightPx ||
+            webView.isLayoutRequested
+        ) {
+            webView.measure(
+                MeasureSpec.makeMeasureSpec(surfaceWidthPx, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(surfaceHeightPx, MeasureSpec.EXACTLY),
+            )
+        }
+        setMeasuredDimension(containerWidth, containerHeight)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        if (
+            webView.left != 0 ||
+            webView.top != 0 ||
+            webView.right != surfaceWidthPx ||
+            webView.bottom != surfaceHeightPx ||
+            webView.isLayoutRequested
+        ) {
+            webView.layout(0, 0, surfaceWidthPx, surfaceHeightPx)
+        }
+        applyPreviewScale(r - l, b - t)
+    }
+
+    fun applyPreviewScale(containerWidthPx: Int, containerHeightPx: Int) {
+        val scale = computeCanvasPreviewScale(
+            containerWidthPx = containerWidthPx,
+            containerHeightPx = containerHeightPx,
+            surfaceWidthPx = surfaceWidthPx,
+            surfaceHeightPx = surfaceHeightPx,
+        )
+        if (webView.pivotX != 0f) webView.pivotX = 0f
+        if (webView.pivotY != 0f) webView.pivotY = 0f
+        if (webView.scaleX != scale.scaleX) webView.scaleX = scale.scaleX
+        if (webView.scaleY != scale.scaleY) webView.scaleY = scale.scaleY
+    }
+}
+
 /**
  * 画布画框内嵌只读缩略预览 WebView：
- * - 以受限分辨率的稳定基准尺寸（MATCH_PARENT 确定宽高，避免 0px 塌陷与高频重排）渲染原画板宽度
- * - 外层通过 GPU `graphicsLayer` 实时等比缩放贴合画框尺寸，缩放/拖拽期间零重排且清晰不裁切
+ * - 以受限分辨率的稳定基准尺寸渲染原画板宽度，避免 0px 塌陷、高频重排与显存超限
+ * - 经由原生 `CanvasScaledWebContainer` 实时等比缩放铺满完整画框尺寸，放大与超屏平移均不裁切
  * - 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
@@ -2725,8 +2908,8 @@ private fun CanvasFramePreviewWebView(
     pageFile: String,
     pageWidthCss: Int,
     pageHeightCss: Int,
-    renderedWidthPx: Float,
-    renderedHeightPx: Float,
+    renderedWidthPx: Int,
+    renderedHeightPx: Int,
     fetchFile: suspend (Int, String) -> ByteArray,
     modifier: Modifier = Modifier,
 ) {
@@ -2787,148 +2970,142 @@ private fun CanvasFramePreviewWebView(
     var loadedKey by remember { mutableStateOf("") }
     var renderRecoveryNonce by remember { mutableIntStateOf(0) }
 
-    val scaleX = (renderedWidthPx / surface.widthPx.toFloat()).coerceAtLeast(0.01f)
-    val scaleY = (renderedHeightPx / surface.heightPx.toFloat()).coerceAtLeast(0.01f)
+    key(renderRecoveryNonce, surface.widthPx, surface.heightPx) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                // 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透到外层 Compose
+                val previewWebView = object : WebView(ctx) {
+                    override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
+                    override fun onTouchEvent(event: android.view.MotionEvent?): Boolean = false
+                }.apply {
+                    // 显式指定确定像素尺寸，避免默认 WRAP_CONTENT 导致 Chromium 将 html/body 高度塌陷为 0px
+                    layoutParams = ViewGroup.LayoutParams(surface.widthPx, surface.heightPx)
+                    setBackgroundColor(AndroidColor.TRANSPARENT)
+                    isClickable = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        allowUniversalAccessFromFileURLs = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        // 允许内部应用 overview/initialScale 缩放，同时禁用缩放控件并透传所有手势
+                        setSupportZoom(true)
+                        builtInZoomControls = false
+                        displayZoomControls = false
+                    }
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    setInitialScale(surface.initialScalePercent)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
-    Layout(
-        modifier = modifier,
-        content = {
-            key(renderRecoveryNonce, surface.widthPx, surface.heightPx) {
-                AndroidView(
-                    modifier = Modifier.graphicsLayer {
-                        transformOrigin = TransformOrigin(0f, 0f)
-                        this.scaleX = scaleX
-                        this.scaleY = scaleY
-                    },
-                    factory = { ctx ->
-                        // 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透到外层 Compose
-                        object : WebView(ctx) {
-                            override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
-                            override fun onTouchEvent(event: android.view.MotionEvent?): Boolean = false
-                        }.apply {
-                            // 显式指定确定像素尺寸，避免默认 WRAP_CONTENT 导致 Chromium 将 html/body 高度塌陷为 0px
-                            layoutParams = ViewGroup.LayoutParams(surface.widthPx, surface.heightPx)
-                            setBackgroundColor(AndroidColor.TRANSPARENT)
-                            isClickable = false
-                            isFocusable = false
-                            isFocusableInTouchMode = false
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                cacheMode = WebSettings.LOAD_NO_CACHE
-                                allowFileAccess = false
-                                allowContentAccess = false
-                                @Suppress("DEPRECATION")
-                                allowFileAccessFromFileURLs = false
-                                @Suppress("DEPRECATION")
-                                allowUniversalAccessFromFileURLs = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                useWideViewPort = true
-                                loadWithOverviewMode = true
-                                // 允许内部应用 overview/initialScale 缩放，同时禁用缩放控件并透传所有手势
-                                setSupportZoom(true)
-                                builtInZoomControls = false
-                                displayZoomControls = false
-                            }
-                            isVerticalScrollBarEnabled = false
-                            isHorizontalScrollBarEnabled = false
-                            setInitialScale(surface.initialScalePercent)
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
-
-                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                    val uri = request?.url ?: return null
-                                    val snapshot = mainDocRef.get()
-                                    return when (
-                                        val plan = planArtifactIntercept(
-                                            scheme = uri.scheme,
-                                            host = uri.host,
-                                            encodedPath = uri.encodedPath,
-                                            expectedVersion = snapshot.version,
-                                            expectedEntryPath = snapshot.entryPath,
-                                        )
-                                    ) {
-                                        ArtifactInterceptPlan.Forbidden -> WebResourceResponse(
-                                            "text/plain",
-                                            "UTF-8",
-                                            403,
-                                            "Forbidden",
-                                            artifactSecurityHeaders(isHtml = false),
-                                            ByteArrayInputStream(ByteArray(0)),
-                                        )
-                                        ArtifactInterceptPlan.MainDocument -> WebResourceResponse(
-                                            "text/html",
-                                            "UTF-8",
-                                            200,
-                                            "OK",
-                                            artifactSecurityHeaders(isHtml = true),
-                                            ByteArrayInputStream(snapshot.htmlBytes),
-                                        )
-                                        is ArtifactInterceptPlan.StaticFile -> {
-                                            val bytes = runCatching {
-                                                runBlocking(Dispatchers.IO) { currentFetchFile(plan.version, plan.path) }
-                                            }.getOrNull() ?: return WebResourceResponse(
-                                                "text/plain",
-                                                "UTF-8",
-                                                404,
-                                                "Not Found",
-                                                artifactSecurityHeaders(isHtml = false),
-                                                ByteArrayInputStream(ByteArray(0)),
-                                            )
-                                            val mime = normalizeArtifactMimeType(ArtifactPaths.contentType(plan.path))
-                                            val encoding = artifactResponseEncoding(mime)
-                                            WebResourceResponse(
-                                                mime,
-                                                encoding,
-                                                200,
-                                                "OK",
-                                                artifactSecurityHeaders(isHtml = ArtifactPaths.isHtml(plan.path)),
-                                                ByteArrayInputStream(bytes),
-                                            )
-                                        }
-                                        is ArtifactInterceptPlan.LocalEmpty -> WebResourceResponse(
-                                            "text/plain",
-                                            "UTF-8",
-                                            plan.statusCode,
-                                            plan.reason,
-                                            artifactSecurityHeaders(isHtml = false),
-                                            ByteArrayInputStream(ByteArray(0)),
-                                        )
-                                        ArtifactInterceptPlan.PassThrough -> null
-                                    }
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val uri = request?.url ?: return null
+                            val snapshot = mainDocRef.get()
+                            return when (
+                                val plan = planArtifactIntercept(
+                                    scheme = uri.scheme,
+                                    host = uri.host,
+                                    encodedPath = uri.encodedPath,
+                                    expectedVersion = snapshot.version,
+                                    expectedEntryPath = snapshot.entryPath,
+                                )
+                            ) {
+                                ArtifactInterceptPlan.Forbidden -> WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    403,
+                                    "Forbidden",
+                                    artifactSecurityHeaders(isHtml = false),
+                                    ByteArrayInputStream(ByteArray(0)),
+                                )
+                                ArtifactInterceptPlan.MainDocument -> WebResourceResponse(
+                                    "text/html",
+                                    "UTF-8",
+                                    200,
+                                    "OK",
+                                    artifactSecurityHeaders(isHtml = true),
+                                    ByteArrayInputStream(snapshot.htmlBytes),
+                                )
+                                is ArtifactInterceptPlan.StaticFile -> {
+                                    val bytes = runCatching {
+                                        runBlocking(Dispatchers.IO) { currentFetchFile(plan.version, plan.path) }
+                                    }.getOrNull() ?: return WebResourceResponse(
+                                        "text/plain",
+                                        "UTF-8",
+                                        404,
+                                        "Not Found",
+                                        artifactSecurityHeaders(isHtml = false),
+                                        ByteArrayInputStream(ByteArray(0)),
+                                    )
+                                    val mime = normalizeArtifactMimeType(ArtifactPaths.contentType(plan.path))
+                                    val encoding = artifactResponseEncoding(mime)
+                                    WebResourceResponse(
+                                        mime,
+                                        encoding,
+                                        200,
+                                        "OK",
+                                        artifactSecurityHeaders(isHtml = ArtifactPaths.isHtml(plan.path)),
+                                        ByteArrayInputStream(bytes),
+                                    )
                                 }
-
-                                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                                    loadedKey = ""
-                                    renderRecoveryNonce++
-                                    return true
-                                }
+                                is ArtifactInterceptPlan.LocalEmpty -> WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    plan.statusCode,
+                                    plan.reason,
+                                    artifactSecurityHeaders(isHtml = false),
+                                    ByteArrayInputStream(ByteArray(0)),
+                                )
+                                ArtifactInterceptPlan.PassThrough -> null
                             }
                         }
-                    },
-                    update = { web ->
-                        val key = "$renderRecoveryNonce|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}"
-                        if (loadedKey != key) {
-                            loadedKey = key
-                            web.setInitialScale(surface.initialScalePercent)
-                            web.loadUrl(pageUrl)
+
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            loadedKey = ""
+                            renderRecoveryNonce++
+                            return true
                         }
-                    },
-                    onRelease = { web ->
-                        web.stopLoading()
-                        web.destroy()
-                    },
-                )
-            }
-        },
-    ) { measurables, constraints ->
-        val w = constraints.maxWidth.coerceAtLeast(1)
-        val h = constraints.maxHeight.coerceAtLeast(1)
-        val childConstraints = Constraints.fixed(surface.widthPx, surface.heightPx)
-        val placeable = measurables.firstOrNull()?.measure(childConstraints)
-        layout(w, h) {
-            placeable?.place(0, 0)
-        }
+                    }
+                }
+                CanvasScaledWebContainer(
+                    context = ctx,
+                    surfaceWidthPx = surface.widthPx,
+                    surfaceHeightPx = surface.heightPx,
+                    webView = previewWebView,
+                ).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    applyPreviewScale(renderedWidthPx, renderedHeightPx)
+                }
+            },
+            update = { container ->
+                container.applyPreviewScale(renderedWidthPx, renderedHeightPx)
+                val key = "$renderRecoveryNonce|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}"
+                if (loadedKey != key) {
+                    loadedKey = key
+                    container.webView.setInitialScale(surface.initialScalePercent)
+                    container.webView.loadUrl(pageUrl)
+                }
+            },
+            onRelease = { container ->
+                container.webView.stopLoading()
+                container.removeView(container.webView)
+                container.webView.destroy()
+            },
+        )
     }
 }
 

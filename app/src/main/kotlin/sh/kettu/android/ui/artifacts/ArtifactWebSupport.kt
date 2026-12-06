@@ -195,12 +195,99 @@ internal fun prepareCanvasFramePreviewHtml(
     return Artifacts.withHeadEnd(withViewport, lockStyle)
 }
 
-/** 画布预览 WebView 的稳定逻辑/物理基准像素尺寸（用于硬件图层等比缩放，避免频繁触发布局重排与显存超限）。 */
+/** 画布预览 WebView 的稳定逻辑/物理基准像素尺寸（用于等比缩放，避免频繁触发布局重排与显存超限）。 */
 internal data class CanvasPreviewSurfaceSize(
     val widthPx: Int,
     val heightPx: Int,
     val initialScalePercent: Int,
 )
+
+/** 画布中某个画框在当前缩放和平移下的真实屏幕像素矩形（不受视口宽高钳制）。 */
+internal data class CanvasWorldFrameBounds(
+    val leftPx: Int,
+    val topPx: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+)
+
+/** 画布镜头缩放与平移状态。 */
+internal data class CanvasCameraTransform(
+    val zoom: Float,
+    val panX: Float,
+    val panY: Float,
+)
+
+/** 画布画框原生容器内 WebView 的等比缩放因子。 */
+internal data class CanvasPreviewScale(
+    val scaleX: Float,
+    val scaleY: Float,
+)
+
+/**
+ * 计算画布画框在当前镜头变换下的真实屏幕像素位置与尺寸：
+ * - 不以屏幕可视区宽高截断画框，避免放大超过屏幕尺寸后右侧或底部被强行裁切。
+ */
+internal fun computeCanvasWorldFrameBounds(
+    worldX: Double,
+    worldY: Double,
+    worldWidth: Double,
+    worldHeight: Double,
+    zoom: Float,
+    panX: Float,
+    panY: Float,
+    minEdgePx: Int = 24,
+): CanvasWorldFrameBounds {
+    val safeMin = minEdgePx.coerceAtLeast(1)
+    return CanvasWorldFrameBounds(
+        leftPx = (worldX.toFloat() * zoom + panX).roundToInt(),
+        topPx = (worldY.toFloat() * zoom + panY).roundToInt(),
+        widthPx = (worldWidth.toFloat() * zoom).roundToInt().coerceAtLeast(safeMin),
+        heightPx = (worldHeight.toFloat() * zoom).roundToInt().coerceAtLeast(safeMin),
+    )
+}
+
+/**
+ * 以指定屏幕锚点 `(anchorX, anchorY)` 为中心执行画布缩放（并可叠加本帧平移量），
+ * 保证双指捏合与底部缩放按钮均不会让当前查看区域跑偏。
+ */
+internal fun computeCanvasZoomAroundAnchor(
+    currentZoom: Float,
+    currentPanX: Float,
+    currentPanY: Float,
+    zoomFactor: Float,
+    anchorX: Float,
+    anchorY: Float,
+    panDeltaX: Float = 0f,
+    panDeltaY: Float = 0f,
+    minZoom: Float = 0.10f,
+    maxZoom: Float = 3.0f,
+): CanvasCameraTransform {
+    val safeCurrent = currentZoom.coerceAtLeast(0.001f)
+    val nextZoom = (safeCurrent * zoomFactor).coerceIn(minZoom, maxZoom)
+    val ratio = nextZoom / safeCurrent
+    return CanvasCameraTransform(
+        zoom = nextZoom,
+        panX = anchorX - (anchorX - currentPanX) * ratio + panDeltaX,
+        panY = anchorY - (anchorY - currentPanY) * ratio + panDeltaY,
+    )
+}
+
+/** 计算稳定基准尺寸的 WebView 填满当前画框像素尺寸所需的原生缩放系数。 */
+internal fun computeCanvasPreviewScale(
+    containerWidthPx: Int,
+    containerHeightPx: Int,
+    surfaceWidthPx: Int,
+    surfaceHeightPx: Int,
+): CanvasPreviewScale {
+    val safeContainerW = containerWidthPx.coerceAtLeast(1).toFloat()
+    val safeContainerH = containerHeightPx.coerceAtLeast(1).toFloat()
+    val safeSurfaceW = surfaceWidthPx.coerceAtLeast(1).toFloat()
+    val safeSurfaceH = surfaceHeightPx.coerceAtLeast(1).toFloat()
+    return CanvasPreviewScale(
+        scaleX = (safeContainerW / safeSurfaceW).coerceAtLeast(0.01f),
+        scaleY = (safeContainerH / safeSurfaceH).coerceAtLeast(0.01f),
+    )
+}
 
 /**
  * 计算画布画框内部 WebView 的稳定基准渲染尺寸：
