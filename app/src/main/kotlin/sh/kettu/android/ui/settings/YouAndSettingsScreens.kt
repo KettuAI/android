@@ -96,6 +96,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.BuildConfig
@@ -151,10 +152,11 @@ import sh.kettu.kit.account.SignInFailure
 import sh.kettu.kit.account.SignedInAccount
 import sh.kettu.kit.account.SignedOutReason
 import sh.kettu.kit.client.routines
-import sh.kettu.kit.model.PlanLimit
+import sh.kettu.kit.model.HostPlanSnapshot
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.RunningSendMode
+import sh.kettu.kit.model.pickFullestPlanLimit as pickKitFullestPlanLimit
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.OwnRelayStatus
@@ -182,7 +184,7 @@ internal const val KETTU_WEBSITE_URL = "https://www.kettu.sh"
 
 /** 获取当前设备向主机展示的默认设备名。 */
 internal fun effectiveDeviceName(chosen: String?): String =
-    chosen?.trim()?.takeIf { it.isNotEmpty() } ?: (Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android")
+    sh.kettu.android.app.effectiveDeviceName(chosen)
 
 /** 按当前界面语言返回语言名称（供 You 与 Appearance 行尾展示）。 */
 internal fun shownLanguageLabel(localeCode: String): String = when (localeCode) {
@@ -850,13 +852,22 @@ fun YouScreen(
     var notificationsAllowed by remember {
         mutableStateOf(app.notifications.hasPermission() && app.notifications.enabled)
     }
+    // 定期刷新当前时间，确保套餐限额窗口到达重置时间后立即与用量页同步归零
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMs = System.currentTimeMillis().toDouble()
+        }
+    }
 
-    // 切回页面时刷新系统通知权限和本地开关状态
+    // 切回页面时刷新系统通知权限、本地开关状态与限额判断基准时间
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsAllowed = app.notifications.hasPermission() && app.notifications.enabled
+                nowMs = System.currentTimeMillis().toDouble()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -894,9 +905,14 @@ fun YouScreen(
             ?: hostPairs.firstOrNull()
     }
 
-    // 统计全部主机中最满的套餐限额窗口（用于 Usage 行尾预览）
-    val fullestLimit = remember(hostPairs, ui.planLimitDisplayMode, langVersion) {
-        pickFullestPlanLimit(hostPairs, ui.planLimitDisplayMode)
+    // 按与用量页一致的筛选与归并口径统计最满的套餐限额窗口（用于 Usage 行尾预览）
+    val fullestLimit = remember(hostPairs, ui.hostFilter, ui.planLimitDisplayMode, nowMs, langVersion) {
+        pickFullestPlanLimit(
+            hosts = hostPairs.map { (host, st) -> HostPlanSnapshot(hostId = host.id, agents = st.agents) },
+            displayMode = ui.planLimitDisplayMode,
+            nowMs = nowMs,
+            hostFilter = ui.hostFilter,
+        )
     }
 
     val signedInAccount = accountStatus.accountOrNull
@@ -1710,42 +1726,37 @@ private fun YouGitHubStarCard(
     }
 }
 
-private data class FullestLimitInfo(
+internal data class FullestLimitInfo(
     val ratio: Float,
     val label: String,
     val showRemaining: Boolean,
 )
 
-private fun pickFullestPlanLimit(
-    hostPairs: List<Pair<HostModel, HostUiState>>,
+/**
+ * 复用 `kettu-kit` 共享的限额汇总函数计算设置页「用量」行尾预览：
+ * 与用量详情页共用 `hostFilter`、`listedAgents()`、`PlanReadings`、供应商限额及 `cardWindows(nowMs)` 过期归零逻辑。
+ */
+internal fun pickFullestPlanLimit(
+    hosts: List<HostPlanSnapshot>,
     displayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
+    nowMs: Double = System.currentTimeMillis().toDouble(),
+    hostFilter: String? = null,
 ): FullestLimitInfo? {
-    var best: Pair<String, PlanLimit>? = null
-    for ((_, st) in hostPairs) {
-        for (agent in st.agents) {
-            for (limit in agent.limits) {
-                val pct = if (limit.state == PlanLimit.State.REACHED) 100.0 else (limit.usedPercent ?: 0.0)
-                val curBest = best?.second?.let {
-                    if (it.state == PlanLimit.State.REACHED) 100.0 else (it.usedPercent ?: 0.0)
-                } ?: -1.0
-                if (pct > curBest) {
-                    val label = agent.account?.tier?.takeIf { it.isNotBlank() } ?: agent.name
-                    best = label to limit
-                }
-            }
-        }
-    }
-    val (name, limit) = best ?: return null
-    val usedPct = (if (limit.state == PlanLimit.State.REACHED) 100.0 else (limit.usedPercent ?: 0.0)).coerceIn(0.0, 100.0)
-    val usedInt = usedPct.roundToInt()
-    val shownInt = displayMode.shownPercent(usedInt)
+    val fullest = pickKitFullestPlanLimit(
+        hosts = hosts,
+        nowMs = nowMs,
+        hostFilter = hostFilter,
+    ) ?: return null
+    val window = fullest.window
+    val effectiveUsed = if (window.reached) 100 else window.percent.coerceIn(0, 100)
+    val shownInt = window.shownPercent(displayMode)
     val label = if (displayMode == PlanLimitDisplayMode.LEFT) {
-        KettuStrings.tf("%lld%% left · %@", shownInt, name)
+        KettuStrings.tf("%lld%% left · %@", shownInt, fullest.label)
     } else {
-        "$shownInt% · $name"
+        "$shownInt% · ${fullest.label}"
     }
     return FullestLimitInfo(
-        ratio = (usedPct / 100.0).toFloat(),
+        ratio = effectiveUsed / 100f,
         label = label,
         showRemaining = displayMode.showsRemaining,
     )
@@ -2338,6 +2349,12 @@ private fun AccountSettingsSubScreen(
                 app.setChosenDeviceName(if (next == (Build.MODEL ?: "Android")) null else next)
                 editingDeviceName = false
                 app.showToast(if (KettuStrings.isChinese()) "设备名称已更新" else "Device name updated")
+                if (signedIn != null && clients != null) {
+                    scope.launch {
+                        app.account.syncClientMetadata()
+                        reloadClients()
+                    }
+                }
             },
             onDismiss = { editingDeviceName = false },
         )

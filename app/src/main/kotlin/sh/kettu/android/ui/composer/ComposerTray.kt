@@ -58,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -99,10 +100,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -471,8 +470,34 @@ fun ComposerTray(
         onLauncherUnavailable = { msg -> host.reportActionError(msg) },
     )
 
+    // 显式维护 TextFieldValue（含选区与 IME composing），并在外部草稿变化时当帧同步，避免 1 帧滞后与光标停留在旧前缀
+    val rawDraft = sessionState.draft
+    val editorFocusRequester = remember { FocusRequester() }
+    var textFieldValue by remember(sessionState.ref.sessionId) {
+        mutableStateOf(programmaticDraftValue(rawDraft))
+    }
+    val draftSync = reconcileComposerDraft(
+        current = textFieldValue,
+        composedDraft = rawDraft,
+        latestModelDraft = sessionModel.state.value.draft,
+    )
+    val effectiveTextFieldValue = draftSync.value
+    if (draftSync.shouldCommit) {
+        SideEffect {
+            textFieldValue = draftSync.value
+        }
+    }
+    val draft = effectiveTextFieldValue.text
+
+    fun applyProgrammaticDraft(nextText: String, requestFocus: Boolean = false) {
+        textFieldValue = programmaticDraftValue(nextText)
+        sessionModel.updateDraft(nextText)
+        if (requestFocus) {
+            runCatching { editorFocusRequester.requestFocus() }
+        }
+    }
+
     // 解析当前草稿是否触发内联斜杠命令或 @ 提及补全
-    val draft = sessionState.draft
     val inlineCommandQuery = remember(draft) {
         if (draft.startsWith("/") && !draft.contains(' ') && !draft.contains('\n')) {
             draft.removePrefix("/")
@@ -577,17 +602,6 @@ fun ComposerTray(
                     }
                 }
             }
-        }
-    }
-
-    // Track TextFieldValue with explicit cursor placement (e.g. caret at end after accepting a suggestion).
-    val editorFocusRequester = remember { FocusRequester() }
-    var textFieldValue by remember(sessionState.ref.sessionId) {
-        mutableStateOf(TextFieldValue(text = draft, selection = TextRange(draft.length)))
-    }
-    LaunchedEffect(draft) {
-        if (textFieldValue.text != draft) {
-            textFieldValue = TextFieldValue(text = draft, selection = TextRange(draft.length))
         }
     }
 
@@ -774,7 +788,7 @@ fun ComposerTray(
             InlineSlashCommandPopup(
                 commands = inlineCommands,
                 onPick = { cmd ->
-                    sessionModel.updateDraft("/${cmd.name} ")
+                    applyProgrammaticDraft(slashCommandDraftText(cmd.name))
                     haptics.contextClick()
                 },
             )
@@ -793,24 +807,18 @@ fun ComposerTray(
                 pluginGroups = visiblePluginGroups,
                 loading = loadingProjectFiles || loadingPluginMentions,
                 onPickBrowserTab = { tab ->
-                    val replaced = replaceTrailingAtQuery(draft, "${tab.mentionToken} ")
-                    textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
-                    sessionModel.updateDraft(replaced)
+                    applyProgrammaticDraft(replaceTrailingAtQuery(draft, "${tab.mentionToken} "))
                     sessionModel.addPageMention(tab)
                     haptics.contextClick()
                 },
                 onPickFile = { path ->
-                    val replaced = replaceTrailingAtQuery(draft, "@$path ")
-                    textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
-                    sessionModel.updateDraft(replaced)
+                    applyProgrammaticDraft(replaceTrailingAtQuery(draft, "@$path "))
                     sessionModel.addSharedFile(path)
                     haptics.contextClick()
                 },
                 onPickPlugin = { group, item ->
                     val ref = group.toRef(item)
-                    val replaced = replaceTrailingAtQuery(draft, "@${ref.word} ")
-                    textFieldValue = TextFieldValue(replaced, TextRange(replaced.length))
-                    sessionModel.updateDraft(replaced)
+                    applyProgrammaticDraft(replaceTrailingAtQuery(draft, "@${ref.word} "))
                     sessionModel.addPluginMention(ref)
                     haptics.contextClick()
                 },
@@ -978,8 +986,7 @@ fun ComposerTray(
                                 onOpen = { onOpenLink(chip.rawUrl) },
                                 onRemove = {
                                     val cleaned = ComposerChipExtractor.removeLinkFromDraft(draft, chip.rawUrl)
-                                    textFieldValue = TextFieldValue(cleaned, TextRange(cleaned.length))
-                                    sessionModel.updateDraft(cleaned)
+                                    applyProgrammaticDraft(cleaned)
                                 },
                             )
                         }
@@ -1002,7 +1009,7 @@ fun ComposerTray(
                 switchTargetId,
                 sessionState.rewound,
                 sessionState.suggestionHoldingSend,
-                textFieldValue.composition,
+                effectiveTextFieldValue.composition,
             ) {
                 val input = PromptSuggestion.VisibilityInput(
                     suggestion = sessionState.activeSuggestion,
@@ -1015,16 +1022,14 @@ fun ComposerTray(
                     isSwitchingAgent = switchTargetId != null,
                     isRewound = sessionState.rewound != null,
                     isInFlightSend = sessionState.suggestionHoldingSend,
-                    isComposingMarkedText = textFieldValue.composition != null,
+                    isComposingMarkedText = effectiveTextFieldValue.composition != null,
                 )
                 if (PromptSuggestion.canDisplay(input)) sessionState.activeSuggestion else null
             }
 
             fun acceptVisibleSuggestion() {
                 val accepted = PromptSuggestion.acceptedText(visibleSuggestion) ?: return
-                textFieldValue = TextFieldValue(text = accepted, selection = TextRange(accepted.length))
-                sessionModel.updateDraft(accepted)
-                runCatching { editorFocusRequester.requestFocus() }
+                applyProgrammaticDraft(accepted, requestFocus = true)
             }
 
             val swipeAcceptThresholdPx = with(density) { 36.dp.toPx() }
@@ -1061,7 +1066,7 @@ fun ComposerTray(
             ) {
                 val canReturnSubmit = hasPayload && !isArchived && !uploading
                 BasicTextField(
-                    value = textFieldValue,
+                    value = effectiveTextFieldValue,
                     onValueChange = { incomingValue ->
                         val incoming = incomingValue.text
                         val delta = incoming.length - draft.length
@@ -1074,7 +1079,7 @@ fun ComposerTray(
                             }
                         }
                         textFieldValue = incomingValue
-                        if (incoming != draft) {
+                        if (incoming != sessionModel.state.value.draft) {
                             sessionModel.updateDraft(incoming)
                         }
                     },
@@ -1116,7 +1121,7 @@ fun ComposerTray(
                             val action = ReturnKeyPolicy.resolveHardwareReturn(
                                 returnToSend = returnToSend,
                                 hasSubmitHandler = canReturnSubmit,
-                                isComposing = textFieldValue.composition != null,
+                                isComposing = effectiveTextFieldValue.composition != null,
                                 modifiers = ReturnKeyModifiers(
                                     shift = keyEvent.isShiftPressed,
                                     alt = keyEvent.isAltPressed,
@@ -1350,8 +1355,7 @@ fun ComposerTray(
             loading = loadingProjectFiles,
             onPick = { path ->
                 sessionModel.addSharedFile(path)
-                val suffix = if (draft.isBlank() || draft.endsWith(" ") || draft.endsWith("\n")) "@$path " else " @$path "
-                sessionModel.updateDraft(draft + suffix)
+                applyProgrammaticDraft(appendFileMentionDraftText(draft, path))
                 showFilePickerSheet = false
             },
             onDismiss = { showFilePickerSheet = false },
@@ -1362,7 +1366,7 @@ fun ComposerTray(
         SlashCommandsSheet(
             commands = view?.commands.orEmpty(),
             onPick = { cmd ->
-                sessionModel.updateDraft("/${cmd.name} ")
+                applyProgrammaticDraft(slashCommandDraftText(cmd.name))
                 showCommandsSheet = false
             },
             onDismiss = { showCommandsSheet = false },
@@ -1373,7 +1377,7 @@ fun ComposerTray(
         SentHistorySheet(
             items = combinedHistory,
             onPick = { text ->
-                sessionModel.updateDraft(text)
+                applyProgrammaticDraft(text)
                 showHistorySheet = false
             },
             onDismiss = { showHistorySheet = false },
@@ -3930,12 +3934,6 @@ private fun extractTrailingAtQuery(draft: String): String? {
     val tail = draft.substring(idx + 1)
     if (tail.any { it.isWhitespace() }) return null
     return tail
-}
-
-private fun replaceTrailingAtQuery(draft: String, replacement: String): String {
-    val idx = draft.lastIndexOf('@')
-    if (idx < 0) return draft + replacement
-    return draft.substring(0, idx) + replacement
 }
 
 private fun extractInsertedSegment(previous: String, incoming: String): String {
