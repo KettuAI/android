@@ -934,7 +934,8 @@ private fun PhoneTabRootContent(
                     showLabels = showTabBarLabels,
                     onSelectSection = onSelectSection,
                     onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    // 外层已通过 bottomSafeInsetPadding 处理导航栏与屏幕圆角避让，底部仅保留 2.dp 呼吸间距与输入托盘对齐
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp),
                 )
             }
         }
