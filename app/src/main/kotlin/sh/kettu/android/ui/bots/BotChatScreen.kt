@@ -128,6 +128,7 @@ import sh.kettu.android.ui.composer.resolveComposerActionControls
 import sh.kettu.android.ui.composer.resolveComposerFooterTierPlan
 import sh.kettu.kit.model.BotChat
 import sh.kettu.kit.model.BotChatKind
+import sh.kettu.kit.model.BotGrantLevel
 import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.BotPermissionMode
 import sh.kettu.kit.model.BotTargetMode
