@@ -141,6 +141,112 @@ class ArtifactWebSupportTest {
     }
 
     @Test
+    fun canvasWorldFrameBoundsPreserveFullScaledSizeBeyondScreenViewport() {
+        // 复现 1160x820 画框在 189% 放大并左移场景：尺寸应保持 2192x1550，绝不被 1080px 屏幕宽度截断
+        val zoomed = computeCanvasWorldFrameBounds(
+            worldX = 0.0,
+            worldY = 0.0,
+            worldWidth = 1160.0,
+            worldHeight = 820.0,
+            zoom = 1.89f,
+            panX = -250f,
+            panY = 609f,
+        )
+        assertEquals(-250, zoomed.leftPx)
+        assertEquals(609, zoomed.topPx)
+        assertEquals(2192, zoomed.widthPx)
+        assertEquals(1550, zoomed.heightPx)
+
+        // 300% 放大时宽高同时超出典型手机屏（1080x2400），仍完整保留
+        val maxZoomed = computeCanvasWorldFrameBounds(
+            worldX = 1220.0,
+            worldY = 890.0,
+            worldWidth = 1160.0,
+            worldHeight = 820.0,
+            zoom = 3.0f,
+            panX = -3200f,
+            panY = -1800f,
+        )
+        assertEquals(460, maxZoomed.leftPx)
+        assertEquals(870, maxZoomed.topPx)
+        assertEquals(3480, maxZoomed.widthPx)
+        assertEquals(2460, maxZoomed.heightPx)
+
+        // 极小缩放时满足最小边长保底，防止画框不可见
+        val tiny = computeCanvasWorldFrameBounds(
+            worldX = 0.0,
+            worldY = 0.0,
+            worldWidth = 80.0,
+            worldHeight = 60.0,
+            zoom = 0.1f,
+            panX = 0f,
+            panY = 0f,
+        )
+        assertEquals(24, tiny.widthPx)
+        assertEquals(24, tiny.heightPx)
+    }
+
+    @Test
+    fun canvasZoomAroundAnchorKeepsAnchorWorldPointFixedAndClampsBounds() {
+        val anchorX = 540f
+        val anchorY = 1100f
+        val initialZoom = 1.0f
+        val initialPanX = -120f
+        val initialPanY = 200f
+        val worldXBefore = (anchorX - initialPanX) / initialZoom
+        val worldYBefore = (anchorY - initialPanY) / initialZoom
+
+        val zoomedIn = computeCanvasZoomAroundAnchor(
+            currentZoom = initialZoom,
+            currentPanX = initialPanX,
+            currentPanY = initialPanY,
+            zoomFactor = 1.89f,
+            anchorX = anchorX,
+            anchorY = anchorY,
+        )
+        assertEquals(1.89f, zoomedIn.zoom, 0.0001f)
+        val worldXAfter = (anchorX - zoomedIn.panX) / zoomedIn.zoom
+        val worldYAfter = (anchorY - zoomedIn.panY) / zoomedIn.zoom
+        assertEquals(worldXBefore, worldXAfter, 0.01f)
+        assertEquals(worldYBefore, worldYAfter, 0.01f)
+
+        // 超过最大缩放上限时钳制到 3.0f 且仍保持锚点稳定
+        val clampedMax = computeCanvasZoomAroundAnchor(
+            currentZoom = 2.5f,
+            currentPanX = -400f,
+            currentPanY = -300f,
+            zoomFactor = 2.0f,
+            anchorX = anchorX,
+            anchorY = anchorY,
+        )
+        assertEquals(3.0f, clampedMax.zoom, 0.0001f)
+        assertEquals(
+            (anchorX - (-400f)) / 2.5f,
+            (anchorX - clampedMax.panX) / clampedMax.zoom,
+            0.01f,
+        )
+    }
+
+    @Test
+    fun canvasPreviewScaleMatchesFullContainerOverFixedWebSurface() {
+        val surface = computeCanvasPreviewSurfaceSize(
+            pageWidthCss = 1160,
+            pageHeightCss = 820,
+            density = 3.0f,
+            maxSurfaceEdgePx = 960,
+        )
+        val scale = computeCanvasPreviewScale(
+            containerWidthPx = 2192,
+            containerHeightPx = 1550,
+            surfaceWidthPx = surface.widthPx,
+            surfaceHeightPx = surface.heightPx,
+        )
+        assertEquals(2192f / surface.widthPx.toFloat(), scale.scaleX, 0.0001f)
+        assertEquals(1550f / surface.heightPx.toFloat(), scale.scaleY, 0.0001f)
+        assertTrue(kotlin.math.abs(scale.scaleX - scale.scaleY) < 0.01f)
+    }
+
+    @Test
     fun interceptPlanHandlesMainDocumentAssetsFaviconAndBlockedSchemes() {
         assertEquals(
             ArtifactInterceptPlan.Forbidden,
