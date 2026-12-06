@@ -112,9 +112,83 @@ internal fun findClosingDisplayMathLine(lines: List<String>, openIndex: Int): In
     return -1
 }
 
+/** 块级 `\[ ... \]` 数学公式的匹配结果，包含公式正文与闭合行索引。 */
+internal data class DisplayBracketMathMatch(
+    val latex: String,
+    val endLineIndex: Int,
+)
+
 /**
- * Returns true when `lines[index]` starts a display maths block (either a standalone single-line
- * `$$...$$` or a closed multi-line `$$\n...\n$$`).
+ * 匹配从 `lines[openIndex]` 开始的块级 `\[ ... \]` 数学公式（单行或多行，对齐桌面端 `fenceBracketMath`）。
+ * 仅当第一个未转义 `\]` 之后行尾无非空白正文、且内部非空时返回匹配结果；
+ * 同行 `\]` 后带正文（如 `\[a\] and \[b\]`）或流式输出尚未闭合时返回 null。
+ */
+internal fun matchDisplayBracketMathBlock(lines: List<String>, openIndex: Int): DisplayBracketMathMatch? {
+    if (openIndex !in lines.indices) return null
+    val firstTrimmed = lines[openIndex].trim()
+    if (!firstTrimmed.startsWith("\\[")) return null
+
+    val bodyLines = ArrayList<String>()
+    for (j in openIndex until lines.size) {
+        val segment = if (j == openIndex) firstTrimmed.substring(2) else lines[j]
+        val closePos = findUnescapedBracketCloseInLine(segment)
+        if (closePos >= 0) {
+            if (segment.substring(closePos + 2).isNotBlank()) {
+                return null
+            }
+            val before = segment.substring(0, closePos)
+            if (j == openIndex) {
+                val trimmedBefore = before.trim()
+                if (trimmedBefore.isNotEmpty()) bodyLines.add(trimmedBefore)
+            } else if (before.isNotBlank()) {
+                bodyLines.add(before)
+            }
+            val body = bodyLines.joinToString("\n").trim()
+            return if (body.isNotEmpty()) DisplayBracketMathMatch(latex = body, endLineIndex = j) else null
+        }
+        if (j > openIndex || segment.isNotBlank()) {
+            bodyLines.add(segment)
+        }
+    }
+    return null
+}
+
+/**
+ * 判断 `lines[openIndex]` 是否为一个尚未闭合的多行 `\[` 块级公式起始行（用于阻止增量解析器提前提交）。
+ */
+internal fun isPotentialUnclosedBracketMathStart(lines: List<String>, openIndex: Int): Boolean {
+    if (openIndex !in lines.indices) return false
+    val firstTrimmed = lines[openIndex].trim()
+    if (!firstTrimmed.startsWith("\\[")) return false
+    // 若同一行内已出现 `\]`（即使后面有正文），则它已闭合或属于行内公式，而非未闭合多行块。
+    if (findUnescapedBracketCloseInLine(firstTrimmed.substring(2)) >= 0) return false
+    for (j in openIndex + 1 until lines.size) {
+        if (findUnescapedBracketCloseInLine(lines[j]) >= 0) return false
+    }
+    return true
+}
+
+/** 在单行内查找第一个未转义且不跨越反引号的 `\]` 起始索引，未找到返回 -1。 */
+private fun findUnescapedBracketCloseInLine(segment: String): Int {
+    val len = segment.length
+    var j = 0
+    while (j < len) {
+        val c = segment[j]
+        if (c == '`') return -1
+        if (c == '\\' && j + 1 < len) {
+            if (segment[j + 1] == ']') return j
+            if (segment[j + 1] == '`') return -1
+            j += 2
+            continue
+        }
+        j += 1
+    }
+    return -1
+}
+
+/**
+ * Returns true when `lines[index]` starts a display maths block (standalone single-line `$$...$$`,
+ * closed multi-line `$$\n...\n$$`, or closed single/multi-line `\[ ... \]`).
  */
 internal fun isDisplayMathBlockStart(lines: List<String>, index: Int): Boolean {
     if (index !in lines.indices) return false
@@ -127,6 +201,7 @@ internal fun isDisplayMathBlockStart(lines: List<String>, index: Int): Boolean {
             if (hasNonBlank) return true
         }
     }
+    if (matchDisplayBracketMathBlock(lines, index) != null) return true
     return false
 }
 
@@ -162,11 +237,33 @@ private fun parseInlineMarkdownDepth(text: String, depth: Int): List<InlineMdNod
     while (i < len) {
         val ch = text[i]
 
-        // Escaped dollar sign (`\$`) stays literal text.
-        if (ch == '\\' && i + 1 < len && text[i + 1] == '$') {
-            plain.append('$')
-            i += 2
-            continue
+        // 反斜杠处理：依次支持 `\\` 转义保护、`\$` 字面美元符号，以及行内 `\(...\)` / `\[...\]` 公式。
+        if (ch == '\\' && i + 1 < len) {
+            val next = text[i + 1]
+            if (next == '\\') {
+                // 整体消费连续双反斜杠，避免 `\\(` 或 `\\[` 被误判为行内公式，同时不影响紧随其后的 `$x$`。
+                plain.append("\\\\")
+                i += 2
+                continue
+            }
+            if (next == '$') {
+                plain.append('$')
+                i += 2
+                continue
+            }
+            if (next == '(' || next == '[') {
+                val closer = if (next == '(') ')' else ']'
+                val close = findClosingBackslashMath(text, i + 2, closer)
+                if (close >= 0) {
+                    val trimmed = text.substring(i + 2, close).trim()
+                    if (trimmed.isNotEmpty()) {
+                        flushPlain()
+                        out.add(InlineMdNode.Math(trimmed))
+                        i = close + 2
+                        continue
+                    }
+                }
+            }
         }
 
         // Inline code spans (CommonMark matching backtick runs).
@@ -387,6 +484,27 @@ private fun findClosingSingleDollar(text: String, openIndex: Int): Int {
     return -1
 }
 
+/**
+ * 查找行内 `\(...\)` 或 `\[...\]` 对应的未转义闭合标记（`\)` 或 `\]`）的反斜杠索引，未闭合返回 -1。
+ */
+private fun findClosingBackslashMath(text: String, startIndex: Int, closer: Char): Int {
+    val len = text.length
+    var j = startIndex
+    while (j < len) {
+        val c = text[j]
+        if (c == '\n' || c == '`') return -1
+        if (c == '\\' && j + 1 < len) {
+            val next = text[j + 1]
+            if (next == closer) return j
+            if (next == '\n' || next == '`') return -1
+            j += 2
+            continue
+        }
+        j += 1
+    }
+    return -1
+}
+
 private fun isEscapedAt(text: String, index: Int): Boolean {
     var backslashes = 0
     var pos = index - 1
@@ -411,10 +529,32 @@ private fun findClosingMarker(text: String, startIndex: Int, marker: String): In
             }
             return -1
         }
+        if (c == '\\' && j + 1 < len) {
+            val next = text[j + 1]
+            if (next == '\\' || next == '$') {
+                j += 2
+                continue
+            }
+            if (next == '(' || next == '[') {
+                val closer = if (next == '(') ')' else ']'
+                val closeMath = findClosingBackslashMath(text, j + 2, closer)
+                if (closeMath >= 0 && text.substring(j + 2, closeMath).isNotBlank()) {
+                    j = closeMath + 2
+                    continue
+                }
+            }
+        }
         if (c == '$' && j + 1 < len && text[j + 1] == '$') {
             val closeMath = findClosingDoubleDollar(text, j + 2)
             if (closeMath >= 0) {
                 j = closeMath + 2
+                continue
+            }
+        }
+        if (c == '$') {
+            val closeMath = findClosingSingleDollar(text, j)
+            if (closeMath >= 0) {
+                j = closeMath + 1
                 continue
             }
         }
