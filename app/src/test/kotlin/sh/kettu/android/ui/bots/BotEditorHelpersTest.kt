@@ -373,4 +373,17 @@ class BotEditorHelpersTest {
             initialBotEditorAvatar(editingBot = imageBot, initialTemplate = null),
         )
     }
+
+    @Test
+    fun `starter templates default to unlimited BotLimits`() {
+        val presets = BotStarterTemplates.presets()
+        assertEquals(3, presets.size)
+        for (tpl in presets) {
+            assertEquals(BotLimits.STANDARD, tpl.limits, "Starter template '${tpl.id}' should default to unlimited limits")
+            assertNull(tpl.limits.maxConcurrent)
+            assertNull(tpl.limits.maxDaily)
+            assertNull(tpl.limits.timeLimitMinutes)
+            assertNull(tpl.limits.maxUnattendedRounds)
+        }
+    }
 }

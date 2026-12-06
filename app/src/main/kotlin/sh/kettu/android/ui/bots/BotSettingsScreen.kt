@@ -93,6 +93,7 @@ import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWebhookSecretResult
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ManagedSshServer
+import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.menuAgents
 
 /**
@@ -1316,45 +1317,69 @@ private fun BotSettingsAdvancedTab(
             }
         }
 
-        // Guardrails & limits
+        // 可选防跑飞限额（默认四项全部无限制，点击可按需切换上限或恢复无限制）
         item(key = "adv_limits") {
-            BotFormSectionCard(title = KettuStrings.t("Guardrails & limits")) {
-                BotStepperRow(
-                    label = KettuStrings.t("Max concurrent tasks"),
+            BotFormSectionCard(title = KettuStrings.t("Optional limits")) {
+                BotOptionalLimitRow(
+                    title = KettuStrings.t("At the same time"),
+                    hint = KettuStrings.t("Unlimited by default; set a cap to queue extra jobs first come, first served"),
                     value = limits.maxConcurrent,
-                    min = 1,
-                    max = 12,
-                    step = 1,
+                    choices = botLimitChoicesWithCurrent(BOT_CONCURRENT_CHOICES, limits.maxConcurrent),
+                    formatValue = { count ->
+                        if (count == null) {
+                            KettuStrings.t("Unlimited")
+                        } else {
+                            KettuStrings.tf("^[%lld session](inflect: true)", count.toLong())
+                        }
+                    },
                     enabled = isOnline,
                     onChange = { onUpdate(BotChanges(limits = limits.copy(maxConcurrent = it)), null) },
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                BotStepperRow(
-                    label = KettuStrings.t("Max daily tasks"),
+                BotOptionalLimitRow(
+                    title = KettuStrings.t("A day at most"),
+                    hint = KettuStrings.t("Unlimited by default; caps unattended triggers only (your direct chats are never blocked)"),
                     value = limits.maxDaily,
-                    min = 5,
-                    max = 500,
-                    step = 5,
+                    choices = botLimitChoicesWithCurrent(BOT_DAILY_CHOICES, limits.maxDaily),
+                    formatValue = { count ->
+                        if (count == null) {
+                            KettuStrings.t("Unlimited")
+                        } else {
+                            KettuStrings.tf("^[%lld session](inflect: true)", count.toLong())
+                        }
+                    },
                     enabled = isOnline,
                     onChange = { onUpdate(BotChanges(limits = limits.copy(maxDaily = it)), null) },
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                BotStepperRow(
-                    label = KettuStrings.t("Time limit (min)"),
+                BotOptionalLimitRow(
+                    title = KettuStrings.t("Time limit for triggered sessions"),
+                    hint = KettuStrings.t("Unlimited by default; counts working time only, not time waiting for you or a computer"),
                     value = limits.timeLimitMinutes,
-                    min = 5,
-                    max = 240,
-                    step = 5,
+                    choices = botLimitChoicesWithCurrent(Routine.TIME_LIMITS, limits.timeLimitMinutes),
+                    formatValue = { minutes ->
+                        if (minutes == null) {
+                            KettuStrings.t("Unlimited")
+                        } else {
+                            formatBotTimeLimitMinutes(minutes)
+                        }
+                    },
                     enabled = isOnline,
                     onChange = { onUpdate(BotChanges(limits = limits.copy(timeLimitMinutes = it)), null) },
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                BotStepperRow(
-                    label = KettuStrings.t("Unattended rounds"),
+                BotOptionalLimitRow(
+                    title = KettuStrings.t("Unattended back-and-forth"),
+                    hint = KettuStrings.t("Unlimited by default; pauses unattended report wakeups after this many rounds"),
                     value = limits.maxUnattendedRounds,
-                    min = 1,
-                    max = 50,
-                    step = 1,
+                    choices = botLimitChoicesWithCurrent(BOT_UNATTENDED_ROUND_CHOICES, limits.maxUnattendedRounds),
+                    formatValue = { rounds ->
+                        if (rounds == null) {
+                            KettuStrings.t("Unlimited")
+                        } else {
+                            KettuStrings.tf("^[%lld round](inflect: true)", rounds.toLong())
+                        }
+                    },
                     enabled = isOnline,
                     onChange = { onUpdate(BotChanges(limits = limits.copy(maxUnattendedRounds = it)), null) },
                 )
@@ -1551,54 +1576,116 @@ private fun BotSwitchRow(
     }
 }
 
+/** 同时运行会话数可选档位（与桌面端保持一致）。 */
+internal val BOT_CONCURRENT_CHOICES: List<Int> = listOf(1, 2, 3, 4, 5, 6, 8, 10)
+
+/** 每日无人值守派发上限可选档位（与桌面端保持一致）。 */
+internal val BOT_DAILY_CHOICES: List<Int> = listOf(10, 20, 50, 100, 200, 500)
+
+/** 无人值守来回唤醒次数可选档位（与桌面端保持一致）。 */
+internal val BOT_UNATTENDED_ROUND_CHOICES: List<Int> = listOf(5, 10, 20, 50)
+
+/**
+ * 组合可选限额下拉选项：首项始终为 `null`（无限制），后续为升序去重档位；
+ * 若当前值不在默认预设中也会合并保留，防止自定义值在菜单中丢失。
+ */
+internal fun botLimitChoicesWithCurrent(presets: List<Int>, current: Int?): List<Int?> {
+    val numeric = if (current == null || current in presets) {
+        presets
+    } else {
+        (presets + current).sorted()
+    }
+    return listOf<Int?>(null) + numeric
+}
+
+/** 格式化 Bot 触发会话单次时长上限文本（与定时任务时限格式一致）。 */
+internal fun formatBotTimeLimitMinutes(minutes: Int): String = when {
+    minutes == 60 -> KettuStrings.t("1 hour")
+    minutes > 0 && minutes % 60 == 0 -> KettuStrings.tf("%lld hours", (minutes / 60).toLong())
+    else -> KettuStrings.tf("%lld minutes", minutes.toLong())
+}
+
+/** 可选防跑飞限额配置行：首项提供「无限制（null）」，支持下拉选择预设档位。 */
 @Composable
-private fun BotStepperRow(
-    label: String,
-    value: Int,
-    min: Int,
-    max: Int,
-    step: Int,
+private fun BotOptionalLimitRow(
+    title: String,
+    hint: String,
+    value: Int?,
+    choices: List<Int?>,
+    formatValue: (Int?) -> String,
     enabled: Boolean,
-    onChange: (Int) -> Unit,
+    onChange: (Int?) -> Unit,
 ) {
     val colors = Palette.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = label,
-            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-            color = colors.ink,
-            modifier = Modifier.weight(1f),
-        )
-        Box(
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Box {
+        Row(
             modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(colors.subtle)
-                .clickable(enabled = enabled && value > min) { onChange((value - step).coerceAtLeast(min)) },
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .clickable(enabled = enabled) { menuOpen = true }
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("−", style = KettuType.rowTitle, color = if (enabled && value > min) colors.ink else colors.faint)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                    color = colors.ink,
+                )
+                Text(
+                    text = hint,
+                    style = KettuType.tag,
+                    color = colors.ink3,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = formatValue(value),
+                    style = KettuType.facts.copy(
+                        fontWeight = if (value == null) FontWeight.Normal else FontWeight.Medium,
+                    ),
+                    color = if (value == null) colors.ink3 else colors.ink,
+                    maxLines = 1,
+                )
+                KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
+            }
         }
-        Text(
-            text = value.toString(),
-            style = KettuType.rowTitle.copy(fontFamily = KettuMonoFont, fontWeight = FontWeight.SemiBold),
-            color = colors.ink,
-        )
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(colors.subtle)
-                .clickable(enabled = enabled && value < max) { onChange((value + step).coerceAtMost(max)) },
-            contentAlignment = Alignment.Center,
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            containerColor = colors.raised,
         ) {
-            Text("+", style = KettuType.rowTitle, color = if (enabled && value < max) colors.ink else colors.faint)
+            choices.forEach { choice ->
+                val selected = choice == value
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = formatValue(choice),
+                            style = KettuType.facts.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = colors.ink,
+                        )
+                    },
+                    trailingIcon = if (selected) {
+                        { KettuIconView(icon = KettuIcon.Check, size = 14.dp, tint = colors.control) }
+                    } else null,
+                    onClick = {
+                        menuOpen = false
+                        if (choice != value) {
+                            onChange(choice)
+                        }
+                    },
+                )
+            }
         }
     }
 }

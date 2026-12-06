@@ -368,14 +368,22 @@ fun BotQuickDispatchSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     KettuIconView(icon = KettuIcon.Shield, size = 15.dp, tint = colors.ink3)
+                    // 仅在用户主动设置限额时展示 `/ max` 与单次时限，默认无限制只展示权限级别与今日计数
+                    val capSummary = buildList {
+                        add(KettuStrings.t(capInfo.canonicalLevelTitle))
+                        val dailyCap = capInfo.maxDaily
+                        if (dailyCap != null) {
+                            add(KettuStrings.tf("%lld/%lld today", capInfo.todayCount.toLong(), dailyCap.toLong()))
+                        } else {
+                            add(KettuStrings.tf("Today %lld", capInfo.todayCount.toLong()))
+                        }
+                        val timeCap = capInfo.timeLimitMinutes
+                        if (timeCap != null) {
+                            add(KettuStrings.tf("%lldm limit", timeCap.toLong()))
+                        }
+                    }.joinToString(" · ")
                     Text(
-                        text = KettuStrings.tf(
-                            "%@ · %lld/%lld today · %lldm limit",
-                            KettuStrings.t(capInfo.canonicalLevelTitle),
-                            capInfo.todayCount.toLong(),
-                            capInfo.maxDaily.toLong(),
-                            capInfo.timeLimitMinutes.toLong(),
-                        ),
+                        text = capSummary,
                         style = KettuType.tag,
                         color = colors.ink3,
                         modifier = Modifier.weight(1f),

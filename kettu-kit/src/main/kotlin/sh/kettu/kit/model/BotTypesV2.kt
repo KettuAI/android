@@ -1532,36 +1532,21 @@ data class BotExampleSpec(
                     defaultHandle = "dev",
                     avatar = BotAvatar.Preset(BotAvatarPreset.Fox, BotAvatarPalette.FOX),
                     defaultChatLevel = BotGrantLevel.COMMANDS,
-                    limits = BotLimits(
-                        maxConcurrent = 4,
-                        maxDaily = 50,
-                        timeLimitMinutes = 60,
-                        maxUnattendedRounds = 10,
-                    ),
+                    limits = BotLimits.STANDARD,
                 ),
                 BotExampleSpec(
                     id = "pr-reviewer",
                     defaultHandle = "reviewer",
                     avatar = BotAvatar.Preset(BotAvatarPreset.Owl, BotAvatarPalette.INDIGO),
                     defaultChatLevel = BotGrantLevel.READ,
-                    limits = BotLimits(
-                        maxConcurrent = 3,
-                        maxDaily = 50,
-                        timeLimitMinutes = 60,
-                        maxUnattendedRounds = 10,
-                    ),
+                    limits = BotLimits.STANDARD,
                 ),
                 BotExampleSpec(
                     id = "ci-oncall",
                     defaultHandle = "oncall",
                     avatar = BotAvatar.Preset(BotAvatarPreset.Penguin, BotAvatarPalette.AMBER),
                     defaultChatLevel = BotGrantLevel.COMMANDS,
-                    limits = BotLimits(
-                        maxConcurrent = 2,
-                        maxDaily = 50,
-                        timeLimitMinutes = 30,
-                        maxUnattendedRounds = 10,
-                    ),
+                    limits = BotLimits.STANDARD,
                 ),
             )
     }

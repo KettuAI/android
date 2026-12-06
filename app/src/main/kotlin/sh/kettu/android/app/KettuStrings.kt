@@ -156,7 +156,7 @@ object KettuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(15650).apply {
+        HashMap<String, String>(15680).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -8111,5 +8111,21 @@ object KettuStrings {
         m["Zoom"] = "缩放"
         m["Zoom in"] = "放大"
         m["Zoom out"] = "缩小"
+        // Bot 可选防跑飞限额与无限制统计文案
+        m["^[%lld round](inflect: true)"] = "%lld 轮"
+        m["A day at most"] = "一天最多"
+        m["At the same time"] = "同时在做"
+        m["Concurrent %lld / %lld"] = "同时 %lld / %lld"
+        m["Optional limits"] = "可选限额"
+        m["Running %lld"] = "在做 %lld"
+        m["Time limit for triggered sessions"] = "触发来的会话时限"
+        m["Today %lld"] = "今天 %lld"
+        m["Today %lld / %lld"] = "今天 %lld / %lld"
+        m["Unattended back-and-forth"] = "无人值守来回上限"
+        m["Unlimited"] = "无限制"
+        m["Unlimited by default; caps unattended triggers only (your direct chats are never blocked)"] = "默认无限制；仅约束外部渠道、定时任务与 Webhook 等无人值守触发，你当面交代不受限"
+        m["Unlimited by default; counts working time only, not time waiting for you or a computer"] = "默认无限制；只算干活的时间，等你和等电脑不算"
+        m["Unlimited by default; pauses unattended report wakeups after this many rounds"] = "默认无限制；设上限后超过轮次会暂停自动唤醒，等你说话后恢复"
+        m["Unlimited by default; set a cap to queue extra jobs first come, first served"] = "默认无限制；设上限后超出的任务先到先排队"
     }
 }
