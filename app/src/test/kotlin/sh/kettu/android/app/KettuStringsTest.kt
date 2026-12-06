@@ -420,6 +420,26 @@ class KettuStringsTest {
         assertTrue(untranslatedKeys.isEmpty(), "Untranslated keys in values-zh-rCN/strings.xml: $untranslatedKeys")
     }
 
+    @Test
+    fun `相同生效语言切换不会触发无谓全量重组`() {
+        val zhHansCn = Locale.forLanguageTag("zh-Hans-CN")
+
+        // 简体中文系统下：system 与 zh-CN 展示语言一致，互切不触发全量重组
+        assertFalse(effectiveLanguageChanged("system", "system", Locale.SIMPLIFIED_CHINESE))
+        assertFalse(effectiveLanguageChanged("system", "zh-CN", Locale.SIMPLIFIED_CHINESE))
+        assertFalse(effectiveLanguageChanged("zh-CN", "system", zhHansCn))
+        assertTrue(effectiveLanguageChanged("system", "en", Locale.SIMPLIFIED_CHINESE))
+        assertTrue(effectiveLanguageChanged("en", "system", Locale.SIMPLIFIED_CHINESE))
+
+        // 英文系统下：system 与 en 展示语言一致，互切不触发全量重组
+        assertFalse(effectiveLanguageChanged("system", "en", Locale.US))
+        assertFalse(effectiveLanguageChanged("en", "system", Locale.US))
+        assertTrue(effectiveLanguageChanged("system", "zh-CN", Locale.US))
+
+        // 繁体中文系统下：system 与 zh-CN 区域标签不同，需触发刷新
+        assertTrue(effectiveLanguageChanged("system", "zh-CN", Locale.TRADITIONAL_CHINESE))
+    }
+
     /** 反转义 Kotlin 字符串字面量中的常见转义序列，还原真实查表键。 */
     private fun unescapeKotlinString(raw: String): String {
         val sb = StringBuilder(raw.length)

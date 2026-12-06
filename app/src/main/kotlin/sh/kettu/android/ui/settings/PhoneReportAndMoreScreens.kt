@@ -3,7 +3,6 @@ package sh.kettu.android.ui.settings
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -893,7 +892,6 @@ fun LanguageScreen(
     val _recompose = langVersion
     val ui by app.state.collectAsState()
     val colors = Palette.colors
-    val context = LocalContext.current
 
     val systemMatched = remember(langVersion) {
         if (Locale.getDefault().language.startsWith("zh")) "简体中文" else "English"
@@ -1001,33 +999,6 @@ fun LanguageScreen(
                     color = colors.ink3,
                     modifier = Modifier.padding(horizontal = 6.dp),
                 )
-            }
-
-            // Android 13+ 系统应用语言设置快捷入口
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                item(key = "lang_system_settings") {
-                    Spacer(Modifier.height(4.dp))
-                    SettingsGroupSection(
-                        footer = if (KettuStrings.isChinese()) {
-                            "也可以在 Android 系统设置中为 Kettu 单独指定应用语言。"
-                        } else {
-                            "You can also choose a per-app language in Android system settings."
-                        },
-                    ) {
-                        SettingsItemRow(
-                            title = if (KettuStrings.isChinese()) "系统应用语言设置" else "Language in Android Settings",
-                            icon = KettuIcon.Settings,
-                            showExternal = true,
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_APP_LOCALE_SETTINGS).apply {
-                                    data = Uri.fromParts("package", context.packageName, null)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                runCatching { context.startActivity(intent) }
-                            },
-                        )
-                    }
-                }
             }
         }
     }
