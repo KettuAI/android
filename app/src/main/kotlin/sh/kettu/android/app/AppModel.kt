@@ -115,6 +115,7 @@ import sh.kettu.kit.remote.RemoteChannel
 import sh.kettu.kit.remote.SecretStore
 import sh.kettu.kit.remote.Welcome
 import java.io.File
+import java.util.Locale
 
 /** 应用顶层阶段：首次引导或主界面。 */
 enum class AppPhase { Welcome, Main }
@@ -874,13 +875,23 @@ class AppModel(val context: Context) {
         _state.update { it.copy(showTabBarLabels = show) }
     }
 
-    /** 切换语言（跟随系统 / English / 简体中文），当场触发全量 Compose 重组无需重启。 */
+    /** 切换语言（跟随系统 / English / 简体中文）；仅在生效展示语言真正变化时触发全量重组与系统刷新。 */
     fun setLanguage(localeCode: String) {
+        val previousLocale = _state.value.language
+        if (previousLocale == localeCode && KettuStrings.currentLocale == localeCode) return
+        val displayChanged = effectiveLanguageChanged(previousLocale, localeCode)
         KettuStrings.currentLocale = localeCode
         prefs.edit().putString("language", localeCode).apply()
-        _state.update { it.copy(language = localeCode, languageVersion = it.languageVersion + 1) }
-        notifications.ensureChannels()
-        syncWidgetsAndLiveNotifications()
+        _state.update {
+            it.copy(
+                language = localeCode,
+                languageVersion = if (displayChanged) it.languageVersion + 1 else it.languageVersion,
+            )
+        }
+        if (displayChanged) {
+            notifications.ensureChannels()
+            syncWidgetsAndLiveNotifications()
+        }
     }
 
     fun setAppIcon(icon: KettuAppIcon) {
@@ -2097,4 +2108,34 @@ private fun ExternalNavRoute.toAppRoute(
         )
     }
     ExternalNavRoute.Other -> AppRoute.Overview
+}
+
+/** 判断切换语言偏好后，界面实际生效的展示语言或区域标签是否发生变化。 */
+internal fun effectiveLanguageChanged(
+    previousLocale: String,
+    nextLocale: String,
+    systemLocale: Locale = Locale.getDefault(),
+): Boolean = resolveEffectiveLanguageKey(previousLocale, systemLocale) !=
+    resolveEffectiveLanguageKey(nextLocale, systemLocale)
+
+/** 将语言偏好归一化为实际生效的展示语言键，避免中文系统下 system 与 zh-CN 互相误判为语言切换。 */
+private fun resolveEffectiveLanguageKey(
+    localeCode: String,
+    systemLocale: Locale,
+): String = when (localeCode) {
+    "en" -> "en"
+    "zh-CN", "zh-Hans", "zh" -> "zh-Hans"
+    "zh-TW", "zh-HK", "zh-MO", "zh-Hant" -> "zh-Hant"
+    else -> {
+        if (!systemLocale.language.startsWith("zh")) {
+            "en"
+        } else {
+            val tag = systemLocale.toLanguageTag().lowercase(Locale.US)
+            val isTraditional = tag.contains("hant") ||
+                systemLocale.country.equals("TW", ignoreCase = true) ||
+                systemLocale.country.equals("HK", ignoreCase = true) ||
+                systemLocale.country.equals("MO", ignoreCase = true)
+            if (isTraditional) "zh-Hant" else "zh-Hans"
+        }
+    }
 }
