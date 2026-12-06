@@ -2304,10 +2304,11 @@ private fun BotComposerBar(
     val colors = Palette.colors
     val haptics = rememberKettuHaptics()
     val imeVisible by rememberImeVisibleState()
+    // 底行仅在屏幕底部圆角安全区展示，固定使用收起态水平圆角安全距，防止退场动画期间水平横跳
     val footerHorizontalPadding = rememberBottomRowHorizontalPadding(
         minBottomWhenNoNavBar = 14.dp,
         baseHorizontal = 18.dp,
-        imeVisible = imeVisible,
+        imeVisible = false,
     )
     val trayFooterHorizontalPadding = (footerHorizontalPadding - 8.dp).coerceAtLeast(14.dp)
     val foldFooterForSoftIme = ComposerTrayFoldPolicy.shouldFoldFooter(softImeVisible = imeVisible)

@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -310,7 +311,10 @@ fun KettuGlassComposerTray(
     val showFooter = !folded && footer != null
     val outerBottomPad by animateDpAsState(
         targetValue = if (showFooter) 0.dp else 5.dp,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(
+            durationMillis = if (showFooter) 200 else 180,
+            easing = FastOutSlowInEasing,
+        ),
         label = "composerTrayBottomPad",
     )
 
@@ -337,8 +341,21 @@ fun KettuGlassComposerTray(
                 ),
             content = fieldContent,
         )
-        if (showFooter) {
-            footer?.invoke()
+        // 底行状态栏随软键盘开合平滑展开与收起，避免硬切导致落底时突然弹跳
+        if (footer != null) {
+            AnimatedVisibility(
+                visible = !folded,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                ) + fadeIn(animationSpec = tween(durationMillis = 160)),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top,
+                ) + fadeOut(animationSpec = tween(durationMillis = 120)),
+            ) {
+                footer()
+            }
         }
     }
 }
@@ -621,10 +638,11 @@ fun ComposerTray(
     val usage = sessionState.sessionUsage
 
     val imeVisible by rememberImeVisibleState()
+    // 底行仅在屏幕底部圆角安全区展示，固定使用收起态水平圆角安全距，防止退场动画期间水平横跳
     val footerHorizontalPadding = rememberBottomRowHorizontalPadding(
         minBottomWhenNoNavBar = 14.dp,
         baseHorizontal = 18.dp,
-        imeVisible = imeVisible,
+        imeVisible = false,
     )
     val trayFooterHorizontalPadding = (footerHorizontalPadding - 8.dp).coerceAtLeast(14.dp)
     val foldFooterForSoftIme = ComposerTrayFoldPolicy.shouldFoldFooter(softImeVisible = imeVisible)
