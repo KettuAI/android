@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,17 +28,24 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -68,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -120,10 +131,18 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuGlassIconButton
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.kettuHazeSource
+import sh.kettu.android.ui.common.rememberKettuHazeState
+import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.hosts.routePillColors
 import sh.kettu.kit.account.AccountClient
@@ -356,69 +375,163 @@ internal fun SignedOutReason.localizedNotice(): String = if (KettuStrings.isChin
 // 共享设置表单基础组件（1:1 对齐 iOS Form 卡片语言）
 // ============================================================================
 
-/** 设置二级页统一顶栏：圆形返回按钮 + 居中标题/副标题 + 右侧可选动作按钮。 */
+/**
+ * Unified settings top bar: `48.dp` hit target around a `38.dp` Liquid Glass back button,
+ * mathematically centered title/subtitle with symmetrical `48.dp` trailing slot, blending seamlessly
+ * into `colors.desk` at rest and cross-fading a `KettuGlassStyle.Bar` veil + `0.5.dp` hairline once
+ * scrolled.
+ */
 @Composable
 internal fun SettingsTopBar(
     title: String,
     subtitle: String? = null,
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
+    scrolled: Boolean = false,
+    overlaid: Boolean = false,
+    surfaceColor: Color = Palette.colors.desk,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    Column(
-        modifier = Modifier
+    val veilAlpha by animateFloatAsState(
+        targetValue = if (scrolled) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "settingsTopBarVeil",
+    )
+
+    Box(
+        modifier = modifier
             .fillMaxWidth()
-            .background(colors.app)
-            .statusBarsPadding(),
+            .then(if (!overlaid) Modifier.background(surfaceColor) else Modifier),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (veilAlpha > 0.001f) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.card)
-                    .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
-            }
-            Column(
+                    .matchParentSize()
+                    .kettuGlass(
+                        shape = RectangleShape,
+                        style = KettuGlassStyle.Bar,
+                        alpha = veilAlpha,
+                    ),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding(),
+        ) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .fillMaxWidth()
+                    .height(PHONE_TOP_BAR_HEIGHT_DP.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = title,
-                    style = KettuType.navTitle,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                KettuGlassIconButton(
+                    icon = KettuIcon.Back,
+                    contentDescription = KettuStrings.t("Back"),
+                    onClick = onBack,
+                    badgeCutoutColor = surfaceColor,
                 )
-                if (!subtitle.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Text(
-                        text = subtitle,
-                        style = KettuType.tag,
-                        color = colors.ink3,
+                        text = title,
+                        style = KettuType.navTitle,
+                        color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (trailing != null) {
+                    Box(
+                        modifier = Modifier.widthIn(min = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        trailing()
+                    }
+                } else {
+                    Spacer(Modifier.size(48.dp))
                 }
             }
-            if (trailing != null) {
-                trailing()
-            } else {
-                Spacer(Modifier.size(38.dp))
+            if (veilAlpha > 0.001f) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colors.lineSubtle.copy(alpha = colors.lineSubtle.alpha * veilAlpha),
+                )
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+    }
+}
+
+/**
+ * Shared scroll-glass settings scaffold: pairs a live Haze-sourced [LazyColumn] on `colors.desk`
+ * with an overlaid [SettingsTopBar] whose glass veil and `0.5.dp` hairline cross-fade in on scroll.
+ */
+@Composable
+private fun SettingsLazyPage(
+    title: String,
+    onBack: () -> Unit,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    horizontalPadding: Dp = 16.dp,
+    topPadding: Dp = 14.dp,
+    bottomPadding: Dp = 36.dp,
+    itemSpacing: Dp = 20.dp,
+    content: LazyListScope.() -> Unit,
+) {
+    val colors = Palette.colors
+    val hazeState = rememberKettuHazeState()
+    val listState = rememberLazyListState()
+    val scrolled by rememberLazyListScrolledState(listState)
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.desk),
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .kettuHazeSource(hazeState),
+                contentPadding = PaddingValues(
+                    start = horizontalPadding,
+                    end = horizontalPadding,
+                    top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding,
+                    bottom = navBottom + bottomPadding,
+                ),
+                verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                content = content,
+            )
+
+            SettingsTopBar(
+                title = title,
+                subtitle = subtitle,
+                onBack = onBack,
+                trailing = trailing,
+                scrolled = scrolled,
+                overlaid = true,
+                surfaceColor = colors.desk,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
     }
 }
 
@@ -873,22 +986,10 @@ fun YouScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = KettuStrings.t("You"),
+        onBack = onBack,
     ) {
-        SettingsTopBar(
-            title = KettuStrings.t("You"),
-            onBack = onBack,
-        )
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
             // 1. 顶部账号卡片 + 温和 GitHub Star 卡片
             item(key = "you_account_and_star") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1292,7 +1393,6 @@ fun YouScreen(
                     }
                 }
             }
-        }
     }
 
     // 退出登录二次确认弹窗
@@ -1744,34 +1844,24 @@ private fun DeviceNameSettingsSubScreen(
         onBack()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = KettuStrings.t("Name"),
+        onBack = onBack,
+        topPadding = 16.dp,
+        itemSpacing = 16.dp,
+        trailing = {
+            TextButton(
+                onClick = ::save,
+                enabled = canSave,
+            ) {
+                Text(
+                    text = KettuStrings.t("Save"),
+                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (canSave) colors.control else colors.faint,
+                )
+            }
+        },
     ) {
-        SettingsTopBar(
-            title = KettuStrings.t("Name"),
-            onBack = onBack,
-            trailing = {
-                TextButton(
-                    onClick = ::save,
-                    enabled = canSave,
-                ) {
-                    Text(
-                        text = KettuStrings.t("Save"),
-                        style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (canSave) colors.control else colors.faint,
-                    )
-                }
-            },
-        )
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
             item(key = "device_name_input") {
                 SettingsGroupSection(
                     footer = KettuStrings.tf(
@@ -1835,7 +1925,6 @@ private fun DeviceNameSettingsSubScreen(
                     }
                 }
             }
-        }
     }
 }
 
@@ -1853,19 +1942,12 @@ private fun InputSettingsSubScreen(
     val colors = Palette.colors
     val deviceWord = if (KettuStrings.isChinese()) "设备" else "device"
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = KettuStrings.t("Input"),
+        onBack = onBack,
+        horizontalPadding = 0.dp,
+        topPadding = 12.dp,
     ) {
-        SettingsTopBar(title = KettuStrings.t("Input"), onBack = onBack)
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
             item(key = "input_keyboard") {
                 SettingsGroupSection(
                     header = KettuStrings.t("Keyboard"),
@@ -1918,7 +2000,6 @@ private fun InputSettingsSubScreen(
                     )
                 }
             }
-        }
     }
 }
 
@@ -1971,47 +2052,42 @@ private fun AccountSettingsSubScreen(
         if (signedIn != null) reloadClients() else clients = null
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
-    ) {
-        SettingsTopBar(
-            title = KettuStrings.t("Account"),
-            onBack = onBack,
-            trailing = if (signedIn != null) {
-                {
+    SettingsLazyPage(
+        title = KettuStrings.t("Account"),
+        onBack = onBack,
+        trailing = if (signedIn != null) {
+            {
+                if (loadingClients) {
                     Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(colors.card)
-                            .border(0.5.dp, colors.line, CircleShape)
-                            .clickable(enabled = !loadingClients) { reloadClients() },
+                        modifier = Modifier.size(48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (loadingClients) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.control,
-                            )
-                        } else {
-                            KettuIconView(icon = KettuIcon.Refresh, size = 17.dp, tint = colors.ink)
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .kettuGlass(
+                                    shape = CircleShape,
+                                    style = KettuGlassStyle.Surface,
+                                    shadowElevation = 4.dp,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
                         }
                     }
+                } else {
+                    KettuGlassIconButton(
+                        icon = KettuIcon.Refresh,
+                        contentDescription = KettuStrings.t("Refresh"),
+                        onClick = { reloadClients() },
+                        badgeCutoutColor = colors.desk,
+                    )
                 }
-            } else {
-                null
-            },
-        )
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
+            }
+        } else {
+            null
+        },
+    ) {
             if (signedIn == null) {
                 item(key = "acct_signed_out") {
                     YouSignInPromptCard(
@@ -2270,7 +2346,6 @@ private fun AccountSettingsSubScreen(
                     }
                 }
             }
-        }
     }
 
     // 编辑本机设备名称对话框
@@ -2924,19 +2999,10 @@ private fun ConnectionSettingsSubScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = KettuStrings.t("Connection"),
+        onBack = onBack,
     ) {
-        SettingsTopBar(title = KettuStrings.t("Connection"), onBack = onBack)
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
             // 1. Official Kettu relay toggle + collapsed pure-official region summary row
             item(key = "conn_official_relay") {
                 val footerText = when {
@@ -3136,7 +3202,6 @@ private fun ConnectionSettingsSubScreen(
                     }
                 }
             }
-        }
     }
 
     if (showRegionPicker && signedIn && officialOn) {
@@ -3248,19 +3313,10 @@ private fun NotificationsSettingsSubScreen(
 
     val controlsActive = systemGranted && masterEnabled
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = KettuStrings.t("Notifications"),
+        onBack = onBack,
     ) {
-        SettingsTopBar(title = KettuStrings.t("Notifications"), onBack = onBack)
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
             // 1. 系统通知未授权时的顶部醒目提示横幅
             if (!systemGranted) {
                 item(key = "notif_denied_banner") {
@@ -3567,7 +3623,6 @@ private fun NotificationsSettingsSubScreen(
                     }
                 }
             }
-        }
     }
 }
 
@@ -3592,19 +3647,10 @@ private fun AppearanceSettingsSubScreen(
         TextSizeStep.fromIndex(sliderPos.roundToInt().coerceIn(0, TextSizeStep.entries.lastIndex)) ?: TextSizeStep.Large
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = KettuStrings.t("Appearance"),
+        onBack = onBack,
     ) {
-        SettingsTopBar(title = KettuStrings.t("Appearance"), onBack = onBack)
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
             // 1. 3 张可视化迷你手机外观预览卡片
             item(key = "app_color_mode") {
                 SettingsGroupSection(
@@ -3784,7 +3830,6 @@ private fun AppearanceSettingsSubScreen(
                     )
                 }
             }
-        }
     }
 }
 
@@ -4064,19 +4109,10 @@ private fun AppIconSettingsSubScreen(
     val ui by app.state.collectAsState()
     val colors = Palette.colors
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = KettuStrings.t("App icon"),
+        onBack = onBack,
     ) {
-        SettingsTopBar(title = KettuStrings.t("App icon"), onBack = onBack)
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
             item(key = "icon_grid_classic") {
                 SettingsGroupSection(
                     header = if (KettuStrings.isChinese()) "经典" else "Classic",
@@ -4106,7 +4142,6 @@ private fun AppIconSettingsSubScreen(
                     )
                 }
             }
-        }
     }
 }
 
@@ -4256,22 +4291,10 @@ private fun SecuritySettingsSubScreen(
         900 to if (KettuStrings.isChinese()) "15 分钟" else "15 minutes",
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = if (KettuStrings.isChinese()) "安全与生物锁" else "Security",
+        onBack = onBack,
     ) {
-        SettingsTopBar(
-            title = if (KettuStrings.isChinese()) "安全与生物锁" else "Security",
-            onBack = onBack,
-        )
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
             // 生物识别硬件不可用时的提示横幅
             if (!biometricReady) {
                 item(key = "sec_no_biometric") {
@@ -4465,7 +4488,6 @@ private fun SecuritySettingsSubScreen(
                     )
                 }
             }
-        }
     }
 }
 
@@ -4532,19 +4554,10 @@ private fun StorageSettingsSubScreen(
 
     val totalBytes = buckets.sumOf { sizes[it.kind] ?: 0L }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .navigationBarsPadding(),
+    SettingsLazyPage(
+        title = KettuStrings.t("Storage"),
+        onBack = onBack,
     ) {
-        SettingsTopBar(title = KettuStrings.t("Storage"), onBack = onBack)
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
             // 1. 顶部彩色分段占用比例条卡片
             item(key = "storage_bar") {
                 SettingsGroupSection(contentPadding = PaddingValues(14.dp)) {
@@ -4718,6 +4731,5 @@ private fun StorageSettingsSubScreen(
                     )
                 }
             }
-        }
     }
 }

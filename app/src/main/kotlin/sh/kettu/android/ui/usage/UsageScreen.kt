@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,13 +88,18 @@ import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.ConcentricLimitRings
 import sh.kettu.android.ui.common.ConnectionStatusDot
+import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
+import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.refreshLimits
 import sh.kettu.kit.client.spendReset
 import sh.kettu.kit.client.syncUsage
@@ -618,94 +624,114 @@ fun UsageTabScreen(
         }
     }
 
+    val topBarOverlayPad = if (onBack == null) LocalTopBarOverlayPadding.current else 0.dp
+    val reportTopBarScrolled = if (onBack == null) LocalTopBarScrollReporter.current else null
+    val listState = rememberLazyListState()
+    val listScrolled by rememberLazyListScrolledState(listState)
+    LaunchedEffect(allHosts.isNotEmpty(), listScrolled, reportTopBarScrolled) {
+        reportTopBarScrolled?.invoke(allHosts.isNotEmpty() && listScrolled)
+    }
+
+    val headerBlock: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.app)
+                    .padding(
+                        start = if (onBack != null) 8.dp else 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = 10.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onBack != null) {
+                    KettuGlassIconButton(
+                        icon = KettuIcon.Back,
+                        contentDescription = KettuStrings.t("Back"),
+                        onClick = onBack,
+                        hazeState = null,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = KettuStrings.t("Usage"),
+                        style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
+                        color = colors.ink,
+                    )
+                    val subtitleText = buildUsageSubtitle(
+                        hosts = targetHosts,
+                        effectiveHostId = effectiveHostId,
+                        agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
+                        scope = usageScope,
+                        isZh = isZh,
+                    )
+                    if (subtitleText.isNotBlank()) {
+                        Text(
+                            text = subtitleText,
+                            style = KettuType.facts,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                // Filter button
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (activeFilterCount > 0) colors.primaryBg else colors.subtle)
+                        .clickable { showFilterSheet = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(
+                        KettuIcon.Filter,
+                        size = 17.dp,
+                        tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
+                    )
+                }
+
+                // Manual sync button
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colors.subtle)
+                        .clickable(enabled = !syncing && targetHosts.any { it.isOnline }) { triggerManualSync() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (syncing) {
+                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                    } else {
+                        KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.desk)
             .then(if (onBack != null) Modifier.statusBarsPadding() else Modifier),
     ) {
-        // 顶部标题栏
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.app)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (onBack != null) {
-                Box(
+        if (onBack != null || allHosts.isEmpty()) {
+            if (topBarOverlayPad > 0.dp) {
+                Spacer(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(KettuIcon.Back, size = 18.dp, tint = colors.ink)
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = KettuStrings.t("Usage"),
-                    style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
-                    color = colors.ink,
-                )
-                val subtitleText = buildUsageSubtitle(
-                    hosts = targetHosts,
-                    effectiveHostId = effectiveHostId,
-                    agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
-                    scope = usageScope,
-                    isZh = isZh,
-                )
-                if (subtitleText.isNotBlank()) {
-                    Text(
-                        text = subtitleText,
-                        style = KettuType.facts,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            // 筛选按钮
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (activeFilterCount > 0) colors.primaryBg else colors.subtle)
-                    .clickable { showFilterSheet = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(
-                    KettuIcon.Filter,
-                    size = 17.dp,
-                    tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
+                        .fillMaxWidth()
+                        .height(topBarOverlayPad)
+                        .background(colors.app),
                 )
             }
-
-            // 手动同步按钮
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(colors.subtle)
-                    .clickable(enabled = !syncing && targetHosts.any { it.isOnline }) { triggerManualSync() },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (syncing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.control,
-                    )
-                } else {
-                    KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
-                }
-            }
+            headerBlock()
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
 
         if (allHosts.isEmpty()) {
             Box(
@@ -745,10 +771,19 @@ fun UsageTabScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(
+                    top = if (onBack == null) topBarOverlayPad else 12.dp,
+                    bottom = 112.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                if (onBack == null) {
+                    item(key = "usage_tab_header") {
+                        headerBlock()
+                    }
+                }
                 // 1. 顶部 Plan Limits 套餐限额区
                 if (planCards.isNotEmpty()) {
                     item(key = "plan_limits_section") {

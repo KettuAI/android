@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +48,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -60,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,13 +93,17 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
+import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.TypingDotsCapsule
+import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.cancelRun
 import sh.kettu.kit.client.createRoutine
 import sh.kettu.kit.client.deleteRoutine
@@ -435,126 +442,160 @@ fun RoutinesTabScreen(
         }
     }
 
+    val topBarOverlayPad = if (onBack == null) LocalTopBarOverlayPadding.current else 0.dp
+    val reportTopBarScrolled = if (onBack == null) LocalTopBarScrollReporter.current else null
+    val listState = rememberLazyListState()
+    val listScrolled by rememberLazyListScrolledState(listState)
+    val emptyScrollState = rememberScrollState()
+    val scrollThresholdPx = with(LocalDensity.current) { 4.dp.roundToPx() }
+    val emptyScrolled by remember(emptyScrollState, scrollThresholdPx) {
+        derivedStateOf { emptyScrollState.value > scrollThresholdPx }
+    }
+    val showingList = allHosts.isNotEmpty() && !(anyLoadingInitial && totalRoutines == 0) && totalRoutines > 0
+    val showingEmpty = allHosts.isNotEmpty() && !(anyLoadingInitial && totalRoutines == 0) && totalRoutines == 0
+    val activeScrolled = when {
+        showingList -> listScrolled
+        showingEmpty -> emptyScrolled
+        else -> false
+    }
+    LaunchedEffect(activeScrolled, reportTopBarScrolled) {
+        reportTopBarScrolled?.invoke(activeScrolled)
+    }
+
+    val headerBlock: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Top page header row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.app)
+                    .padding(
+                        start = if (onBack != null) 8.dp else 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = 10.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onBack != null) {
+                    KettuGlassIconButton(
+                        icon = KettuIcon.Back,
+                        contentDescription = KettuStrings.t("Back"),
+                        onClick = onBack,
+                        hazeState = null,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = KettuStrings.t("Routines"),
+                        style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
+                        color = colors.ink,
+                    )
+                    if (effectiveHostId != null) {
+                        val hName = allHosts.firstOrNull { it.id == effectiveHostId }?.state?.collectAsState()?.value?.name
+                        if (!hName.isNullOrBlank()) {
+                            Text(
+                                text = hName,
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                // Refresh button
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colors.subtle)
+                        .clickable(enabled = !refreshing) {
+                            scope.launch { reloadAll(targetHosts) }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (refreshing) {
+                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                    } else {
+                        KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
+                    }
+                }
+
+                // Create button
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (anyOnline) colors.primaryBg else colors.subtle)
+                        .clickable(enabled = allHosts.isNotEmpty()) {
+                            onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(
+                        KettuIcon.Plus,
+                        size = 18.dp,
+                        tint = if (anyOnline) colors.primaryInk else colors.disabled,
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+
+            if (hostIdFilter == null && allHosts.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.app)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChipPill(
+                        label = tr(isZh, "All computers", "全部电脑"),
+                        selected = appState.hostFilter == null,
+                        onClick = { app.setHostFilter(null) },
+                    )
+                    allHosts.forEach { host ->
+                        val hState by host.state.collectAsState()
+                        FilterChipPill(
+                            label = hState.name,
+                            selected = appState.hostFilter == host.id,
+                            leading = {
+                                ConnectionStatusDot(hState.linkVisual, size = 6.dp)
+                            },
+                            onClick = { app.setHostFilter(host.id) },
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.desk)
             .then(if (onBack != null) Modifier.statusBarsPadding() else Modifier),
     ) {
-        // 顶部导航栏
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.app)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (onBack != null) {
-                Box(
+        if (onBack != null || !showingList) {
+            if (topBarOverlayPad > 0.dp && !showingEmpty) {
+                Spacer(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(KettuIcon.Back, size = 18.dp, tint = colors.ink)
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = KettuStrings.t("Routines"),
-                    style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
-                    color = colors.ink,
+                        .fillMaxWidth()
+                        .height(topBarOverlayPad)
+                        .background(colors.app),
                 )
-                if (effectiveHostId != null) {
-                    val hName = allHosts.firstOrNull { it.id == effectiveHostId }?.state?.collectAsState()?.value?.name
-                    if (!hName.isNullOrBlank()) {
-                        Text(
-                            text = hName,
-                            style = KettuType.facts,
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
             }
-
-            // 手动刷新按钮
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(colors.subtle)
-                    .clickable(enabled = !refreshing) {
-                        scope.launch { reloadAll(targetHosts) }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (refreshing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.control,
-                    )
-                } else {
-                    KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
-                }
-            }
-
-            // 右上角新建按钮 `+`
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (anyOnline) colors.primaryBg else colors.subtle)
-                    .clickable(enabled = allHosts.isNotEmpty()) {
-                        onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId))
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(
-                    KettuIcon.Plus,
-                    size = 18.dp,
-                    tint = if (anyOnline) colors.primaryInk else colors.disabled,
-                )
+            if (!showingEmpty || onBack != null) {
+                headerBlock()
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
 
-        // 当从主 Tab 进入且存在多台电脑时，提供顶部快捷主机筛选胶囊栏
-        if (hostIdFilter == null && allHosts.size > 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.app)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChipPill(
-                    label = tr(isZh, "All computers", "全部电脑"),
-                    selected = appState.hostFilter == null,
-                    onClick = { app.setHostFilter(null) },
-                )
-                allHosts.forEach { host ->
-                    val hState by host.state.collectAsState()
-                    FilterChipPill(
-                        label = hState.name,
-                        selected = appState.hostFilter == host.id,
-                        leading = {
-                            ConnectionStatusDot(hState.linkVisual, size = 6.dp)
-                        },
-                        onClick = { app.setHostFilter(host.id) },
-                    )
-                }
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-        }
-
-        // 主体内容
+        // Body content
         when {
             allHosts.isEmpty() -> {
                 Box(
@@ -600,35 +641,63 @@ fun RoutinesTabScreen(
             }
 
             totalRoutines == 0 -> {
-                RoutinesEmptyState(
-                    isZh = isZh,
-                    canCreate = anyOnline,
-                    onCreate = { onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId)) },
-                    onPickExample = { tpl ->
-                        val preferredHost = targetHosts.firstOrNull { it.isOnline } ?: targetHosts.firstOrNull()
-                        val defaultAgent = preferredHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
-                            ?: "claude-code"
-                        RoutineDraftTransfer.stage(
-                            draft = RoutineDraft(
-                                name = if (isZh) tpl.titleZh else tpl.titleEn,
-                                prompt = if (isZh) tpl.promptZh else tpl.promptEn,
-                                agentId = defaultAgent,
-                                schedule = tpl.schedule,
-                                scope = tpl.scope,
-                            ),
-                            hostId = preferredHost?.id ?: effectiveHostId,
-                        )
-                        onNavigate(AppRoute.NewRoutine(hostId = preferredHost?.id ?: effectiveHostId))
-                    },
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(emptyScrollState),
+                ) {
+                    if (onBack == null) {
+                        if (topBarOverlayPad > 0.dp) {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(topBarOverlayPad)
+                                    .background(colors.app),
+                            )
+                        }
+                        headerBlock()
+                    }
+                    RoutinesEmptyState(
+                        isZh = isZh,
+                        canCreate = anyOnline,
+                        embeddedInScroll = true,
+                        onCreate = { onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId)) },
+                        onPickExample = { tpl ->
+                            val preferredHost = targetHosts.firstOrNull { it.isOnline } ?: targetHosts.firstOrNull()
+                            val defaultAgent = preferredHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
+                                ?: "claude-code"
+                            RoutineDraftTransfer.stage(
+                                draft = RoutineDraft(
+                                    name = if (isZh) tpl.titleZh else tpl.titleEn,
+                                    prompt = if (isZh) tpl.promptZh else tpl.promptEn,
+                                    agentId = defaultAgent,
+                                    schedule = tpl.schedule,
+                                    scope = tpl.scope,
+                                ),
+                                hostId = preferredHost?.id ?: effectiveHostId,
+                            )
+                            onNavigate(AppRoute.NewRoutine(hostId = preferredHost?.id ?: effectiveHostId))
+                        },
+                    )
+                    Spacer(Modifier.height(104.dp))
+                }
             }
 
             else -> {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(
+                        top = if (onBack == null) topBarOverlayPad else 12.dp,
+                        bottom = 112.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    if (onBack == null) {
+                        item(key = "routines_tab_header") {
+                            headerBlock()
+                        }
+                    }
                     // 按电脑分组展示所有定时任务（每台电脑内将启用的任务置顶、停用/已完成排在后面）
                     targetHosts.forEach { host ->
                         val snap = snapshots[host.id]
@@ -1264,12 +1333,13 @@ private fun RoutinesEmptyState(
     canCreate: Boolean,
     onCreate: () -> Unit,
     onPickExample: (RoutineExampleTemplate) -> Unit,
+    embeddedInScroll: Boolean = false,
 ) {
     val colors = Palette.colors
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .fillMaxWidth()
+            .then(if (embeddedInScroll) Modifier else Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
             .padding(horizontal = 16.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {

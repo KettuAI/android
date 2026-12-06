@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,10 +44,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,8 +72,13 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,16 +103,26 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuDialogTextField
+import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
+import sh.kettu.android.ui.common.kettuHazeSource
+import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
+import sh.kettu.android.ui.common.rememberImeVisibleState
+import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
+import sh.kettu.android.ui.composer.ComposerSendFace
+import sh.kettu.android.ui.composer.KettuGlassComposerTray
+import sh.kettu.android.ui.composer.SendFace
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.kit.client.addTaskNote
 import sh.kettu.kit.client.answerStep
@@ -279,8 +298,7 @@ fun TaskScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.app)
-            .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp),
+            .background(colors.app),
     ) {
         // 顶部导航栏：分段进度环 + 标题 + 副标题 + 任务操作菜单
         TaskTopBar(
@@ -341,7 +359,7 @@ fun TaskScreen(
             }
             loading && currentView == null -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = colors.control)
+                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
                 }
             }
             currentView == null -> {
@@ -780,17 +798,13 @@ fun TaskDocumentScreen(
             onBack = onBack,
             trailing = {
                 if (currentDoc != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(colors.card)
-                            .border(0.5.dp, colors.line, CircleShape)
-                            .clickable { onNavigate(AppRoute.Artifact(host.id, currentDoc.artifactId)) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KettuIconView(icon = KettuIcon.External, size = 16.dp, tint = colors.ink)
-                    }
+                    KettuGlassIconButton(
+                        icon = KettuIcon.External,
+                        contentDescription = KettuStrings.t("Open"),
+                        onClick = { onNavigate(AppRoute.Artifact(host.id, currentDoc.artifactId)) },
+                        iconSize = 16.dp,
+                        hazeState = null,
+                    )
                 }
             },
         )
@@ -798,7 +812,7 @@ fun TaskDocumentScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = colors.control)
+                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
                 }
             }
             errorText != null || currentDoc == null -> {
@@ -1149,24 +1163,21 @@ private fun TaskTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.card)
-                    .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
-            }
+            KettuGlassIconButton(
+                icon = KettuIcon.Back,
+                contentDescription = KettuStrings.t("Back"),
+                onClick = onBack,
+                hazeState = null,
+            )
 
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1194,17 +1205,12 @@ private fun TaskTopBar(
             }
 
             Box {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape)
-                        .clickable { onMenuToggle(true) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.More, size = 18.dp, tint = colors.ink)
-                }
+                KettuGlassIconButton(
+                    icon = KettuIcon.More,
+                    contentDescription = KettuStrings.t("More"),
+                    onClick = { onMenuToggle(true) },
+                    hazeState = null,
+                )
 
                 DropdownMenu(
                     expanded = menuExpanded,
@@ -1339,17 +1345,31 @@ private fun TaskTimelineContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val density = LocalDensity.current
+    val hazeState = rememberKettuHazeState()
+    val imeVisible by rememberImeVisibleState()
+    val closedBottomClearanceDp = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 14.dp)
+    var bottomTrayHeightPx by remember { mutableIntStateOf(0) }
+    val listBottomPadding = with(density) { bottomTrayHeightPx.toDp() } +
+        (if (imeVisible) 10.dp else closedBottomClearanceDp + 10.dp)
     val summaryByStep = remember(view.summary.steps) { view.summary.steps.associateBy { it.id } }
     val roundsByStep = remember(view.rounds) { view.rounds.groupBy { it.stepId } }
     val needsByStep = remember(view.needs) { view.needs.groupBy { it.stepIdOrNull } }
     val sessionsById = remember(sessions) { sessions.associateBy { it.id } }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
+    Box(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                .fillMaxSize()
+                .imePadding()
+                .kettuHazeSource(hazeState),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 10.dp,
+                bottom = listBottomPadding,
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // 需求说明与元数据摘要卡
@@ -1521,32 +1541,33 @@ private fun TaskTimelineContent(
             item { Spacer(Modifier.height(12.dp)) }
         }
 
-        // Bottom task note bar over shared bottom gradient fade backdrop
+        // Bottom concentric 30dp / 25dp Liquid Glass task note tray floating over Haze source
         ComposerBottomBackdrop(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
+                .onSizeChanged { bottomTrayHeightPx = it.height },
             fadeHeight = 16.dp,
             surfaceColor = colors.app,
         ) {
-            androidx.compose.material3.Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
-                    .padding(top = 4.dp, bottom = 8.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.composerCard,
-                border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.line),
-                shadowElevation = if (colors.isDark) 2.dp else 5.dp,
+            val canSendNote = noteDraft.isNotBlank() && !busy
+            val sendInteraction = remember { MutableInteractionSource() }
+            val sendLabel = KettuStrings.t("Send")
+            KettuGlassComposerTray(
+                modifier = Modifier.padding(top = 4.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                            .padding(vertical = 6.dp),
                     ) {
                         if (noteDraft.isEmpty()) {
                             Text(
@@ -1566,21 +1587,33 @@ private fun TaskTimelineContent(
                     }
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
+                            .semantics {
+                                contentDescription = sendLabel
+                                role = Role.Button
+                            }
                             .clip(CircleShape)
-                            .background(if (noteDraft.isNotBlank() && !busy) colors.control else colors.subtle)
-                            .clickable(enabled = noteDraft.isNotBlank() && !busy, onClick = onSendNote),
+                            .clickable(
+                                interactionSource = sendInteraction,
+                                indication = null,
+                                enabled = canSendNote,
+                                onClick = onSendNote,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        KettuIconView(
-                            icon = KettuIcon.Send,
-                            size = 16.dp,
-                            tint = if (noteDraft.isNotBlank() && !busy) Color.White else colors.faint,
+                        ComposerSendFace(
+                            face = if (canSendNote) SendFace.Send else SendFace.Idle,
+                            modifier = Modifier.kettuPressScale(
+                                pressedScale = 0.90f,
+                                enabled = canSendNote,
+                                interactionSource = sendInteraction,
+                            ),
                         )
                     }
                 }
             }
         }
+    }
     }
 }
 

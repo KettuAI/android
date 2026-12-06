@@ -5,15 +5,23 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,13 +30,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -38,28 +50,38 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.FloatState
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +90,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
@@ -83,42 +106,44 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
-import sh.kettu.android.system.BiometricHelper
-import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.HostSystemIcon
+import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
-import sh.kettu.android.ui.common.AttentionCountBadge
 import sh.kettu.android.ui.common.AppUpdateDialogHost
-import sh.kettu.android.ui.common.ConnectionStatusDot
-import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.AttentionCountBadge
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuToastBar
 import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalKettuHazeState
+import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
+import sh.kettu.android.ui.common.LocalTopBarScrollReporter
+import sh.kettu.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
 import sh.kettu.android.ui.common.RowDustHostOverlay
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuHazeSource
 import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.common.kettuShadow
 import sh.kettu.android.ui.common.rememberDustCoordinator
 import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.home.HomeScreen
 import sh.kettu.android.ui.hosts.PairingRequestSheetHost
-import sh.kettu.android.ui.requests.FloatingRequestBar
-import sh.kettu.android.ui.requests.RequestSheetHost
-import sh.kettu.android.ui.requests.RequestStoreObserver
 import sh.kettu.android.ui.newsession.NewSessionScreen
 import sh.kettu.android.ui.overview.OverviewDetailScreen
 import sh.kettu.android.ui.overview.OverviewScreen
 import sh.kettu.android.ui.overview.computeOverviewAttentionCount
+import sh.kettu.android.ui.requests.FloatingRequestBar
+import sh.kettu.android.ui.requests.RequestSheetHost
+import sh.kettu.android.ui.requests.RequestStoreObserver
 import sh.kettu.android.ui.search.SearchScreen
 import sh.kettu.android.ui.session.SessionScreen
 import sh.kettu.android.ui.welcome.WelcomeScreen
@@ -154,8 +179,6 @@ fun KettuAppRoot(
     val _langGuard = langVersion
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
-    val regionSnapshot by app.regionSnapshot.collectAsState()
-    val locked by app.lock.locked.collectAsState()
     val crashNotice by app.crashReports.notice.collectAsState()
     val pendingRoute by app.pendingRoute.collectAsState()
     val pendingExternalNav by app.pendingExternalNav.collectAsState()
@@ -255,36 +278,34 @@ fun KettuAppRoot(
         }
     }
 
-    // Android 14+ 预测性返回手势进度（二级页栈跟手缩放预览；根页自动交还系统展示返回桌面动效）
-    var backProgress by remember { mutableFloatStateOf(0f) }
-    var backSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    // Android 14+ predictive back gesture state kept in state holders so 120Hz drags read directly
+    // inside graphicsLayer without recomposing KettuAppRoot or PhoneMainShell per frame.
+    val backProgressState = remember { mutableFloatStateOf(0f) }
+    val backSwipeEdgeState = remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var committedBackSnapshot by remember { mutableStateOf<Pair<Float, Int>?>(null) }
 
     PredictiveBackHandler(
         enabled = ui.phase == AppPhase.Main && currentStack.isNotEmpty(),
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
-                backProgress = event.progress.coerceIn(0f, 1f)
-                backSwipeEdge = event.swipeEdge
+                backProgressState.floatValue = event.progress.coerceIn(0f, 1f)
+                backSwipeEdgeState.intValue = event.swipeEdge
             }
-            backProgress = 0f
+            val commitProgress = backProgressState.floatValue
+            val commitEdge = backSwipeEdgeState.intValue
+            committedBackSnapshot = if (commitProgress > 0.01f) commitProgress to commitEdge else null
+            backProgressState.floatValue = 0f
             popRoute()
         } catch (e: CancellationException) {
-            backProgress = 0f
+            backProgressState.floatValue = 0f
             throw e
         }
     }
 
-    // 非首页根 Tab 的常规返回键处理
+    // Standard back handling on non-home root tabs.
     BackHandler(enabled = ui.phase == AppPhase.Main && currentStack.isEmpty() && ui.section != AppSection.Sessions) {
         app.setSection(AppSection.Sessions)
-    }
-
-    // 采集全部主机状态，供顶栏、平板侧栏与错误弹窗复用
-    val hostPairs: List<Pair<HostModel, HostUiState>> = ui.hosts.map { it to it.state.collectAsState().value }
-    val overviewAttention = remember(hostPairs) { computeOverviewAttentionCount(hostPairs) }
-    val firstActionError = remember(hostPairs) {
-        hostPairs.firstOrNull { !it.second.actionError.isNullOrBlank() }
     }
 
     CompositionLocalProvider(LocalDustCoordinator provides dustCoordinator) {
@@ -306,9 +327,8 @@ fun KettuAppRoot(
                         activity = activity,
                         section = ui.section,
                         hostFilter = ui.hostFilter,
-                        hostPairs = hostPairs,
+                        hosts = ui.hosts,
                         profile = accountStatus.accountOrNull?.profile,
-                        overviewAttention = overviewAttention,
                         activeRoute = activeRoute,
                         wideSplit = isWideSplit,
                         onSelectSection = ::selectSection,
@@ -322,12 +342,17 @@ fun KettuAppRoot(
                         activity = activity,
                         section = ui.section,
                         hostFilter = ui.hostFilter,
+                        hosts = ui.hosts,
                         showTabBarLabels = ui.showTabBarLabels,
                         profile = accountStatus.accountOrNull?.profile,
-                        overviewAttention = overviewAttention,
-                        activeRoute = activeRoute,
-                        predictiveBackProgress = backProgress,
-                        predictiveBackSwipeEdge = backSwipeEdge,
+                        currentStack = currentStack,
+                        predictiveBackProgress = backProgressState,
+                        predictiveBackSwipeEdge = backSwipeEdgeState,
+                        consumeCommittedPredictiveBack = {
+                            val snap = committedBackSnapshot
+                            committedBackSnapshot = null
+                            snap
+                        },
                         onSelectSection = ::selectSection,
                         onNavigate = ::pushRoute,
                         onBack = ::popRoute,
@@ -397,35 +422,8 @@ fun KettuAppRoot(
         // Global same-account discovery pairing approval sheet above all tabs and overlays.
         PairingRequestSheetHost(app = app, activity = activity)
 
-        // 主机操作错误统一提示弹窗
-        if (firstActionError != null) {
-            val (errHost, errState) = firstActionError
-            AlertDialog(
-                onDismissRequest = { errHost.clearActionError() },
-                containerColor = colors.card,
-                title = {
-                    Text(
-                        text = errState.name,
-                        style = KettuType.navTitle,
-                        color = colors.ink,
-                    )
-                },
-                text = {
-                    SelectionContainer {
-                        Text(
-                            text = errState.actionError.orEmpty(),
-                            style = KettuType.body,
-                            color = colors.ink2,
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { errHost.clearActionError() }) {
-                        Text(KettuStrings.t("OK"), color = colors.control)
-                    }
-                },
-            )
-        }
+        // Global host action error alert isolated so host streaming updates never recompose KettuAppRoot.
+        HostActionErrorDialogHost(hosts = ui.hosts)
 
         // Full-screen touch-passthrough dust particle dissolve overlay.
         RowDustHostOverlay(coordinator = dustCoordinator)
@@ -433,9 +431,71 @@ fun KettuAppRoot(
     }
 }
 
+@Composable
+private fun HostActionErrorDialogHost(hosts: List<HostModel>) {
+    val colors = Palette.colors
+    val hostPairs = hosts.map { it to it.state.collectAsState().value }
+    val firstActionError = remember(hostPairs) {
+        hostPairs.firstOrNull { !it.second.actionError.isNullOrBlank() }
+    }
+    if (firstActionError != null) {
+        val (errHost, errState) = firstActionError
+        AlertDialog(
+            onDismissRequest = { errHost.clearActionError() },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = errState.name,
+                    style = KettuType.navTitle,
+                    color = colors.ink,
+                )
+            },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = errState.actionError.orEmpty(),
+                        style = KettuType.body,
+                        color = colors.ink2,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { errHost.clearActionError() }) {
+                    Text(KettuStrings.t("OK"), color = colors.control)
+                }
+            },
+        )
+    }
+}
+
 // ============================================================================
-// 窄屏 Phone 主外壳（统一顶栏 + 内容区 + 底部毛玻璃胶囊栏与圆形新建按钮）
+// Phone main shell: real 2-layer push/pop parallax + Android 14+ predictive back
+// + overlaid scroll-glass top bar + spring-animated sliding tab dock
 // ============================================================================
+
+private enum class PhoneTransitionKind { Push, Pop, PredictivePopCommit }
+
+private data class ActivePhoneTransition(
+    val id: Int,
+    val kind: PhoneTransitionKind,
+    val underlay: PhoneNavEntry,
+    val overlay: PhoneNavEntry,
+    val initialProgress: Float,
+    val commitProgress: Float = 0f,
+    val swipeEdge: Int = BackEventCompat.EDGE_LEFT,
+)
+
+private enum class PhoneLayerRole { Active, Underlay, Overlay }
+
+private data class PhoneRenderLayer(
+    val entry: PhoneNavEntry,
+    val role: PhoneLayerRole,
+)
+
+private val PushPopTransitionSpring = spring<Float>(
+    dampingRatio = 0.92f,
+    stiffness = 420f,
+)
 
 @Composable
 private fun PhoneMainShell(
@@ -443,79 +503,348 @@ private fun PhoneMainShell(
     activity: AppCompatActivity,
     section: AppSection,
     hostFilter: String?,
+    hosts: List<HostModel>,
     showTabBarLabels: Boolean,
     profile: AccountProfile?,
-    overviewAttention: Int,
-    activeRoute: AppRoute?,
-    predictiveBackProgress: Float,
-    predictiveBackSwipeEdge: Int,
+    currentStack: List<AppRoute>,
+    predictiveBackProgress: FloatState,
+    predictiveBackSwipeEdge: IntState,
+    consumeCommittedPredictiveBack: () -> Pair<Float, Int>?,
     onSelectSection: (AppSection) -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = Palette.colors
+    val saveableStateHolder = rememberSaveableStateHolder()
 
-    if (activeRoute != null) {
-        val progress = predictiveBackProgress.coerceIn(0f, 1f)
-        val scale = 1f - progress * 0.06f
-        val corner = (progress * 24f).dp
-        val edgeSign = if (predictiveBackSwipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.desk)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = edgeSign * progress * 24.dp.toPx()
-                    shape = RoundedCornerShape(corner)
-                    clip = progress > 0.001f
-                },
-        ) {
-            RouteDispatcher(
-                app = app,
-                route = activeRoute,
-                activity = activity,
-                onBack = onBack,
-                onNavigate = onNavigate,
+    var settledSection by remember { mutableStateOf(section) }
+    var settledStack by remember { mutableStateOf(currentStack) }
+    var activeTransition by remember { mutableStateOf<ActivePhoneTransition?>(null) }
+    var transitionCounter by remember { mutableIntStateOf(0) }
+    var transitionAnimReadyId by remember { mutableIntStateOf(-1) }
+    val transitionAnim = remember { Animatable(1f) }
+
+    // Synchronously start push/pop transitions on the exact composition frame that currentStack
+    // changes so there is zero 1-frame flash before LaunchedEffect runs the animation.
+    if (section != settledSection) {
+        settledSection = section
+        settledStack = currentStack
+        activeTransition = null
+    } else if (currentStack != settledStack) {
+        val prevTop = phoneTopNavEntry(section, settledStack)
+        val nextTop = phoneTopNavEntry(section, currentStack)
+        val committedBack = consumeCommittedPredictiveBack()
+        val transition = if (currentStack.size < settledStack.size) {
+            if (committedBack != null) {
+                ActivePhoneTransition(
+                    id = ++transitionCounter,
+                    kind = PhoneTransitionKind.PredictivePopCommit,
+                    underlay = nextTop,
+                    overlay = prevTop,
+                    initialProgress = 0f,
+                    commitProgress = committedBack.first,
+                    swipeEdge = committedBack.second,
+                )
+            } else {
+                ActivePhoneTransition(
+                    id = ++transitionCounter,
+                    kind = PhoneTransitionKind.Pop,
+                    underlay = nextTop,
+                    overlay = prevTop,
+                    initialProgress = 1f,
+                )
+            }
+        } else {
+            ActivePhoneTransition(
+                id = ++transitionCounter,
+                kind = PhoneTransitionKind.Push,
+                underlay = prevTop,
+                overlay = nextTop,
+                initialProgress = 0f,
             )
         }
-        return
+        // Clean up any skipped intermediate entries when popping multiple routes at once.
+        if (currentStack.size + 1 < settledStack.size) {
+            for (idx in currentStack.size until settledStack.lastIndex) {
+                saveableStateHolder.removeState(
+                    PhoneNavEntry.Route(section, idx, settledStack[idx]).stateKey,
+                )
+            }
+        }
+        settledStack = currentStack
+        activeTransition = transition
     }
 
-    val hazeState = rememberKettuHazeState()
+    LaunchedEffect(activeTransition?.id) {
+        val tr = activeTransition ?: return@LaunchedEffect
+        transitionAnim.snapTo(tr.initialProgress)
+        transitionAnimReadyId = tr.id
+        when (tr.kind) {
+            PhoneTransitionKind.Push -> transitionAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = PushPopTransitionSpring,
+            )
+            PhoneTransitionKind.Pop -> transitionAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = PushPopTransitionSpring,
+            )
+            PhoneTransitionKind.PredictivePopCommit -> transitionAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+            )
+        }
+        if (tr.kind == PhoneTransitionKind.Pop || tr.kind == PhoneTransitionKind.PredictivePopCommit) {
+            saveableStateHolder.removeState(tr.overlay.stateKey)
+        }
+        if (activeTransition?.id == tr.id) {
+            activeTransition = null
+        }
+    }
 
-    CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
+    val isPredictiveDragging by remember(currentStack) {
+        derivedStateOf { currentStack.isNotEmpty() && predictiveBackProgress.floatValue > 0.001f }
+    }
+
+    val layers = remember(activeTransition, isPredictiveDragging, section, currentStack) {
+        val tr = activeTransition
+        when {
+            tr != null -> listOf(
+                PhoneRenderLayer(entry = tr.underlay, role = PhoneLayerRole.Underlay),
+                PhoneRenderLayer(entry = tr.overlay, role = PhoneLayerRole.Overlay),
+            )
+            isPredictiveDragging -> listOf(
+                PhoneRenderLayer(entry = phonePreviousNavEntry(section, currentStack), role = PhoneLayerRole.Underlay),
+                PhoneRenderLayer(entry = phoneTopNavEntry(section, currentStack), role = PhoneLayerRole.Overlay),
+            )
+            else -> listOf(
+                PhoneRenderLayer(entry = phoneTopNavEntry(section, currentStack), role = PhoneLayerRole.Active),
+            )
+        }
+    }
+
+    fun currentVisuals(): PhoneTransitionVisuals {
+        val tr = activeTransition
+        return when {
+            tr != null -> {
+                val value = if (transitionAnimReadyId == tr.id) transitionAnim.value else tr.initialProgress
+                when (tr.kind) {
+                    PhoneTransitionKind.Push,
+                    PhoneTransitionKind.Pop,
+                    -> computePushPopVisuals(progress = value, isDark = colors.isDark)
+                    PhoneTransitionKind.PredictivePopCommit -> computePredictiveCommitVisuals(
+                        fraction = value,
+                        commitProgress = tr.commitProgress,
+                        swipeEdge = tr.swipeEdge,
+                    )
+                }
+            }
+            isPredictiveDragging -> computePredictiveBackVisuals(
+                progress = predictiveBackProgress.floatValue,
+                swipeEdge = predictiveBackSwipeEdge.intValue,
+            )
+            else -> computePushPopVisuals(progress = 1f, isDark = colors.isDark)
+        }
+    }
+
+    val ambientShadow = Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.09f)
+    val spotShadow = Color.Black.copy(alpha = if (colors.isDark) 0.52f else 0.16f)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.app),
+    ) {
+        val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+
+        layers.forEach { layer ->
+            // Render the soft left-edge drop shadow just behind the sliding overlay screen during push/pop.
+            if (layer.role == PhoneLayerRole.Overlay) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(18.dp)
+                        .graphicsLayer {
+                            val v = currentVisuals()
+                            alpha = v.edgeShadowAlpha
+                            translationX = v.overlayOffsetFraction * containerWidthPx - size.width
+                        }
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, Color.Black),
+                            ),
+                        ),
+                )
+            }
+
+            key(layer.entry.stateKey) {
+                val layerModifier = when (layer.role) {
+                    PhoneLayerRole.Active -> Modifier.fillMaxSize()
+                    PhoneLayerRole.Underlay -> Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val v = currentVisuals()
+                            translationX = v.underlayOffsetFraction * size.width
+                        }
+                    PhoneLayerRole.Overlay -> Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val v = currentVisuals()
+                            translationX = v.overlayOffsetFraction * size.width + v.overlayOffsetDp.dp.toPx()
+                            scaleX = v.overlayScale
+                            scaleY = v.overlayScale
+                            alpha = v.overlayAlpha
+                            if (v.overlayCornerDp > 0.01f) {
+                                shape = RoundedCornerShape(v.overlayCornerDp.dp)
+                                clip = true
+                            } else {
+                                shape = RectangleShape
+                                clip = false
+                            }
+                            shadowElevation = v.overlayShadowDp.dp.toPx()
+                            ambientShadowColor = ambientShadow
+                            spotShadowColor = spotShadow
+                        }
+                }
+
+                Box(modifier = layerModifier) {
+                    saveableStateHolder.SaveableStateProvider(layer.entry.stateKey) {
+                        when (val entry = layer.entry) {
+                            is PhoneNavEntry.TabRoot -> PhoneTabRootContent(
+                                app = app,
+                                section = entry.section,
+                                hostFilter = hostFilter,
+                                hosts = hosts,
+                                showTabBarLabels = showTabBarLabels,
+                                profile = profile,
+                                saveableStateHolder = saveableStateHolder,
+                                onSelectSection = onSelectSection,
+                                onNavigate = onNavigate,
+                            )
+                            is PhoneNavEntry.Route -> RouteDispatcher(
+                                app = app,
+                                route = entry.route,
+                                activity = activity,
+                                onBack = onBack,
+                                onNavigate = onNavigate,
+                            )
+                        }
+                    }
+
+                    // Dim and shield underlay touches while an overlay transition or back drag is active.
+                    if (layer.role == PhoneLayerRole.Underlay) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawBehind {
+                                    val scrimAlpha = currentVisuals().underlayScrimAlpha
+                                    if (scrimAlpha > 0.001f) {
+                                        drawRect(color = Color.Black.copy(alpha = scrimAlpha))
+                                    }
+                                }
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent().changes.forEach { it.consume() }
+                                        }
+                                    }
+                                },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneTabRootContent(
+    app: AppModel,
+    section: AppSection,
+    hostFilter: String?,
+    hosts: List<HostModel>,
+    showTabBarLabels: Boolean,
+    profile: AccountProfile?,
+    saveableStateHolder: SaveableStateHolder,
+    onSelectSection: (AppSection) -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    val colors = Palette.colors
+    val hazeState = rememberKettuHazeState()
+    var topBarScrolled by remember { mutableStateOf(false) }
+
+    LaunchedEffect(section) {
+        topBarScrolled = false
+    }
+
+    val topBarVeilAlpha by animateFloatAsState(
+        targetValue = if (topBarScrolled) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "phoneTopBarVeil",
+    )
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topBarOverlayPadding = statusBarTop + PHONE_TOP_BAR_HEIGHT_DP.dp
+
+    CompositionLocalProvider(
+        LocalKettuHazeState provides hazeState,
+        LocalTopBarOverlayPadding provides topBarOverlayPadding,
+        LocalTopBarScrollReporter provides { scrolled -> topBarScrolled = scrolled },
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.app),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            // Scrollable primary tab body: sibling to top bar and bottom dock so Haze samples live blur.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .kettuHazeSource(hazeState),
+            ) {
+                Crossfade(
+                    targetState = section,
+                    animationSpec = tween(durationMillis = 140),
+                    label = "primaryTabCrossfade",
+                ) { activeSection ->
+                    saveableStateHolder.SaveableStateProvider("tab_content:${activeSection.name}") {
+                        PrimarySectionContent(
+                            section = activeSection,
+                            app = app,
+                            onNavigate = onNavigate,
+                        )
+                    }
+                }
+            }
+
+            // Overlaid floating top bar with scroll-activated progressive Liquid Glass veil.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(),
+            ) {
+                if (topBarVeilAlpha > 0.001f) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .kettuGlass(
+                                shape = RectangleShape,
+                                style = KettuGlassStyle.Bar,
+                                alpha = topBarVeilAlpha,
+                            ),
+                    )
+                }
                 PhoneUnifiedTopBar(
                     app = app,
                     section = section,
+                    hosts = hosts,
                     profile = profile,
-                    overviewAttention = overviewAttention,
                     onOpenYou = { onNavigate(AppRoute.You) },
                     onOpenOverview = { onNavigate(AppRoute.Overview) },
                     onOpenSearch = { onNavigate(AppRoute.Search) },
                     onNavigate = onNavigate,
                 )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .kettuHazeSource(hazeState),
-                ) {
-                    PrimarySectionContent(
-                        section = section,
-                        app = app,
-                        onNavigate = onNavigate,
-                    )
-                }
             }
 
-            // Bottom overlay stack: floating RequestBar directly above the 4-Tab capsule + Compose button
+            // Bottom overlay stack: floating RequestBar directly above the 4-Tab capsule + Compose button.
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -543,29 +872,26 @@ private fun PhoneMainShell(
 private fun PhoneUnifiedTopBar(
     app: AppModel,
     section: AppSection,
+    hosts: List<HostModel>,
     profile: AccountProfile?,
-    overviewAttention: Int,
     onOpenYou: () -> Unit,
     onOpenOverview: () -> Unit,
     onOpenSearch: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
-    val colors = Palette.colors
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.app)
             .statusBarsPadding()
-            .height(54.dp)
-            .padding(horizontal = 16.dp),
+            .height(PHONE_TOP_BAR_HEIGHT_DP.dp)
+            .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // 左侧用户头像按钮（进 AppRoute.You）
+        // Leading user avatar button (opens AppRoute.You)
         UserAvatarButton(profile = profile, onClick = onOpenYou)
 
-        // 紧邻头像的电脑范围选择胶囊（轻点弹 ModalBottomSheet，长按弹原生快捷切换菜单）
+        // Computer scope glass capsule (tap -> sheet, long press -> quick menu)
         ComputerScopeCapsule(
             app = app,
             onNavigate = onNavigate,
@@ -573,107 +899,48 @@ private fun PhoneUnifiedTopBar(
 
         Spacer(Modifier.weight(1f))
 
-        // 右侧 Overview 总览圆钮（仅 Sessions 展示，或按 Tab 展示专属动作）+ Search 搜索圆钮
+        // Trailing circular glass action controls (Overview / New routine + Search)
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             if (section == AppSection.Sessions) {
-                val overviewLabel = KettuStrings.t("Overview")
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            contentDescription = overviewLabel
-                            role = Role.Button
-                        }
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenOverview),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .kettuPressScale()
-                            .kettuGlass(
-                                shape = CircleShape,
-                                style = KettuGlassStyle.Surface,
-                                hazeState = null,
-                                shadowElevation = 3.dp,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KettuIconView(icon = KettuIcon.Overview, size = 17.dp, tint = colors.ink)
-                        if (overviewAttention > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 6.dp, end = 6.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.attDot),
-                            )
-                        }
-                    }
-                }
+                OverviewGlassActionButton(
+                    hosts = hosts,
+                    onClick = onOpenOverview,
+                )
             } else if (section == AppSection.Routines) {
-                val newRoutineLabel = KettuStrings.t("New routine")
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            contentDescription = newRoutineLabel
-                            role = Role.Button
-                        }
-                        .clip(CircleShape)
-                        .clickable { onNavigate(AppRoute.NewRoutine(app.state.value.hostFilter)) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .kettuPressScale()
-                            .kettuGlass(
-                                shape = CircleShape,
-                                style = KettuGlassStyle.Surface,
-                                hazeState = null,
-                                shadowElevation = 3.dp,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KettuIconView(icon = KettuIcon.Plus, size = 17.dp, tint = colors.ink)
-                    }
-                }
+                KettuGlassIconButton(
+                    icon = KettuIcon.Plus,
+                    contentDescription = KettuStrings.t("New routine"),
+                    onClick = { onNavigate(AppRoute.NewRoutine(app.state.value.hostFilter)) },
+                    iconSize = 18.dp,
+                )
             }
-            val searchLabel = KettuStrings.t("Search")
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics {
-                        contentDescription = searchLabel
-                        role = Role.Button
-                    }
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenSearch),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .kettuPressScale()
-                        .kettuGlass(
-                            shape = CircleShape,
-                            style = KettuGlassStyle.Surface,
-                            hazeState = null,
-                            shadowElevation = 3.dp,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.Search, size = 17.dp, tint = colors.ink)
-                }
-            }
+            KettuGlassIconButton(
+                icon = KettuIcon.Search,
+                contentDescription = KettuStrings.t("Search"),
+                onClick = onOpenSearch,
+                iconSize = 18.dp,
+            )
         }
     }
+}
+
+@Composable
+private fun OverviewGlassActionButton(
+    hosts: List<HostModel>,
+    onClick: () -> Unit,
+) {
+    val hostPairs = hosts.map { it to it.state.collectAsState().value }
+    val overviewAttention = remember(hostPairs) { computeOverviewAttentionCount(hostPairs) }
+    KettuGlassIconButton(
+        icon = KettuIcon.Overview,
+        contentDescription = KettuStrings.t("Overview"),
+        onClick = onClick,
+        iconSize = 18.dp,
+        badgeCount = overviewAttention,
+    )
 }
 
 @Composable
@@ -683,6 +950,8 @@ private fun UserAvatarButton(
 ) {
     val colors = Palette.colors
     val accountLabel = KettuStrings.t("Account")
+    val interactionSource = remember { MutableInteractionSource() }
+    val indication = LocalIndication.current
     Box(
         modifier = Modifier
             .size(48.dp)
@@ -690,16 +959,22 @@ private fun UserAvatarButton(
                 contentDescription = accountLabel
                 role = Role.Button
             }
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .size(38.dp)
+                .kettuPressScale(pressedScale = 0.92f, interactionSource = interactionSource)
+                .kettuShadow(elevation = 4.dp, shape = CircleShape)
                 .clip(CircleShape)
                 .background(colors.subtle)
-                .border(0.5.dp, colors.line, CircleShape),
+                .border(0.5.dp, colors.line, CircleShape)
+                .indication(interactionSource = interactionSource, indication = indication),
             contentAlignment = Alignment.Center,
         ) {
             val avatar = profile?.avatarUrl
@@ -724,7 +999,7 @@ private fun UserAvatarButton(
     }
 }
 
-/** 底部悬浮毛玻璃 4-Tab 胶囊栏（Sessions / Artifacts / Routines / Usage，去角标点由 RequestBar 统一承接）+ 右侧同材质圆形 `+` 新建按钮。 */
+/** Floating Liquid Glass 4-tab dock with spring-animated sliding active pill + detached circular `+` compose button. */
 @Composable
 private fun PhoneFloatingBottomBar(
     section: AppSection,
@@ -741,13 +1016,14 @@ private fun PhoneFloatingBottomBar(
         Triple(AppSection.Usage, KettuStrings.t("Usage"), KettuIcon.Usage),
     )
     val dockHeight = if (showLabels) 58.dp else 54.dp
+    val selectedIndex = tabs.indexOfFirst { it.first == section }.coerceAtLeast(0)
 
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Floating frosted-glass 4-tab dock capsule
+        // Floating frosted-glass 4-tab dock capsule with spring-sliding indicator pill
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -758,49 +1034,87 @@ private fun PhoneFloatingBottomBar(
                     shadowElevation = 10.dp,
                 ),
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 6.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                tabs.forEach { (tabSection, label, icon) ->
-                    val selected = section == tabSection
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .semantics {
-                                contentDescription = label
-                                role = Role.Tab
-                                this.selected = selected
-                            }
-                            .clip(CircleShape)
-                            .background(if (selected) colors.subtle.copy(alpha = 0.85f) else Color.Transparent)
-                            .clickable { onSelectSection(tabSection) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+                val tabWidth = maxWidth / tabs.size
+                val indicatorOffsetState = animateDpAsState(
+                    targetValue = tabWidth * selectedIndex,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
+                    label = "tabDockSlidingPill",
+                )
+                val pillFill = if (colors.isDark) {
+                    colors.raised.copy(alpha = 0.88f)
+                } else {
+                    colors.subtle.copy(alpha = 0.92f)
+                }
+                val pillBorder = if (colors.isDark) {
+                    Color.White.copy(alpha = 0.12f)
+                } else {
+                    Color.Black.copy(alpha = 0.06f)
+                }
+
+                // Sliding active pill positioned in the layout phase for 120Hz zero-recomposition motion.
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(pillFill)
+                        .border(0.5.dp, pillBorder, CircleShape),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { (tabSection, label, icon) ->
+                        val selected = section == tabSection
+                        val contentTint by animateColorAsState(
+                            targetValue = if (selected) colors.ink else colors.ink3,
+                            animationSpec = tween(durationMillis = 140),
+                            label = "tabItemTint",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .semantics {
+                                    contentDescription = label
+                                    role = Role.Tab
+                                    this.selected = selected
+                                }
+                                .kettuPressScale(pressedScale = 0.94f)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { onSelectSection(tabSection) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            KettuIconView(
-                                icon = icon,
-                                size = if (showLabels) 19.dp else 21.dp,
-                                tint = if (selected) colors.ink else colors.ink3,
-                            )
-                            if (showLabels) {
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = label,
-                                    style = KettuType.tag.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (selected) colors.ink else colors.ink3,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                KettuIconView(
+                                    icon = icon,
+                                    size = if (showLabels) 19.dp else 21.dp,
+                                    tint = contentTint,
                                 )
+                                if (showLabels) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = label,
+                                        style = KettuType.tag.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = contentTint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -817,7 +1131,7 @@ private fun PhoneFloatingBottomBar(
                     contentDescription = newSessionLabel
                     role = Role.Button
                 }
-                .kettuPressScale()
+                .kettuPressScale(pressedScale = 0.92f)
                 .kettuGlass(
                     shape = CircleShape,
                     style = KettuGlassStyle.Surface,
@@ -832,7 +1146,7 @@ private fun PhoneFloatingBottomBar(
 }
 
 // ============================================================================
-// 宽屏 Tablet 持久化左侧导航列 + 右侧分屏内容外壳
+// Tablet persistent sidebar + split detail shell
 // ============================================================================
 
 @Composable
@@ -841,9 +1155,8 @@ private fun TabletMainShell(
     activity: AppCompatActivity,
     section: AppSection,
     hostFilter: String?,
-    hostPairs: List<Pair<HostModel, HostUiState>>,
+    hosts: List<HostModel>,
     profile: AccountProfile?,
-    overviewAttention: Int,
     activeRoute: AppRoute?,
     wideSplit: Boolean,
     onSelectSection: (AppSection) -> Unit,
@@ -852,6 +1165,8 @@ private fun TabletMainShell(
     onBack: () -> Unit,
 ) {
     val colors = Palette.colors
+    val hostPairs: List<Pair<HostModel, HostUiState>> = hosts.map { it to it.state.collectAsState().value }
+    val overviewAttention = remember(hostPairs) { computeOverviewAttentionCount(hostPairs) }
     val isDetailRoute = activeRoute is AppRoute.Session ||
         activeRoute is AppRoute.RoutineRun ||
         activeRoute is AppRoute.BotPage ||

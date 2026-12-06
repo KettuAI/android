@@ -1,7 +1,6 @@
 package sh.kettu.android.ui.session
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,12 +8,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -24,10 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,6 +33,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.PullRequest
@@ -230,30 +223,14 @@ internal fun SessionTopBar(
                 modifier = Modifier.weight(1f),
             )
 
-            // Symmetric trailing 48dp slot: circular Panels button
-            val panelsLabel = KettuStrings.t("Panels")
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics {
-                        contentDescription = panelsLabel
-                        role = Role.Button
-                    }
-                    .clip(CircleShape)
-                    .clickable(onClick = onPanelsClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .border(0.5.dp, colors.line, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.Board, size = 18.dp, tint = colors.ink2)
-                }
-            }
+            // Symmetric trailing 48dp slot: circular glass Panels button
+            KettuGlassIconButton(
+                icon = KettuIcon.Board,
+                contentDescription = KettuStrings.t("Panels"),
+                onClick = onPanelsClick,
+                tint = colors.ink2,
+                hazeState = null,
+            )
         }
         HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
     }
@@ -263,72 +240,21 @@ internal fun SessionTopBar(
 internal fun SessionBackButton(
     otherWaitingCount: Int,
     onClick: () -> Unit,
+    badgeCutoutColor: Color = Palette.colors.app,
 ) {
-    val colors = Palette.colors
-    val badgeText = SessionNavigationHelpers.formatWaitingBadge(otherWaitingCount)
     val a11yLabel = if (otherWaitingCount > 0) {
         KettuStrings.tf("Back, %lld waiting elsewhere", otherWaitingCount)
     } else {
         KettuStrings.t("Back")
     }
-
-    Box(
-        modifier = Modifier
-            .size(48.dp)
-            .semantics {
-                contentDescription = a11yLabel
-                role = Role.Button
-            }
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(colors.subtle)
-                    .border(0.5.dp, colors.line, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
-            }
-            if (badgeText != null) {
-                val xShift = when {
-                    badgeText.length >= 3 -> 9.dp
-                    badgeText.length == 2 -> 6.dp
-                    else -> 3.dp
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = xShift, y = (-4).dp)
-                        .heightIn(min = 18.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.app)
-                        .padding(2.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.attDot)
-                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = KettuType.tag.copy(
-                            fontSize = 10.sp,
-                            lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
-    }
+    KettuGlassIconButton(
+        icon = KettuIcon.Back,
+        contentDescription = a11yLabel,
+        onClick = onClick,
+        badgeCount = otherWaitingCount,
+        badgeCutoutColor = badgeCutoutColor,
+        hazeState = null,
+    )
 }
 
 @Composable

@@ -74,10 +74,12 @@ import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.routines.RoutineChangeRequestBody
 import sh.kettu.android.ui.routines.routineChangeActionTitle
@@ -150,19 +152,22 @@ fun RequestDock(
     val safeIndex = activeIndex.coerceIn(0, requests.lastIndex)
     val current = requests[safeIndex]
 
-    Surface(
+    val dockShape = RoundedCornerShape(30.dp)
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = colors.card,
-        border = BorderStroke(0.5.dp, colors.line),
-        shadowElevation = 2.dp,
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .kettuGlass(
+                shape = dockShape,
+                style = KettuGlassStyle.Tray,
+                borderColor = colors.attRing,
+                borderWidth = 1.dp,
+            ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Header row: icon, full wrapped headline, and pager / countdown / Reply instead.

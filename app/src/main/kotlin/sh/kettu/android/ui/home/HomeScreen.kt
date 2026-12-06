@@ -96,12 +96,15 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
+import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
+import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.ComputerDot
 import sh.kettu.android.ui.main.pickerConnection
@@ -235,6 +238,12 @@ fun HomeScreen(
     }
 
     val listState = rememberLazyListState()
+    val topBarOverlayPad = LocalTopBarOverlayPadding.current
+    val reportTopBarScrolled = LocalTopBarScrollReporter.current
+    val topBarScrolled by rememberLazyListScrolledState(listState)
+    LaunchedEffect(topBarScrolled, reportTopBarScrolled) {
+        reportTopBarScrolled?.invoke(topBarScrolled)
+    }
     val bottomPad = 110.dp + requestState.barHeightDp.dp
     val idleBots = remember(visibleBots, requestState.routinesByHost, nowMs) {
         visibleBots.filter { item ->
@@ -259,7 +268,7 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app),
-        contentPadding = PaddingValues(top = 6.dp, bottom = bottomPad),
+        contentPadding = PaddingValues(top = topBarOverlayPad + 6.dp, bottom = bottomPad),
     ) {
         if (dismissedPairings.isNotEmpty()) {
             item(key = "home_pairing_banner") {

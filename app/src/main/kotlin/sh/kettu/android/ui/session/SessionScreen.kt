@@ -5,14 +5,20 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +27,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -141,18 +150,27 @@ import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuDialogTextField
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.LinkTapDecision
+import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.createRemoteMediaViewerImage
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.kettuHazeSource
+import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
+import sh.kettu.android.ui.common.rememberImeVisibleState
+import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.common.routeLinkTap
 import sh.kettu.android.ui.common.shareImage
+import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.composer.ComposerTray
 import sh.kettu.android.ui.composer.SessionInfoSheet
 import sh.kettu.android.ui.genui.GenUiTimelineCard
@@ -180,8 +198,10 @@ import sh.kettu.kit.client.undoMemory
 import sh.kettu.kit.client.undoSettingsChange
 import sh.kettu.kit.client.worktreeSetupLog
 import sh.kettu.kit.model.EditFromFacts
+import sh.kettu.kit.model.NoticeEntry
 import sh.kettu.kit.model.OutlineEntry
 import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.StopReason
 import sh.kettu.kit.model.ThreadScrollSettlePlan
 import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.PlanEntry
@@ -839,6 +859,27 @@ fun SessionScreen(
         }
     }
 
+    // Live Haze backdrop source shared across floating PlanStrip, JumpButton, WaitingBelowChip,
+    // RequestDock, and concentric Liquid Glass ComposerTray.
+    val hazeState = rememberKettuHazeState()
+    val density = LocalDensity.current
+    val imeVisible by rememberImeVisibleState()
+    val closedBottomClearanceDp = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 14.dp)
+    var bottomTrayHeightPx by remember(sessionRef) { mutableIntStateOf(0) }
+    val bottomTrayHeightDp = with(density) { bottomTrayHeightPx.toDp() }
+    val lastTurnFailed = remember(sessionState.entries, sessionState.isRunning) {
+        if (sessionState.isRunning) {
+            false
+        } else {
+            when (val tail = sessionState.entries.lastOrNull()) {
+                is ThreadEntry.Notice -> tail.entry.severity == NoticeEntry.Severity.ERROR
+                is ThreadEntry.TurnEnd -> tail.entry.stopReason == StopReason.REFUSAL
+                else -> false
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1006,41 +1047,64 @@ fun SessionScreen(
             )
         }
 
-        // 3. 中部对话流 + 右侧消息大纲快速滚动条 + 跳到底部浮钮
+        // 3. Conversation viewport + live Haze source + floating PlanStrip, JumpButton & bottom tray
         val openFailure = sessionState.error?.takeIf { sessionState.thread == null }
+        val threadBottomPadding = if (openFailure == null) {
+            bottomTrayHeightDp + (if (imeVisible) 10.dp else closedBottomClearanceDp + 10.dp)
+        } else {
+            18.dp
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            // Opening until its thread was read or failed, so it never shows as empty before that.
-            if (sessionState.thread == null && openFailure == null) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+            // Sibling 1: scrollable thread body marked as the sole Haze source.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding()
+                    .kettuHazeSource(hazeState),
+            ) {
+                // Opening until its thread was read or failed, so it never shows as empty before that.
+                if (sessionState.thread == null && openFailure == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = threadBottomPadding),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
-                        Text(KettuStrings.t("Opening session…"), style = KettuType.facts, color = colors.ink3)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                            Text(KettuStrings.t("Opening session…"), style = KettuType.facts, color = colors.ink3)
+                        }
                     }
-                }
-            } else if (openFailure != null) {
-                SessionOpenFailure(message = openFailure, onRetry = { sessionModel.open() })
-            } else if (timelineItems.isEmpty()) {
-                EmptySessionPlaceholder(
-                    agentId = agentId,
-                    agentName = hostState.agents.firstOrNull { it.id == agentId }?.name ?: agentId,
-                    projectFolder = projectFolder,
-                )
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("thread"),
-                    contentPadding = PaddingValues(
-                        top = if (showFloatingPlanStrip) 50.dp else 8.dp,
-                        bottom = 18.dp,
-                    ),
-                ) {
+                } else if (openFailure != null) {
+                    SessionOpenFailure(message = openFailure, onRetry = { sessionModel.open() })
+                } else if (timelineItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = threadBottomPadding),
+                    ) {
+                        EmptySessionPlaceholder(
+                            agentId = agentId,
+                            agentName = hostState.agents.firstOrNull { it.id == agentId }?.name ?: agentId,
+                            projectFolder = projectFolder,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("thread"),
+                        contentPadding = PaddingValues(
+                            top = if (showFloatingPlanStrip) 50.dp else 8.dp,
+                            bottom = threadBottomPadding,
+                        ),
+                    ) {
                     // 顶部加载更早历史按钮
                     if (sessionState.hasOlder) {
                         item(key = "load_older_header", contentType = "load_older") {
@@ -1504,10 +1568,11 @@ fun SessionScreen(
                             }
                         }
                     }
+                    }
                 }
             }
 
-            // 右侧消息大纲快速滚动条（1:1 对齐 iOS OutlineScrubber：滚动/搜索/拖动时淡入，停止 1.2s 后自动淡出）
+            // Right-edge message outline scrubber
             if (outlineEntries.size >= 2) {
                 MessageOutlineScrubber(
                     entries = outlineEntries,
@@ -1530,7 +1595,7 @@ fun SessionScreen(
                 )
             }
 
-            // Floating centered PlanStrip overlaid over the top of the conversation viewport
+            // Floating centered glass PlanStrip overlaid over the top of the conversation viewport
             if (showFloatingPlanStrip) {
                 FloatingPlanStrip(
                     plan = plan,
@@ -1541,144 +1606,147 @@ fun SessionScreen(
                 )
             }
 
-            // Floating jump-to-bottom pill when scrolled up (triggers multi-pass settle & re-latches followBottom)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = !isNearBottom && timelineItems.isNotEmpty(),
-                enter = fadeIn(),
-                exit = fadeOut(),
+            // Sibling 2: floating bottom chrome overlay (JumpButton + WaitingBelowChip + glass tray)
+            Column(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 12.dp),
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp),
+                horizontalAlignment = Alignment.End,
             ) {
+                // Jump controls float above the bottom tray without feeding back into afterContentPadding.
+                val jumpVisible = !isNearBottom && timelineItems.isNotEmpty()
                 val waitingBelow = pendingRequests.isNotEmpty()
-                val chipBg = when {
-                    waitingBelow -> colors.attDot
-                    hasNewBelow -> colors.control
-                    else -> colors.raised
-                }
-                val chipFg = if (waitingBelow || hasNewBelow) Color.White else colors.ink
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = chipBg,
-                    border = if (waitingBelow || hasNewBelow) null else BorderStroke(0.5.dp, colors.lineStrong),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier.clickable { jumpToBottom(animated = true) },
+                val jumpState = resolveJumpButtonState(
+                    hasPendingRequests = waitingBelow,
+                    lastTurnFailed = lastTurnFailed,
+                    isRunning = sessionState.isRunning,
+                    hasNewBelow = hasNewBelow,
+                )
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = jumpVisible,
+                    enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.92f, animationSpec = tween(150)),
+                    exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
+                    modifier = Modifier.padding(end = 14.dp, bottom = 6.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(
-                            horizontal = if (waitingBelow || hasNewBelow) 12.dp else 10.dp,
-                            vertical = 8.dp,
-                        ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (sessionState.isRunning && !waitingBelow && !hasNewBelow) {
-                            DotMatrix(size = 11.dp, color = colors.fox, animated = true)
-                        }
-                        KettuIconView(
-                            icon = KettuIcon.ArrowDown,
-                            size = 14.dp,
-                            tint = chipFg,
-                        )
                         if (waitingBelow) {
-                            Text(
-                                text = KettuStrings.t("Waiting below"),
-                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
+                            WaitingBelowChip(
+                                label = KettuStrings.t("Waiting below"),
+                                onClick = { jumpToBottom(animated = true) },
                             )
-                        } else if (hasNewBelow) {
-                            Text(
-                                text = KettuStrings.t("New messages"),
-                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
+                        }
+                        SessionJumpButton(
+                            state = jumpState,
+                            onClick = { jumpToBottom(animated = true) },
+                        )
+                    }
+                }
+
+                // Bottom interactive tray: RequestDock vs Archived vs BotWork vs ComposerTray
+                if (openFailure == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { bottomTrayHeightPx = it.height },
+                    ) {
+                        if (pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode) {
+                            ComposerBottomBackdrop(
+                                fadeHeight = 14.dp,
+                                surfaceColor = colors.app,
+                            ) {
+                                RequestDock(
+                                    requests = pendingRequests,
+                                    activeIndex = activeRequestIndex,
+                                    onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
+                                    replyInstead = sessionState.replyInsteadMode,
+                                    onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
+                                    onAnswer = { req, decision, payload ->
+                                        sessionModel.answerRequest(req, decision, payload) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        }
+                                    },
+                                    failure = { req ->
+                                        sessionState.answers.failure(req)
+                                            ?: (req as? ThreadRequest.ProblemReport)?.let { problemReportFailures[it.entry.id] }
+                                    },
+                                    problemReportSaveOnly = reportSaveOnly,
+                                    problemReportBusy = problemReportBusy,
+                                    onProblemReportSend = { sendProblemReportCard(it) },
+                                    onProblemReportSave = { saveProblemReportCard(it) },
+                                    onProblemReportEdit = { req ->
+                                        problemReportFailures.remove(req.entry.id)
+                                        editingReportRequest = req
+                                    },
+                                    onJumpToEntry = { entryId ->
+                                        val target = findTimelineIndexForEntry(entryId)
+                                        if (target >= 0) {
+                                            scope.launch { listState.animateScrollToItem(target) }
+                                        }
+                                    },
+                                    hostState = hostState,
+                                    onOpenRoutine = { routineId ->
+                                        onNavigate(AppRoute.RoutineDetail(host.id, routineId))
+                                    },
+                                    onEditBotChange = { prefill ->
+                                        onNavigate(AppRoute.NewBot(host.id, prefill))
+                                    },
+                                    sessionId = sessionRef.sessionId,
+                                )
+                            }
+                        } else if (isArchived) {
+                            ComposerBottomBackdrop(
+                                fadeHeight = 14.dp,
+                                surfaceColor = colors.app,
+                            ) {
+                                ArchivedSessionBottomBar(
+                                    connected = isOnline,
+                                    onDelete = { showDeleteConfirm = true },
+                                    onRestore = { host.unarchiveSession(sessionRef.sessionId) },
+                                )
+                            }
+                        } else if (isBotWorkSession && botSessionRef != null) {
+                            ComposerBottomBackdrop(
+                                fadeHeight = 14.dp,
+                                surfaceColor = colors.app,
+                            ) {
+                                sh.kettu.android.ui.bots.BotWorkReadOnlyBar(
+                                    sessionId = sessionRef.sessionId,
+                                    sessionTitle = title,
+                                    botRef = botSessionRef,
+                                    bot = owningBot,
+                                    homeHostId = botHomeHostId,
+                                    homeHost = botHomeHost,
+                                    host = host,
+                                    isRunning = sessionState.isRunning,
+                                    isOnline = isOnline,
+                                    onStop = { sessionModel.stopTurn() },
+                                    onNavigate = onNavigate,
+                                    onToast = { app.showToast(it) },
+                                    applyBottomInsets = false,
+                                )
+                            }
+                        } else {
+                            ComposerTray(
+                                sessionModel = sessionModel,
+                                host = host,
+                                onNavigate = onNavigate,
+                                onOpenSideChat = { quote ->
+                                    sideChatInitialQuote = quote
+                                    showSideChat = true
+                                },
+                                onOpenLink = { url -> handleMarkdownLink(url) },
+                                applyBottomInsets = false,
                             )
                         }
                     }
                 }
             }
         }
-
-        // 4. 底部交互区：待办请求停靠区 RequestDock vs 输入托盘 ComposerTray（会话无法打开时不展示）
-        if (openFailure == null && pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.tray)
-                    .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
-                    .padding(bottom = 4.dp),
-            ) {
-                RequestDock(
-                    requests = pendingRequests,
-                    activeIndex = activeRequestIndex,
-                    onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
-                    replyInstead = sessionState.replyInsteadMode,
-                    onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
-                    onAnswer = { req, decision, payload ->
-                        sessionModel.answerRequest(req, decision, payload) {
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                        }
-                    },
-                    failure = { req ->
-                        sessionState.answers.failure(req)
-                            ?: (req as? ThreadRequest.ProblemReport)?.let { problemReportFailures[it.entry.id] }
-                    },
-                    problemReportSaveOnly = reportSaveOnly,
-                    problemReportBusy = problemReportBusy,
-                    onProblemReportSend = { sendProblemReportCard(it) },
-                    onProblemReportSave = { saveProblemReportCard(it) },
-                    onProblemReportEdit = { req ->
-                        problemReportFailures.remove(req.entry.id)
-                        editingReportRequest = req
-                    },
-                    onJumpToEntry = { entryId ->
-                        val target = findTimelineIndexForEntry(entryId)
-                        if (target >= 0) {
-                            scope.launch { listState.animateScrollToItem(target) }
-                        }
-                    },
-                    hostState = hostState,
-                    onOpenRoutine = { routineId ->
-                        onNavigate(AppRoute.RoutineDetail(host.id, routineId))
-                    },
-                    onEditBotChange = { prefill ->
-                        onNavigate(AppRoute.NewBot(host.id, prefill))
-                    },
-                    sessionId = sessionRef.sessionId,
-                )
-            }
-        } else if (openFailure == null && isArchived) {
-            ArchivedSessionBottomBar(
-                connected = isOnline,
-                onDelete = { showDeleteConfirm = true },
-                onRestore = { host.unarchiveSession(sessionRef.sessionId) },
-            )
-        } else if (openFailure == null && isBotWorkSession && botSessionRef != null) {
-            sh.kettu.android.ui.bots.BotWorkReadOnlyBar(
-                sessionId = sessionRef.sessionId,
-                sessionTitle = title,
-                botRef = botSessionRef,
-                bot = owningBot,
-                homeHostId = botHomeHostId,
-                homeHost = botHomeHost,
-                host = host,
-                isRunning = sessionState.isRunning,
-                isOnline = isOnline,
-                onStop = { sessionModel.stopTurn() },
-                onNavigate = onNavigate,
-                onToast = { app.showToast(it) },
-            )
-        } else if (openFailure == null) {
-            ComposerTray(
-                sessionModel = sessionModel,
-                host = host,
-                onNavigate = onNavigate,
-                onOpenSideChat = { quote ->
-                    sideChatInitialQuote = quote
-                    showSideChat = true
-                },
-                onOpenLink = { url -> handleMarkdownLink(url) },
-            )
-        }
+    }
     }
 
     // ========================================================================
@@ -3199,8 +3267,196 @@ private fun formatRoutineBannerTime(epochMs: Double): String {
 }
 
 /**
- * Read-only bottom bar shown in place of the composer when viewing an archived session
- * (matches iOS `ArchivedBar.swift`).
+ * Visual states for [SessionJumpButton] when scrolled above the latest entry.
+ */
+internal enum class JumpButtonState {
+    Idle,
+    Running,
+    Waiting,
+    NewBelow,
+    Failed,
+}
+
+internal fun resolveJumpButtonState(
+    hasPendingRequests: Boolean,
+    lastTurnFailed: Boolean,
+    isRunning: Boolean,
+    hasNewBelow: Boolean,
+): JumpButtonState = when {
+    hasPendingRequests -> JumpButtonState.Waiting
+    lastTurnFailed -> JumpButtonState.Failed
+    isRunning -> JumpButtonState.Running
+    hasNewBelow -> JumpButtonState.NewBelow
+    else -> JumpButtonState.Idle
+}
+
+/**
+ * Circular `40dp` Liquid Glass jump-to-latest disc (`44dp` hit target) with subtle semantic
+ * status rings and tactile press scale.
+ */
+@Composable
+private fun SessionJumpButton(
+    state: JumpButtonState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val indication = LocalIndication.current
+    val jumpLabel = KettuStrings.t("Jump to the latest")
+    val nudgeY = remember { Animatable(0f) }
+    val shakeX = remember { Animatable(0f) }
+
+    LaunchedEffect(state) {
+        nudgeY.snapTo(0f)
+        shakeX.snapTo(0f)
+        when (state) {
+            JumpButtonState.NewBelow -> {
+                nudgeY.animateTo(3f, tween(140))
+                nudgeY.animateTo(-1f, tween(140))
+                nudgeY.animateTo(0f, tween(140))
+            }
+            JumpButtonState.Failed -> {
+                shakeX.animateTo(-3f, tween(100))
+                shakeX.animateTo(3f, tween(100))
+                shakeX.animateTo(-2f, tween(100))
+                shakeX.animateTo(0f, tween(100))
+            }
+            else -> Unit
+        }
+    }
+
+    val ringColor = when (state) {
+        JumpButtonState.Waiting -> colors.fox.copy(alpha = 0.55f)
+        JumpButtonState.Failed -> colors.dangerStrong.copy(alpha = 0.45f)
+        else -> Color.Unspecified
+    }
+    val ringWidth = if (ringColor != Color.Unspecified) 1.dp else 0.5.dp
+
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .semantics {
+                contentDescription = jumpLabel
+                role = Role.Button
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .kettuPressScale(pressedScale = 0.92f, interactionSource = interactionSource)
+                .kettuGlass(
+                    shape = CircleShape,
+                    style = KettuGlassStyle.Surface,
+                    borderColor = ringColor,
+                    borderWidth = ringWidth,
+                    shadowElevation = 8.dp,
+                )
+                .indication(interactionSource = interactionSource, indication = indication),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(
+                targetState = state,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                label = "jumpButtonFace",
+            ) { current ->
+                when (current) {
+                    JumpButtonState.Idle -> KettuIconView(
+                        icon = KettuIcon.ChevronDown,
+                        size = 16.dp,
+                        tint = colors.ink,
+                    )
+                    JumpButtonState.Running -> DotMatrix(
+                        size = 14.dp,
+                        color = colors.fox,
+                        animated = true,
+                    )
+                    JumpButtonState.Waiting -> AttentionDot(size = 8.dp)
+                    JumpButtonState.NewBelow -> KettuIconView(
+                        icon = KettuIcon.ChevronDown,
+                        size = 16.dp,
+                        tint = colors.fox,
+                        modifier = Modifier.offset(y = nudgeY.value.dp),
+                    )
+                    JumpButtonState.Failed -> Text(
+                        text = "!",
+                        style = KettuType.navTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                        color = colors.dangerStrong,
+                        modifier = Modifier.offset(x = shakeX.value.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating frosted capsule paired beside [SessionJumpButton] whenever an unanswered request
+ * awaits below the visible viewport.
+ */
+@Composable
+private fun WaitingBelowChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val indication = LocalIndication.current
+
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                role = Role.Button
+            }
+            .kettuPressScale(pressedScale = 0.95f, interactionSource = interactionSource)
+            .kettuGlass(
+                shape = CircleShape,
+                style = KettuGlassStyle.Surface,
+                borderColor = colors.attRing,
+                borderWidth = 1.dp,
+                shadowElevation = 8.dp,
+            )
+            .indication(interactionSource = interactionSource, indication = indication)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 13.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            AttentionDot(size = 8.dp)
+            Text(
+                text = label,
+                style = KettuType.facts.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                maxLines = 1,
+                softWrap = false,
+            )
+            KettuIconView(
+                icon = KettuIcon.ArrowDown,
+                size = 14.dp,
+                tint = colors.ink2,
+            )
+        }
+    }
+}
+
+/**
+ * Read-only floating glass bottom bar shown in place of the composer for archived sessions.
  */
 @Composable
 private fun ArchivedSessionBottomBar(
@@ -3209,16 +3465,19 @@ private fun ArchivedSessionBottomBar(
     onRestore: () -> Unit,
 ) {
     val colors = Palette.colors
-    Column(
+    val trayShape = RoundedCornerShape(30.dp)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.app),
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .kettuGlass(
+                shape = trayShape,
+                style = KettuGlassStyle.Tray,
+            ),
     ) {
-        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

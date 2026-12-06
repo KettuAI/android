@@ -60,9 +60,11 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
+import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.kit.client.answerBotSshAccess
 import sh.kettu.kit.client.answerBotTargetAccess
 import sh.kettu.kit.model.BotChannelReplyEntry
@@ -1687,6 +1689,7 @@ fun BotWorkReadOnlyBar(
     onNavigate: (AppRoute) -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier,
+    applyBottomInsets: Boolean = true,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -1704,17 +1707,27 @@ fun BotWorkReadOnlyBar(
             ?: "main"
     }
 
-    Surface(
+    val trayShape = RoundedCornerShape(26.dp)
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp),
-        color = colors.card,
-        border = BorderStroke(0.5.dp, colors.line),
+            .then(
+                if (applyBottomInsets) {
+                    Modifier.bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .kettuGlass(
+                shape = trayShape,
+                style = KettuGlassStyle.Tray,
+            ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
