@@ -254,4 +254,36 @@ class BotV2UiTest {
             assertFalse(encoded.isBlank())
         }
     }
+
+    @Test
+    fun botOptionalLimitHelpersIncludeUnlimitedAndFormatBilingually() {
+        val prevLocale = KettuStrings.currentLocale
+        try {
+            // 默认无限制时首项为 null，其余按预设升序
+            assertEquals(listOf(null, 1, 2, 3, 4, 5, 6, 8, 10), botLimitChoicesWithCurrent(BOT_CONCURRENT_CHOICES, null))
+            // 当前值在预设中不重复
+            assertEquals(listOf(null, 5, 10, 20, 50), botLimitChoicesWithCurrent(BOT_UNATTENDED_ROUND_CHOICES, 10))
+            // 当前值为非预设自定义值时合并排序保留
+            assertEquals(listOf(null, 5, 10, 15, 20, 50), botLimitChoicesWithCurrent(BOT_UNATTENDED_ROUND_CHOICES, 15))
+
+            KettuStrings.currentLocale = "en"
+            assertEquals("15 minutes", formatBotTimeLimitMinutes(15))
+            assertEquals("1 hour", formatBotTimeLimitMinutes(60))
+            assertEquals("2 hours", formatBotTimeLimitMinutes(120))
+            assertEquals("Unlimited", KettuStrings.t("Unlimited"))
+            assertEquals("1 round", KettuStrings.tf("^[%lld round](inflect: true)", 1L))
+            assertEquals("10 rounds", KettuStrings.tf("^[%lld round](inflect: true)", 10L))
+
+            KettuStrings.currentLocale = "zh-CN"
+            assertEquals("15 分钟", formatBotTimeLimitMinutes(15))
+            assertEquals("1 小时", formatBotTimeLimitMinutes(60))
+            assertEquals("2 小时", formatBotTimeLimitMinutes(120))
+            assertEquals("无限制", KettuStrings.t("Unlimited"))
+            assertEquals("10 轮", KettuStrings.tf("^[%lld round](inflect: true)", 10L))
+            assertEquals("今天 3", KettuStrings.tf("Today %lld", 3L))
+            assertEquals("在做 2", KettuStrings.tf("Running %lld", 2L))
+        } finally {
+            KettuStrings.currentLocale = prevLocale
+        }
+    }
 }

@@ -48,12 +48,7 @@ internal object BotStarterTemplates {
             description = KettuStrings.t("Dispatches features, bug fixes & release tasks"),
             avatar = BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX),
             scope = PermissionScope(level = PermissionScope.Level.COMMANDS, web = true),
-            limits = BotLimits(
-                maxConcurrent = 4,
-                maxDaily = 50,
-                timeLimitMinutes = 60,
-                maxUnattendedRounds = 10,
-            ),
+            limits = BotLimits.STANDARD,
             roleMarkdown = """
                 # Dev Manager
                 - Break incoming requests into focused project sessions and report concise progress.
@@ -68,12 +63,7 @@ internal object BotStarterTemplates {
             description = KettuStrings.t("Reviews diffs for security, races & edge cases"),
             avatar = BotAvatar.Preset(BotAvatarPreset.Owl, BotAvatarPalette.INDIGO),
             scope = PermissionScope(level = PermissionScope.Level.READ, web = false),
-            limits = BotLimits(
-                maxConcurrent = 3,
-                maxDaily = 50,
-                timeLimitMinutes = 60,
-                maxUnattendedRounds = 10,
-            ),
+            limits = BotLimits.STANDARD,
             roleMarkdown = """
                 # PR Reviewer
                 - Inspect pull requests strictly in read-only mode.
@@ -88,12 +78,7 @@ internal object BotStarterTemplates {
             description = KettuStrings.t("Monitors failed builds & prepares minimal fixes"),
             avatar = BotAvatar.Preset(BotAvatarPreset.Sentinel, BotAvatarPalette.AMBER),
             scope = PermissionScope(level = PermissionScope.Level.EDIT, web = true),
-            limits = BotLimits(
-                maxConcurrent = 2,
-                maxDaily = 40,
-                timeLimitMinutes = 30,
-                maxUnattendedRounds = 8,
-            ),
+            limits = BotLimits.STANDARD,
             roleMarkdown = """
                 # CI On-Call
                 - Triage failing builds and flaky tests across managed repositories.

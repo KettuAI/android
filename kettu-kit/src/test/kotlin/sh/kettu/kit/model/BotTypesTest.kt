@@ -893,6 +893,17 @@ class BotTypesTest {
         assertEquals(1, (draftJson["targets"] as JsonArray).size)
         assertEquals(JsonNull, ((draftJson["targets"] as JsonArray)[0] as JsonObject)["hostId"])
         assertEquals(1, (draftJson["authorizedHosts"] as JsonArray).size)
+        // 验证默认 BotLimits.STANDARD 在显式编码后保留 4 个 JsonNull 字段
+        val draftLimitsJson = draftJson.obj("limits")
+        assertNotNull(draftLimitsJson)
+        assertEquals(
+            setOf("maxConcurrent", "maxDaily", "timeLimitMinutes", "maxUnattendedRounds"),
+            draftLimitsJson!!.keys,
+        )
+        assertEquals(JsonNull, draftLimitsJson["maxConcurrent"])
+        assertEquals(JsonNull, draftLimitsJson["maxDaily"])
+        assertEquals(JsonNull, draftLimitsJson["timeLimitMinutes"])
+        assertEquals(JsonNull, draftLimitsJson["maxUnattendedRounds"])
 
         val clearChanges = BotChanges(
             name = "Release Lead",
@@ -1010,5 +1021,58 @@ class BotTypesTest {
             }
         }
         assertEquals("unknown_method", deleteErr.code)
+    }
+
+    @Test
+    fun `BotLimits defaults to unlimited and explicitly encodes JsonNull on wire`() {
+        // 默认标准配置四项限额全部为 null（无限制）
+        assertNull(BotLimits.STANDARD.maxConcurrent)
+        assertNull(BotLimits.STANDARD.maxDaily)
+        assertNull(BotLimits.STANDARD.timeLimitMinutes)
+        assertNull(BotLimits.STANDARD.maxUnattendedRounds)
+
+        // 用户将某几项从有限值改回无限制时，BotChanges 必须显式输出 JsonNull（不被 explicitNulls=false 丢弃）
+        val clearedChanges = BotChanges(
+            limits = BotLimits(
+                maxConcurrent = null,
+                maxDaily = 50,
+                timeLimitMinutes = null,
+                maxUnattendedRounds = 10,
+            ),
+        )
+        val wireObj = clearedChanges.toJsonObject()
+        val limitsObj = wireObj.obj("limits")
+        assertNotNull(limitsObj)
+        assertEquals(JsonNull, limitsObj!!["maxConcurrent"])
+        assertEquals("50", limitsObj["maxDaily"].toString())
+        assertEquals(JsonNull, limitsObj["timeLimitMinutes"])
+        assertEquals("10", limitsObj["maxUnattendedRounds"].toString())
+
+        val wireText = KettuJson.encodeToString(JsonObject.serializer(), wireObj)
+        assertTrue(wireText.contains(""""maxConcurrent":null"""), "wire payload must preserve explicit null: $wireText")
+        assertTrue(wireText.contains(""""timeLimitMinutes":null"""), "wire payload must preserve explicit null: $wireText")
+
+        // 反序列化兼容：全 null、空对象、部分设置、以及老宿主全整数
+        val decodedNulls = ModelJson.decodeFromString<BotLimits>(
+            """{"maxConcurrent":null,"maxDaily":null,"timeLimitMinutes":null,"maxUnattendedRounds":null}""",
+        )
+        assertEquals(BotLimits.STANDARD, decodedNulls)
+
+        val decodedEmpty = ModelJson.decodeFromString<BotLimits>("{}")
+        assertEquals(BotLimits.STANDARD, decodedEmpty)
+
+        val decodedMixed = ModelJson.decodeFromString<BotLimits>(
+            """{"maxConcurrent":4,"maxDaily":null,"timeLimitMinutes":60}""",
+        )
+        assertEquals(BotLimits(maxConcurrent = 4, maxDaily = null, timeLimitMinutes = 60, maxUnattendedRounds = null), decodedMixed)
+
+        // BotView 缺省 limits 字段时回退为全无限制
+        val decodedBot = ModelJson.decodeFromString<BotView>("""{"id":"b-unlim","name":"Helper","handle":"helper"}""")
+        assertEquals(BotLimits.STANDARD, decodedBot.limits)
+
+        // 示例模板全部默认为无限制
+        for (spec in BotExampleSpec.ALL) {
+            assertEquals(BotLimits.STANDARD, spec.limits, "Example ${spec.id} should default to unlimited limits")
+        }
     }
 }

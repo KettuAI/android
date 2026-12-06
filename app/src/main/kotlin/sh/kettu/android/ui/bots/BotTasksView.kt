@@ -525,8 +525,9 @@ private fun BotQuotaMeterCard(
     activeCount: Int,
 ) {
     val colors = Palette.colors
-    val maxSlots = bot.limits.maxConcurrent.coerceAtLeast(1)
-    val maxDaily = bot.limits.maxDaily.coerceAtLeast(1)
+    // 仅在用户主动设置上限时展示「当前 / 上限」，默认无限制只展示计数
+    val maxSlots = bot.limits.maxConcurrent?.takeIf { it > 0 }
+    val maxDaily = bot.limits.maxDaily?.takeIf { it > 0 }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -541,11 +542,15 @@ private fun BotQuotaMeterCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = KettuStrings.t("Active slots"), style = KettuType.tag, color = colors.ink3)
                 Text(
-                    text = "$activeCount / $maxSlots",
+                    text = if (maxSlots != null) KettuStrings.t("Active slots") else KettuStrings.t("Running"),
+                    style = KettuType.tag,
+                    color = colors.ink3,
+                )
+                Text(
+                    text = if (maxSlots != null) "$activeCount / $maxSlots" else "$activeCount",
                     style = KettuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (activeCount >= maxSlots) colors.att else colors.ink,
+                    color = if (maxSlots != null && activeCount >= maxSlots) colors.att else colors.ink,
                 )
             }
             Box(
@@ -556,9 +561,9 @@ private fun BotQuotaMeterCard(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(text = KettuStrings.t("Today"), style = KettuType.tag, color = colors.ink3)
                 Text(
-                    text = "${bot.todayCount} / $maxDaily",
+                    text = if (maxDaily != null) "${bot.todayCount} / $maxDaily" else "${bot.todayCount}",
                     style = KettuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (bot.todayCount >= maxDaily) colors.dangerStrong else colors.ink,
+                    color = if (maxDaily != null && bot.todayCount >= maxDaily) colors.dangerStrong else colors.ink,
                 )
             }
         }
