@@ -92,6 +92,7 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.kit.client.addProject
 import sh.kettu.kit.client.completePath
+import sh.kettu.kit.client.diagnosticsStatus
 import sh.kettu.kit.client.gitStatus
 import sh.kettu.kit.client.remoteStatus
 import sh.kettu.kit.client.removeProject
@@ -168,6 +169,11 @@ fun HostDashboardScreen(
         }.onSuccess { todayUsage = it }
         runCatching { host.client.routines() }.onSuccess { list ->
             activeRoutinesCount = list.routines.count { it.state.rawValue == "on" }
+        }
+        if (hostUi.hostDetails?.diagnostics != false) {
+            runCatching { host.client.diagnosticsStatus() }.onSuccess { status ->
+                host.applyDiagnosticsStatus(status)
+            }
         }
     }
 
@@ -309,6 +315,20 @@ fun HostDashboardScreen(
                             onClick = { onNavigate(AppRoute.HostSessions(host.id, "all")) },
                         )
                     }
+                }
+            }
+
+            // Live diagnostics banners (active reproduction recording or debug mode)
+            val liveDiagnostics = hostUi.diagnosticsStatus
+            if (liveDiagnostics != null && (liveDiagnostics.recording != null || liveDiagnostics.debug.on)) {
+                item {
+                    HostDiagnosticsBanners(
+                        host = host,
+                        diagnostics = liveDiagnostics,
+                        onError = { msg -> app.showToast(msg) },
+                        onNavigate = onNavigate,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                 }
             }
 
@@ -697,6 +717,13 @@ fun HostDashboardScreen(
                     )
                     HostCardDivider()
                     HostNavRow(
+                        title = KettuStrings.t("Computer use"),
+                        icon = KettuIcon.Cursor,
+                        enabled = online,
+                        onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.ComputerUse)) },
+                    )
+                    HostCardDivider()
+                    HostNavRow(
                         title = KettuStrings.t("Updates"),
                         icon = KettuIcon.Download,
                         tagText = updateBadge?.label,
@@ -767,7 +794,7 @@ fun HostDashboardScreen(
                         onBack()
                     },
                 ) {
-                    Text(KettuStrings.t("Forget"), color = colors.dangerStrong, fontWeight = FontWeight.SemiBold)
+                    Text(KettuStrings.t("Forget computer (action)"), color = colors.dangerStrong, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -1045,7 +1072,7 @@ fun HostLoadScreen(
                                 color = colors.control,
                             )
                             ChartLegendItem(
-                                label = KettuStrings.t("Memory"),
+                                label = KettuStrings.t("Memory (RAM)"),
                                 value = "${load.memory.percent.roundToInt()}%",
                                 color = memLineColor,
                             )
@@ -1076,15 +1103,16 @@ fun HostLoadScreen(
                         )
 
                         Spacer(Modifier.height(6.dp))
-                        val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+                        val chartLocale = if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+                        val fmt = remember(chartLocale) { SimpleDateFormat("HH:mm", chartLocale) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            val startText = filtered.firstOrNull()?.receivedAtMillis?.let { fmt.format(Date(it)) } ?: "-${window.label}"
+                            val startText = filtered.firstOrNull()?.receivedAtMillis?.let { fmt.format(Date(it)) } ?: "-${KettuStrings.t(window.label)}"
                             Text(text = startText, style = KettuType.tag, color = colors.faint)
                             Text(text = "50%", style = KettuType.tag, color = colors.faint)
-                            Text(text = KettuStrings.t("Now"), style = KettuType.tag, color = colors.faint)
+                            Text(text = KettuStrings.t("Now (axis)"), style = KettuType.tag, color = colors.faint)
                         }
                     }
                 }
@@ -1530,6 +1558,7 @@ fun HostProjectsScreen(
                                         size = 19.dp,
                                         defaultTint = colors.folder,
                                         iconDefaultTint = colors.iconInk,
+                                        isRepository = project.isRepository,
                                     )
                                 }
                             }
@@ -1704,7 +1733,7 @@ private fun AddProjectPathBrowserSheet(
                 val parent = currentFolder.trimEnd('/', '\\').substringBeforeLast('/', "")
                 if (parent.isNotEmpty() && parent != currentFolder) {
                     Text(
-                        text = KettuStrings.t("Up"),
+                        text = KettuStrings.t("Up (folder)"),
                         style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.primaryInk,
                         modifier = Modifier
@@ -1917,6 +1946,7 @@ fun ProjectDetailScreen(
                                 size = 22.dp,
                                 defaultTint = colors.folder,
                                 iconDefaultTint = colors.iconInk,
+                                isRepository = project.isRepository,
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -2595,6 +2625,7 @@ fun ArchivedSessionsScreen(
                                             size = 12.dp,
                                             defaultTint = colors.ink3,
                                             iconDefaultTint = colors.ink3,
+                                            isRepository = matchedProject?.isRepository == true,
                                         )
                                     }
                                     Text(

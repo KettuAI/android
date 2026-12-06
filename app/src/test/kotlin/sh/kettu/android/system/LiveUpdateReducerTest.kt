@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import sh.kettu.android.app.KettuStrings
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
@@ -202,9 +203,19 @@ class LiveUpdateReducerTest {
         assertEquals(LiveUpdatePhase.ERROR, state.phase)
         assertEquals("5-hour", state.limitLabel)
         assertEquals(resetsAt, state.limitResetsAtMs)
-        assertEquals("1h 20m", LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, now))
-        assertEquals("1h20m", LiveUpdateReducer.formatShortLimitCountdown(state.limitResetsAtMs, now))
-        assertNull(LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, resetsAt + 1_000L))
+        val prevLocale = KettuStrings.currentLocale
+        try {
+            KettuStrings.currentLocale = "en"
+            assertEquals("1h 20m", LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, now))
+            assertEquals("1h20m", LiveUpdateReducer.formatShortLimitCountdown(state.limitResetsAtMs, now))
+            assertNull(LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, resetsAt + 1_000L))
+
+            KettuStrings.currentLocale = "zh-CN"
+            assertEquals("1 小时 20 分钟", LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, now))
+            assertEquals("1时20分", LiveUpdateReducer.formatShortLimitCountdown(state.limitResetsAtMs, now))
+        } finally {
+            KettuStrings.currentLocale = prevLocale
+        }
     }
 
     @Test
@@ -631,5 +642,72 @@ class LiveUpdateReducerTest {
         assertTrue(privItem.redacted)
         assertNull(privItem.title)
         assertNull(privItem.agentName)
+    }
+
+    @Test
+    fun liveUpdateContentLeadsWithLeadSessionAndUsesRealProgressBarSpec() {
+        val reducer = LiveUpdateReducer()
+        val s1 = session(
+            hostName = "friendMac",
+            sessionId = "s-1",
+            agentId = "antigravity~main",
+            agentName = "Google Antigravity",
+            title = "Agent Gateway And API Integration Design",
+            plan = PlanProgress(done = 2, total = 5, current = PlanProgress.Step(2, "Verify endpoints")),
+            turnStartedAtMs = 1_000L,
+        )
+        val s2 = session(
+            hostName = "friendMac",
+            sessionId = "s-2",
+            agentId = "antigravity~main",
+            agentName = "Google Antigravity",
+            title = "iOS App Cross-Platform Migration",
+            plan = PlanProgress(done = 4, total = 4, current = null),
+            turnStartedAtMs = 2_000L,
+        )
+
+        val state = reducer.reduce(
+            sessions = listOf(s1, s2),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 3_000L,
+        )
+        assertTrue(state.canFetchDigest)
+
+        val prevLocale = KettuStrings.currentLocale
+        try {
+            KettuStrings.currentLocale = "zh-CN"
+            val content = buildLiveUpdateContent(state, nowMs = 3_000L)
+            assertEquals("Agent Gateway And API Integration Design", content.title)
+            assertEquals("第 3/5 步 · Verify endpoints", content.body)
+            assertEquals("friendMac · 另有 1 个运行中", content.subText)
+            assertEquals("2/5", content.chipText)
+
+            val barSpec = resolveLiveProgressBarSpec(state)
+            assertTrue(barSpec is LiveProgressBarSpec.Segmented)
+            val segmented = barSpec as LiveProgressBarSpec.Segmented
+            assertEquals(
+                listOf(
+                    LiveProgressSegmentKind.COMPLETED,
+                    LiveProgressSegmentKind.COMPLETED,
+                    LiveProgressSegmentKind.ACTIVE,
+                    LiveProgressSegmentKind.PENDING,
+                    LiveProgressSegmentKind.PENDING,
+                ),
+                segmented.segments,
+            )
+            assertEquals(250, segmented.progress)
+
+            // A running session whose plan is already 4/4 falls back cleanly to indeterminate progress.
+            val completedPlanOnly = reducer.reduce(
+                sessions = listOf(s2),
+                appInForeground = false,
+                showLockScreenDetails = true,
+                nowMs = 4_000L,
+            )
+            assertEquals(LiveProgressBarSpec.Indeterminate, resolveLiveProgressBarSpec(completedPlanOnly))
+        } finally {
+            KettuStrings.currentLocale = prevLocale
+        }
     }
 }
