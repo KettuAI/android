@@ -8132,5 +8132,11 @@ object KettuStrings {
         m["Unlimited by default; counts working time only, not time waiting for you or a computer"] = "默认无限制；只算干活的时间，等你和等电脑不算"
         m["Unlimited by default; pauses unattended report wakeups after this many rounds"] = "默认无限制；设上限后超过轮次会暂停自动唤醒，等你说话后恢复"
         m["Unlimited by default; set a cap to queue extra jobs first come, first served"] = "默认无限制；设上限后超出的任务先到先排队"
+        // Markdown GitHub Alerts 标题文案（与桌面端 session.json 1:1 对齐）
+        m["Note"] = "说明"
+        m["Tip"] = "提示"
+        m["Important"] = "重要"
+        m["Warning"] = "警告"
+        m["Caution"] = "注意"
     }
 }
