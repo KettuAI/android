@@ -216,6 +216,8 @@ import sh.kettu.kit.model.SessionWorktree
 import sh.kettu.kit.model.SideChatAgent
 import sh.kettu.kit.model.SideChatEntry
 import sh.kettu.kit.model.SideChatView
+import sh.kettu.kit.model.SshAccessOutcome
+import sh.kettu.kit.model.SshExecPhase
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
@@ -300,6 +302,18 @@ fun SessionScreen(
     val title = sessionTitle(summary, view)?.takeIf { it.isNotBlank() } ?: KettuStrings.t("New session")
     val isArchived = summary?.archivedAt != null || hostState.isSessionArchived(sessionRef.sessionId)
     val isOnline = host.isOnline
+    // 当会话存在已授予且未撤销的托管 SSH 租约条目时，按需拉取主机活跃租约以驱动「撤销」按钮显示
+    val hasGrantedSshAccess = remember(sessionState.entries) {
+        sessionState.entries.any { entry ->
+            val outcome = (entry as? ThreadEntry.SshAccess)?.entry?.outcome
+            outcome is SshAccessOutcome.Granted && outcome.revoked != true
+        }
+    }
+    LaunchedEffect(sessionRef, isOnline, hasGrantedSshAccess) {
+        if (isOnline && hasGrantedSshAccess) {
+            host.refreshSshLeases(sessionRef.sessionId)
+        }
+    }
     val currentAgent = remember(hostState.agents, agentId) {
         hostState.agents.firstOrNull { it.id == agentId }
     }
@@ -1491,6 +1505,56 @@ fun SessionScreen(
                                             onNavigate(AppRoute.Artifact(host.id, artifactId))
                                         },
                                         onToast = { app.showToast(it) },
+                                    )
+
+                                    is ThreadEntry.SshAccess -> SshAccessTimelineItem(
+                                        entry = entry.entry,
+                                        agentName = hostState.agents.firstOrNull { it.id == agentId }?.name ?: agentId,
+                                        hostName = hostState.name,
+                                        connected = isOnline,
+                                        activeLeaseIds = hostState.activeSshLeaseIds,
+                                        answersInDock = true,
+                                        onJumpToPending = if (entry.entry.outcome == null) {
+                                            {
+                                                val idx = pendingRequests.indexOfFirst { it.id == entry.id }
+                                                if (idx >= 0) {
+                                                    sessionModel.setActiveRequestIndex(idx)
+                                                    sessionModel.setReplyInstead(false)
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onRevokeLease = { leaseId -> host.revokeSshLease(leaseId = leaseId) },
+                                        onToast = { app.showToast(it) },
+                                    )
+
+                                    is ThreadEntry.SshExec -> SshExecTimelineItem(
+                                        entry = entry.entry,
+                                        agentName = hostState.agents.firstOrNull { it.id == agentId }?.name ?: agentId,
+                                        hostName = hostState.name,
+                                        connected = isOnline,
+                                        answersInDock = true,
+                                        onJumpToPending = if (
+                                            entry.entry.phase == SshExecPhase.PENDING_EXEC ||
+                                            entry.entry.phase == SshExecPhase.PENDING_ROLLOUT
+                                        ) {
+                                            {
+                                                val idx = pendingRequests.indexOfFirst { it.id == entry.id }
+                                                if (idx >= 0) {
+                                                    sessionModel.setActiveRequestIndex(idx)
+                                                    sessionModel.setReplyInstead(false)
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onToast = { app.showToast(it) },
+                                    )
+
+                                    is ThreadEntry.SshAlert -> SshAlertCard(
+                                        entry = entry.entry,
+                                        hostName = hostState.name,
                                     )
 
                                     is ThreadEntry.TurnEnd -> TurnEndRow(
@@ -3216,6 +3280,20 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
             (entry.entry.spec?.subtitle?.contains(query, ignoreCase = true) == true) ||
             (entry.entry.fallbackMarkdown?.contains(query, ignoreCase = true) == true) ||
             (entry.entry.submission?.summary?.contains(query, ignoreCase = true) == true)
+        is ThreadEntry.SshAccess -> entry.entry.reason.contains(query, ignoreCase = true) ||
+            (entry.entry.groupLabel?.contains(query, ignoreCase = true) == true) ||
+            entry.entry.targets.any {
+                it.alias.contains(query, ignoreCase = true) || it.endpoint.contains(query, ignoreCase = true)
+            }
+        is ThreadEntry.SshExec -> entry.entry.command.contains(query, ignoreCase = true) ||
+            (entry.entry.cwd?.contains(query, ignoreCase = true) == true) ||
+            entry.entry.targets.any {
+                it.alias.contains(query, ignoreCase = true) || it.endpoint.contains(query, ignoreCase = true)
+            }
+        is ThreadEntry.SshAlert -> entry.entry.alias.contains(query, ignoreCase = true) ||
+            entry.entry.endpoint.contains(query, ignoreCase = true) ||
+            (entry.entry.expectedFingerprint?.contains(query, ignoreCase = true) == true) ||
+            (entry.entry.receivedFingerprint?.contains(query, ignoreCase = true) == true)
         else -> false
     }
 }

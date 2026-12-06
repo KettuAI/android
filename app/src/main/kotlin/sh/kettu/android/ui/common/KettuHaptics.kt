@@ -70,6 +70,7 @@ private val REJECT_REQUEST_DECISIONS = setOf(
     "not_save",
     "cancel",
     "cancelled",
+    "stop",
 )
 
 /**

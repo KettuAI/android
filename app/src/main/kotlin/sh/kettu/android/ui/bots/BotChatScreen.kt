@@ -198,7 +198,13 @@ import sh.kettu.android.ui.session.NoticeCard
 import sh.kettu.android.ui.session.mcpChangeHeadline
 import sh.kettu.android.ui.session.PluginDenialCard
 import sh.kettu.android.ui.session.SessionTimelineItem
+import sh.kettu.android.ui.session.SshAccessTimelineItem
+import sh.kettu.android.ui.session.SshAlertCard
+import sh.kettu.android.ui.session.SshExecTimelineItem
 import sh.kettu.android.ui.session.SubagentCard
+import sh.kettu.android.ui.session.sshAccessHeadline
+import sh.kettu.android.ui.session.sshExecHeadline
+import sh.kettu.android.ui.session.sshRolloutHeadline
 import sh.kettu.android.ui.session.TakeoverDivider
 import sh.kettu.android.ui.session.TaskDeliveryCard
 import sh.kettu.android.ui.session.ThreadRequestTimelineCard
@@ -235,6 +241,7 @@ import sh.kettu.kit.model.ReturnKeyAction
 import sh.kettu.kit.model.ReturnKeyModifiers
 import sh.kettu.kit.model.ReturnKeyPolicy
 import sh.kettu.kit.model.RunningSendMode
+import sh.kettu.kit.model.SshExecPhase
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
@@ -1250,6 +1257,58 @@ fun BotChatScreen(
                                             },
                                             onToast = { app.showToast(it) },
                                         )
+
+                                        is ThreadEntry.SshAccess -> SshAccessTimelineItem(
+                                            entry = entry.entry,
+                                            agentName = hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+                                                ?: activeAgentId,
+                                            hostName = hostState.name,
+                                            connected = host.isOnline,
+                                            activeLeaseIds = hostState.activeSshLeaseIds,
+                                            answersInDock = true,
+                                            onJumpToPending = if (entry.entry.outcome == null) {
+                                                {
+                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    if (idx >= 0) {
+                                                        sessionModel.setActiveRequestIndex(idx)
+                                                        sessionModel.setReplyInstead(false)
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onRevokeLease = { leaseId -> host.revokeSshLease(leaseId = leaseId) },
+                                            onToast = { app.showToast(it) },
+                                        )
+
+                                        is ThreadEntry.SshExec -> SshExecTimelineItem(
+                                            entry = entry.entry,
+                                            agentName = hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+                                                ?: activeAgentId,
+                                            hostName = hostState.name,
+                                            connected = host.isOnline,
+                                            answersInDock = true,
+                                            onJumpToPending = if (
+                                                entry.entry.phase == SshExecPhase.PENDING_EXEC ||
+                                                entry.entry.phase == SshExecPhase.PENDING_ROLLOUT
+                                            ) {
+                                                {
+                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    if (idx >= 0) {
+                                                        sessionModel.setActiveRequestIndex(idx)
+                                                        sessionModel.setReplyInstead(false)
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onToast = { app.showToast(it) },
+                                        )
+
+                                        is ThreadEntry.SshAlert -> SshAlertCard(
+                                            entry = entry.entry,
+                                            hostName = hostState.name,
+                                        )
                                         is ThreadEntry.TurnEnd -> TurnEndRow(entry.entry)
                                         is ThreadEntry.Unsupported -> UnsupportedRow(entry.kind)
 
@@ -2071,6 +2130,9 @@ private fun BotWorkApprovalDock(
         is ThreadRequest.RoutineChange -> routineChangeTargetSummary(req.entry.action, req.entry.routine.name)
         is ThreadRequest.McpChange -> mcpChangeHeadline(req.entry, item.targetHost?.state?.value?.name)
         is ThreadRequest.GenUi -> req.entry.title.ifBlank { KettuStrings.t("Interactive UI waiting") }
+        is ThreadRequest.SshAccess -> sshAccessHeadline(req.entry, item.targetHost?.state?.value?.name)
+        is ThreadRequest.SshExec -> sshExecHeadline(req.entry)
+        is ThreadRequest.SshRollout -> sshRolloutHeadline(req.entry)
         else -> item.summary
     }
 

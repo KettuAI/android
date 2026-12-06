@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.answerKey
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -84,7 +85,14 @@ import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.routines.RoutineChangeRequestBody
 import sh.kettu.android.ui.routines.routineChangeActionTitle
 import sh.kettu.android.ui.session.McpChangeDock
+import sh.kettu.android.ui.session.SshAccessDockBody
+import sh.kettu.android.ui.session.SshExecDockBody
+import sh.kettu.android.ui.session.SshRolloutDockBody
+import sh.kettu.android.ui.session.isSshCanaryFailed
 import sh.kettu.android.ui.session.mcpChangeHeadline
+import sh.kettu.android.ui.session.sshAccessHeadline
+import sh.kettu.android.ui.session.sshExecHeadline
+import sh.kettu.android.ui.session.sshRolloutHeadline
 import sh.kettu.kit.model.BotChangeEntry
 import sh.kettu.kit.model.ControlAskEntry
 import sh.kettu.kit.model.ControlSurface
@@ -292,7 +300,7 @@ fun RequestDock(
             AnimatedContent(
                 targetState = current,
                 transitionSpec = { fadeIn() togetherWith fadeOut() },
-                contentKey = { it.id },
+                contentKey = { it.answerKey },
                 label = "requestDockBody",
             ) { req ->
                 RequestInteractiveContent(
@@ -477,6 +485,23 @@ internal fun RequestInteractiveContent(
             onAnswer = hapticOnAnswer,
         )
         is ThreadRequest.GenUi -> GenUiRequestBody(request, hapticOnAnswer, onJumpToEntry, onOpenSession)
+        is ThreadRequest.SshAccess -> SshAccessDockBody(
+            entry = request.entry,
+            hostName = hostState?.name,
+            compact = compact,
+            onAnswer = hapticOnAnswer,
+        )
+        is ThreadRequest.SshExec -> SshExecDockBody(
+            entry = request.entry,
+            hostName = hostState?.name,
+            compact = compact,
+            onAnswer = hapticOnAnswer,
+        )
+        is ThreadRequest.SshRollout -> SshRolloutDockBody(
+            entry = request.entry,
+            compact = compact,
+            onAnswer = hapticOnAnswer,
+        )
     }
 }
 
@@ -3122,6 +3147,9 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     is ThreadRequest.RoutineChange,
     is ThreadRequest.McpChange,
     is ThreadRequest.GenUi,
+    is ThreadRequest.SshAccess,
+    is ThreadRequest.SshExec,
+    is ThreadRequest.SshRollout,
     -> true
     is ThreadRequest.BotChannelReply,
     is ThreadRequest.BotDelivery,
@@ -3144,6 +3172,9 @@ internal fun requestExpiresAt(request: ThreadRequest): Double? = when (request) 
     is ThreadRequest.BotSshAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.RoutineChange -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.McpChange -> request.entry.expiresAt.takeIf { it > 0.0 }
+    is ThreadRequest.SshAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
+    is ThreadRequest.SshExec -> request.entry.expiresAt?.takeIf { it > 0.0 }
+    is ThreadRequest.SshRollout -> request.entry.expiresAt?.takeIf { it > 0.0 }
     else -> null
 }
 
@@ -3176,6 +3207,9 @@ internal fun requestIcon(request: ThreadRequest): KettuIcon = when (request) {
     is ThreadRequest.RoutineChange -> KettuIcon.Routines
     is ThreadRequest.McpChange -> KettuIcon.Mcp
     is ThreadRequest.GenUi -> KettuIcon.Shapes
+    is ThreadRequest.SshAccess -> KettuIcon.ServerStack
+    is ThreadRequest.SshExec -> KettuIcon.Terminal
+    is ThreadRequest.SshRollout -> if (isSshCanaryFailed(request.entry.canaryResult)) KettuIcon.Alert else KettuIcon.CheckCircle
 }
 
 internal fun toolKindIcon(kind: ToolEntry.Kind): KettuIcon = when (kind) {
@@ -3284,6 +3318,9 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.RoutineChange -> routineChangeActionTitle(request.entry.action)
     is ThreadRequest.McpChange -> mcpChangeHeadline(request.entry, computerName)
     is ThreadRequest.GenUi -> request.entry.title.ifBlank { KettuStrings.t("Interactive UI") }
+    is ThreadRequest.SshAccess -> sshAccessHeadline(request.entry, computerName)
+    is ThreadRequest.SshExec -> sshExecHeadline(request.entry)
+    is ThreadRequest.SshRollout -> sshRolloutHeadline(request.entry)
 }
 
 @Composable
