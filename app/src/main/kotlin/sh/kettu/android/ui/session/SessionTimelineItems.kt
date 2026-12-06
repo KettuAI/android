@@ -1852,6 +1852,7 @@ internal fun AgentReplyBlock(
                     onRunShellCommand = { command, mode ->
                         onRunShellCommand(command, mode == "agent" || mode == "notify")
                     },
+                    streaming = entry.streaming,
                 )
             }
         }
