@@ -299,12 +299,11 @@ class AppModel(val context: Context) {
     val account = KettuAccount(
         service = accountService,
         store = AccountStore(secretBridge),
-        client = AccountClientInfo(
-            name = Build.MODEL ?: "Android",
-            os = "Android ${Build.VERSION.RELEASE}",
-            arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",
-            version = BuildConfig.VERSION_NAME,
-        ),
+        clientProvider = {
+            buildAccountClientInfo(
+                chosenDeviceName = prefs.getString("chosenDeviceName", null),
+            )
+        },
         language = { if (KettuStrings.isChinese()) "zh-CN" else "en" },
     )
     val regions = RelayRegionService(
@@ -533,6 +532,10 @@ class AppModel(val context: Context) {
                 // Retry offline/failed hosts immediately once the user signs in or switches accounts.
                 if (signedIn && newAccountId != lastAccountId) {
                     hostModels.values.toList().forEach { it.remote?.retry() }
+                }
+                // 应用启动恢复登录态、完成登录或切换账号后，按快照去重同步本机最新客户端元数据。
+                if (signedIn) {
+                    scope.launch { account.syncClientMetadata() }
                 }
                 lastAccountId = newAccountId
             }
@@ -1047,6 +1050,9 @@ class AppModel(val context: Context) {
         val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
         prefs.edit().putString("chosenDeviceName", trimmed).apply()
         _state.update { it.copy(chosenDeviceName = trimmed) }
+        if (account.status.value is AccountStatus.SignedIn) {
+            scope.launch { account.syncClientMetadata() }
+        }
     }
 
     /** Persists whether plan limit percentages and rings show Used or Left across app and widgets. */
@@ -2308,3 +2314,24 @@ private fun resolveEffectiveLanguageKey(
         }
     }
 }
+
+/** 获取当前设备对外展示的有效名称：优先用户自定义名称，否则回退至设备型号或 `"Android"`。 */
+internal fun effectiveDeviceName(
+    chosen: String?,
+    deviceModel: String? = Build.MODEL,
+): String = chosen?.trim()?.takeIf { it.isNotEmpty() }
+    ?: (deviceModel?.trim()?.takeIf { it.isNotEmpty() } ?: "Android")
+
+/** 构造向账号服务上报的本机客户端元数据（`name`/`os`/`arch`/`version`）。 */
+internal fun buildAccountClientInfo(
+    chosenDeviceName: String?,
+    deviceModel: String? = Build.MODEL,
+    androidRelease: String? = Build.VERSION.RELEASE,
+    supportedAbis: Array<String>? = Build.SUPPORTED_ABIS,
+    versionName: String? = BuildConfig.VERSION_NAME,
+): AccountClientInfo = AccountClientInfo(
+    name = effectiveDeviceName(chosenDeviceName, deviceModel),
+    os = androidRelease?.trim()?.takeIf { it.isNotEmpty() }?.let { "Android $it" } ?: "Android",
+    arch = supportedAbis?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "arm64-v8a",
+    version = versionName?.trim()?.takeIf { it.isNotEmpty() },
+)

@@ -116,12 +116,12 @@ import sh.kettu.kit.model.ClockRequest
 import sh.kettu.kit.model.DayRange
 import sh.kettu.kit.model.DayTotal
 import sh.kettu.kit.model.DayUsage
+import sh.kettu.kit.model.HostPlanSnapshot
 import sh.kettu.kit.model.HourUsage
 import sh.kettu.kit.model.ModelUsage
 import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.PlanLimitLevel
-import sh.kettu.kit.model.PlanReadings
 import sh.kettu.kit.model.ProjectUsage
 import sh.kettu.kit.model.ProviderBalance
 import sh.kettu.kit.model.ResetSpendCode
@@ -144,8 +144,8 @@ import sh.kettu.kit.model.hasTimedBasePool
 import sh.kettu.kit.model.isStale
 import sh.kettu.kit.model.listedAgents
 import sh.kettu.kit.model.planName
-import sh.kettu.kit.model.planTier
 import sh.kettu.kit.model.resetsSoon
+import sh.kettu.kit.model.summarizePlanLimitSources
 import sh.kettu.kit.model.total
 import sh.kettu.kit.model.usesModelGroupPresentation
 import java.time.DayOfWeek
@@ -190,96 +190,37 @@ private data class PlanCardItem(
     val balanceTotal: BalanceTotal? get() = balances.total
 }
 
-/** 跨筛选主机收集并归并套餐限额卡片（同订阅账号合并为一张卡，使用全网最新采集的完整窗口组）。 */
+/** 跨筛选主机收集并归并套餐限额卡片（复用共享 `summarizePlanLimitSources`，与设置页预览严格同源）。 */
 private fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
-    val readings = PlanReadings(hosts.map { it.id to it.state.value.agents })
-    val byKey = LinkedHashMap<String, PlanCardItem>()
-
-    for (host in hosts) {
-        val hState = host.state.value
-        val listed = hState.agents.listedAgents()
-        for (agent in listed) {
-            val accKey = agent.accountKey
-            val resolvedLimits = readings.limitsOf(agent)
-            val resolvedResets = AccountResets.from(agent, host.id)
-            val resolvedBalances = agent.balances.orEmpty().ifEmpty { agent.balance?.balances.orEmpty() }
-
-            // 1. 常规 Agent（带限额、余额或 Reset Credits）
-            if (resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
-                val cardKey = if (accKey != null) "account:$accKey" else "agent:${host.id}:${agent.id}"
-                val hostRef = PlanCardHostRef(
+    val hostsById = hosts.associateBy { it.id }
+    val sources = summarizePlanLimitSources(
+        hosts = hosts.map { HostPlanSnapshot(hostId = it.id, agents = it.state.value.agents) },
+    )
+    return sources.map { source ->
+        PlanCardItem(
+            cardKey = source.cardKey,
+            agentId = source.agentId,
+            title = source.title,
+            subtitle = source.subtitle,
+            planTier = source.planTier,
+            limits = source.limits,
+            balances = source.balances,
+            resets = source.resets,
+            readAt = source.readAt,
+            primaryHostId = source.primaryHostId,
+            hosts = source.hostAgentRefs.mapNotNull { (hostId, agentId) ->
+                val host = hostsById[hostId] ?: return@mapNotNull null
+                val hState = host.state.value
+                PlanCardHostRef(
                     hostId = host.id,
                     hostName = hState.name,
                     platform = hState.platform,
-                    agentId = agent.id,
+                    agentId = agentId,
                     isOnline = host.isOnline,
                 )
-                val existing = byKey[cardKey]
-                if (existing != null) {
-                    val mergedHosts = if (existing.hosts.any { it.hostId == host.id && it.agentId == agent.id }) {
-                        existing.hosts
-                    } else {
-                        existing.hosts + hostRef
-                    }
-                    val newerRead = maxOf(existing.readAt ?: 0.0, agent.limitsReadAt ?: 0.0)
-                    val primary = readings.reading(accKey.orEmpty())?.hostId ?: existing.primaryHostId
-                    byKey[cardKey] = existing.copy(
-                        limits = if (resolvedLimits.isNotEmpty()) resolvedLimits else existing.limits,
-                        balances = existing.balances.ifEmpty { resolvedBalances },
-                        resets = AccountResets.newer(existing.resets, resolvedResets),
-                        readAt = newerRead.takeIf { it > 0.0 },
-                        primaryHostId = primary,
-                        hosts = mergedHosts,
-                    )
-                } else {
-                    val reading = accKey?.let { readings.reading(it) }
-                    byKey[cardKey] = PlanCardItem(
-                        cardKey = cardKey,
-                        agentId = reading?.agentId ?: agent.id,
-                        title = agent.name,
-                        subtitle = agent.account?.email ?: agent.account?.label?.takeIf { it != agent.name },
-                        planTier = agent.account?.planTier ?: agent.account?.tier,
-                        limits = resolvedLimits,
-                        balances = resolvedBalances,
-                        resets = resolvedResets,
-                        readAt = reading?.readAt ?: agent.limitsReadAt,
-                        primaryHostId = reading?.hostId ?: host.id,
-                        hosts = listOf(hostRef),
-                    )
-                }
-            }
-
-            // 2. OpenCode 等多供应商 Agent 下的单个供应商限额与余额
-            for (provider in agent.providers.orEmpty()) {
-                val usage = provider.usage ?: continue
-                if (usage.state != "ready") continue
-                if (usage.limits.isEmpty() && usage.balances.isEmpty()) continue
-                val pKey = "provider:${host.id}:${agent.id}:${provider.id}"
-                val hostRef = PlanCardHostRef(
-                    hostId = host.id,
-                    hostName = hState.name,
-                    platform = hState.platform,
-                    agentId = agent.id,
-                    isOnline = host.isOnline,
-                )
-                byKey[pKey] = PlanCardItem(
-                    cardKey = pKey,
-                    agentId = agent.id,
-                    title = provider.name,
-                    subtitle = provider.activeAccount?.label ?: agent.name,
-                    planTier = null,
-                    limits = usage.limits,
-                    balances = usage.balances,
-                    resets = null,
-                    readAt = usage.observedAt.takeIf { it > 0.0 },
-                    primaryHostId = host.id,
-                    hosts = listOf(hostRef),
-                )
-            }
-        }
+            },
+        )
     }
-
-    return byKey.values.toList()
 }
 
 /** 合并多台主机的 UsageSummary（客户端按日、按小时、按模型、按项目叠加）。 */

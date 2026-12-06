@@ -1142,6 +1142,158 @@ class PlanReadings(hosts: List<Pair<String, List<AgentStatus>>>) {
         agent.accountKey?.let { byAccount[it]?.limits } ?: agent.limits
 }
 
+/** 参与套餐限额汇总的单台主机智能体快照。 */
+data class HostPlanSnapshot(
+    val hostId: String,
+    val agents: List<AgentStatus>,
+)
+
+/**
+ * 跨主机归并后的单个套餐限额来源（同订阅账号合并为一条，同时包含多供应商 Agent 下的 Provider）。
+ * 用量页套餐卡片与设置页「用量」行尾预览共享同一归并结果，确保展示口径严格一致。
+ */
+data class PlanLimitSource(
+    val cardKey: String,
+    val agentId: String,
+    val title: String,
+    /** 设置页行尾预览展示的简短名称（常规 Agent 优先套餐档位，否则取名称；供应商取供应商名称）。 */
+    val previewLabel: String,
+    val subtitle: String?,
+    val planTier: String?,
+    val limits: List<PlanLimit>,
+    val balances: List<ProviderBalance>,
+    val resets: AccountResets?,
+    val readAt: Double?,
+    val primaryHostId: String,
+    val hostAgentRefs: List<Pair<String, String>>,
+)
+
+/** 从全部可用套餐限额来源中挑出的最紧张（最满）限额窗口。 */
+data class FullestPlanLimit(
+    val label: String,
+    val window: CardWindow,
+)
+
+/**
+ * 按与用量页一致的口径汇总筛选主机内的全部套餐限额来源：
+ * 1. 若指定 [hostFilter]，仅统计该主机；
+ * 2. 仅纳入 [listedAgents]（过滤未启用/隐藏 Agent）；
+ * 3. 多主机同订阅账号通过 [PlanReadings] 合并为一条，取最新 `limitsReadAt` 的整组读数；
+ * 4. 纳入多供应商 Agent 下 `usage.state == "ready"` 的单个供应商限额与余额。
+ */
+fun summarizePlanLimitSources(
+    hosts: List<HostPlanSnapshot>,
+    hostFilter: String? = null,
+): List<PlanLimitSource> {
+    val scopedHosts = if (hostFilter == null) {
+        hosts
+    } else {
+        hosts.filter { it.hostId == hostFilter }
+    }
+    val listedHosts = scopedHosts.map { it.hostId to it.agents.listedAgents() }
+    val readings = PlanReadings(listedHosts)
+    val byKey = LinkedHashMap<String, PlanLimitSource>()
+
+    for ((hostId, listed) in listedHosts) {
+        for (agent in listed) {
+            val accKey = agent.accountKey
+            val resolvedLimits = readings.limitsOf(agent)
+            val resolvedResets = AccountResets.from(agent, hostId)
+            val resolvedBalances = agent.balances.orEmpty().ifEmpty { agent.balance?.balances.orEmpty() }
+
+            // 1. 常规 Agent（带限额、余额或 Reset Credits）
+            if (resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
+                val cardKey = if (accKey != null) "account:$accKey" else "agent:$hostId:${agent.id}"
+                val hostAgentRef = hostId to agent.id
+                val existing = byKey[cardKey]
+                if (existing != null) {
+                    val mergedRefs = if (hostAgentRef in existing.hostAgentRefs) {
+                        existing.hostAgentRefs
+                    } else {
+                        existing.hostAgentRefs + hostAgentRef
+                    }
+                    val newerRead = maxOf(existing.readAt ?: 0.0, agent.limitsReadAt ?: 0.0)
+                    val primary = readings.reading(accKey.orEmpty())?.hostId ?: existing.primaryHostId
+                    byKey[cardKey] = existing.copy(
+                        limits = if (resolvedLimits.isNotEmpty()) resolvedLimits else existing.limits,
+                        balances = existing.balances.ifEmpty { resolvedBalances },
+                        resets = AccountResets.newer(existing.resets, resolvedResets),
+                        readAt = newerRead.takeIf { it > 0.0 },
+                        primaryHostId = primary,
+                        hostAgentRefs = mergedRefs,
+                    )
+                } else {
+                    val reading = accKey?.let { readings.reading(it) }
+                    val previewLabel = agent.account?.tier?.takeIf { it.isNotBlank() } ?: agent.name
+                    byKey[cardKey] = PlanLimitSource(
+                        cardKey = cardKey,
+                        agentId = reading?.agentId ?: agent.id,
+                        title = agent.name,
+                        previewLabel = previewLabel,
+                        subtitle = agent.account?.email ?: agent.account?.label?.takeIf { it != agent.name },
+                        planTier = agent.account?.planTier ?: agent.account?.tier,
+                        limits = resolvedLimits,
+                        balances = resolvedBalances,
+                        resets = resolvedResets,
+                        readAt = reading?.readAt ?: agent.limitsReadAt,
+                        primaryHostId = reading?.hostId ?: hostId,
+                        hostAgentRefs = listOf(hostAgentRef),
+                    )
+                }
+            }
+
+            // 2. OpenCode 等多供应商 Agent 下的单个供应商限额与余额
+            for (provider in agent.providers.orEmpty()) {
+                val usage = provider.usage ?: continue
+                if (usage.state != "ready") continue
+                if (usage.limits.isEmpty() && usage.balances.isEmpty()) continue
+                val pKey = "provider:$hostId:${agent.id}:${provider.id}"
+                byKey[pKey] = PlanLimitSource(
+                    cardKey = pKey,
+                    agentId = agent.id,
+                    title = provider.name,
+                    previewLabel = provider.name,
+                    subtitle = provider.activeAccount?.label ?: agent.name,
+                    planTier = null,
+                    limits = usage.limits,
+                    balances = usage.balances,
+                    resets = null,
+                    readAt = usage.observedAt.takeIf { it > 0.0 },
+                    primaryHostId = hostId,
+                    hostAgentRefs = listOf(hostId to agent.id),
+                )
+            }
+        }
+    }
+
+    return byKey.values.toList()
+}
+
+/**
+ * 复用 [summarizePlanLimitSources] 与 [List.tightest]（基于 [List.cardWindows] 过滤 `usedPercent != null`
+ * 并将 `isStale(nowMs)` 的过期窗口归零为 0% / `reached = false`），选出最紧张的单个限额窗口。
+ */
+fun pickFullestPlanLimit(
+    hosts: List<HostPlanSnapshot>,
+    nowMs: Double,
+    hostFilter: String? = null,
+): FullestPlanLimit? {
+    val sources = summarizePlanLimitSources(hosts = hosts, hostFilter = hostFilter)
+    var best: FullestPlanLimit? = null
+    for (source in sources) {
+        val candidate = source.limits.tightest(nowMs) ?: continue
+        val current = best?.window
+        val isTighter = current == null || when {
+            candidate.reached != current.reached -> candidate.reached
+            else -> candidate.percent > current.percent
+        }
+        if (isTighter) {
+            best = FullestPlanLimit(label = source.previewLabel, window = candidate)
+        }
+    }
+    return best
+}
+
 // ============================================================================
 // 日期范围、指标、趋势柱状图、热力图与连续活跃天数（UsageCalendar）
 // ============================================================================
