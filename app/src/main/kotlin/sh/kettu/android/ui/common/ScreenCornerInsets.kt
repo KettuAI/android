@@ -3,10 +3,11 @@ package sh.kettu.android.ui.common
 import android.os.Build
 import android.view.RoundedCorner
 import android.view.View
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.union
@@ -157,16 +158,21 @@ private fun rememberCornerBottomFloorDp(minBottomWhenNoNavBar: Dp): Dp {
 }
 
 /**
- * Tracks whether the soft keyboard (IME) is currently visible (`bottom > 0`).
- * Backed by [derivedStateOf] so high-refresh IME slide animations trigger at most one boolean
- * recomposition when the keyboard starts opening and one when it finishes closing.
+ * 追踪软键盘（IME）的目标可见态（`imeAnimationTarget.bottom > 0`）。
+ *
+ * 读取目标态而非逐帧动画值 `WindowInsets.ime`：
+ * - 折叠/收起软键盘的第 0 帧即切换为 `false`，让托盘底行随键盘下滑同步平滑展开，
+ *   避免键盘退场过程中底行持续消失、落底最后一帧又突然弹出的跳变；
+ * - 弹出软键盘的第 0 帧即切换为 `true`，让底行随键盘升起同步收起；
+ * - 高刷 IME 动画期间最多仅触发一次布尔翻转，零逐帧重组开销。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun rememberImeVisibleState(): State<Boolean> {
     val density = LocalDensity.current
-    val ime = WindowInsets.ime
-    return remember(ime, density) {
-        derivedStateOf { ime.getBottom(density) > 0 }
+    val imeTarget = WindowInsets.imeAnimationTarget
+    return remember(imeTarget, density) {
+        derivedStateOf { imeTarget.getBottom(density) > 0 }
     }
 }
 
@@ -285,20 +291,29 @@ fun Modifier.bottomSafeWithImePadding(minBottomWhenNoNavBar: Dp = 14.dp): Modifi
 }
 
 /**
- * Residual bottom safe inset (`max(navBottom, cornerFloor) - imeBottom`, clamped at 0) for chrome
- * inside a backdrop whose outer container already applies `Modifier.imePadding()`.
+ * 构造位于外层 `Modifier.imePadding()` 内部时应传入 `windowInsetsPadding` 的静态底部安全区。
+ * 不手动 `.exclude(ime)`，由 Compose 的 `ModifierLocalConsumedWindowInsets` 自动扣减一次已消费的 IME 高度。
+ */
+internal fun buildResidualBottomSafeInsets(
+    navBottom: WindowInsets,
+    cornerFloorDp: Dp,
+): WindowInsets = navBottom.union(WindowInsets(bottom = cornerFloorDp))
+
+/**
+ * 位于外层已应用 `Modifier.imePadding()` 的背景容器内部时的剩余底部安全内边距。
  *
- * This lets the backdrop paint seamlessly all the way to the display bottom edge when the keyboard
- * is closed (preventing scrolled content from peeking beneath rounded floating trays) while
- * keeping total lift equal to `max(imeBottom, navBottom, cornerFloor)` at every IME animation frame.
+ * Compose 的 [windowInsetsPadding] 会通过 `ModifierLocalConsumedWindowInsets` 自动扣除父级已消费的
+ * [WindowInsets.ime]，因此此处只声明 `max(navBottom, cornerFloor)` 即可在布局阶段得到精确的
+ * `(max(navBottom, cornerFloor) - imeBottom).coerceAtLeast(0)`，使总底距在每一帧 IME 动画中
+ * 严格等于 `max(imeBottom, navBottom, cornerFloor)`；避免手动 `.exclude(imeBottom)` 造成的二次扣除
+ * 以及键盘滑过最后 14~24dp 时的下陷回弹。
  */
 @Composable
 fun Modifier.bottomSafeResidualPadding(minBottomWhenNoNavBar: Dp = 14.dp): Modifier {
     val cornerFloorDp = rememberCornerBottomFloorDp(minBottomWhenNoNavBar)
-    val imeBottom = WindowInsets.ime.only(WindowInsetsSides.Bottom)
     val navBottom = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)
-    val insets = remember(imeBottom, navBottom, cornerFloorDp) {
-        navBottom.union(WindowInsets(bottom = cornerFloorDp)).exclude(imeBottom)
+    val insets = remember(navBottom, cornerFloorDp) {
+        buildResidualBottomSafeInsets(navBottom = navBottom, cornerFloorDp = cornerFloorDp)
     }
     return this.windowInsetsPadding(insets)
 }
