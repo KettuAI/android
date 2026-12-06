@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -57,6 +56,7 @@ import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.session.SessionBackButton
 import sh.kettu.kit.client.answerBotChange
 import sh.kettu.kit.model.BotAvatar
@@ -631,7 +631,7 @@ fun NewBotScreen(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp),
             color = colors.card,
             border = BorderStroke(0.5.dp, colors.line),
         ) {

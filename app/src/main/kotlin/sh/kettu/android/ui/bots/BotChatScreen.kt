@@ -45,7 +45,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -131,13 +130,14 @@ import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
-import sh.kettu.android.ui.common.rememberBottomCornerMetrics
+import sh.kettu.android.ui.common.rememberImeVisibleState
 import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.ComposerAttachmentCardsStrip
@@ -1447,12 +1447,11 @@ fun BotChatScreen(
             containerColor = colors.card,
             title = { Text(KettuStrings.t("Rename chat"), style = KettuType.navTitle, color = colors.ink) },
             text = {
-                OutlinedTextField(
+                KettuDialogTextField(
                     value = renameText,
                     onValueChange = { renameText = it },
+                    placeholder = KettuStrings.t("Chat title"),
                     singleLine = true,
-                    placeholder = { Text(KettuStrings.t("Chat title")) },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             dismissButton = {
@@ -2135,7 +2134,7 @@ private fun BotComposerBar(
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
-    val cornerMetrics = rememberBottomCornerMetrics(minBottomWhenNoNavBar = 14.dp, baseHorizontal = 18.dp)
+    val imeVisible by rememberImeVisibleState()
     var showSteerMenu by remember { mutableStateOf(false) }
 
     val uploading = uploadingCount > 0
@@ -2215,7 +2214,7 @@ private fun BotComposerBar(
                 paused = queuePaused,
                 isRunning = isRunning,
                 expanded = queueExpanded,
-                imeVisible = cornerMetrics.imeVisible,
+                imeVisible = imeVisible,
                 sendingPromptId = sendingQueuedPromptId,
                 ownDeviceName = ownDeviceName,
                 sessionTitleLookup = sessionTitleLookup,

@@ -80,6 +80,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionDot
@@ -91,6 +92,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -100,6 +102,7 @@ import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
+import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.dustAnchor
 import sh.kettu.android.ui.home.DashedFolderMark
 import sh.kettu.android.ui.home.HomeChild
@@ -568,7 +571,7 @@ fun ProjectPageScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                    .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             )
         }
@@ -632,12 +635,11 @@ fun ProjectPageScreen(
             containerColor = colors.card,
             title = { Text(KettuStrings.t("Rename session"), style = KettuType.navTitle, color = colors.ink) },
             text = {
-                OutlinedTextField(
+                KettuDialogTextField(
                     value = renameText,
                     onValueChange = { renameText = it },
+                    placeholder = KettuStrings.t("Session name"),
                     singleLine = true,
-                    placeholder = { Text(KettuStrings.t("Session name")) },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             dismissButton = {
@@ -1274,7 +1276,7 @@ private fun ProjectTreeNodeItem(
                                     } else {
                                         formatRelativeClock(node.updatedAt, nowMs)
                                     },
-                                    style = KettuType.facts,
+                                    style = KettuType.facts.tabular,
                                     color = colors.ink3,
                                 )
                             }
@@ -1400,7 +1402,7 @@ private fun ProjectTreeNodeItem(
                                 ) {
                                     Text(
                                         text = node.children.size.toString(),
-                                        style = KettuType.tag,
+                                        style = KettuType.tag.tabular,
                                         color = colors.ink2,
                                     )
                                     KettuIconView(
@@ -1634,7 +1636,7 @@ private fun ProjectArchivedFootRow(
             )
             Text(
                 text = count.toString(),
-                style = KettuType.facts,
+                style = KettuType.facts.tabular,
                 color = colors.ink3,
             )
             KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
@@ -2210,7 +2212,7 @@ fun ProjectWorktreesScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     KettuIconView(icon = KettuIcon.Sessions, size = 13.dp, tint = colors.faint)
-                                    Text(text = group.size.toString(), style = KettuType.facts, color = colors.ink2)
+                                    Text(text = group.size.toString(), style = KettuType.facts.tabular, color = colors.ink2)
                                 }
                             }
                             if (idx < sortedPaths.lastIndex) {

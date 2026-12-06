@@ -18,6 +18,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
@@ -55,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -83,6 +89,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -429,7 +436,7 @@ fun AttentionCountBadge(count: Int, modifier: Modifier = Modifier) {
     ) {
         Text(
             text = if (count > 99) "99+" else count.toString(),
-            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
             color = Color.White,
         )
     }
@@ -536,7 +543,7 @@ fun PlanProgressRing(
         if (showLabel) {
             Text(
                 text = "$completed/$total",
-                style = KettuType.facts,
+                style = KettuType.facts.tabular,
                 color = colors.ink3,
             )
         }
@@ -709,6 +716,7 @@ fun KettuButton(
 
     Surface(
         modifier = modifier
+            .kettuPressScale(pressedScale = 0.97f, enabled = interactive)
             .heightIn(min = if (compact) 32.dp else 44.dp)
             .clip(shape)
             .clickable(enabled = interactive, onClick = onClick),
@@ -833,7 +841,7 @@ fun KettuSectionHeader(
     ) {
         Text(
             text = if (count != null) "$title  $count" else title,
-            style = KettuType.section,
+            style = if (count != null) KettuType.section.tabular else KettuType.section,
             color = colors.ink3,
             modifier = Modifier.weight(1f),
         )
@@ -888,6 +896,14 @@ fun KettuToastBar(
     Surface(
         modifier = modifier
             .padding(horizontal = 16.dp)
+            .kettuShadow(
+                elevation = 8.dp,
+                shape = shape,
+                ambientAlphaLight = 0.08f,
+                spotAlphaLight = 0.16f,
+                ambientAlphaDark = 0.34f,
+                spotAlphaDark = 0.56f,
+            )
             .draggable(
                 orientation = Orientation.Vertical,
                 state = rememberDraggableState { delta ->
@@ -903,7 +919,7 @@ fun KettuToastBar(
             .clickable(onClick = onDismiss),
         shape = shape,
         color = colors.toast,
-        shadowElevation = 8.dp,
+        shadowElevation = 0.dp,
         border = BorderStroke(0.5.dp, colors.toastInk.copy(alpha = 0.14f)),
     ) {
         Row(
@@ -1031,6 +1047,71 @@ fun LinkConfirmationDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(KettuStrings.t("Cancel"), color = colors.ink2)
+            }
+        },
+    )
+}
+
+/**
+ * Clean sunken Kettu text field for dialogs and forms (`12.dp` rounded `colors.subtle` fill with a
+ * subtle focus hairline, replacing boxy Material outlined text fields).
+ */
+@Composable
+fun KettuDialogTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    enabled: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) {
+    val colors = Palette.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) colors.control.copy(alpha = 0.55f) else colors.line,
+        animationSpec = tween(durationMillis = 120),
+        label = "dialogFieldBorder",
+    )
+    val shape = RoundedCornerShape(12.dp)
+
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(shape)
+            .background(colors.subtle, shape)
+            .border(width = if (focused) 1.dp else 0.75.dp, color = borderColor, shape = shape)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        textStyle = KettuType.body.copy(color = if (enabled) colors.ink else colors.disabled),
+        cursorBrush = SolidColor(colors.control),
+        interactionSource = interactionSource,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        decorationBox = { innerTextField ->
+            Box(
+                contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = KettuType.body,
+                        color = colors.faint,
+                        maxLines = if (singleLine) 1 else maxLines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                innerTextField()
             }
         },
     )

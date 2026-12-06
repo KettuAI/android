@@ -60,6 +60,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
@@ -174,8 +175,7 @@ internal fun FloatingPlanStrip(
                     style = KettuType.tag.copy(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum",
-                    ),
+                    ).tabular,
                     color = colors.ink2,
                     maxLines = 1,
                     softWrap = false,

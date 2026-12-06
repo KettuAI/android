@@ -76,10 +76,13 @@ import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.kit.client.retryStep
 import sh.kettu.kit.client.reviewRound
@@ -212,14 +215,17 @@ private fun RequestBarPill(
     val shape = RoundedCornerShape(28.dp)
     val single = items.singleOrNull()
 
-    Surface(
+    Box(
         modifier = modifier
-            .clip(shape)
+            .kettuPressScale(pressedScale = 0.98f)
+            .kettuGlass(
+                shape = shape,
+                style = KettuGlassStyle.Tray,
+                borderColor = colors.attRing,
+                borderWidth = 1.dp,
+                shadowElevation = 6.dp,
+            )
             .clickable(onClick = onClick),
-        shape = shape,
-        color = colors.card.copy(alpha = 0.94f),
-        border = BorderStroke(1.dp, colors.attRing),
-        shadowElevation = 6.dp,
     ) {
         Row(
             modifier = Modifier

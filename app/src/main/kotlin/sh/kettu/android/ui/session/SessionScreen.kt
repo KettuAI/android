@@ -53,7 +53,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -141,6 +140,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
@@ -2751,12 +2751,11 @@ private fun RenameSessionDialog(
         containerColor = colors.card,
         title = { Text(KettuStrings.t("Rename session"), style = KettuType.navTitle, color = colors.ink) },
         text = {
-            OutlinedTextField(
+            KettuDialogTextField(
                 value = value,
                 onValueChange = { value = it },
-                placeholder = { Text(KettuStrings.t("Leave empty for automatic title")) },
+                placeholder = KettuStrings.t("Leave empty for automatic title"),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
             )
         },
         confirmButton = {

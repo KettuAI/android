@@ -121,6 +121,7 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.core)
     implementation(libs.coil.compose)
+    implementation(libs.haze)
     implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.glance.material3)
 
