@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.home.HomeBotOrder
 import sh.kettu.android.ui.main.pickerConnection
+import sh.kettu.android.ui.main.shouldShowInlineAddComputerAction
 import sh.kettu.android.widget.WidgetLimitSeverity
 import sh.kettu.android.widget.WidgetPlanAccount
 import sh.kettu.android.widget.WidgetPlanSnapshot
@@ -126,6 +127,13 @@ class And3ParityTest {
             disconnectedAtMs = null,
         )
         assertEquals("Offline", offline.pickerConnection(RelayRegionService.Snapshot(), nowMs = nowMs))
+    }
+
+    @Test
+    fun `shouldShowInlineAddComputerAction only shows duplicate-free footer row when no computers exist`() {
+        assertTrue(shouldShowInlineAddComputerAction(0))
+        assertFalse(shouldShowInlineAddComputerAction(1))
+        assertFalse(shouldShowInlineAddComputerAction(3))
     }
 
     // -------------------------------------------------------------------------
