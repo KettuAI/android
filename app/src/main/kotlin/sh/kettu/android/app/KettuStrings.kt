@@ -6326,6 +6326,7 @@ object KettuStrings {
         m["Show ^[%lld more line](inflect: true)"] = "显示其余 %lld 行"
         m["Show ^[%lld problem](inflect: true)"] = "显示 %lld 个问题"
         m["Show ^[%lld unchanged line](inflect: true)"] = "显示 %lld 行未更改的内容"
+        m["Show Bots"] = "显示 Bots"
         m["Show active sessions and pending requests in the status bar and on the Lock Screen"] = "在状态栏与锁屏实时展示运行中的会话与待审批请求"
         m["Show all"] = "显示全部"
         m["Show all %lld"] = "显示全部 %lld 条"

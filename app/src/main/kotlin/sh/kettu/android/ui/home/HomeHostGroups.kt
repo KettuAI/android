@@ -270,6 +270,7 @@ internal fun HomeProjectsSectionBar(
     layout: HomeProjectLayout,
     sort: HomeProjectSort,
     showEmptyProjects: Boolean,
+    showBots: Boolean,
     hiddenEmptyCount: Int,
     allCollapsed: Boolean,
     allProjectsCollapsed: Boolean,
@@ -279,6 +280,7 @@ internal fun HomeProjectsSectionBar(
     onSelectLayout: (HomeProjectLayout) -> Unit,
     onSelectSort: (HomeProjectSort) -> Unit,
     onToggleShowEmpty: () -> Unit,
+    onToggleShowBots: () -> Unit,
     onToggleCollapseAll: () -> Unit,
     onToggleCollapseAllProjects: () -> Unit,
     onEnterEditOrder: () -> Unit,
@@ -339,6 +341,7 @@ internal fun HomeProjectsSectionBar(
             layout = layout,
             sort = sort,
             showEmptyProjects = showEmptyProjects,
+            showBots = showBots,
             allCollapsed = allCollapsed,
             allProjectsCollapsed = allProjectsCollapsed,
             hasCollapsibleProjects = hasCollapsibleProjects,
@@ -347,6 +350,7 @@ internal fun HomeProjectsSectionBar(
             onSelectLayout = onSelectLayout,
             onSelectSort = onSelectSort,
             onToggleShowEmpty = onToggleShowEmpty,
+            onToggleShowBots = onToggleShowBots,
             onToggleCollapseAll = onToggleCollapseAll,
             onToggleCollapseAllProjects = onToggleCollapseAllProjects,
             onEnterEditOrder = onEnterEditOrder,
@@ -395,6 +399,7 @@ internal fun HomeProjectsDisplayMenu(
     layout: HomeProjectLayout,
     sort: HomeProjectSort,
     showEmptyProjects: Boolean,
+    showBots: Boolean,
     allCollapsed: Boolean,
     allProjectsCollapsed: Boolean,
     hasCollapsibleProjects: Boolean,
@@ -403,6 +408,7 @@ internal fun HomeProjectsDisplayMenu(
     onSelectLayout: (HomeProjectLayout) -> Unit,
     onSelectSort: (HomeProjectSort) -> Unit,
     onToggleShowEmpty: () -> Unit,
+    onToggleShowBots: () -> Unit,
     onToggleCollapseAll: () -> Unit,
     onToggleCollapseAllProjects: () -> Unit,
     onEnterEditOrder: () -> Unit,
@@ -558,6 +564,23 @@ internal fun HomeProjectsDisplayMenu(
                 onClick = {
                     mainMenuOpen = false
                     onToggleShowEmpty()
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = KettuStrings.t("Show Bots"),
+                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                        color = colors.ink,
+                    )
+                },
+                leadingIcon = { KettuIconView(icon = KettuIcon.Bot, size = 16.dp, tint = colors.ink) },
+                trailingIcon = if (showBots) {
+                    { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
+                } else null,
+                onClick = {
+                    mainMenuOpen = false
+                    onToggleShowBots()
                 },
             )
             if (style == HomeProjectStyle.TREE && hasCollapsibleProjects) {
