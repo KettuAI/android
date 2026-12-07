@@ -3,6 +3,7 @@ package sh.kettu.kit.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -505,8 +506,8 @@ class RemoteChannel private constructor(
         if (shouldStart) {
             val regions = relay?.regions
             if (regions != null) {
-                regionWatchJob = scope.launch {
-                    var lastPreference = regions.currentPreference()
+                var lastPreference = regions.currentPreferenceNow()
+                regionWatchJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     regions.changes().collect {
                         refreshOnlineReach()
                         val nextPreference = regions.currentPreference()

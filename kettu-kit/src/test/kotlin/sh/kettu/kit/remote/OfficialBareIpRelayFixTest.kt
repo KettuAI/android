@@ -770,7 +770,9 @@ class OfficialBareIpRelayFixTest {
                             regions = service,
                             allowed = { true },
                             isSignedIn = { true },
-                            staggerMs = 20L,
+                            // Keep relay stagger well above Noise handshake latency on slower CI runners
+                            // so the direct route deterministically wins and opens the standby relay.
+                            staggerMs = 2_000L,
                             open = { _, _ ->
                                 openCount.incrementAndGet()
                                 val (devEnd, hostEnd) = makePair()
@@ -836,7 +838,9 @@ class OfficialBareIpRelayFixTest {
                             regions = service,
                             allowed = { true },
                             isSignedIn = { true },
-                            staggerMs = 20L,
+                            // Keep relay stagger well above Noise handshake latency on slower CI runners
+                            // so the direct route deterministically wins and opens the standby relay.
+                            staggerMs = 2_000L,
                             open = { _, _ ->
                                 val (devEnd, hostEnd) = makePair()
                                 hostScope.launch {
@@ -865,8 +869,8 @@ class OfficialBareIpRelayFixTest {
                     try {
                         channelStandby.start()
                         withTimeout(10_000L) { channelStandby.connectionState.first { it is ConnectionState.Online } }
-                        withTimeout(10_000L) { standbyJoined.await() }
                         assertTrue(channelStandby.reachState.value is HostReach.Direct)
+                        withTimeout(10_000L) { standbyJoined.await() }
 
                         // Upgrade region metadata to serial 3 while standby is idle, then drop direct transport to promote standby.
                         servedList.set(serial3)
@@ -874,6 +878,8 @@ class OfficialBareIpRelayFixTest {
                         withTimeout(10_000L) {
                             while (service.regionMeta(shOrigin)?.name != "Shanghai Pudong") delay(10L)
                         }
+                        // Allow the standby reader loop to settle the `standby` frame and refreshed reach before drop.
+                        delay(150L)
 
                         allowDirect.set(false)
                         directHostEndRef.get()?.close()

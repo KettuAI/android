@@ -335,6 +335,7 @@ class RelayRegionService(
     private val knownByOrigin = LinkedHashMap<String, Pair<Int, ListedRegion>>()
     // Thread-safe mirror of verified official regional origins for synchronous checks (e.g. onKettuRelay).
     private val knownOfficialOrigins = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
     private var preference: RelayPreference = initialPreference
     private var active: Boolean = false
     private var activeGeneration: Long = 0L
@@ -454,6 +455,9 @@ class RelayRegionService(
 
     /** Returns the current user relay preference. */
     suspend fun currentPreference(): RelayPreference = mutex.withLock { preference }
+
+    /** Lock-free read of the current relay preference for immediate SharedFlow subscription setup. */
+    internal fun currentPreferenceNow(): RelayPreference = preference
 
     /** Returns whether [origin] is a trusted Kettu relay or a verified signed regional node (including bare-IP). */
     fun isOfficialOrigin(origin: String): Boolean {
