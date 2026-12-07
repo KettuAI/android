@@ -508,6 +508,7 @@ fun SecondaryRouteHost(
                     host = host,
                     cardKey = route.cardKey,
                     onBack = onBack,
+                    onNavigate = onNavigate,
                 )
             } else {
                 HostMissingFallback(onBack = onBack)

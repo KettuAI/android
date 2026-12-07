@@ -141,6 +141,8 @@ import sh.kettu.kit.client.removeDevice
 import sh.kettu.kit.client.removeMemory
 import sh.kettu.kit.client.renameAgent
 import sh.kettu.kit.client.renameDevice
+import sh.kettu.kit.remote.isAgentNameTooLong
+import sh.kettu.kit.remote.normalizedAgentName
 import sh.kettu.kit.client.retryAgent
 import sh.kettu.kit.client.retryDirect
 import sh.kettu.kit.client.retryRelay
@@ -5175,30 +5177,40 @@ fun AgentDetailScreen(
     var emailCopied by remember(agentId) { mutableStateOf(false) }
     var emailCopyJob by remember(agentId) { mutableStateOf<Job?>(null) }
 
-    var agent by remember { mutableStateOf<AgentStatus?>(hostUi.agents.firstOrNull { it.id == agentId }) }
-    var settings by remember { mutableStateOf<HostSettings?>(null) }
-    var compact by remember { mutableStateOf<AutoCompactSettings?>(null) }
-    var claude by remember { mutableStateOf<ClaudeSettings?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var agent by remember(host.id, agentId) { mutableStateOf<AgentStatus?>(hostUi.agents.firstOrNull { it.id == agentId }) }
+    var settings by remember(host.id, agentId) { mutableStateOf<HostSettings?>(null) }
+    var compact by remember(host.id, agentId) { mutableStateOf<AutoCompactSettings?>(null) }
+    var claude by remember(host.id, agentId) { mutableStateOf<ClaudeSettings?>(null) }
+    var loading by remember(host.id, agentId) { mutableStateOf(host.isOnline) }
+    var busy by remember(host.id, agentId) { mutableStateOf(false) }
+    var error by remember(host.id, agentId) { mutableStateOf<String?>(null) }
 
     // 表单草稿
-    var nameDraft by remember { mutableStateOf("") }
-    var binaryDraft by remember { mutableStateOf("") }
-    var apiKeyInput by remember { mutableStateOf("") }
-    var apiBaseUrlInput by remember { mutableStateOf("") }
-    var apiModelInput by remember { mutableStateOf("") }
-    var compactAllDraft by remember { mutableStateOf("") }
-    var providerKeyTarget by remember { mutableStateOf<AgentProvider?>(null) }
-    var providerKeyDraft by remember { mutableStateOf("") }
+    var nameDraft by remember(host.id, agentId) {
+        mutableStateOf(hostUi.agents.firstOrNull { it.id == agentId }?.name.orEmpty())
+    }
+    var binaryDraft by remember(host.id, agentId) { mutableStateOf("") }
+    var apiKeyInput by remember(host.id, agentId) { mutableStateOf("") }
+    var apiBaseUrlInput by remember(host.id, agentId) { mutableStateOf("") }
+    var apiModelInput by remember(host.id, agentId) { mutableStateOf("") }
+    var compactAllDraft by remember(host.id, agentId) { mutableStateOf("") }
+    var providerKeyTarget by remember(host.id, agentId) { mutableStateOf<AgentProvider?>(null) }
+    var providerKeyDraft by remember(host.id, agentId) { mutableStateOf("") }
 
     // 危险确认弹窗
-    var confirmLogout by remember { mutableStateOf(false) }
-    var confirmRemove by remember { mutableStateOf(false) }
-    var removeTrashDir by remember { mutableStateOf(false) }
+    var confirmLogout by remember(host.id, agentId) { mutableStateOf(false) }
+    var confirmRemove by remember(host.id, agentId) { mutableStateOf(false) }
+    var removeTrashDir by remember(host.id, agentId) { mutableStateOf(false) }
 
     suspend fun reload() {
+        val cached = host.state.value.agents.firstOrNull { it.id == agentId }
+        // 主机离线时直接展示本地缓存只读视图，避免误弹网络失败红框。
+        if (!host.isOnline) {
+            agent = cached
+            if (cached != null && nameDraft.isEmpty()) nameDraft = cached.name
+            loading = false
+            return
+        }
         loading = true
         error = null
         runCatching {
@@ -5221,7 +5233,7 @@ fun AgentDetailScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, agentId) { reload() }
+    LaunchedEffect(host.id, agentId, host.isOnline) { reload() }
 
     Column(
         modifier = Modifier
@@ -5292,7 +5304,7 @@ fun AgentDetailScreen(
                             }
                             KettuSwitch(
                                 checked = isEnabled,
-                                enabled = !busy,
+                                enabled = host.isOnline && !busy,
                                 onCheckedChange = { enable ->
                                     val curDisabled = settings?.disabledAgents.orEmpty().toMutableList()
                                     if (enable) curDisabled.remove(a.id)
@@ -5314,6 +5326,8 @@ fun AgentDetailScreen(
                         Spacer(Modifier.height(12.dp))
                         HostCardDivider(startIndent = 0.dp)
                         Spacer(Modifier.height(12.dp))
+                        val cleanedName = normalizedAgentName(nameDraft)
+                        val nameTooLong = isAgentNameTooLong(nameDraft)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -5323,24 +5337,35 @@ fun AgentDetailScreen(
                                 value = nameDraft,
                                 onValueChange = { nameDraft = it },
                                 placeholder = KettuStrings.t("Agent display name"),
+                                enabled = host.isOnline && !busy,
                                 modifier = Modifier.weight(1f),
                             )
                             KettuButton(
                                 text = KettuStrings.t("Save"),
                                 compact = true,
-                                enabled = !busy && nameDraft.trim().isNotEmpty() && nameDraft.trim() != a.name,
+                                enabled = host.isOnline && !busy && cleanedName != null && cleanedName != a.name,
                                 onClick = {
+                                    val nextName = cleanedName ?: return@KettuButton
                                     busy = true
+                                    error = null
                                     scope.launch {
                                         runCatching {
-                                            host.client.renameAgent(a.id, nameDraft.trim())
+                                            host.client.renameAgent(a.id, nextName)
                                             app.showToast(KettuStrings.t("Renamed"))
                                             host.refreshAll()
                                             reload()
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.message ?: KettuStrings.t("Couldn't change it") }
                                         busy = false
                                     }
                                 },
+                            )
+                        }
+                        if (nameTooLong) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = KettuStrings.t("At most 40 characters."),
+                                style = KettuType.facts,
+                                color = colors.dangerStrong,
                             )
                         }
 

@@ -168,6 +168,20 @@ class PairingAndDiscoveryTest {
     }
 
     @Test
+    fun `normalizedAgentName 严格对齐宿主 40 字符上限`() {
+        assertEquals("Claude 主号", normalizedAgentName("  Claude 主号 \n"))
+        assertEquals("abc", normalizedAgentName("a\u0007b\u007fc"))
+        assertNull(normalizedAgentName(" \n\t "))
+        assertEquals("x".repeat(MAX_AGENT_NAME), normalizedAgentName("x".repeat(MAX_AGENT_NAME)))
+        assertNull(normalizedAgentName("x".repeat(MAX_AGENT_NAME + 1)))
+        assertFalse(isAgentNameTooLong("x".repeat(MAX_AGENT_NAME)))
+        assertTrue(isAgentNameTooLong("x".repeat(MAX_AGENT_NAME + 1)))
+        val foxes = normalizedAgentName("🦊".repeat(MAX_AGENT_NAME))!!
+        assertEquals(MAX_AGENT_NAME, foxes.codePointCount(0, foxes.length))
+        assertTrue(isAgentNameTooLong("🦊".repeat(MAX_AGENT_NAME + 1)))
+    }
+
+    @Test
     fun `DeviceKeyStore 并发唯一性与 FileSecretStore 持久化`() = runBlocking {
         val dir = Files.createTempDirectory("kettu-secret-test").toFile()
         try {
