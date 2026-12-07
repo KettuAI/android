@@ -99,11 +99,10 @@ enum class SessionPanelKind {
     Artifacts,
 }
 
-/** Marketplace 顶层三空间枚举（与桌面端及 iOS 100% 统一）。 */
+/** Top-level Marketplace spaces (Discover and Installed). */
 enum class MarketTabKind {
     Discover,
     Installed,
-    Published,
 }
 
 /** 全应用导航路由密封类型，1:1 覆盖 iOS AppRoute 全部页面。 */
@@ -158,6 +157,13 @@ sealed interface AppRoute {
         val tab: MarketTabKind = MarketTabKind.Discover,
         val initialFilter: String? = null,
     ) : AppRoute
+    @Serializable data class MarketItem(
+        val hostId: String,
+        val itemKind: String,
+        val itemId: String,
+    ) : AppRoute
+    @Serializable data class MarketYou(val hostId: String) : AppRoute
+    @Serializable data class MarketPublisher(val hostId: String, val handle: String) : AppRoute
     @Serializable data class PluginHome(val hostId: String, val pluginId: String) : AppRoute
     @Serializable data class McpServerDetail(val hostId: String, val serverId: String) : AppRoute
     @Serializable data class WorkflowDetail(val hostId: String, val workflowId: String) : AppRoute

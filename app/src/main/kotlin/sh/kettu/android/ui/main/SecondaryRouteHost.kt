@@ -72,6 +72,9 @@ import sh.kettu.android.ui.hosts.HostSessionsScreen
 import sh.kettu.android.ui.hosts.HostSettingsScreen
 import sh.kettu.android.ui.hosts.HostsListScreen
 import sh.kettu.android.ui.hosts.PairingScreen
+import sh.kettu.android.ui.marketplace.MarketItemScreen
+import sh.kettu.android.ui.marketplace.MarketPublisherScreen
+import sh.kettu.android.ui.marketplace.MarketYouScreen
 import sh.kettu.android.ui.marketplace.MarketplaceScreen
 import sh.kettu.android.ui.marketplace.McpServerDetailScreen
 import sh.kettu.android.ui.marketplace.PluginHomeScreen
@@ -523,6 +526,51 @@ fun SecondaryRouteHost(
                     host = host,
                     initialTab = route.tab,
                     initialFilter = route.initialFilter,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.MarketItem -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                MarketItemScreen(
+                    app = app,
+                    host = host,
+                    itemKind = route.itemKind,
+                    itemId = route.itemId,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.MarketYou -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                MarketYouScreen(
+                    app = app,
+                    host = host,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.MarketPublisher -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                MarketPublisherScreen(
+                    app = app,
+                    host = host,
+                    handle = route.handle,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )

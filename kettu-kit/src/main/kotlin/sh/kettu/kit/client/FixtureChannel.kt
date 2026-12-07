@@ -827,7 +827,7 @@ class FixtureChannel(
 
             channel.respondJson("artifacts.list", "[]")
             channel.respondJson("tasks.list", "[]")
-            channel.respondJson("workflows.list", "[]")
+            registerMarketplaceDemo(channel, nowMs)
             channel.respondJson("routines.list", """{ "routines": [], "active": [] }""")
             channel.respondJson("sessions.outline", """{ "entries": [] }""")
             channel.handle("sessions.requests") { params ->
