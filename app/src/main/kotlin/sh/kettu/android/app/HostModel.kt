@@ -623,6 +623,8 @@ class HostModel(
         private set
     private var hasLiveLists = false
     private var lastListsSyncAtMs = 0L
+    /** 最近一次收到远端全量刷新或列表类实时事件的时间戳（毫秒），独立于前台全量刷新保鲜窗口。 */
+    private var lastLiveSignalAtMs = 0L
     private var stayedOnlineSinceSync = false
     private var resuming = false
     private var loadWatchCount = 0
@@ -750,6 +752,14 @@ class HostModel(
     val isOnline: Boolean
         get() = _state.value.linkVisual == HostLinkVisual.Online
 
+    /** 本主机是否已完成至少一次远端在线列表同步（用于区分冷启动磁盘离线缓存与实时权威快照）。 */
+    val hasLiveListsSnapshot: Boolean
+        get() = hasLiveLists
+
+    /** 最近一次收到本主机实时同步或列表变更事件的时间戳（毫秒）；尚未实时同步时为 0。 */
+    val lastLiveSyncTimestampMs: Long
+        get() = maxOf(lastListsSyncAtMs, lastLiveSignalAtMs)
+
     init {
         loadFromOfflineCache()
         observeHostEvents()
@@ -800,14 +810,15 @@ class HostModel(
 
     /**
      * 应用返回前台时触发：恢复底层通道前台保活并重新上报在屏会话；
-     * 若连接一直在线未中断且列表数据仍在保鲜窗口内，则跳过冗余的全量 5-RPC 刷新。
+     * 若连接一直在线未中断且列表数据仍在保鲜窗口内（且未要求强制校准流体云），则跳过冗余的全量刷新。
      */
-    fun onEnterForeground() {
+    fun onEnterForeground(forceRefresh: Boolean = false) {
         isAppForeground = true
         remote?.setForeground(true)
         syncShownSessions()
         if (!isOnline) return
-        val stale = !hasLiveLists ||
+        val stale = forceRefresh ||
+            !hasLiveLists ||
             !stayedOnlineSinceSync ||
             nowMs() - lastListsSyncAtMs >= foregroundRefreshIntervalMs
         if (stale) {
@@ -1130,6 +1141,8 @@ class HostModel(
                     browserTabsTracker.resetForConnectionChange()
                     sessionsRevision = null
                     hasLiveLists = false
+                    lastListsSyncAtMs = 0L
+                    lastLiveSignalAtMs = 0L
                     stayedOnlineSinceSync = false
                     shownSessionIds.clear()
                     lastReportedShownIds = null
@@ -1205,6 +1218,9 @@ class HostModel(
                 }
                 if (affectsLists) {
                     listEventRevision += 1L
+                    if (isOnline) {
+                        lastLiveSignalAtMs = nowMs()
+                    }
                     val effectiveEvent = if (
                         parsed is HostEventMessage.BotChanged &&
                         isOnline &&
@@ -1407,7 +1423,9 @@ class HostModel(
         }
 
         hasLiveLists = true
-        lastListsSyncAtMs = nowMs()
+        val syncedAt = nowMs()
+        lastListsSyncAtMs = syncedAt
+        lastLiveSignalAtMs = maxOf(lastLiveSignalAtMs, syncedAt)
         stayedOnlineSinceSync = isOnline
         publishCache()
         persistLists()
@@ -1731,6 +1749,7 @@ class HostModel(
             shownSessionIds.remove(sid)
             saveDraft(sid, SessionDraft())
             app?.notifications?.cancelForSession(id, sid)
+            app?.onLiveSessionForgotten(id, sid)
         }
         publishCache()
         persistLists()
@@ -1746,6 +1765,7 @@ class HostModel(
             shownSessionIds.remove(sid)
             saveDraft(sid, SessionDraft())
             app?.notifications?.cancelForSession(id, sid)
+            app?.onLiveSessionForgotten(id, sid)
         }
         publishCache()
         persistLists()
@@ -1789,6 +1809,7 @@ class HostModel(
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)
             app?.notifications?.cancelForSession(id, sid)
+            app?.onLiveSessionForgotten(id, sid)
         }
         publishCache()
         persistLists()
@@ -1798,7 +1819,13 @@ class HostModel(
     /** Immediately removes a workflow task optimistically and returns its settle token. */
     fun deleteTaskNow(taskId: String): Double {
         val token = System.nanoTime().toDouble()
-        hostCache.deleteTaskNow(taskId, at = token)
+        val steps = hostCache.deleteTaskNow(taskId, at = token)
+        for (sid in steps) {
+            sessionModels.remove(sid)
+            shownSessionIds.remove(sid)
+            app?.notifications?.cancelForSession(id, sid)
+            app?.onLiveSessionForgotten(id, sid)
+        }
         publishCache()
         persistLists()
         runCatching { app?.syncWidgetsAndLiveNotifications() }

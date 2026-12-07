@@ -279,6 +279,7 @@ class AppModel(val context: Context) {
         context = context,
         scope = scope,
         onTransientExpired = { syncWidgetsAndLiveNotifications() },
+        onActiveHeartbeatCheck = { refreshActiveHostsForLiveUpdates() },
     )
     val crashReports = CrashReports(context)
     val updater = AppUpdateController(context)
@@ -450,6 +451,10 @@ class AppModel(val context: Context) {
     }
 
     private fun wireLiveUpdatesHooks() {
+        // 冷启动先撤销上一已终止进程可能遗留在系统通知栏的孤儿流体云与旧版等待通知，
+        // 待拿到远端在线权威快照后再按真实活跃任务重建，杜绝已结束任务继续挂卡计时。
+        liveUpdates.cancel()
+        notifications.cancelLegacyLiveWaiting()
         notifications.onCancelLiveUpdates = {
             liveUpdateReducer.reset()
             clearAllLiveDigests()
@@ -1871,7 +1876,14 @@ class AppModel(val context: Context) {
         pairingRequests.expire()
         syncOwnRelays()
         scope.launch { regions.setForeground(true) }
-        hostModels.values.forEach { it.onEnterForeground() }
+        // 若当前挂有活跃流体云卡片或跟踪中的运行会话，回到前台强制拉取增量列表以立即核销已结束任务
+        val shouldReconcileLive = liveUpdates.hasActiveNotification() ||
+            liveUpdateReducer.hasActiveTracking ||
+            hostModels.values.any { h ->
+                h.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 }
+            }
+        hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
+        syncWidgetsAndLiveNotifications()
         if (account.status.value is AccountStatus.SignedIn) {
             scope.launch { account.check() }
             healOfflineHostsIfNeeded()
@@ -1898,17 +1910,41 @@ class AppModel(val context: Context) {
 
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
+            val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
             hostState.sessions
-                .filter { it.permissionCount > 0 && it.prepared == null && !hostState.isSessionArchived(it.id) }
+                .filter {
+                    it.permissionCount > 0 &&
+                        it.prepared == null &&
+                        !hostState.isSessionArchived(it.id) &&
+                        it.task?.taskId !in archivedTaskIds
+                }
                 .map { h to it }
         }
         val runningSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
+            val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
             hostState.sessions
-                .filter { it.status.isRunning && it.prepared == null && !hostState.isSessionArchived(it.id) }
+                .filter {
+                    it.status.isRunning &&
+                        it.prepared == null &&
+                        !hostState.isSessionArchived(it.id) &&
+                        it.task?.taskId !in archivedTaskIds
+                }
                 .map { h to it }
         }
         val totalWaiting = waitingSessions.sumOf { it.second.permissionCount }
+
+        // 仅允许已完成在线实时同步且未超断线宽限期的主机驱动后台保活与旧版等待横幅，防止冷启动离线缓存复活僵尸通知
+        fun isHostEligibleForLiveBackground(h: HostModel): Boolean {
+            if (!h.hasLiveListsSnapshot) return false
+            if (h.isOnline) return true
+            val disconnectedAt = h.state.value.disconnectedAtMs ?: return false
+            return nowMs - disconnectedAt < LiveUpdateReducer.OFFLINE_GRACE_MS
+        }
+
+        val liveEligibleWaitingSessions = waitingSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
+        val liveEligibleRunningSessions = runningSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
+        val liveEligibleTotalWaiting = liveEligibleWaitingSessions.sumOf { it.second.permissionCount }
 
         val snapshots = ArrayList<LiveSessionSnapshot>()
         val presentKeys = LinkedHashSet<String>()
@@ -1917,6 +1953,10 @@ class AppModel(val context: Context) {
             val hostState = h.state.value
             val choices = h.cachedNotificationChoices
             val agentNames = hostState.agents.associate { it.id to it.name }
+            val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
+            val hostHasLive = h.hasLiveListsSnapshot
+            val hostDisconnectedAt = hostState.disconnectedAtMs
+            val hostLastSyncAt = h.lastLiveSyncTimestampMs
             for (s in hostState.sessions) {
                 val key = "${h.id}:${s.id}"
                 val isSessionWaiting = s.permissionCount > 0 || s.status == SessionStatus.AWAITING_PERMISSION
@@ -1925,6 +1965,7 @@ class AppModel(val context: Context) {
                 } else {
                     livePendingApprovalsByKey.remove(key)
                 }
+                val isTaskArchived = s.task?.taskId?.let { it in archivedTaskIds } == true
                 val snap = LiveSessionSnapshot(
                     hostId = h.id,
                     hostName = hostState.name,
@@ -1938,7 +1979,7 @@ class AppModel(val context: Context) {
                     permissionCount = s.permissionCount,
                     origin = s.origin,
                     missing = s.missing,
-                    archived = hostState.isSessionArchived(s.id),
+                    archived = hostState.isSessionArchived(s.id) || isTaskArchived,
                     prepared = s.prepared != null,
                     updatedAtMs = s.updatedAt.toLong(),
                     turnStartedAtMs = s.turnStartedAt?.toLong(),
@@ -1948,6 +1989,9 @@ class AppModel(val context: Context) {
                     choices = choices,
                     hostOnline = h.isOnline,
                     pendingApproval = if (isSessionWaiting) livePendingApprovalsByKey[key] else null,
+                    hasLiveSnapshot = hostHasLive,
+                    hostDisconnectedAtMs = hostDisconnectedAt,
+                    hostLastSyncAtMs = hostLastSyncAt,
                 )
                 snapshots.add(snap)
                 presentKeys.add(snap.key)
@@ -1984,7 +2028,7 @@ class AppModel(val context: Context) {
                 maybeFetchLeadDigest(reduced)
             }
         } else {
-            val eligibleWaiting = waitingSessions.filter { (h, s) ->
+            val eligibleWaiting = liveEligibleWaitingSessions.filter { (h, s) ->
                 val choices = h.cachedNotificationChoices
                 choices.permission &&
                     s.id !in choices.muted &&
@@ -2014,8 +2058,8 @@ class AppModel(val context: Context) {
             hasNotificationPermission = notifications.hasPermission(),
             inBackground = inBackground,
             allowStart = allowKeepAliveStart,
-            runningSessions = runningSessions.size,
-            waitingRequests = totalWaiting,
+            runningSessions = liveEligibleRunningSessions.size,
+            waitingRequests = liveEligibleTotalWaiting,
         )
 
         val waitingTasks = allHosts.flatMap { h ->
@@ -2215,6 +2259,30 @@ class AppModel(val context: Context) {
         liveOutlineFetchedTurnByKey.keys.retainAll(presentKeys)
         liveOutputsFetchedPlanByKey.keys.retainAll(presentKeys)
         liveOutputsFetchedTerminalByKey.keys.retainAll(presentKeys)
+    }
+
+    /** 用户在本机主动删除会话或任务时静默遗忘对应流体云跟踪态，避免误弹完成态卡片。 */
+    internal fun onLiveSessionForgotten(hostId: String, sessionId: String) {
+        val key = "$hostId:$sessionId"
+        liveUpdateReducer.forgetSession(key)
+        liveDigestsByKey.remove(key)
+        liveOutlineFetchedTurnByKey.remove(key)
+        liveOutputsFetchedPlanByKey.remove(key)
+        liveOutputsFetchedTerminalByKey.remove(key)
+        livePendingApprovalsByKey.remove(key)
+    }
+
+    /**
+     * 活跃态流体云心跳续约核验：对当前在线且仍持有运行/待审批会话的主机触发增量列表刷新以确认真实存活；
+     * 若全部主机均离线或刷新后已无活跃任务，则立即同步评估退场。
+     */
+    private fun refreshActiveHostsForLiveUpdates() {
+        val activeOnlineHosts = hostModels.values.filter { host ->
+            host.isOnline && host.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 }
+        }
+        activeOnlineHosts.forEach { it.scheduleRefresh() }
+        // 无论异步刷新是否成功返回，立即同步重算并衔接下一阶段过期检查，防止刷新失败导致定时器悬空
+        syncWidgetsAndLiveNotifications()
     }
 
     private fun clearLiveUpdateStateForHost(hostId: String) {
