@@ -163,6 +163,7 @@ sealed interface AppRoute {
         val itemId: String,
     ) : AppRoute
     @Serializable data class MarketYou(val hostId: String) : AppRoute
+    @Serializable data class MarketListing(val hostId: String, val listingId: String) : AppRoute
     @Serializable data class MarketPublisher(val hostId: String, val handle: String) : AppRoute
     @Serializable data class PluginHome(val hostId: String, val pluginId: String) : AppRoute
     @Serializable data class McpServerDetail(val hostId: String, val serverId: String) : AppRoute

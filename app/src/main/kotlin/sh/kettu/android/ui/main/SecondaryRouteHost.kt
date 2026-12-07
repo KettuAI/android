@@ -74,6 +74,7 @@ import sh.kettu.android.ui.hosts.HostsListScreen
 import sh.kettu.android.ui.hosts.PairingScreen
 import sh.kettu.android.ui.marketplace.MarketBuiltinScreen
 import sh.kettu.android.ui.marketplace.MarketItemScreen
+import sh.kettu.android.ui.marketplace.MarketListingScreen
 import sh.kettu.android.ui.marketplace.MarketPublisherScreen
 import sh.kettu.android.ui.marketplace.MarketSkillDetailScreen
 import sh.kettu.android.ui.marketplace.MarketYouScreen
@@ -558,6 +559,21 @@ fun SecondaryRouteHost(
                 MarketYouScreen(
                     app = app,
                     host = host,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.MarketListing -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                MarketListingScreen(
+                    app = app,
+                    host = host,
+                    listingId = route.listingId,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )
