@@ -162,6 +162,8 @@ fun KettuGlassIconButton(
     iconSize: Dp = 18.dp,
     tint: Color = Color.Unspecified,
     badgeCount: Int = 0,
+    badgeContainerColor: Color = Color.Unspecified,
+    badgeContentColor: Color = Color.Unspecified,
     badgeCutoutColor: Color = Color.Unspecified,
     showActivityDot: Boolean = false,
     activityDotColor: Color = Color.Unspecified,
@@ -231,6 +233,8 @@ fun KettuGlassIconButton(
             }
 
             if (badgeText != null) {
+                val resolvedBadgeBg = if (badgeContainerColor.isSpecified) badgeContainerColor else colors.attDot
+                val resolvedBadgeFg = if (badgeContentColor.isSpecified) badgeContentColor else Color.White
                 val xShift = when {
                     badgeText.length >= 3 -> 9.dp
                     badgeText.length == 2 -> 6.dp
@@ -245,14 +249,14 @@ fun KettuGlassIconButton(
                         .background(resolvedCutout)
                         .padding(2.dp)
                         .clip(BadgePillShape)
-                        .background(colors.attDot)
+                        .background(resolvedBadgeBg)
                         .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = badgeText,
                         style = GlassBadgeTextStyle,
-                        color = Color.White,
+                        color = resolvedBadgeFg,
                         maxLines = 1,
                         softWrap = false,
                     )

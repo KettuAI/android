@@ -255,6 +255,10 @@ internal class HostHomeDerivedCache(
         tree.count { it.needsYou }
     }
 
+    val overviewReadyCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        tree.count { sh.kettu.android.ui.overview.classifyOverviewBucket(it) == sh.kettu.android.ui.overview.OverviewBucket.Ready }
+    }
+
     val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         tree.count { it.running && !it.needsYou }
     }

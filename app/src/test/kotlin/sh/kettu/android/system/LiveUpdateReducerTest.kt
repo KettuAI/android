@@ -866,6 +866,32 @@ class LiveUpdateReducerTest {
         )
         assertNull(multiWaiting.leadAllowOnce)
         assertEquals(LiveNotificationActionsSpec.OpenOverview, resolveLiveNotificationActions(multiWaiting))
+
+        // 5. Destructive permission offers only Deny and Open (never Allow once).
+        val destructiveSnap = session(
+            sessionId = "s-destr",
+            status = SessionStatus.AWAITING_PERMISSION,
+            permissionCount = 1,
+            pendingApproval = LivePendingApproval(
+                allowOnce = HostAttention.AllowOnce(requestId = "req-d1", optionId = "opt-allow-once"),
+                summary = "Run git worktree remove --force",
+                isDestructive = true,
+                denyRequestId = "req-d1",
+            ),
+        )
+        val destructiveState = reducer.reduce(
+            sessions = listOf(destructiveSnap),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 6_000L,
+            requireBiometricForAllow = false,
+        )
+        assertNull(destructiveState.leadAllowOnce)
+        assertTrue(destructiveState.leadApprovalIsDestructive)
+        val destructiveActions = resolveLiveNotificationActions(destructiveState) as LiveNotificationActionsSpec.Approval
+        assertEquals("req-d1", destructiveActions.requestId)
+        assertFalse(destructiveActions.allowOnceEnabled)
+        assertTrue(destructiveActions.openActionEnabled)
     }
 
     @Test

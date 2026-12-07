@@ -122,6 +122,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AccountAvatar
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AppUpdateDialogHost
@@ -154,10 +155,14 @@ import sh.kettu.android.ui.hosts.PairingRequestSheetHost
 import sh.kettu.android.ui.newsession.NewSessionScreen
 import sh.kettu.android.ui.overview.OverviewDetailScreen
 import sh.kettu.android.ui.overview.OverviewScreen
-import sh.kettu.android.ui.overview.computeOverviewAttentionCount
+import sh.kettu.android.ui.overview.OverviewBadgeState
+import sh.kettu.android.ui.overview.OverviewBadgeTone
+import sh.kettu.android.ui.overview.computeOverviewBadgeState
+import sh.kettu.android.ui.overview.computeOverviewReadyCount
 import sh.kettu.android.ui.requests.FloatingRequestBar
 import sh.kettu.android.ui.requests.RequestSheetHost
 import sh.kettu.android.ui.requests.RequestStoreObserver
+import sh.kettu.android.ui.requests.rememberGlobalWaitingEntries
 import sh.kettu.android.ui.search.SearchScreen
 import sh.kettu.android.ui.session.SessionScreen
 import sh.kettu.android.ui.welcome.WelcomeScreen
@@ -217,11 +222,11 @@ fun KettuAppRoot(
         app.updateActiveNavigationSnapshot(backStacks.toMap())
     }
 
-    // 监听全局请求池（由 RequestStoreObserver 内部叠加 sheetOpen 状态，避免 RequestStore 变化触发根视图全量重组）
     val routeReadsRequests = ui.phase == AppPhase.Main && (
         tabRootInFront ||
             activeRoute is AppRoute.Project ||
-            activeRoute is AppRoute.NoProject
+            activeRoute is AppRoute.NoProject ||
+            activeRoute is AppRoute.Overview
         )
     RequestStoreObserver(
         app = app,
@@ -431,7 +436,7 @@ fun KettuAppRoot(
         if (ui.phase == AppPhase.Main) {
             RequestSheetHost(
                 app = app,
-                tabRootInFront = tabRootInFront,
+                canStayOpen = tabRootInFront || activeRoute is AppRoute.Overview,
                 onNavigate = pushRoute,
             )
         }
@@ -1079,6 +1084,7 @@ private fun PhoneUnifiedTopBar(
             ) { activeSection ->
                 when (activeSection) {
                     AppSection.Sessions -> OverviewGlassActionButton(
+                        app = app,
                         hosts = hosts,
                         onClick = onOpenOverview,
                     )
@@ -1114,17 +1120,29 @@ private fun PhoneUnifiedTopBar(
 
 @Composable
 private fun OverviewGlassActionButton(
+    app: AppModel,
     hosts: List<HostModel>,
     onClick: () -> Unit,
 ) {
+    val colors = Palette.colors
     val hostPairs = hosts.map { it to it.state.collectAsState().value }
-    val overviewAttention = remember(hostPairs) { computeOverviewAttentionCount(hostPairs) }
+    val (waitingEntries, _) = rememberGlobalWaitingEntries(app)
+    val readyCount = remember(hostPairs) { computeOverviewReadyCount(hostPairs) }
+    val badge = remember(waitingEntries.size, readyCount) {
+        computeOverviewBadgeState(
+            waitingRequestCount = waitingEntries.size,
+            readyItemCount = readyCount,
+        )
+    }
+    val readyBg = if (colors.isDark) colors.raised else Color(0xFFE4E4E7)
     KettuGlassIconButton(
         icon = KettuIcon.Overview,
         contentDescription = KettuStrings.t("Overview"),
         onClick = onClick,
         iconSize = 18.dp,
-        badgeCount = overviewAttention,
+        badgeCount = if (badge.visible) badge.count else 0,
+        badgeContainerColor = if (badge.tone == OverviewBadgeTone.Ready) readyBg else Color.Unspecified,
+        badgeContentColor = if (badge.tone == OverviewBadgeTone.Ready) colors.ink2 else Color.Unspecified,
     )
 }
 
@@ -1453,7 +1471,14 @@ private fun TabletMainShell(
 ) {
     val colors = Palette.colors
     val hostPairs: List<Pair<HostModel, HostUiState>> = hosts.map { it to it.state.collectAsState().value }
-    val overviewAttention = remember(hostPairs) { computeOverviewAttentionCount(hostPairs) }
+    val (waitingEntries, _) = rememberGlobalWaitingEntries(app)
+    val readyCount = remember(hostPairs) { computeOverviewReadyCount(hostPairs) }
+    val overviewBadge = remember(waitingEntries.size, readyCount) {
+        computeOverviewBadgeState(
+            waitingRequestCount = waitingEntries.size,
+            readyItemCount = readyCount,
+        )
+    }
     val isDetailRoute = activeRoute is AppRoute.Session ||
         activeRoute is AppRoute.RoutineRun ||
         activeRoute is AppRoute.BotPage ||
@@ -1538,7 +1563,8 @@ private fun TabletMainShell(
                 label = KettuStrings.t("Overview"),
                 icon = KettuIcon.Overview,
                 selected = activeRoute is AppRoute.Overview,
-                badge = overviewAttention,
+                badge = 0,
+                overviewBadge = overviewBadge,
                 onClick = { onNavigate(AppRoute.Overview) },
             )
             TabletNavRow(
@@ -1697,6 +1723,7 @@ private fun TabletNavRow(
     selected: Boolean,
     badge: Int,
     onClick: () -> Unit,
+    overviewBadge: OverviewBadgeState? = null,
 ) {
     val colors = Palette.colors
     Row(
@@ -1722,7 +1749,17 @@ private fun TabletNavRow(
             color = if (selected) colors.ink else colors.ink2,
             modifier = Modifier.weight(1f),
         )
-        if (badge > 0) {
+        if (overviewBadge != null) {
+            when (overviewBadge.tone) {
+                OverviewBadgeTone.Waiting -> AttentionCountBadge(count = overviewBadge.count)
+                OverviewBadgeTone.Ready -> Text(
+                    text = if (overviewBadge.count > 99) "99+" else overviewBadge.count.toString(),
+                    style = KettuType.tag.tabular,
+                    color = colors.ink3,
+                )
+                OverviewBadgeTone.None -> Unit
+            }
+        } else if (badge > 0) {
             AttentionCountBadge(count = badge)
         }
     }

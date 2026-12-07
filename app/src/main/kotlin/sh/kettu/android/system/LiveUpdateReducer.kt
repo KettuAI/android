@@ -25,10 +25,12 @@ sealed interface LiveTapTarget {
     data object Overview : LiveTapTarget
 }
 
-/** 单会话待审批请求的快捷操作载荷与可读摘要（来源于主机 Attention 提醒或活跃会话待办）。 */
+/** Pending approval payload and readable summary for a waiting session. */
 data class LivePendingApproval(
     val allowOnce: HostAttention.AllowOnce? = null,
     val summary: String? = null,
+    val isDestructive: Boolean = false,
+    val denyRequestId: String? = allowOnce?.requestId,
 )
 
 /** Pure JVM snapshot of a single session used as input to [LiveUpdateReducer]. */
@@ -142,6 +144,8 @@ data class LiveUpdateState(
     val redacted: Boolean = false,
     val leadAllowOnce: HostAttention.AllowOnce? = null,
     val leadApprovalSummary: String? = null,
+    val leadApprovalIsDestructive: Boolean = false,
+    val leadDenyRequestId: String? = null,
     val requireBiometricForAllow: Boolean = false,
     val canFetchDigest: Boolean = false,
     val digestTurnKey: String? = null,
@@ -667,8 +671,17 @@ class LiveUpdateReducer {
             // Always fetch lead-session digest while online & unredacted so multi-session cards
             // still show the lead session's real active plan step or prompt (1:1 iOS Live Activity).
             val canFetchDigest = !leadRedacted && lead.hostOnline
-            // 仅在未隐藏敏感内容且存在唯一待审批请求时透出快捷「允许一次 / 拒绝」载荷
-            val leadAllowOnce = if (phase == LiveUpdatePhase.WAITING && !leadRedacted && waitingRequests == 1) {
+            val leadApprovalIsDestructive = phase == LiveUpdatePhase.WAITING &&
+                !leadRedacted &&
+                waitingRequests == 1 &&
+                lead.pendingApproval?.isDestructive == true
+            val leadDenyRequestId = if (phase == LiveUpdatePhase.WAITING && !leadRedacted && waitingRequests == 1) {
+                lead.pendingApproval?.denyRequestId ?: lead.pendingApproval?.allowOnce?.requestId
+            } else {
+                null
+            }
+            // Destructive permissions never offer Allow once from Live Updates.
+            val leadAllowOnce = if (phase == LiveUpdatePhase.WAITING && !leadRedacted && waitingRequests == 1 && !leadApprovalIsDestructive) {
                 lead.pendingApproval?.allowOnce
             } else {
                 null
@@ -707,6 +720,8 @@ class LiveUpdateReducer {
                 redacted = leadRedacted,
                 leadAllowOnce = leadAllowOnce,
                 leadApprovalSummary = leadApprovalSummary,
+                leadApprovalIsDestructive = leadApprovalIsDestructive,
+                leadDenyRequestId = leadDenyRequestId,
                 requireBiometricForAllow = requireBiometricForAllow,
                 canFetchDigest = canFetchDigest,
                 digestTurnKey = if (canFetchDigest) leadTurnKey else null,

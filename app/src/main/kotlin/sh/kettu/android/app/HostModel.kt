@@ -1632,6 +1632,17 @@ class HostModel(
         return waitingRequests(read.entries.map { ThreadEntry.fromJson(it) }).firstOrNull { it.answerKey == requestId }
     }
 
+    /** Returns the latest non-blank agent message markdown if this session's thread is in memory. */
+    fun cachedLastAgentMessage(sessionId: String): String? {
+        val entries = sessionModels[sessionId]?.state?.value?.entries ?: return null
+        for (i in entries.lastIndex downTo 0) {
+            val agent = entries[i] as? ThreadEntry.Agent ?: continue
+            val text = agent.entry.markdown.trim()
+            if (text.isNotEmpty()) return text
+        }
+        return null
+    }
+
     /** 获取或创建会话状态模型，按上限与 TTL 淘汰过期模型并限制离屏常驻线程数。 */
     fun sessionModel(sessionId: String): SessionModel {
         val existing = sessionModels[sessionId]
