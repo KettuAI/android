@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -94,6 +95,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.requests.formatProblemReportFailure
 import sh.kettu.kit.client.activateProvider
 import sh.kettu.kit.client.addAgent
@@ -5167,6 +5169,11 @@ fun AgentDetailScreen(
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val haptics = rememberKettuHaptics()
+    // 邮箱复制完成态与重置协程任务
+    var emailCopied by remember(agentId) { mutableStateOf(false) }
+    var emailCopyJob by remember(agentId) { mutableStateOf<Job?>(null) }
 
     var agent by remember { mutableStateOf<AgentStatus?>(hostUi.agents.firstOrNull { it.id == agentId }) }
     var settings by remember { mutableStateOf<HostSettings?>(null) }
@@ -5337,37 +5344,39 @@ fun AgentDetailScreen(
                             )
                         }
 
-                        // 颜色点选择（AgentStatus.COLORS）
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(text = KettuStrings.t("Color accent"), style = KettuType.facts, color = colors.ink2)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AgentStatus.COLORS.forEach { colorName ->
-                                    val dot = agentColorValue(colorName) ?: colors.control
-                                    val picked = a.color == colorName
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(dot)
-                                            .border(
-                                                width = if (picked) 2.5.dp else 0.5.dp,
-                                                color = if (picked) colors.ink else Color.Transparent,
-                                                shape = CircleShape,
-                                            )
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching {
-                                                        host.client.setAgentColor(a.id, colorName)
-                                                        reload()
-                                                    }.onFailure { error = it.message }
-                                                }
-                                            },
-                                    )
+                        // 仅支持颜色标记的新增智能体（由宿主下发 color 字段）展示颜色点选择，避免默认智能体点击报错
+                        if (!a.color.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(text = KettuStrings.t("Color accent"), style = KettuType.facts, color = colors.ink2)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AgentStatus.COLORS.forEach { colorName ->
+                                        val dot = agentColorValue(colorName) ?: colors.control
+                                        val picked = a.color == colorName
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(dot)
+                                                .border(
+                                                    width = if (picked) 2.5.dp else 0.5.dp,
+                                                    color = if (picked) colors.ink else Color.Transparent,
+                                                    shape = CircleShape,
+                                                )
+                                                .clickable {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            host.client.setAgentColor(a.id, colorName)
+                                                            reload()
+                                                        }.onFailure { error = it.message }
+                                                    }
+                                                },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -5451,11 +5460,10 @@ fun AgentDetailScreen(
                                     style = KettuType.rowTitle,
                                     color = colors.ink,
                                 )
-                                val sub = buildList {
-                                    a.account?.email?.let { add(it) }
-                                    a.account?.tier?.let { add(it) }
-                                }.joinToString(" · ")
-                                if (sub.isNotEmpty()) Text(text = sub, style = KettuType.facts, color = colors.ink3)
+                                val tier = a.account?.tier?.trim()?.takeIf { it.isNotEmpty() }
+                                if (tier != null) {
+                                    Text(text = tier, style = KettuType.facts, color = colors.ink3)
+                                }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 KettuButton(
@@ -5481,6 +5489,59 @@ fun AgentDetailScreen(
                                         compact = true,
                                         enabled = !busy,
                                         onClick = { confirmLogout = true },
+                                    )
+                                }
+                            }
+                        }
+
+                        // 账号邮箱行：点击整行复制到剪贴板并展示图标与 Toast 反馈
+                        val accountEmail = a.account?.email?.trim()?.takeIf { it.isNotEmpty() }
+                        if (accountEmail != null) {
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        clipboard.setText(AnnotatedString(accountEmail))
+                                        haptics.confirm()
+                                        emailCopied = true
+                                        emailCopyJob?.cancel()
+                                        emailCopyJob = scope.launch {
+                                            delay(1_500L)
+                                            emailCopied = false
+                                        }
+                                        app.showToast(KettuStrings.t("Copied"))
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Email"),
+                                    style = KettuType.rowTitle,
+                                    color = colors.ink,
+                                )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                ) {
+                                    Text(
+                                        text = accountEmail,
+                                        style = KettuType.facts,
+                                        color = colors.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.MiddleEllipsis,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    KettuIconView(
+                                        icon = if (emailCopied) KettuIcon.Check else KettuIcon.Copy,
+                                        size = 14.dp,
+                                        tint = if (emailCopied) colors.success else colors.ink3,
                                     )
                                 }
                             }
