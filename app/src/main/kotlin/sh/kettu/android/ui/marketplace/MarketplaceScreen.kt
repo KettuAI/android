@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -62,10 +64,13 @@ import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.client.addCommunityWorkflow
 import sh.kettu.kit.client.addSkill
+import sh.kettu.kit.client.applyPluginUpdate
+import sh.kettu.kit.client.builtinSkills
 import sh.kettu.kit.client.bundleCancel
 import sh.kettu.kit.client.bundlePrepare
 import sh.kettu.kit.client.cancelConnect
 import sh.kettu.kit.client.checkPluginUpdates
+import sh.kettu.kit.client.checkSkillUpdates
 import sh.kettu.kit.client.communityInstalled
 import sh.kettu.kit.client.communityListing
 import sh.kettu.kit.client.connectServer
@@ -97,6 +102,7 @@ import sh.kettu.kit.client.setWorkflowEnabled
 import sh.kettu.kit.client.workflows
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.AgentOwnPlugins
+import sh.kettu.kit.model.BuiltInSkill
 import sh.kettu.kit.model.BundlePlan
 import sh.kettu.kit.model.CatalogServer
 import sh.kettu.kit.model.CommunityDirectory
@@ -124,6 +130,7 @@ import sh.kettu.kit.model.McpToolsChange
 import sh.kettu.kit.model.PluginPlan
 import sh.kettu.kit.model.PluginSource
 import sh.kettu.kit.model.SkillSource
+import sh.kettu.kit.model.SkillUpdateInfo
 import sh.kettu.kit.model.WorkflowEntry
 
 /** Device-code OAuth modal payload for reconnect from Installed. */
@@ -139,6 +146,24 @@ private data class McpImportSheetState(
     val isAddMode: Boolean,
     val givenRowId: String? = null,
 )
+
+/** Bundles transient modal/sheet states into one object to keep MarketplaceScreen bytecode compact. */
+private class MarketplaceModalState {
+    var showHostPicker by mutableStateOf(false)
+    var installFlowStage by mutableStateOf<McpInstallFlowStage?>(null)
+    var bundlePlan by mutableStateOf<Pair<CommunityItem, BundlePlan>?>(null)
+    var pluginPlan by mutableStateOf<PluginPlan?>(null)
+    var deviceAuth by mutableStateOf<DeviceAuthSession?>(null)
+    var showAddMenu by mutableStateOf(false)
+    var addSheetMode by mutableStateOf<String?>(null)
+    var showFolderAddSheet by mutableStateOf(false)
+    var showImportAgentsSheet by mutableStateOf(false)
+    var importSheetState by mutableStateOf<McpImportSheetState?>(null)
+    var terminalSheetAction by mutableStateOf<TerminalSheetAction?>(null)
+    var confirmUrl by mutableStateOf<String?>(null)
+    var snackbarState by mutableStateOf<Pair<String, (() -> Unit)?>?>(null)
+    var skillAgentsTargetId by mutableStateOf<String?>(null)
+}
 
 /**
  * Top-level Marketplace shell with two spaces (Discover and Installed) and a top-right avatar
@@ -159,8 +184,6 @@ fun MarketplaceScreen(
     val accountStatus by app.account.status.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val locale = if (KettuStrings.isChinese()) "zh-CN" else "en"
 
     var activeHostId by remember(host.id) { mutableStateOf(host.id) }
@@ -189,7 +212,7 @@ fun MarketplaceScreen(
                 "mcp" -> InstalledKindFilter.Mcp
                 "skills" -> InstalledKindFilter.Skills
                 "workflows" -> InstalledKindFilter.Workflows
-                else -> InstalledKindFilter.Overview
+                else -> InstalledKindFilter.All
             },
         )
     }
@@ -216,6 +239,9 @@ fun MarketplaceScreen(
 
     var installedPlugins by remember(activeHost.id) { mutableStateOf<List<InstalledKettuPlugin>>(emptyList()) }
     var ownPlugins by remember(activeHost.id) { mutableStateOf<AgentOwnPlugins?>(null) }
+    var builtInSkills by remember(activeHost.id) { mutableStateOf<List<BuiltInSkill>>(emptyList()) }
+    var skillUpdates by remember(activeHost.id) { mutableStateOf<List<SkillUpdateInfo>>(emptyList()) }
+    var updatingAll by remember(activeHost.id) { mutableStateOf(false) }
     var published by remember(activeHost.id) { mutableStateOf<MarketPublished?>(null) }
     var workflowList by remember(activeHost.id) { mutableStateOf<List<WorkflowEntry>>(emptyList()) }
 
@@ -224,18 +250,8 @@ fun MarketplaceScreen(
     var error by remember(activeHost.id) { mutableStateOf<String?>(null) }
     var installingKeys by remember(activeHost.id) { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Modal & overlay states
-    var showHostPicker by remember { mutableStateOf(false) }
-    var installFlowStage by remember { mutableStateOf<McpInstallFlowStage?>(null) }
-    var bundlePlan by remember { mutableStateOf<Pair<CommunityItem, BundlePlan>?>(null) }
-    var pluginPlan by remember { mutableStateOf<PluginPlan?>(null) }
-    var deviceAuth by remember { mutableStateOf<DeviceAuthSession?>(null) }
-    var showAddSheet by remember { mutableStateOf(false) }
-    var importSheetState by remember { mutableStateOf<McpImportSheetState?>(null) }
-    var terminalSheetAction by remember { mutableStateOf<TerminalSheetAction?>(null) }
-    var confirmUrl by remember { mutableStateOf<String?>(null) }
-    var snackbarState by remember { mutableStateOf<Pair<String, (() -> Unit)?>?>(null) }
-    var skillAgentsTargetId by remember { mutableStateOf<String?>(null) }
+    // Modal & overlay states (bundled in a single state holder to stay well below DEX register limits)
+    val modals = remember { MarketplaceModalState() }
 
     fun kindQueryParam(filter: DiscoverKindFilter): String? = when (filter) {
         DiscoverKindFilter.Plugins -> "agent-plugin"
@@ -267,6 +283,19 @@ fun MarketplaceScreen(
             reloadMcpManaged()
             catalog = runCatching { activeHost.client.marketCatalog(refresh = refreshRemote) }.getOrNull()
             skillsCatalog = runCatching { activeHost.client.marketSkills(refresh = refreshRemote) }.getOrNull()
+            builtInSkills = runCatching {
+                activeHost.client.builtinSkills().skills.map { info ->
+                    BuiltInSkill(
+                        name = info.name,
+                        description = info.description,
+                        enabled = info.enabled,
+                        group = info.group,
+                        disabledByGroup = info.disabledByGroup,
+                    )
+                }
+            }.getOrDefault(skillsCatalog?.builtIn.orEmpty())
+            skillUpdates = runCatching { activeHost.client.checkSkillUpdates().updates.values.toList() }
+                .getOrDefault(skillUpdates)
             communityInstalledState = runCatching { activeHost.client.communityInstalled(refresh = refreshRemote) }.getOrNull()
             val comm = runCatching {
                 activeHost.client.marketCommunity(
@@ -296,10 +325,10 @@ fun MarketplaceScreen(
 
     LaunchedEffect(activeHost.id) { reloadCore() }
 
-    LaunchedEffect(snackbarState) {
-        if (snackbarState != null) {
+    LaunchedEffect(modals.snackbarState) {
+        if (modals.snackbarState != null) {
             delay(5000L)
-            snackbarState = null
+            modals.snackbarState = null
         }
     }
 
@@ -338,16 +367,16 @@ fun MarketplaceScreen(
             val obj = raw.payload as? JsonObject ?: return@collect
             MarketConnectionChange.fromEvent(obj)?.let { change ->
                 connections = connections + (change.serverId to change.connection)
-                val active = deviceAuth
+                val active = modals.deviceAuth
                 if (active != null && active.serverId == change.serverId) {
                     when (val conn = change.connection) {
                         is MarketConnection.Connected -> {
-                            deviceAuth = null
+                            modals.deviceAuth = null
                             app.showToast(KettuStrings.tf("%@ connected", active.title))
                         }
                         is MarketConnection.Error -> {
                             error = change.error ?: conn.message
-                            deviceAuth = null
+                            modals.deviceAuth = null
                         }
                         else -> Unit
                     }
@@ -374,14 +403,14 @@ fun MarketplaceScreen(
     }
 
     // Device-code polling fallback for Installed reconnect
-    LaunchedEffect(deviceAuth?.device?.loginId) {
-        val active = deviceAuth ?: return@LaunchedEffect
+    LaunchedEffect(modals.deviceAuth?.device?.loginId) {
+        val active = modals.deviceAuth ?: return@LaunchedEffect
         while (isActive) {
             delay(2500L)
             val refreshed = runCatching { activeHost.client.marketConnections() }.getOrNull() ?: continue
             connections = refreshed
             if (refreshed[active.serverId] is MarketConnection.Connected) {
-                deviceAuth = null
+                modals.deviceAuth = null
                 app.showToast(KettuStrings.tf("%@ connected", active.title))
                 break
             }
@@ -393,8 +422,8 @@ fun MarketplaceScreen(
             runCatching { activeHost.client.connectServer(serverId) }
                 .onSuccess { start ->
                     when (start) {
-                        is ConnectStart.Device -> deviceAuth = DeviceAuthSession(serverId = serverId, title = title, device = start)
-                        is ConnectStart.Browser -> confirmUrl = start.url
+                        is ConnectStart.Device -> modals.deviceAuth = DeviceAuthSession(serverId = serverId, title = title, device = start)
+                        is ConnectStart.Browser -> modals.confirmUrl = start.url
                         is ConnectStart.Open -> {
                             connections = runCatching { activeHost.client.marketConnections() }.getOrDefault(connections)
                             app.showToast(KettuStrings.tf("%@ connected", title))
@@ -424,8 +453,8 @@ fun MarketplaceScreen(
                     runCatching {
                         activeHost.client.addSkill(SkillSource.Catalog(sk.id))
                         settings = runCatching { activeHost.client.marketplace() }.getOrDefault(settings)
-                        snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", entry.title) to {
-                            skillAgentsTargetId = sk.id
+                        modals.snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", entry.title) to {
+                            modals.skillAgentsTargetId = sk.id
                         }
                     }.onFailure { error = it.message ?: KettuStrings.t("Could not install skill") }
                     installingKeys = installingKeys - entry.key
@@ -433,7 +462,7 @@ fun MarketplaceScreen(
             }
             is DiscoverPayload.RegistryServer -> {
                 val srv = payload.server
-                installFlowStage = McpInstallFlowStage.Configure(
+                modals.installFlowStage = McpInstallFlowStage.Configure(
                     serverId = srv.id,
                     title = srv.shownTitle(locale),
                     source = "registry",
@@ -453,8 +482,8 @@ fun MarketplaceScreen(
                                 activeHost.client.addSkill(SkillSource.Kettu(ci.id))
                                 settings = runCatching { activeHost.client.marketplace() }.getOrDefault(settings)
                                 val keptId = CommunityIds.kept(ci.id)
-                                snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", entry.title) to {
-                                    skillAgentsTargetId = keptId
+                                modals.snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", entry.title) to {
+                                    modals.skillAgentsTargetId = keptId
                                 }
                             }.onFailure { error = it.message ?: KettuStrings.t("Could not install skill") }
                             installingKeys = installingKeys - entry.key
@@ -467,7 +496,7 @@ fun MarketplaceScreen(
                             runCatching {
                                 val addedWf = activeHost.client.addCommunityWorkflow(ci.id, approve = true)
                                 workflowList = runCatching { activeHost.client.workflows() }.getOrDefault(workflowList)
-                                snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", addedWf.name) to {
+                                modals.snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", addedWf.name) to {
                                     onNavigate(AppRoute.WorkflowDetail(activeHost.id, addedWf.id))
                                 }
                             }.onFailure { error = it.message ?: KettuStrings.t("Could not install workflow") }
@@ -480,7 +509,7 @@ fun MarketplaceScreen(
                         scope.launch {
                             runCatching {
                                 val plan = activeHost.client.inspectPlugin(PluginSource.Kettu(ci.id))
-                                pluginPlan = plan
+                                modals.pluginPlan = plan
                             }.onFailure { error = it.message ?: KettuStrings.t("Could not prepare plugin") }
                             installingKeys = installingKeys - entry.key
                         }
@@ -494,11 +523,11 @@ fun MarketplaceScreen(
                                 when {
                                     detail?.bundle != null -> {
                                         val plan = activeHost.client.bundlePrepare(ci.id)
-                                        bundlePlan = ci to plan
+                                        modals.bundlePlan = ci to plan
                                     }
                                     detail?.server != null -> {
                                         val srv = detail.server!!
-                                        installFlowStage = McpInstallFlowStage.Configure(
+                                        modals.installFlowStage = McpInstallFlowStage.Configure(
                                             serverId = CommunityIds.kept(ci.id),
                                             title = entry.title,
                                             source = "kettu",
@@ -519,28 +548,68 @@ fun MarketplaceScreen(
         }
     }
 
-    val attention = remember(
+    val attentionRows = remember(
+        locale,
         installedPlugins,
         settings.mcp,
         connections,
         mcpToolChanges,
-        mcpDiscovery,
         mcpTerminalRows,
         workflowList,
+        agentNames,
     ) {
-        computeInstalledAttention(
+        buildInstalledAttentionRows(
+            locale = locale,
             plugins = installedPlugins,
             servers = settings.mcp,
             connections = connections,
             toolChanges = mcpToolChanges,
-            discovery = mcpDiscovery,
             terminalRows = mcpTerminalRows,
+            workflows = workflowList,
+            agentNames = agentNames,
+        )
+    }
+
+    val updateCandidates = remember(
+        installedPlugins,
+        settings.skills,
+        skillUpdates,
+        communityInstalledState,
+        workflowList,
+    ) {
+        buildInstalledUpdates(
+            plugins = installedPlugins,
+            skills = settings.skills,
+            skillUpdates = skillUpdates,
+            communityInstalled = communityInstalledState,
             workflows = workflowList,
         )
     }
 
-    val installedLabel = if (attention != null && attention.total > 0) {
-        "${KettuStrings.t("Installed")} (${attention.total})"
+    val externalCandidates = remember(mcpDiscovery, skillsCatalog, settings, agentNames) {
+        buildExternalImportCandidates(
+            discovery = mcpDiscovery,
+            skillsCatalog = skillsCatalog,
+            settings = settings,
+            agentNames = agentNames,
+        )
+    }
+
+    val starterEntries = remember(locale, catalog, skillsCatalog, communityItems, communityInstalledState, settings, installedPlugins, workflowList) {
+        buildDiscoverHomeSections(
+            locale = locale,
+            catalog = catalog,
+            skillsCatalog = skillsCatalog,
+            communityItems = communityItems,
+            communityInstalled = communityInstalledState,
+            settings = settings,
+            installedPlugins = installedPlugins,
+            workflows = workflowList,
+        ).flatMap { it.previewItems }.distinctBy { it.key }.take(3)
+    }
+
+    val installedLabel = if (attentionRows.isNotEmpty()) {
+        "${KettuStrings.t("Installed")} (${attentionRows.size})"
     } else {
         KettuStrings.t("Installed")
     }
@@ -568,7 +637,7 @@ fun MarketplaceScreen(
                 hostSwitcher = {
                     MarketHostSwitchCapsule(
                         host = activeHost,
-                        onClick = { showHostPicker = true },
+                        onClick = { modals.showHostPicker = true },
                     )
                 },
                 trailing = {
@@ -577,9 +646,15 @@ fun MarketplaceScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (selectedTab == MarketTabKind.Installed) {
-                            MarketIconButton(
-                                icon = KettuIcon.Plus,
-                                onClick = { showAddSheet = true },
+                            MarketplaceTopAddMenu(
+                                expanded = modals.showAddMenu,
+                                onExpandedChange = { modals.showAddMenu = it },
+                                hostName = hostUi.name,
+                                externalCandidates = externalCandidates,
+                                onAddMcp = { modals.addSheetMode = "mcp" },
+                                onAddGitHub = { modals.addSheetMode = "skill" },
+                                onAddFolder = { modals.showFolderAddSheet = true },
+                                onImportAgents = { modals.showImportAgentsSheet = true },
                             )
                         }
                         MarketAvatarButton(
@@ -651,7 +726,7 @@ fun MarketplaceScreen(
                                 workflows = workflowList,
                                 onOpenEntry = { openDiscoverEntry(it) },
                                 onQuickInstallEntry = { quickInstallEntry(it) },
-                                onAddManually = { showAddSheet = true },
+                                onAddManually = { modals.addSheetMode = "mcp" },
                                 onLoadMoreCommunity = {
                                     val cursor = communityNext ?: return@discoverSectionItems
                                     loadingMoreCommunity = true
@@ -681,7 +756,10 @@ fun MarketplaceScreen(
                                 agentNames = agentNames,
                                 selectedFilter = installedFilter,
                                 onSelectFilter = { installedFilter = it },
-                                attention = attention,
+                                attentionRows = attentionRows,
+                                updates = updateCandidates,
+                                updatingAll = updatingAll,
+                                externalCandidates = externalCandidates,
                                 installedPlugins = installedPlugins,
                                 ownPlugins = ownPlugins,
                                 settings = settings,
@@ -690,19 +768,78 @@ fun MarketplaceScreen(
                                 mcpChecks = mcpChecks,
                                 mcpInsights = mcpInsights,
                                 mcpToolChanges = mcpToolChanges,
-                                mcpDiscovery = mcpDiscovery,
-                                mcpTerminalRows = mcpTerminalRows,
                                 skillsCatalog = skillsCatalog,
+                                builtInSkills = builtInSkills,
                                 communityInstalled = communityInstalledState,
                                 workflows = workflowList,
-                                onCheckPluginUpdates = {
-                                    scope.launch {
-                                        runCatching {
-                                            installedPlugins = activeHost.client.checkPluginUpdates()
-                                            app.showToast(KettuStrings.t("Checked plugin updates"))
-                                        }.onFailure { error = it.message }
+                                starterEntries = starterEntries,
+                                installingKeys = installingKeys,
+                                onHandleAttention = { row ->
+                                    when (val act = row.action) {
+                                        is InstalledAttentionAction.SignInMcp -> {
+                                            startOAuthConnect(act.server.id, act.server.title.ifBlank { act.server.name })
+                                        }
+                                        is InstalledAttentionAction.ReviewMcpTools -> {
+                                            onNavigate(AppRoute.McpServerDetail(activeHost.id, act.server.id))
+                                        }
+                                        is InstalledAttentionAction.OpenPlugin -> {
+                                            onNavigate(AppRoute.PluginHome(activeHost.id, act.plugin.id))
+                                        }
+                                        is InstalledAttentionAction.OpenWorkflow -> {
+                                            onNavigate(AppRoute.WorkflowDetail(activeHost.id, act.workflow.id))
+                                        }
+                                        is InstalledAttentionAction.ResolveTerminalDrift -> {
+                                            modals.terminalSheetAction = TerminalSheetAction.ResolveDrift(act.row)
+                                        }
                                     }
                                 },
+                                onUpdateAll = {
+                                    if (updatingAll || updateCandidates.isEmpty()) return@installedSectionItems
+                                    updatingAll = true
+                                    error = null
+                                    scope.launch {
+                                        var updatedCount = 0
+                                        runCatching {
+                                            for (cand in updateCandidates) {
+                                                when (cand) {
+                                                    is InstalledUpdateCandidate.PluginUpdate -> {
+                                                        activeHost.client.applyPluginUpdate(cand.plugin.id)
+                                                        updatedCount++
+                                                    }
+                                                    is InstalledUpdateCandidate.SkillUpdate -> {
+                                                        val sk = cand.skill
+                                                        val listingId = CommunityIds.listingOf(sk.id)
+                                                        val src = when {
+                                                            listingId != null -> SkillSource.Kettu(listingId)
+                                                            sk.source == "catalog" -> SkillSource.Catalog(sk.id)
+                                                            sk.source == "github" && sk.origin.isNotBlank() -> SkillSource.GitHub(sk.origin)
+                                                            else -> null
+                                                        }
+                                                        if (src != null) {
+                                                            activeHost.client.addSkill(src)
+                                                            updatedCount++
+                                                        }
+                                                    }
+                                                    is InstalledUpdateCandidate.CommunityWorkflowUpdate -> {
+                                                        activeHost.client.addCommunityWorkflow(cand.listingId, approve = true)
+                                                        updatedCount++
+                                                    }
+                                                }
+                                            }
+                                        }.onFailure { err ->
+                                            error = err.message ?: KettuStrings.t("Some updates failed")
+                                        }
+                                        updatingAll = false
+                                        if (updatedCount > 0) {
+                                            app.showToast(KettuStrings.tf("Updated %lld items", updatedCount))
+                                            reloadCore(refreshRemote = true)
+                                        }
+                                    }
+                                },
+                                onOpenImportAgents = { modals.showImportAgentsSheet = true },
+                                onBrowseDiscover = { selectedTab = MarketTabKind.Discover },
+                                onOpenStarterItem = { openDiscoverEntry(it) },
+                                onInstallStarter = { quickInstallEntry(it) },
                                 onTogglePlugin = { plugin, on ->
                                     scope.launch {
                                         runCatching {
@@ -712,6 +849,14 @@ fun MarketplaceScreen(
                                     }
                                 },
                                 onOpenPluginHome = { plugin -> onNavigate(AppRoute.PluginHome(activeHost.id, plugin.id)) },
+                                onToggleSkill = { sk, on ->
+                                    val next = settings.skills.map { if (it.id == sk.id) it.copy(on = on) else it }
+                                    scope.launch {
+                                        runCatching { settings = activeHost.client.setMarketSkills(next) }
+                                            .onFailure { error = it.message }
+                                    }
+                                },
+                                onOpenSkillDetail = { sk -> onNavigate(AppRoute.MarketSkillDetail(activeHost.id, sk.id)) },
                                 onToggleServer = { srv, on ->
                                     val updatedSrv = srv.copy(on = on)
                                     scope.launch {
@@ -721,64 +866,6 @@ fun MarketplaceScreen(
                                     }
                                 },
                                 onOpenServerDetail = { srv -> onNavigate(AppRoute.McpServerDetail(activeHost.id, srv.id)) },
-                                onConnectServer = { srv -> startOAuthConnect(srv.id, srv.title.ifBlank { srv.name }) },
-                                onRetryBuiltinMcp = {
-                                    scope.launch {
-                                        runCatching {
-                                            mcpStatus = activeHost.client.mcpRetry()
-                                            app.showToast(KettuStrings.t("Retried Kettu MCP"))
-                                        }.onFailure { error = it.message }
-                                    }
-                                },
-                                onImportDiscoveryRow = { row ->
-                                    importSheetState = McpImportSheetState(
-                                        rows = mcpDiscovery?.servers.orEmpty(),
-                                        isAddMode = false,
-                                        givenRowId = row.id,
-                                    )
-                                },
-                                onImportAllDiscovered = {
-                                    importSheetState = McpImportSheetState(
-                                        rows = mcpDiscovery?.servers.orEmpty(),
-                                        isAddMode = false,
-                                        givenRowId = null,
-                                    )
-                                },
-                                onDismissDiscoveryNotice = { noticeId ->
-                                    scope.launch {
-                                        runCatching {
-                                            activeHost.client.dismissMcpNotice(noticeId)
-                                            mcpDiscovery = mcpDiscovery?.copy(notice = null)
-                                        }.onFailure { error = it.message }
-                                    }
-                                },
-                                onToggleTerminal = { row, on ->
-                                    terminalSheetAction = if (on) TerminalSheetAction.TurnOn(row) else TerminalSheetAction.TurnOff(row)
-                                },
-                                onOpenTerminalDrift = { row -> terminalSheetAction = TerminalSheetAction.ResolveDrift(row) },
-                                onOpenTerminalBackups = { row -> terminalSheetAction = TerminalSheetAction.Backups(row) },
-                                onToggleSkill = { sk, on ->
-                                    val next = settings.skills.map { if (it.id == sk.id) it.copy(on = on) else it }
-                                    scope.launch {
-                                        runCatching { settings = activeHost.client.setMarketSkills(next) }
-                                            .onFailure { error = it.message }
-                                    }
-                                },
-                                onRemoveSkill = { sk ->
-                                    val next = settings.skills.filterNot { it.id == sk.id }
-                                    scope.launch {
-                                        runCatching { settings = activeHost.client.setMarketSkills(next) }
-                                            .onFailure { error = it.message }
-                                    }
-                                },
-                                onToggleBuiltInSkill = { sk, on ->
-                                    val currentOff = settings.builtInSkillsOff.orEmpty().toMutableSet()
-                                    if (on) currentOff.remove(sk.name) else currentOff.add(sk.name)
-                                    scope.launch {
-                                        runCatching { settings = activeHost.client.setBuiltInSkillsOff(currentOff.sorted()) }
-                                            .onFailure { error = it.message }
-                                    }
-                                },
                                 onToggleWorkflow = { wf, on ->
                                     scope.launch {
                                         runCatching {
@@ -788,6 +875,7 @@ fun MarketplaceScreen(
                                     }
                                 },
                                 onOpenWorkflowDetail = { wf -> onNavigate(AppRoute.WorkflowDetail(activeHost.id, wf.id)) },
+                                onOpenBuiltin = { onNavigate(AppRoute.MarketBuiltin(activeHost.id)) },
                             )
                         }
                     }
@@ -796,13 +884,13 @@ fun MarketplaceScreen(
         }
 
         // Bottom Snackbar after one-tap Skill/Workflow install
-        snackbarState?.let { (msg, onAction) ->
+        modals.snackbarState?.let { (msg, onAction) ->
             MarketSnackbarBar(
                 message = msg,
                 actionLabel = if (onAction != null) KettuStrings.t("Change") else null,
                 onAction = {
                     val act = onAction
-                    snackbarState = null
+                    modals.snackbarState = null
                     act?.invoke()
                 },
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -810,101 +898,253 @@ fun MarketplaceScreen(
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Modal sheets
-    // ------------------------------------------------------------------------
-    if (showHostPicker) {
+    MarketplaceModalHost(
+        app = app,
+        hosts = appState.hosts,
+        activeHost = activeHost,
+        hostName = hostUi.name,
+        agentNames = agentNames,
+        settings = settings,
+        connections = connections,
+        externalCandidates = externalCandidates,
+        modals = modals,
+        onSwitchHost = { activeHostId = it.id },
+        onSettingsUpdated = { settings = it },
+        onPluginInstalled = { installed ->
+            installedPlugins = installedPlugins.filterNot { it.id == installed.id } + installed
+        },
+        onReloadCore = { scope.launch { reloadCore() } },
+        onReloadMcp = { scope.launch { reloadMcpManaged() } },
+        onError = { error = it },
+        onNavigate = onNavigate,
+    )
+}
+
+@Composable
+private fun MarketplaceTopAddMenu(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    hostName: String,
+    externalCandidates: List<ExternalImportCandidate>,
+    onAddMcp: () -> Unit,
+    onAddGitHub: () -> Unit,
+    onAddFolder: () -> Unit,
+    onImportAgents: () -> Unit,
+) {
+    val colors = Palette.colors
+    Box {
+        MarketIconButton(
+            icon = KettuIcon.Plus,
+            onClick = { onExpandedChange(true) },
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            containerColor = colors.card,
+        ) {
+            DropdownMenuItem(
+                leadingIcon = { KettuIconView(icon = KettuIcon.Link, size = 18.dp, tint = colors.ink2) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(text = KettuStrings.t("An MCP server"), style = KettuType.rowTitle, color = colors.ink)
+                        Text(
+                            text = KettuStrings.tf("A URL, or a command on %@", hostName),
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                        )
+                    }
+                },
+                onClick = {
+                    onExpandedChange(false)
+                    onAddMcp()
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = { KettuIconView(icon = KettuIcon.Github, size = 18.dp, tint = colors.ink2) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(text = KettuStrings.t("From a GitHub repository"), style = KettuType.rowTitle, color = colors.ink)
+                        Text(
+                            text = KettuStrings.t("Skills or a plugin, by its link"),
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                        )
+                    }
+                },
+                onClick = {
+                    onExpandedChange(false)
+                    onAddGitHub()
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = { KettuIconView(icon = KettuIcon.Folder, size = 18.dp, tint = colors.ink2) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = KettuStrings.tf("From a folder on %@", hostName),
+                            style = KettuType.rowTitle,
+                            color = colors.ink,
+                        )
+                        Text(
+                            text = KettuStrings.t("A skill, plugin, workflow or .mcpb file"),
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                        )
+                    }
+                },
+                onClick = {
+                    onExpandedChange(false)
+                    onAddFolder()
+                },
+            )
+            HorizontalDivider(color = colors.lineSubtle)
+            DropdownMenuItem(
+                leadingIcon = { KettuIconView(icon = KettuIcon.Search, size = 18.dp, tint = colors.ink2) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = KettuStrings.t("Import what your agents set up"),
+                            style = KettuType.rowTitle,
+                            color = colors.ink,
+                        )
+                        val foundSub = if (externalCandidates.isNotEmpty()) {
+                            KettuStrings.tf(
+                                "%lld found in %@",
+                                externalCandidates.size,
+                                formatExternalAgentsSummary(externalCandidates),
+                            )
+                        } else {
+                            KettuStrings.t("Check your agents' configs")
+                        }
+                        Text(text = foundSub, style = KettuType.tag, color = colors.ink3)
+                    }
+                },
+                onClick = {
+                    onExpandedChange(false)
+                    onImportAgents()
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MarketplaceModalHost(
+    app: AppModel,
+    hosts: List<HostModel>,
+    activeHost: HostModel,
+    hostName: String,
+    agentNames: Map<String, String>,
+    settings: MarketSettings,
+    connections: Map<String, MarketConnection>,
+    externalCandidates: List<ExternalImportCandidate>,
+    modals: MarketplaceModalState,
+    onSwitchHost: (HostModel) -> Unit,
+    onSettingsUpdated: (MarketSettings) -> Unit,
+    onPluginInstalled: (InstalledKettuPlugin) -> Unit,
+    onReloadCore: () -> Unit,
+    onReloadMcp: () -> Unit,
+    onError: (String?) -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    val colors = Palette.colors
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    if (modals.showHostPicker) {
         MarketHostSwitchSheet(
-            hosts = appState.hosts,
+            hosts = hosts,
             selectedHostId = activeHost.id,
-            onSelect = { picked -> activeHostId = picked.id },
-            onDismiss = { showHostPicker = false },
+            onSelect = onSwitchHost,
+            onDismiss = { modals.showHostPicker = false },
         )
     }
 
-    installFlowStage?.let { stage ->
+    modals.installFlowStage?.let { stage ->
         MarketMcpInstallFlowSheet(
             app = app,
-            hosts = appState.hosts,
+            hosts = hosts,
             activeHost = activeHost,
-            onSwitchHost = { activeHostId = it.id },
+            onSwitchHost = onSwitchHost,
             stage = stage,
             currentServers = settings.mcp,
-            onStageChange = { installFlowStage = it },
-            onSettingsUpdated = { settings = it },
+            onStageChange = { modals.installFlowStage = it },
+            onSettingsUpdated = onSettingsUpdated,
             onDismiss = {
-                installFlowStage = null
-                scope.launch { reloadMcpManaged() }
+                modals.installFlowStage = null
+                onReloadMcp()
             },
             onTryInNewSession = { prompt ->
-                installFlowStage = null
+                modals.installFlowStage = null
                 onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = activeHost.id, draft = prompt)))
             },
         )
     }
 
-    skillAgentsTargetId?.let { skId ->
+    modals.skillAgentsTargetId?.let { skId ->
         val currentSkill = settings.skills.firstOrNull { it.id == skId }
         if (currentSkill != null) {
             SkillAgentsChoiceSheet(
                 host = activeHost,
                 skillName = currentSkill.name,
                 currentAgents = currentSkill.agents,
-                onDismiss = { skillAgentsTargetId = null },
+                onDismiss = { modals.skillAgentsTargetId = null },
                 onSave = { nextAgents ->
-                    skillAgentsTargetId = null
+                    modals.skillAgentsTargetId = null
                     scope.launch {
                         runCatching {
                             val updatedList = settings.skills.map {
                                 if (it.id == skId) it.copy(agents = nextAgents) else it
                             }
-                            settings = activeHost.client.setMarketSkills(updatedList)
+                            onSettingsUpdated(activeHost.client.setMarketSkills(updatedList))
                             app.showToast(KettuStrings.t("Saved"))
-                        }.onFailure { error = it.message }
+                        }.onFailure { onError(it.message) }
                     }
                 },
             )
         }
     }
 
-    bundlePlan?.let { (ci, plan) ->
+    modals.bundlePlan?.let { (ci, plan) ->
         BundleConfigSheet(
             host = activeHost,
             item = ci,
             plan = plan,
             currentServers = settings.mcp,
             onDismiss = {
-                bundlePlan = null
+                modals.bundlePlan = null
                 plan.token?.let { t -> scope.launch { runCatching { activeHost.client.bundleCancel(t) } } }
             },
             onInstalled = { updated ->
-                bundlePlan = null
-                settings = updated
+                modals.bundlePlan = null
+                onSettingsUpdated(updated)
                 app.showToast(KettuStrings.tf("%@ installed", ci.name))
-                scope.launch { reloadCore() }
+                onReloadCore()
             },
         )
     }
 
-    pluginPlan?.let { plan ->
+    modals.pluginPlan?.let { plan ->
         PluginInstallPlanSheet(
             host = activeHost,
             plan = plan,
             onDismiss = {
-                pluginPlan = null
+                modals.pluginPlan = null
                 scope.launch { runCatching { activeHost.client.discardPlugin(plan.token) } }
             },
             onInstalled = { installed ->
-                pluginPlan = null
-                installedPlugins = installedPlugins.filterNot { it.id == installed.id } + installed
+                modals.pluginPlan = null
+                onPluginInstalled(installed)
                 app.showToast(KettuStrings.t("Plugin installed"))
-                scope.launch { reloadCore() }
+                onReloadCore()
                 onNavigate(AppRoute.PluginHome(activeHost.id, installed.id))
             },
         )
     }
 
-    deviceAuth?.let { auth ->
+    modals.deviceAuth?.let { auth ->
         DisposableEffect(auth.device.loginId) {
             onDispose {
                 if (connections[auth.serverId] !is MarketConnection.Connected) {
@@ -913,7 +1153,7 @@ fun MarketplaceScreen(
             }
         }
         ModalBottomSheet(
-            onDismissRequest = { deviceAuth = null },
+            onDismissRequest = { modals.deviceAuth = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.card,
         ) {
@@ -972,7 +1212,7 @@ fun MarketplaceScreen(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             clipboard.setText(AnnotatedString(auth.device.userCode))
-                            confirmUrl = auth.device.verificationUri
+                            modals.confirmUrl = auth.device.verificationUri
                         },
                     )
                 }
@@ -982,45 +1222,59 @@ fun MarketplaceScreen(
         }
     }
 
-    if (showAddSheet) {
-        val defaultMode = when {
-            selectedTab == MarketTabKind.Discover && discoverFilter == DiscoverKindFilter.Workflows -> "workflow"
-            selectedTab == MarketTabKind.Installed && installedFilter == InstalledKindFilter.Workflows -> "workflow"
-            selectedTab == MarketTabKind.Discover && discoverFilter == DiscoverKindFilter.Skills -> "skill"
-            selectedTab == MarketTabKind.Installed && installedFilter == InstalledKindFilter.Skills -> "skill"
-            selectedTab == MarketTabKind.Discover && discoverFilter == DiscoverKindFilter.Plugins -> "plugin"
-            selectedTab == MarketTabKind.Installed && installedFilter == InstalledKindFilter.Plugins -> "plugin"
-            else -> "mcp"
-        }
+    modals.addSheetMode?.let { mode ->
         AddMarketItemSheet(
             host = activeHost,
-            defaultMode = defaultMode,
+            defaultMode = mode,
             currentServers = settings.mcp,
-            onDismiss = { showAddSheet = false },
+            onDismiss = { modals.addSheetMode = null },
             onWorkflowAdded = { entry ->
-                showAddSheet = false
+                modals.addSheetMode = null
                 app.showToast(KettuStrings.t("Workflow added"))
-                scope.launch { reloadCore() }
+                onReloadCore()
                 onNavigate(AppRoute.WorkflowDetail(activeHost.id, entry.id))
             },
             onSettingsUpdated = { updated ->
-                showAddSheet = false
-                settings = updated
+                modals.addSheetMode = null
+                onSettingsUpdated(updated)
                 app.showToast(KettuStrings.t("Added"))
-                scope.launch { reloadCore() }
+                onReloadCore()
             },
             onMcpPreviewReady = { previewRows ->
-                showAddSheet = false
-                importSheetState = McpImportSheetState(rows = previewRows, isAddMode = true)
+                modals.addSheetMode = null
+                modals.importSheetState = McpImportSheetState(rows = previewRows, isAddMode = true)
             },
             onInspectPlugin = { plan ->
-                showAddSheet = false
-                pluginPlan = plan
+                modals.addSheetMode = null
+                modals.pluginPlan = plan
             },
         )
     }
 
-    importSheetState?.let { state ->
+    if (modals.showFolderAddSheet) {
+        AddFromFolderSheet(
+            app = app,
+            host = activeHost,
+            hostName = hostName,
+            onSkillAdded = onReloadCore,
+            onPluginPlanReady = { plan -> modals.pluginPlan = plan },
+            onBundlePlanReady = { item, plan -> modals.bundlePlan = item to plan },
+            onOpenWorkflowManual = { modals.addSheetMode = "workflow" },
+            onDismiss = { modals.showFolderAddSheet = false },
+        )
+    }
+
+    if (modals.showImportAgentsSheet) {
+        ImportFromAgentsSheet(
+            app = app,
+            host = activeHost,
+            candidates = externalCandidates,
+            onImported = onReloadCore,
+            onDismiss = { modals.showImportAgentsSheet = false },
+        )
+    }
+
+    modals.importSheetState?.let { state ->
         McpImportSheet(
             app = app,
             host = activeHost,
@@ -1029,36 +1283,36 @@ fun MarketplaceScreen(
             givenRowId = state.givenRowId,
             keptNames = settings.mcp.map { it.name },
             agentNames = agentNames,
-            onDismiss = { importSheetState = null },
+            onDismiss = { modals.importSheetState = null },
             onCompleted = {
-                importSheetState = null
-                scope.launch { reloadCore() }
+                modals.importSheetState = null
+                onReloadCore()
             },
         )
     }
 
-    terminalSheetAction?.let { action ->
+    modals.terminalSheetAction?.let { action ->
         McpTerminalActionSheet(
             app = app,
             host = activeHost,
             action = action,
             agentNames = agentNames,
-            onDismiss = { terminalSheetAction = null },
+            onDismiss = { modals.terminalSheetAction = null },
             onCompleted = {
-                terminalSheetAction = null
-                scope.launch { reloadMcpManaged() }
+                modals.terminalSheetAction = null
+                onReloadMcp()
             },
         )
     }
 
-    confirmUrl?.let { url ->
+    modals.confirmUrl?.let { url ->
         LinkConfirmationDialog(
             url = url,
             onConfirm = {
-                confirmUrl = null
+                modals.confirmUrl = null
                 openMarketExternalUrl(context, url)
             },
-            onDismiss = { confirmUrl = null },
+            onDismiss = { modals.confirmUrl = null },
         )
     }
 }

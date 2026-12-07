@@ -374,7 +374,7 @@ fun MarketItemScreen(
                 installedServer != null -> onNavigate(AppRoute.McpServerDetail(activeHost.id, installedServer.id))
                 installedPlugin != null -> onNavigate(AppRoute.PluginHome(activeHost.id, installedPlugin.id))
                 installedWorkflow != null -> onNavigate(AppRoute.WorkflowDetail(activeHost.id, installedWorkflow.id))
-                installedSkill != null -> showSkillAgentsSheet = installedSkill.id
+                installedSkill != null -> onNavigate(AppRoute.MarketSkillDetail(activeHost.id, installedSkill.id))
             }
             return
         }
