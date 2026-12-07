@@ -25,9 +25,10 @@ object OfflineRelayAutoHeal {
         existing: HostRelay?,
         discovered: AccountHost,
         main: String = Relay.MAIN,
+        isOfficialOrigin: (String) -> Boolean = { Relay.isTrusted(it, main) },
     ): Pair<HostRelay, String?> {
         val normalizedMain = Relay.origin(main) ?: main
-        val preservedOwn = existing?.ownEndpoint(normalizedMain)
+        val preservedOwn = existing?.ownEndpoint(normalizedMain, isOfficialOrigin)
         val discoveredOrigins = discovered.relays.mapNotNull { Relay.origin(it) }.distinct()
         val trustedUrls = discoveredOrigins.filter { Relay.isTrusted(it, normalizedMain) }
         val officialUrls = (trustedUrls + normalizedMain).distinct().take(4)
@@ -65,7 +66,15 @@ object OfflineRelayAutoHeal {
             val handle = channelFor(matched.id)
             if (handle != null && handle.isOnline) continue
 
-            val (nextRelay, lastRelay) = mergeRelay(existing = matched.relay, discovered = entry, main = main)
+            val isOfficial: (String) -> Boolean = { origin ->
+                Relay.isTrusted(origin, main) || regions?.isOfficialOrigin(origin) == true
+            }
+            val (nextRelay, lastRelay) = mergeRelay(
+                existing = matched.relay,
+                discovered = entry,
+                main = main,
+                isOfficialOrigin = isOfficial,
+            )
             val discoveredOrigins = entry.relays.mapNotNull { Relay.origin(it) }.distinct()
             if (regions != null && discoveredOrigins.isNotEmpty()) {
                 regions.seedHostRegions(matched.id, discoveredOrigins)

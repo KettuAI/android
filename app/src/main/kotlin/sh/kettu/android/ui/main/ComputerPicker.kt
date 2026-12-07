@@ -112,6 +112,7 @@ fun HostUiState.pickerConnection(
                         snapshot = regionSnapshot,
                         main = main,
                         regionHint = r.region,
+                        regionNames = r.regionNames,
                     )
                     KettuStrings.tf("Kettu relay · %@", region)
                 }
