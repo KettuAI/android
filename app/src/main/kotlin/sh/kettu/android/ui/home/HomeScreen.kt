@@ -149,7 +149,9 @@ import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.homeProjectFoldKey
+import sh.kettu.kit.model.resolveHomeShowBots
 import sh.kettu.kit.model.resolveHomeTreeExpanded
+import sh.kettu.kit.model.shouldShowHomeBotsSection
 
 /**
  * Home — the Sessions tab root (1:1 parity with iOS `HomeView.swift`, `HomeGreeting.swift`,
@@ -443,8 +445,17 @@ fun HomeScreen(
             }
         }
 
-        // 2. 顶部跨机 Bots 横排（B3 方案）+ 30 天闲置清理提示
-        if (visibleBots.isNotEmpty() || onlineHosts.isNotEmpty()) {
+        // 2. 顶部跨机 Bots 横排（B3 方案 + A1 显隐策略）+ 30 天闲置清理提示
+        val showBotsInMenu = resolveHomeShowBots(
+            preference = appState.homeShowBots,
+            hasBots = visibleBots.isNotEmpty(),
+        )
+        val showBotsSection = shouldShowHomeBotsSection(
+            preference = appState.homeShowBots,
+            hasBots = visibleBots.isNotEmpty(),
+            hasOnlineHost = onlineHosts.isNotEmpty(),
+        )
+        if (showBotsSection) {
             item(key = "home_bots_strip") {
                 HomeBotsStrip(
                     bots = visibleBots,
@@ -515,6 +526,7 @@ fun HomeScreen(
                     layout = appState.homeProjectLayout,
                     sort = appState.homeProjectSort,
                     showEmptyProjects = appState.homeShowEmptyProjects,
+                    showBots = showBotsInMenu,
                     hiddenEmptyCount = snapshot.hiddenEmptyCount,
                     allCollapsed = allHostsCollapsed,
                     allProjectsCollapsed = allProjectsCollapsed,
@@ -524,6 +536,7 @@ fun HomeScreen(
                     onSelectLayout = { app.setHomeProjectLayout(it) },
                     onSelectSort = { app.setHomeProjectSort(it) },
                     onToggleShowEmpty = { app.setHomeShowEmptyProjects(!appState.homeShowEmptyProjects) },
+                    onToggleShowBots = { app.setHomeShowBots(!showBotsInMenu) },
                     onToggleCollapseAll = toggleCollapseAll,
                     onToggleCollapseAllProjects = toggleCollapseAllProjects,
                     onEnterEditOrder = enterEditOrder,

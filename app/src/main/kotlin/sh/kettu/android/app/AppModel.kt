@@ -156,6 +156,8 @@ data class AppUiState(
     val homeProjectSort: HomeProjectSort = HomeProjectSort.CUSTOM,
     /** 首页是否显示尚无任何会话的空项目（默认开启）。 */
     val homeShowEmptyProjects: Boolean = true,
+    /** 首页是否显示顶部 Bots 区块的显式偏好：`null` 为默认自动态（有 Bot 显示、0 个 Bot 不占位）。 */
+    val homeShowBots: Boolean? = null,
     /** 平铺模式下本机保存的跨主机项目自定义拖拽顺序（key 为 `hostId/projectPath` 或 `hostId/:none`）。 */
     val homeFlatProjectOrder: List<String> = emptyList(),
     val pinnedBots: Set<String> = emptySet(),
@@ -420,6 +422,11 @@ class AppModel(val context: Context) {
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_SORT, null),
             ),
             homeShowEmptyProjects = prefs.getBoolean(HomeDisplayStorageKeys.SHOW_EMPTY_PROJECTS, true),
+            homeShowBots = if (prefs.contains(HomeDisplayStorageKeys.SHOW_BOTS)) {
+                prefs.getBoolean(HomeDisplayStorageKeys.SHOW_BOTS, false)
+            } else {
+                null
+            },
             homeFlatProjectOrder = readStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER),
             pinnedBots = botPrefsStore.pinnedBots(),
             botSortMode = botPrefsStore.sortMode(),
@@ -883,6 +890,13 @@ class AppModel(val context: Context) {
         if (_state.value.homeShowEmptyProjects == show) return
         prefs.edit().putBoolean(HomeDisplayStorageKeys.SHOW_EMPTY_PROJECTS, show).apply()
         _state.update { it.copy(homeShowEmptyProjects = show) }
+    }
+
+    /** 持久化并更新首页是否显示顶部 Bots 区块开关。 */
+    fun setHomeShowBots(show: Boolean) {
+        if (_state.value.homeShowBots == show) return
+        prefs.edit().putBoolean(HomeDisplayStorageKeys.SHOW_BOTS, show).apply()
+        _state.update { it.copy(homeShowBots = show) }
     }
 
     /** 在首页编辑电脑顺序时重排当前可见主机，保留隐藏或其他账号主机的原槽位并同步联动全 App。 */

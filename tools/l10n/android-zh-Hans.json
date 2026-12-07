@@ -1669,6 +1669,7 @@
   "Shell path updated": "Shell 路径已更新",
   "Short description (optional)": "简短描述（可选）",
   "Show %lld hidden lines": "展开隐藏的 %lld 行",
+  "Show Bots": "显示 Bots",
   "Show active sessions and pending requests in the status bar and on the Lock Screen": "在状态栏与锁屏实时展示运行中的会话与待审批请求",
   "Show details": "展开详情",
   "Show empty projects": "显示空项目",
