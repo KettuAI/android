@@ -6918,6 +6918,7 @@ object KettuStrings {
         m["The last turn failed"] = "上一轮失败了"
         m["The Marketplace's community listings, and publishing your own"] = "市场里的社区内容，以及发布你自己的"
         m["The MCP Registry couldn't be reached, so the catalog may be out of date."] = "无法连接 MCP Registry，目录可能不是最新的。"
+        m["The message is over 20 MB with its attachments. Remove some to send."] = "这条消息连同附件超过 20 MB，请移除一些再发送。"
         m["The memory changed after this write, so it stays as it is."] = "这次写入之后记忆又被改过，所以保持原样。"
         m["The merge is committed"] = "合并已提交"
         m["The name is empty."] = "名字不能为空。"

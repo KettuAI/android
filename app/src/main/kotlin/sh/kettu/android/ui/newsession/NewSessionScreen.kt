@@ -126,10 +126,12 @@ import sh.kettu.android.ui.composer.ComposerSendFace
 import sh.kettu.android.ui.composer.HorizontalFitOrCompact
 import sh.kettu.android.ui.composer.KettuGlassComposerTray
 import sh.kettu.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
+import sh.kettu.android.ui.composer.MAX_PROMPT_BYTES
 import sh.kettu.android.ui.composer.ModelComposerPill
 import sh.kettu.android.ui.composer.PermissionModeSheet
 import sh.kettu.android.ui.composer.PlusSheetActionRow
 import sh.kettu.android.ui.composer.SendFace
+import sh.kettu.android.ui.composer.estimatePromptBytes
 import sh.kettu.android.ui.composer.pickMode
 import sh.kettu.android.ui.composer.readUriAttachment
 import sh.kettu.android.ui.composer.rememberCameraAttachmentPicker
@@ -340,6 +342,11 @@ fun NewSessionScreen(
     var showModeSheet by remember { mutableStateOf(false) }
     var showOptionsSheet by remember { mutableStateOf(false) }
 
+    LaunchedEffect(composeKind, selectedHost?.id, selectedAgentId) {
+        // 切换电脑、智能体或模式时清理旧的发送失败横幅，避免误导。
+        errorText = null
+    }
+
     LaunchedEffect(composeKind) {
         if (composeKind == ComposeKind.Workflow) {
             showAttachSheet = false
@@ -349,6 +356,7 @@ fun NewSessionScreen(
 
     fun stagePickedUris(uris: List<Uri>, mode: AttachmentPickMode) {
         if (uris.isEmpty()) return
+        errorText = null
         val loads: List<suspend () -> Triple<ByteArray, String, String>> = uris.map { uri ->
             suspend {
                 withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) }
@@ -496,6 +504,12 @@ fun NewSessionScreen(
         }
         if (branchError != null) {
             errorText = KettuStrings.tf("Invalid branch name: %@", branchError)
+            return
+        }
+        if (composeKind == ComposeKind.Session &&
+            estimatePromptBytes(promptText, stagedSnapshot.previewAttachments) > MAX_PROMPT_BYTES
+        ) {
+            errorText = KettuStrings.t("The message is over 20 MB with its attachments. Remove some to send.")
             return
         }
 
@@ -1115,7 +1129,11 @@ fun NewSessionScreen(
                     attachments = attachmentsState.previewAttachments,
                     uploadingCount = attachmentsState.processing,
                     errors = attachmentsState.errors,
-                    onRemoveAttachment = { attachmentsController.remove(it) },
+                    onRemoveAttachment = {
+                        // 移除附件后同步清除旧的发送报错横幅，避免删光附件仍残留超限提示。
+                        errorText = null
+                        attachmentsController.remove(it)
+                    },
                     onDismissErrors = { attachmentsController.dismissErrors() },
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
