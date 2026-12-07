@@ -110,6 +110,7 @@ import sh.kettu.kit.remote.DirectAddress
 import sh.kettu.kit.remote.Discovery
 import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.KnownHostStore
+import sh.kettu.kit.remote.ListedRegion
 import sh.kettu.kit.remote.NoiseKeyPair
 import sh.kettu.kit.remote.OkHttpRelaySocket
 import sh.kettu.kit.remote.OwnRelayEndpoint
@@ -121,6 +122,7 @@ import sh.kettu.kit.remote.Relay
 import sh.kettu.kit.remote.RelayEndpoint
 import sh.kettu.kit.remote.RelayPreference
 import sh.kettu.kit.remote.RelayRegionService
+import sh.kettu.kit.remote.RelayRegions
 import sh.kettu.kit.remote.RemoteChannel
 import sh.kettu.kit.remote.SecretStore
 import sh.kettu.kit.remote.Welcome
@@ -557,8 +559,12 @@ class AppModel(val context: Context) {
                 // dials never observe active == false on cold start or sign-in.
                 applyRegionsActive()
                 rebuildVisibleHosts()
-                // Retry offline/failed hosts immediately once the user signs in or switches accounts.
-                if (signedIn && newAccountId != lastAccountId) {
+                // Disconnect remaining channels from official Kettu relays on sign-out while
+                // leaving direct LAN and owner-hosted relay sessions intact.
+                if (!signedIn) {
+                    hostModels.values.toList().forEach { it.remote?.relayChanged() }
+                } else if (newAccountId != lastAccountId) {
+                    // Retry offline/failed hosts immediately once the user signs in or switches accounts.
                     hostModels.values.toList().forEach { it.remote?.retry() }
                 }
                 // 应用启动恢复登录态、完成登录或切换账号后，按快照去重同步本机最新客户端元数据。
@@ -587,10 +593,13 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun syncRegionsActive() {
+    private fun syncRegionsActive(notifyChannels: Boolean = false) {
         regionsSyncJob?.cancel()
         regionsSyncJob = scope.launch {
             applyRegionsActive()
+            if (notifyChannels) {
+                hostModels.values.toList().forEach { it.remote?.relayChanged() }
+            }
         }
     }
 
@@ -982,15 +991,13 @@ class AppModel(val context: Context) {
     fun setLocalMode(on: Boolean) {
         prefs.edit().putBoolean("localMode", on).apply()
         _state.update { it.copy(localMode = on) }
-        syncRegionsActive()
-        hostModels.values.forEach { it.remote?.relayChanged() }
+        syncRegionsActive(notifyChannels = true)
     }
 
     fun setRelayEnabled(on: Boolean) {
         prefs.edit().putBoolean("relayEnabled", on).apply()
         _state.update { it.copy(relayEnabled = on) }
-        syncRegionsActive()
-        hostModels.values.forEach { it.remote?.relayChanged() }
+        syncRegionsActive(notifyChannels = true)
     }
 
     /** Persists the user's global official relay preference, normalizing any legacy own selection. */
@@ -1776,13 +1783,8 @@ class AppModel(val context: Context) {
         if (_state.value.localMode || !_state.value.relayEnabled) return AccountHosts.Unavailable
         val snapshot = regions.snapshot()
         val mainOrigin = Relay.origin(regions.main) ?: regions.main
-        val endpointsByOrigin = LinkedHashMap<String, RelayEndpoint>()
-        val mainRegion = snapshot.findRegionByOrigin(mainOrigin)
-        endpointsByOrigin[mainOrigin] = RelayEndpoint(origin = mainOrigin, pin = mainRegion?.pin)
-        for (region in snapshot.regions) {
-            val origin = Relay.origin(region.origin) ?: region.origin
-            endpointsByOrigin.putIfAbsent(origin, RelayEndpoint(origin = origin, pin = region.pin))
-        }
+        val endpointsByOrigin = buildAccountDiscoveryEndpoints(snapshot, mainOrigin)
+            .associateByTo(LinkedHashMap()) { it.origin }
         val token = regions.token()
         // A region relay never gets the account's own token, only a relay token.
         val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
@@ -2414,3 +2416,35 @@ internal fun buildAccountClientInfo(
     arch = supportedAbis?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "arm64-v8a",
     version = versionName?.trim()?.takeIf { it.isNotEmpty() },
 )
+
+/**
+ * Builds the deduplicated official relay endpoints queried during same-account host discovery:
+ * main relay first, then active local regions, then active verified regions from `knownRegions`
+ * (requiring a valid SPKI pin for bare-IP origins).
+ */
+internal fun buildAccountDiscoveryEndpoints(
+    snapshot: RelayRegionService.Snapshot,
+    main: String = Relay.MAIN,
+): List<RelayEndpoint> {
+    val mainOrigin = Relay.origin(main) ?: main
+    val endpointsByOrigin = LinkedHashMap<String, RelayEndpoint>()
+    val mainRegion = snapshot.findRegionByOrigin(mainOrigin)
+    endpointsByOrigin[mainOrigin] = RelayEndpoint(origin = mainOrigin, pin = mainRegion?.pin)
+    for (region in snapshot.regions) {
+        if (region.state != ListedRegion.State.ACTIVE) continue
+        val origin = Relay.origin(region.origin) ?: region.origin
+        val validPin = region.pin?.takeIf { RelayRegions.isPin(it) }
+        if (Relay.isTrusted(origin, mainOrigin) || validPin != null) {
+            endpointsByOrigin.putIfAbsent(origin, RelayEndpoint(origin = origin, pin = validPin))
+        }
+    }
+    for (region in snapshot.knownRegions) {
+        if (region.state != ListedRegion.State.ACTIVE) continue
+        val origin = Relay.origin(region.origin) ?: region.origin
+        val validPin = region.pin?.takeIf { RelayRegions.isPin(it) }
+        if (Relay.isTrusted(origin, mainOrigin) || validPin != null) {
+            endpointsByOrigin.putIfAbsent(origin, RelayEndpoint(origin = origin, pin = validPin))
+        }
+    }
+    return endpointsByOrigin.values.toList()
+}

@@ -912,7 +912,7 @@ fun YouScreen(
     val availableUpdate by app.updater.availableRelease.collectAsState()
     val updateState by app.updater.state.collectAsState()
 
-    val relayUse = remember(ui.localMode, ui.relayEnabled, signedInAccount, hostPairs, app.regions.main) {
+    val relayUse = remember(ui.localMode, ui.relayEnabled, signedInAccount, hostPairs, relaySnapshot, app.regions.main) {
         RelayUse.summarize(
             isSignedIn = signedInAccount != null,
             kettuRelayOn = ui.relayEnabled && !ui.localMode,
@@ -929,11 +929,21 @@ fun YouScreen(
                 )
             },
             main = app.regions.main,
+            isOfficialOrigin = { relaySnapshot.isKnownOrigin(it) },
         )
     }
 
     // Connection row trailing summary using dual-relay aware RelayUse and localized RelayDisplay names.
-    val relaySummaryText = remember(relayUse, relaySnapshot, langVersion, app.regions.main) {
+    val relaySummaryText = remember(relayUse, relaySnapshot, hostPairs, langVersion, app.regions.main) {
+        fun matchingReachFor(origin: String): HostReach.Relay? {
+            val normalizedTarget = Relay.origin(origin) ?: origin
+            return hostPairs.firstNotNullOfOrNull { (host, st) ->
+                if (st.linkVisual != HostLinkVisual.Online) return@firstNotNullOfOrNull null
+                val r = (st.reach ?: host.remote?.reachState?.value) as? HostReach.Relay ?: return@firstNotNullOfOrNull null
+                val norm = Relay.origin(r.origin) ?: r.origin
+                r.takeIf { norm == normalizedTarget }
+            }
+        }
         when (val s = relayUse.summary) {
             RelayUse.Summary.SignedOut -> KettuStrings.t("Needs an account")
             RelayUse.Summary.Off -> KettuStrings.t("Off")
@@ -942,7 +952,14 @@ fun YouScreen(
                 if (origin == null) {
                     KettuStrings.t("Connected")
                 } else {
-                    val regionName = RelayDisplay.resolveOfficialRelayRegionName(origin, relaySnapshot, app.regions.main)
+                    val matched = matchingReachFor(origin)
+                    val regionName = RelayDisplay.resolveOfficialRelayRegionName(
+                        origin = origin,
+                        snapshot = relaySnapshot,
+                        main = app.regions.main,
+                        regionHint = matched?.region,
+                        regionNames = matched?.regionNames ?: emptyMap(),
+                    )
                     val rtt = relaySnapshot.roundTripFor(origin)
                     if (rtt != null) "$regionName · $rtt ms" else regionName
                 }
@@ -965,7 +982,15 @@ fun YouScreen(
                 val kOrigin = s.kettu.firstOrNull()
                 val oOrigin = s.own.firstOrNull()
                 if (kOrigin != null && oOrigin != null) {
-                    "${RelayDisplay.resolveOfficialRelayRegionName(kOrigin, relaySnapshot, app.regions.main)} + ${OwnRelay.name(oOrigin)}"
+                    val matched = matchingReachFor(kOrigin)
+                    val kName = RelayDisplay.resolveOfficialRelayRegionName(
+                        origin = kOrigin,
+                        snapshot = relaySnapshot,
+                        main = app.regions.main,
+                        regionHint = matched?.region,
+                        regionNames = matched?.regionNames ?: emptyMap(),
+                    )
+                    "$kName + ${OwnRelay.name(oOrigin)}"
                 } else {
                     KettuStrings.t("Connected")
                 }
@@ -2929,7 +2954,7 @@ private fun ConnectionSettingsSubScreen(
         app.regions.setForeground(true)
     }
 
-    val relayUse = remember(signedIn, ui.localMode, ui.relayEnabled, hostPairs, app.regions.main) {
+    val relayUse = remember(signedIn, ui.localMode, ui.relayEnabled, hostPairs, snapshot, app.regions.main) {
         RelayUse.summarize(
             isSignedIn = signedIn,
             kettuRelayOn = ui.relayEnabled && !ui.localMode,
@@ -2946,6 +2971,7 @@ private fun ConnectionSettingsSubScreen(
                 )
             },
             main = app.regions.main,
+            isOfficialOrigin = { snapshot.isKnownOrigin(it) },
         )
     }
 

@@ -866,6 +866,7 @@ class AccountPairing(
     private val store: KnownHostStore? = null,
     private val accountId: String? = null,
     private val group: PairGroup? = null,
+    private val main: String = Relay.MAIN,
     private val connect: suspend () -> Pair<Transport, String>,
 ) {
     /** 同账号发现配对交互步骤。 */
@@ -1077,6 +1078,14 @@ class AccountPairing(
     }
 
     private suspend fun added(welcome: Welcome, origin: String) {
+        val normalizedMain = Relay.origin(main) ?: main
+        val fallbackUrls = (
+            host.relays
+                .mapNotNull { Relay.origin(it) }
+                .filter { Relay.isTrusted(it, normalizedMain) } + normalizedMain
+            )
+            .distinct()
+            .take(Relay.MAX_REGIONS)
         val known = KnownHost(
             name = welcome.name,
             publicKey = host.publicKey,
@@ -1084,7 +1093,7 @@ class AccountPairing(
             platform = welcome.platform,
             version = welcome.hostVersion,
             deviceName = welcome.deviceName,
-            relay = welcome.relay ?: HostRelay(id = host.relayId, urls = host.relays),
+            relay = welcome.relay ?: HostRelay(id = host.relayId, urls = fallbackUrls),
             lastRelay = origin,
             accountId = accountId,
         )
@@ -1136,6 +1145,7 @@ class AccountPairing(
                 store = store,
                 accountId = accountId,
                 group = group,
+                main = relayAccess.main,
             ) {
                 if (!relayAccess.allowed()) throw UnreachedException(AccountPairingFailure.UNREACHABLE)
                 val firstToken = relayAccess.token(null) ?: throw UnreachedException(AccountPairingFailure.SIGNED_OUT)

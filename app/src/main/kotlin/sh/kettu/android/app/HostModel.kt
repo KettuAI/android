@@ -654,16 +654,37 @@ class HostModel(
     private fun currentRelayMain(): String =
         app?.regions?.main ?: Relay.MAIN
 
-    private fun usesOfficialRelay(relay: HostRelay?, main: String): Boolean =
-        relay != null && relay.officialUrls(main).isNotEmpty()
+    private fun isOfficialOrigin(
+        origin: String,
+        main: String = currentRelayMain(),
+        snapshot: RelayRegionService.Snapshot = currentRegionSnapshot(),
+    ): Boolean {
+        val normalized = Relay.origin(origin) ?: origin
+        if (Relay.isTrusted(normalized, main)) return true
+        if (app?.regions?.isOfficialOrigin(normalized) == true) return true
+        return snapshot.isKnownOrigin(normalized)
+    }
+
+    private fun usesOfficialRelay(
+        relay: HostRelay?,
+        main: String,
+        snapshot: RelayRegionService.Snapshot = currentRegionSnapshot(),
+    ): Boolean =
+        relay != null && relay.officialUrls(main) { isOfficialOrigin(it, main, snapshot) }.isNotEmpty()
 
     /** Owner-hosted relay endpoint configured on this computer, if any. */
     val ownRelayEndpoint: OwnRelayEndpoint?
-        get() = currentKnownHost.relay?.ownEndpoint(currentRelayMain())
+        get() {
+            val main = currentRelayMain()
+            return currentKnownHost.relay?.ownEndpoint(main) { isOfficialOrigin(it, main) }
+        }
 
     /** True when this host uses an owner-hosted relay exclusively (no official relay URLs). */
     val isOwnRelay: Boolean
-        get() = currentKnownHost.relay?.isOwn(currentRelayMain()) == true
+        get() {
+            val main = currentRelayMain()
+            return currentKnownHost.relay?.isOwn(main) { isOfficialOrigin(it, main) } == true
+        }
 
     private val initialOwnEndpoint: OwnRelayEndpoint? = ownRelayEndpoint
     private val initialOwnOrigin: String? = initialOwnEndpoint?.url
@@ -751,9 +772,21 @@ class HostModel(
         scope.launch {
             snapshotFlow.collect { snapshot ->
                 val main = currentRelayMain()
+                val hostRelay = currentKnownHost.relay
+                val ownEndpoint = hostRelay?.ownEndpoint(main) { isOfficialOrigin(it, main, snapshot) }
+                val ownOrigin = ownEndpoint?.url
+                val usesOfficial = usesOfficialRelay(hostRelay, main, snapshot)
                 _state.update { cur ->
-                    val nextLabel = cur.displayReachLabel(snapshot, main)
-                    if (cur.reachLabel == nextLabel) cur else cur.copy(reachLabel = nextLabel)
+                    val updated = cur.copy(
+                        ownRelay = ownOrigin,
+                        ownRelayName = ownOrigin?.let { OwnRelay.name(it) },
+                        ownRelayPinned = !ownEndpoint?.pin.isNullOrBlank(),
+                        usesKettuRelay = usesOfficial,
+                        officialRelayActive = computeOfficialRelayActive(usesOfficial),
+                    )
+                    val nextLabel = updated.displayReachLabel(snapshot, main)
+                    val withLabel = updated.copy(reachLabel = nextLabel)
+                    if (withLabel == cur) cur else withLabel
                 }
             }
         }
@@ -962,9 +995,10 @@ class HostModel(
         scope.launch {
             ch.hostState.collect { h ->
                 val main = currentRelayMain()
-                val ownEndpoint = h.relay?.ownEndpoint(main)
+                val snapshot = currentRegionSnapshot()
+                val ownEndpoint = h.relay?.ownEndpoint(main) { isOfficialOrigin(it, main, snapshot) }
                 val ownOrigin = ownEndpoint?.url
-                val usesOfficial = usesOfficialRelay(h.relay, main)
+                val usesOfficial = usesOfficialRelay(h.relay, main, snapshot)
                 _state.update { cur ->
                     val updated = cur.copy(
                         name = h.name,
@@ -980,7 +1014,7 @@ class HostModel(
                         relayRoutePreference = h.relayRoutePreference,
                         directAddresses = h.addresses,
                     )
-                    updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), main))
+                    updated.copy(reachLabel = updated.displayReachLabel(snapshot, main))
                 }
                 app?.syncOwnRelays()
             }

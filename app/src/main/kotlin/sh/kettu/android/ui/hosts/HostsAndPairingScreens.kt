@@ -3278,6 +3278,9 @@ internal fun PairedHostSuccessSheet(
         (liveHostState?.effectiveVersion ?: host.version)?.takeIf { it.isNotBlank() }?.let {
             parts.add("Kettu $it")
         }
+        val isOfficial: (String) -> Boolean = { origin ->
+            Relay.isTrusted(origin, relayMain) || regionSnapshot.isKnownOrigin(origin)
+        }
         if (liveHostState != null && liveHostState.linkVisual == HostLinkVisual.Online) {
             parts.add(
                 RelayDisplay.formatHostDetailCurrentRoute(
@@ -3286,9 +3289,11 @@ internal fun PairedHostSuccessSheet(
                     main = relayMain,
                 ),
             )
-        } else if (host.relay?.ownEndpoint(relayMain) != null && host.relay?.officialUrls(relayMain).orEmpty().isNotEmpty()) {
+        } else if (host.relay?.ownEndpoint(relayMain, isOfficial) != null &&
+            host.relay?.officialUrls(relayMain, isOfficial).orEmpty().isNotEmpty()
+        ) {
             parts.add(KettuStrings.t("Dual relay"))
-        } else if (host.relay?.ownEndpoint(relayMain) != null) {
+        } else if (host.relay?.ownEndpoint(relayMain, isOfficial) != null) {
             parts.add(KettuStrings.t("Own relay"))
         } else if (host.relay != null) {
             parts.add(KettuStrings.t("Official relay"))
