@@ -1799,12 +1799,13 @@ private fun OverviewMetricsCard(
             val totalForBar = parts.total
             if (totalForBar > 0) {
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                // 按缓存读取、缓存写入、输入、输出、推理统一顺序，与桌面端 / iOS / HarmonyOS 对齐
                 val segments = listOf(
+                    TokenSegment(trU(isZh, "Cache read", "缓存读取"), parts.cacheRead, colors.tokenParts[0]),
+                    TokenSegment(trU(isZh, "Cache write", "缓存写入"), parts.cacheWrite, colors.tokenParts[1]),
                     TokenSegment(trU(isZh, "Input", "输入"), parts.input, colors.tokenParts[2]),
-                    TokenSegment(trU(isZh, "Cache read", "缓存读取"), parts.cacheRead, colors.chartSeries[0]),
-                    TokenSegment(trU(isZh, "Cache write", "缓存写入"), parts.cacheWrite, colors.chartSeries[2]),
-                    TokenSegment(trU(isZh, "Output", "输出"), parts.output, colors.chartSeries[1]),
-                    TokenSegment(trU(isZh, "Reasoning", "推理"), parts.reasoning, colors.chartSeries[3]),
+                    TokenSegment(trU(isZh, "Output", "输出"), parts.output, colors.tokenParts[3]),
+                    TokenSegment(trU(isZh, "Reasoning", "推理"), parts.reasoning, colors.tokenParts[4]),
                 ).filter { it.tokens > 0 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
