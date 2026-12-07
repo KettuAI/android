@@ -108,12 +108,14 @@ import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.DeviceKeyStore
 import sh.kettu.kit.remote.DirectAddress
 import sh.kettu.kit.remote.Discovery
+import sh.kettu.kit.remote.HexCodec
 import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.KnownHostStore
 import sh.kettu.kit.remote.ListedRegion
 import sh.kettu.kit.remote.NoiseKeyPair
 import sh.kettu.kit.remote.OkHttpRelaySocket
 import sh.kettu.kit.remote.OwnRelayEndpoint
+import sh.kettu.kit.remote.OwnRelayHosts
 import sh.kettu.kit.remote.PairingCode
 import sh.kettu.kit.remote.ShortPairingCode
 import sh.kettu.kit.remote.PairingDevice
@@ -165,6 +167,8 @@ data class AppUiState(
     val localMode: Boolean = false,
     val relayEnabled: Boolean = true,
     val preferredRelay: RelayPreference = RelayPreference.Automatic,
+    /** 本机加密保存的自建中继发现配置非敏感摘要（免登录可用，绝不含完整密钥）。 */
+    val ownRelayDiscovery: OwnRelayDiscoverySummary? = null,
     val appearance: AppearanceMode = AppearanceMode.System,
     val textSizeStep: TextSizeStep? = null,
     val showTabBarLabels: Boolean = false,
@@ -253,6 +257,7 @@ class AppModel(val context: Context) {
 
     val secureStore = AndroidSecureStore(context)
     private val secretBridge = KeyStoreSecretBridge(secureStore)
+    val ownRelayDiscoveryStore = OwnRelayDiscoveryStore(secretBridge)
     val deviceKeyStore = DeviceKeyStore(secretBridge)
     val knownHostStore = KnownHostStore(File(context.filesDir, "known_hosts.json"))
     val deviceCache = DeviceCache(File(context.cacheDir, "kettu_device_cache"))
@@ -427,6 +432,7 @@ class AppModel(val context: Context) {
             localMode = prefs.getBoolean("localMode", false),
             relayEnabled = prefs.getBoolean("relayEnabled", true),
             preferredRelay = loadNormalizedOfficialPreference(),
+            ownRelayDiscovery = ownRelayDiscoveryStore.summary(),
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean(KEY_SHOW_TAB_BAR_LABELS, false),
@@ -1813,6 +1819,36 @@ class AppModel(val context: Context) {
             )
         }
         return result
+    }
+
+    /**
+     * 解析并加密持久化自建中继发现链接（免登录可用）；
+     * 访问密钥通过 [AndroidSecureStore] 硬件加密落盘，UI 状态仅更新非敏感摘要。
+     */
+    fun saveOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
+        val result = ownRelayDiscoveryStore.save(rawLink)
+        if (result is SaveOwnRelayDiscoveryResult.Saved) {
+            _state.update { it.copy(ownRelayDiscovery = result.summary) }
+        }
+        return result
+    }
+
+    /** 清除本机保存的自建中继发现配置。 */
+    fun clearOwnRelayDiscovery() {
+        ownRelayDiscoveryStore.clear()
+        _state.update { it.copy(ownRelayDiscovery = null) }
+    }
+
+    /**
+     * 通过已加密保存的自建中继配置查询在线电脑列表：
+     * - 完全免登录，不受 `localMode` 或 `relayEnabled` 官方中继开关限制；
+     * - 结合 [knownHostStore] 过滤已配对主机；
+     * - 严禁将自建中继发现结果传入 [OfflineRelayAutoHeal]。
+     */
+    suspend fun ownRelayDiscoveryHosts(): OwnRelayHosts? {
+        val link = ownRelayDiscoveryStore.read() ?: return null
+        val pairedPublicKeys = knownHostStore.hosts.mapTo(HashSet()) { HexCodec.encode(it.publicKey) }
+        return Discovery.ownRelayHosts(link = link, pairedPublicKeys = pairedPublicKeys)
     }
 
     private fun healOfflineHostsIfNeeded() {

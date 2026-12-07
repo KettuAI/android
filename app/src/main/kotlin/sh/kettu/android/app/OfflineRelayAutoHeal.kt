@@ -60,6 +60,8 @@ object OfflineRelayAutoHeal {
 
         val healedIds = ArrayList<String>()
         for (entry in discovered) {
+            // 严禁把自建中继发现结果混入官方中继自愈路径，防止污染官方路由或区域缓存。
+            if (entry.ownRelay != null) continue
             val matched = knownHosts.firstOrNull { it.publicKey.contentEquals(entry.publicKey) } ?: continue
             if (matched.wasRemoved) continue
 

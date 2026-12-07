@@ -1477,19 +1477,17 @@ private fun HostRemoteAccessPage(
                                 on = cfg.remote.terminal,
                             )
                             Spacer(Modifier.height(10.dp))
-                            val canDiscover = if (isDualRelay) {
-                                officialOn
-                            } else {
-                                !supportsOwnRelay || currentChoice == HostSettings.RelayChoice.KETTU
-                            }
+                            val discoverableDisplay = resolveHostDiscoverableStatus(
+                                isDualRelay = isDualRelay,
+                                supportsOwnRelay = supportsOwnRelay,
+                                officialOn = officialOn,
+                                ownOn = ownOn,
+                                currentChoice = currentChoice,
+                            )
                             HostReadOnlyStatusRow(
-                                title = KettuStrings.t("Discoverable on your account"),
-                                subtitle = if (canDiscover) {
-                                    KettuStrings.t("Show this computer in Add a computer on your other signed-in devices")
-                                } else {
-                                    KettuStrings.t("Only with the Kettu relay.")
-                                },
-                                on = canDiscover && (cfg.remote.discoverable ?: true),
+                                title = discoverableDisplay.title,
+                                subtitle = discoverableDisplay.subtitle,
+                                on = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
                             )
                         }
                     }
@@ -7339,4 +7337,50 @@ private fun localizedGitToolsSummary(gt: GitTools): String {
     }
     val ghAccount = gt.gh.account?.let { " ($it)" }.orEmpty()
     return "git: $gitState · gh: $ghState$ghAccount"
+}
+
+/** 主机远程访问页中「可被发现」只读行的展示信息。 */
+internal data class HostDiscoverableStatusDisplay(
+    val canDiscover: Boolean,
+    val title: String,
+    val subtitle: String,
+)
+
+/**
+ * 根据主机中继模式（双中继 / 旧单中继）与开关状态，计算「可被发现」只读状态行的启用状态与准确说明文案。
+ * 支持官方中继、自建中继以及双中继并行发现。
+ */
+internal fun resolveHostDiscoverableStatus(
+    isDualRelay: Boolean,
+    supportsOwnRelay: Boolean,
+    officialOn: Boolean,
+    ownOn: Boolean,
+    currentChoice: HostSettings.RelayChoice,
+): HostDiscoverableStatusDisplay {
+    val officialActive = when {
+        isDualRelay -> officialOn
+        supportsOwnRelay -> currentChoice == HostSettings.RelayChoice.KETTU
+        else -> officialOn
+    }
+    val ownActive = when {
+        isDualRelay -> ownOn
+        supportsOwnRelay -> currentChoice == HostSettings.RelayChoice.OWN
+        else -> false
+    }
+    val canDiscover = officialActive || ownActive
+    val (title, subtitle) = when {
+        officialActive && ownActive -> KettuStrings.t("Discoverable on relays") to
+            KettuStrings.t("Show this computer in Add a computer via your Kettu account or your own relay link.")
+        ownActive -> KettuStrings.t("Discoverable on your relay") to
+            KettuStrings.t("Show this computer in Add a computer on devices that have your relay link.")
+        officialActive -> KettuStrings.t("Discoverable on your account") to
+            KettuStrings.t("Show this computer in Add a computer on your other signed-in devices")
+        else -> KettuStrings.t("Discoverable on relays") to
+            KettuStrings.t("Turn on the Kettu relay or your own relay to make this computer discoverable.")
+    }
+    return HostDiscoverableStatusDisplay(
+        canDiscover = canDiscover,
+        title = title,
+        subtitle = subtitle,
+    )
 }
