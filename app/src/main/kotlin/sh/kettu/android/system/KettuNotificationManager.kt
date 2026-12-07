@@ -522,6 +522,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == LiveUpdatesController.ACTION_LIVE_UPDATE_DISMISSED) {
+            // 即使进程刚被系统重新拉起、回调尚未挂载，也先解绑并直接取消通知栏卡片，确保「知道了」100% 销卡
+            KettuKeepAliveService.detachIfUsing(LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID)
+            runCatching {
+                NotificationManagerCompat.from(context).cancel(LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID)
+            }
             onLiveUpdateDismissed?.invoke(intent.getStringExtra(LiveUpdatesController.EXTRA_DISMISSED_KEY))
             return
         }
