@@ -166,6 +166,8 @@ sealed interface AppRoute {
     @Serializable data class MarketPublisher(val hostId: String, val handle: String) : AppRoute
     @Serializable data class PluginHome(val hostId: String, val pluginId: String) : AppRoute
     @Serializable data class McpServerDetail(val hostId: String, val serverId: String) : AppRoute
+    @Serializable data class MarketSkillDetail(val hostId: String, val skillId: String) : AppRoute
+    @Serializable data class MarketBuiltin(val hostId: String) : AppRoute
     @Serializable data class WorkflowDetail(val hostId: String, val workflowId: String) : AppRoute
     @Serializable data class Artifact(
         val hostId: String,
