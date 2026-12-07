@@ -5344,37 +5344,39 @@ fun AgentDetailScreen(
                             )
                         }
 
-                        // 颜色点选择（AgentStatus.COLORS）
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(text = KettuStrings.t("Color accent"), style = KettuType.facts, color = colors.ink2)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AgentStatus.COLORS.forEach { colorName ->
-                                    val dot = agentColorValue(colorName) ?: colors.control
-                                    val picked = a.color == colorName
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(dot)
-                                            .border(
-                                                width = if (picked) 2.5.dp else 0.5.dp,
-                                                color = if (picked) colors.ink else Color.Transparent,
-                                                shape = CircleShape,
-                                            )
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching {
-                                                        host.client.setAgentColor(a.id, colorName)
-                                                        reload()
-                                                    }.onFailure { error = it.message }
-                                                }
-                                            },
-                                    )
+                        // 仅支持颜色标记的新增智能体（由宿主下发 color 字段）展示颜色点选择，避免默认智能体点击报错
+                        if (!a.color.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(text = KettuStrings.t("Color accent"), style = KettuType.facts, color = colors.ink2)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AgentStatus.COLORS.forEach { colorName ->
+                                        val dot = agentColorValue(colorName) ?: colors.control
+                                        val picked = a.color == colorName
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(dot)
+                                                .border(
+                                                    width = if (picked) 2.5.dp else 0.5.dp,
+                                                    color = if (picked) colors.ink else Color.Transparent,
+                                                    shape = CircleShape,
+                                                )
+                                                .clickable {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            host.client.setAgentColor(a.id, colorName)
+                                                            reload()
+                                                        }.onFailure { error = it.message }
+                                                    }
+                                                },
+                                        )
+                                    }
                                 }
                             }
                         }
