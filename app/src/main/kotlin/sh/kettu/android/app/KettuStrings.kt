@@ -8564,5 +8564,17 @@ object KettuStrings {
         m["Your listing is published and synced to your Marketplace page."] = "你的条目已发布，并同步到你的市场主页。"
         m["Your publisher handle"] = "你的发布者名号"
         m["only you"] = "仅自己"
+        // 单服务终端开关与远程主机浏览器 OAuth 登录文案
+        m["%@ opened on %@. Complete sign-in there — this updates by itself."] = "已在 %2\$@ 上打开 %1\$@，请在电脑上完成登录，完成后此处会自动更新。"
+        m["Agents can't use %@ until you sign in"] = "完成登录前，智能体无法使用 %@"
+        m["Could not open %@ automatically on %@. Copy the sign-in link and open it in a browser on %@ — this updates by itself."] = "无法在 %2\$@ 上自动打开 %1\$@。请复制登录链接并在 %3\$@ 的浏览器中打开，完成后此处会自动更新。"
+        m["Couldn't open automatically on %@ — sign-in link copied"] = "无法在 %@ 上自动打开，已复制登录链接"
+        m["Manage terminal apps"] = "管理终端应用"
+        m["Open %@ again"] = "重新打开 %@"
+        m["Opened %@ on %@"] = "已在 %2\$@ 上重新打开 %1\$@"
+        m["Per-server terminal sync requires a newer version of Kettu on %@. Update Kettu or manage terminal apps directly."] = "单服务终端同步需要 %@ 上更新版本的 Kettu。请升级电脑端 Kettu，或直接管理终端应用。"
+        m["Terminal apps & backups"] = "终端应用与备份"
+        m["This sign-in session has expired. Close and try signing in again."] = "本次登录已过期，请关闭后重新发起登录。"
+        m["Turn on to choose which terminal apps sync with Kettu"] = "开启后可选择要与 Kettu 同步的终端应用"
     }
 }

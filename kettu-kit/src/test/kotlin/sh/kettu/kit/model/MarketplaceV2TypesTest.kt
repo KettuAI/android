@@ -110,7 +110,65 @@ class MarketplaceV2TypesTest {
         assertEquals(JsonPrimitive("keep-me"), reEncoded["futureField"])
         assertNotNull(reEncoded["plugin"])
         assertNull(reEncoded["run"])
+        assertNull(reEncoded["terminal"])
         assertEquals(2, (reEncoded["toolsOff"] as JsonArray).size)
+    }
+
+    @Test
+    fun `MarketServer 的 terminal 字段支持无损往返并在为 null 时省略键`() {
+        val rawFalse = """
+            {
+              "id": "srv-linear",
+              "name": "linear",
+              "title": "Linear",
+              "source": "registry",
+              "version": "1.0.0",
+              "spec": { "type": "http", "url": "https://mcp.linear.app/mcp" },
+              "agents": "all",
+              "on": true,
+              "terminal": false,
+              "customUnknown": { "nested": 42 }
+            }
+        """.trimIndent()
+        val decoded = ModelJson.decodeFromString<MarketServer>(rawFalse)
+        assertEquals(false, decoded.terminal)
+        assertFalse("terminal" in decoded.rest)
+        assertNotNull(decoded.rest["customUnknown"])
+
+        // 写回 terminal = false 时应保留未知字段与 terminal 字段
+        val encodedFalse = ModelJson.parseToJsonElement(ModelJson.encodeToString(decoded)).jsonObject
+        assertEquals(JsonPrimitive(false), encodedFalse["terminal"])
+        assertNotNull(encodedFalse["customUnknown"])
+
+        // 切换为 true
+        val encodedTrue = ModelJson.parseToJsonElement(ModelJson.encodeToString(decoded.withTerminal(true))).jsonObject
+        assertEquals(JsonPrimitive(true), encodedTrue["terminal"])
+        assertNotNull(encodedTrue["customUnknown"])
+
+        // 清除为 null 时必须省略 terminal 键，防止旧宿主或严格 schema 报错
+        val encodedOmitted = ModelJson.parseToJsonElement(ModelJson.encodeToString(decoded.withTerminal(null))).jsonObject
+        assertFalse("terminal" in encodedOmitted)
+        assertNotNull(encodedOmitted["customUnknown"])
+    }
+
+    @Test
+    fun `ConnectStart Browser 正确解码可选的 openedOnHost 字段`() {
+        val openedTrue = ModelJson.decodeFromString<ConnectStart>(
+            """{"loginId":"l-1","kind":"browser","url":"https://linear.app/oauth","openedOnHost":true}""",
+        ) as ConnectStart.Browser
+        assertEquals("l-1", openedTrue.loginId)
+        assertEquals("https://linear.app/oauth", openedTrue.url)
+        assertEquals(true, openedTrue.openedOnHost)
+
+        val openedFalse = ModelJson.decodeFromString<ConnectStart>(
+            """{"loginId":"l-2","kind":"browser","url":"https://linear.app/oauth","openedOnHost":false}""",
+        ) as ConnectStart.Browser
+        assertEquals(false, openedFalse.openedOnHost)
+
+        val legacyOmitted = ModelJson.decodeFromString<ConnectStart>(
+            """{"loginId":"l-3","kind":"browser","url":"https://linear.app/oauth"}""",
+        ) as ConnectStart.Browser
+        assertNull(legacyOmitted.openedOnHost)
     }
 
     @Test

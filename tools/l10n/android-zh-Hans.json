@@ -2496,5 +2496,16 @@
   "Withdraw version %@?": "撤回版本 %@？",
   "Your listing is published and synced to your Marketplace page.": "你的条目已发布，并同步到你的市场主页。",
   "Your publisher handle": "你的发布者名号",
-  "only you": "仅自己"
+  "only you": "仅自己",
+  "%@ opened on %@. Complete sign-in there — this updates by itself.": "已在 %2$@ 上打开 %1$@，请在电脑上完成登录，完成后此处会自动更新。",
+  "Agents can't use %@ until you sign in": "完成登录前，智能体无法使用 %@",
+  "Could not open %@ automatically on %@. Copy the sign-in link and open it in a browser on %@ — this updates by itself.": "无法在 %2$@ 上自动打开 %1$@。请复制登录链接并在 %3$@ 的浏览器中打开，完成后此处会自动更新。",
+  "Couldn't open automatically on %@ — sign-in link copied": "无法在 %@ 上自动打开，已复制登录链接",
+  "Manage terminal apps": "管理终端应用",
+  "Open %@ again": "重新打开 %@",
+  "Opened %@ on %@": "已在 %2$@ 上重新打开 %1$@",
+  "Per-server terminal sync requires a newer version of Kettu on %@. Update Kettu or manage terminal apps directly.": "单服务终端同步需要 %@ 上更新版本的 Kettu。请升级电脑端 Kettu，或直接管理终端应用。",
+  "Terminal apps & backups": "终端应用与备份",
+  "This sign-in session has expired. Close and try signing in again.": "本次登录已过期，请关闭后重新发起登录。",
+  "Turn on to choose which terminal apps sync with Kettu": "开启后可选择要与 Kettu 同步的终端应用"
 }
