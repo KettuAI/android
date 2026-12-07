@@ -58,6 +58,7 @@ class LiveUpdatesController(
         private const val ALLOW_ACTION_REQUEST_CODE = 90013
         private const val DENY_ACTION_REQUEST_CODE = 90014
         private const val OVERVIEW_ACTION_REQUEST_CODE = 90015
+        private const val OPEN_SESSION_ACTION_REQUEST_CODE = 90016
 
         /** Returns true on Android 16 (API 36) and later where Promoted Live Updates are supported. */
         fun supportsPromotedLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
@@ -152,7 +153,13 @@ class LiveUpdatesController(
         val content = buildContent(state, nowMs)
         val planSig = LiveUpdateReducer.planSignature(state.leadPlan, state.leadPlanItems)
         val activeSig = "${state.waitingSessionCount}:${state.waitingRequestCount}:${state.runningSessionCount}:${state.totalActiveCount}"
-        val allowOnceSig = state.leadAllowOnce?.let { "${it.requestId}:${it.optionId}" }
+        val allowOnceSig = buildString {
+            append(state.leadAllowOnce?.let { "${it.requestId}:${it.optionId}" }.orEmpty())
+            append(':')
+            append(state.leadApprovalIsDestructive)
+            append(':')
+            append(state.leadDenyRequestId.orEmpty())
+        }
         val key = RenderKey(
             phase = state.phase,
             leadKey = state.leadKey,
@@ -401,20 +408,22 @@ class LiveUpdatesController(
         when (spec) {
             LiveNotificationActionsSpec.None -> Unit
             is LiveNotificationActionsSpec.Approval -> {
-                val denyPi = KettuNotificationManager.quickActionPendingIntent(
-                    context = context,
-                    action = KettuNotificationManager.ACTION_DENY,
-                    hostId = spec.hostId,
-                    sessionId = spec.sessionId,
-                    requestId = spec.requestId,
-                    optionId = null,
-                    notifId = LIVE_PROMOTED_NOTIFICATION_ID,
-                    requestCode = DENY_ACTION_REQUEST_CODE,
-                )
-                builder.addAction(
-                    Notification.Action.Builder(null, KettuStrings.t("Deny"), denyPi).build(),
-                )
-                if (spec.allowOnceEnabled) {
+                if (spec.requestId.isNotBlank()) {
+                    val denyPi = KettuNotificationManager.quickActionPendingIntent(
+                        context = context,
+                        action = KettuNotificationManager.ACTION_DENY,
+                        hostId = spec.hostId,
+                        sessionId = spec.sessionId,
+                        requestId = spec.requestId,
+                        optionId = null,
+                        notifId = LIVE_PROMOTED_NOTIFICATION_ID,
+                        requestCode = DENY_ACTION_REQUEST_CODE,
+                    )
+                    builder.addAction(
+                        Notification.Action.Builder(null, KettuStrings.t("Deny"), denyPi).build(),
+                    )
+                }
+                if (spec.allowOnceEnabled && spec.optionId.isNotBlank()) {
                     val allowPi = KettuNotificationManager.quickActionPendingIntent(
                         context = context,
                         action = KettuNotificationManager.ACTION_ALLOW_ONCE,
@@ -425,11 +434,20 @@ class LiveUpdatesController(
                         notifId = LIVE_PROMOTED_NOTIFICATION_ID,
                         requestCode = ALLOW_ACTION_REQUEST_CODE,
                     )
-                    // 锁屏点击「允许一次」必须先解锁设备，与普通通知和 iOS 灵动岛保持同等安全红线
+                    // Require device unlock before allowing from the lock screen.
                     builder.addAction(
                         Notification.Action.Builder(null, KettuStrings.t("Allow once"), allowPi)
                             .setAuthenticationRequired(true)
                             .build(),
+                    )
+                }
+                if (spec.openActionEnabled) {
+                    val openPi = buildTapPendingIntent(
+                        LiveTapTarget.Session(spec.hostId, spec.sessionId),
+                        OPEN_SESSION_ACTION_REQUEST_CODE,
+                    )
+                    builder.addAction(
+                        Notification.Action.Builder(null, KettuStrings.t("Open"), openPi).build(),
                     )
                 }
             }
@@ -634,8 +652,9 @@ internal sealed interface LiveNotificationActionsSpec {
         val hostId: String,
         val sessionId: String,
         val requestId: String,
-        val optionId: String,
+        val optionId: String = "",
         val allowOnceEnabled: Boolean,
+        val openActionEnabled: Boolean = false,
     ) : LiveNotificationActionsSpec
 
     data object OpenOverview : LiveNotificationActionsSpec
@@ -658,10 +677,21 @@ internal fun resolveLiveAccentColorArgb(phase: LiveUpdatePhase, palette: KettuCo
     LiveUpdatePhase.IDLE -> palette.fox.toArgb()
 }
 
-/** D3 & D5：根据阶段、隐私脱敏与生物识别锁状态，决定流体云展开卡片上的操作按钮。 */
+/** Resolves expanded Live Update notification actions from phase, privacy, risk, and biometric state. */
 internal fun resolveLiveNotificationActions(state: LiveUpdateState): LiveNotificationActionsSpec = when (state.phase) {
     LiveUpdatePhase.WAITING -> when {
         state.redacted -> LiveNotificationActionsSpec.None
+        state.waitingRequestCount == 1 &&
+            state.leadApprovalIsDestructive &&
+            !state.leadHostId.isNullOrBlank() &&
+            !state.leadSessionId.isNullOrBlank() -> LiveNotificationActionsSpec.Approval(
+                hostId = state.leadHostId,
+                sessionId = state.leadSessionId,
+                requestId = state.leadDenyRequestId.orEmpty(),
+                optionId = "",
+                allowOnceEnabled = false,
+                openActionEnabled = true,
+            )
         state.waitingRequestCount == 1 &&
             state.leadAllowOnce != null &&
             !state.leadHostId.isNullOrBlank() &&
@@ -671,6 +701,7 @@ internal fun resolveLiveNotificationActions(state: LiveUpdateState): LiveNotific
                 requestId = state.leadAllowOnce.requestId,
                 optionId = state.leadAllowOnce.optionId,
                 allowOnceEnabled = !state.requireBiometricForAllow,
+                openActionEnabled = false,
             )
         state.waitingRequestCount > 1 -> LiveNotificationActionsSpec.OpenOverview
         else -> LiveNotificationActionsSpec.None

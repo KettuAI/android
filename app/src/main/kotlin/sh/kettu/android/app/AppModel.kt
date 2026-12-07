@@ -93,6 +93,7 @@ import sh.kettu.kit.model.HomeSequenceOrder
 import sh.kettu.kit.model.homeProjectFoldKey
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.KettuLink
+import sh.kettu.kit.model.PermissionRisk
 import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.RunningSendMode
@@ -101,6 +102,8 @@ import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SiteIconStore
+import sh.kettu.kit.model.ThreadRequest
+import sh.kettu.kit.model.resolvePermissionRisk
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.remote.ACCOUNT_ATTACH_FEATURE
 import sh.kettu.kit.remote.AccountComputer
@@ -521,13 +524,23 @@ class AppModel(val context: Context) {
             }
             val hostName = host.state.value.name
             if (attention.kind == HostAttention.Kind.PERMISSION) {
-                // 缓存主会话最新待审批摘要与 allowOnce 载荷，以便流体云展开卡同步挂载快捷「拒绝 / 允许一次」按钮
+                val cachedDestructiveReq = requests.state.value
+                    .waitingRequestsFor(host.id, attention.sessionId, host.answers.of(attention.sessionId))
+                    .filterIsInstance<ThreadRequest.Permission>()
+                    .firstOrNull { resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE }
+                val isDestructive = attention.isDestructive || cachedDestructiveReq != null
+                val denyRequestId = attention.denyRequestId
+                    ?: attention.allowOnce?.requestId
+                    ?: cachedDestructiveReq?.permission?.requestId
+                val effectiveAllowOnce = if (isDestructive) null else attention.allowOnce
                 val approvalKey = "${host.id}:${attention.sessionId}"
                 val cleanBody = attention.body.trim().takeIf { it.isNotEmpty() }
-                if (attention.allowOnce != null || cleanBody != null) {
+                if (effectiveAllowOnce != null || isDestructive || cleanBody != null) {
                     livePendingApprovalsByKey[approvalKey] = LivePendingApproval(
-                        allowOnce = attention.allowOnce,
+                        allowOnce = effectiveAllowOnce,
                         summary = cleanBody,
+                        isDestructive = isDestructive,
+                        denyRequestId = denyRequestId,
                     )
                     syncWidgetsAndLiveNotifications()
                 }
@@ -537,9 +550,11 @@ class AppModel(val context: Context) {
                     sessionId = attention.sessionId,
                     sessionTitle = attention.title,
                     summary = attention.body,
-                    allowOnce = attention.allowOnce,
+                    allowOnce = effectiveAllowOnce,
                     details = choices.details,
                     requireBiometricForAllow = lock.confirmApprovals.value,
+                    isDestructive = isDestructive,
+                    denyRequestId = denyRequestId,
                 )
             } else {
                 notifications.showSessionNotification(
@@ -758,10 +773,14 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** 仅用于本地 Debug 演示/自动化截图验证：载入完整演示主机数据而不触碰用户真实主机列表。 */
+    /** Loads an offline demo host in debug/benchmark builds without touching real paired hosts. */
     fun loadDemoHostIfEmpty(bench: Boolean = false) {
         if (hostModels.isNotEmpty()) return
-        val demoChannel = FixtureChannel.demo(nowMs = System.currentTimeMillis().toDouble(), bench = bench)
+        val demoChannel = FixtureChannel.demo(
+            nowMs = System.currentTimeMillis().toDouble(),
+            bench = bench,
+            includeInboxSamples = !bench,
+        )
         this.demoChannel = demoChannel
         val demoKnown = KnownHost(
             name = "MacBook Pro",
@@ -2022,6 +2041,25 @@ class AppModel(val context: Context) {
                     livePendingApprovalsByKey.remove(key)
                 }
                 val isTaskArchived = s.task?.taskId?.let { it in archivedTaskIds } == true
+                val pendingApproval = if (isSessionWaiting) {
+                    val base = livePendingApprovalsByKey[key]
+                    val cachedDestructive = requests.state.value
+                        .waitingRequestsFor(h.id, s.id, h.answers.of(s.id))
+                        .filterIsInstance<ThreadRequest.Permission>()
+                        .firstOrNull { resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE }
+                    if (cachedDestructive != null) {
+                        LivePendingApproval(
+                            allowOnce = null,
+                            summary = base?.summary,
+                            isDestructive = true,
+                            denyRequestId = base?.denyRequestId ?: cachedDestructive.permission.requestId,
+                        )
+                    } else {
+                        base
+                    }
+                } else {
+                    null
+                }
                 val snap = LiveSessionSnapshot(
                     hostId = h.id,
                     hostName = hostState.name,
@@ -2044,7 +2082,7 @@ class AppModel(val context: Context) {
                     isShowingInForeground = h.isShowing(s.id),
                     choices = choices,
                     hostOnline = h.isOnline,
-                    pendingApproval = if (isSessionWaiting) livePendingApprovalsByKey[key] else null,
+                    pendingApproval = pendingApproval,
                     hasLiveSnapshot = hostHasLive,
                     hostDisconnectedAtMs = hostDisconnectedAt,
                     hostLastSyncAtMs = hostLastSyncAt,
