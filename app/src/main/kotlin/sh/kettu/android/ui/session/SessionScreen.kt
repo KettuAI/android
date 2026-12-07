@@ -1243,6 +1243,9 @@ fun SessionScreen(
                                         },
                                         onOpenImage = openImage,
                                         onLinkClick = { url -> handleMarkdownLink(url) },
+                                        onOpenSession = { targetSid ->
+                                            onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
+                                        },
                                         onCopied = { app.showToast(KettuStrings.t("Copied")) },
                                         onEditFromHere = if (entry.id in editableEntryIds && !sessionState.rewinding) {
                                             { requestEditFrom(entry.id) }

@@ -1052,6 +1052,9 @@ fun BotChatScreen(
                                             onOpenFile = {},
                                             onOpenImage = openImage,
                                             onLinkClick = ::handleBotLink,
+                                            onOpenSession = { targetSid ->
+                                                onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
+                                            },
                                             onCopied = { app.showToast(KettuStrings.t("Copied")) },
                                         )
 
