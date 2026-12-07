@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CancellationException
@@ -138,6 +140,7 @@ enum class AppPhase { Welcome, Main }
 enum class HomeGroupMode { Status, Project }
 
 /** 跨应用全局状态快照。 */
+@Immutable
 data class AppUiState(
     val phase: AppPhase = AppPhase.Welcome,
     val section: AppSection = AppSection.Sessions,
@@ -227,6 +230,7 @@ private class KeyStoreSecretBridge(private val vault: AndroidSecureStore) : Secr
  * Kettu Android 全局根状态管理器（1:1 复刻 iOS AppModel.swift）。
  * 统一管理多台主机连接、账号与中继、本地离线缓存、生物识别锁、通知/小组件联动与所有持久化设置。
  */
+@Stable
 class AppModel(val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
@@ -382,6 +386,8 @@ class AppModel(val context: Context) {
     init {
         KettuStrings.currentLocale = _state.value.language
         SiteIconRegistry.attach(siteIcons)
+        // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
+        drafts.warmUpAsync()
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()

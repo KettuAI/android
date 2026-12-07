@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -183,10 +184,12 @@ import java.util.Locale
 // ============================================================================
 
 /** 对话流中的渲染单元（支持将连续的思考与工具调用合并为可折叠工作组）。 */
+@Immutable
 internal sealed interface SessionTimelineItem {
     val stableKey: String
     val contentType: String
 
+    @Immutable
     data class WorkGroup(
         val id: String,
         val steps: List<ThreadEntry>,
@@ -195,6 +198,7 @@ internal sealed interface SessionTimelineItem {
         override val contentType: String get() = "work_group"
     }
 
+    @Immutable
     data class Entry(
         val entry: ThreadEntry,
     ) : SessionTimelineItem {
@@ -202,6 +206,7 @@ internal sealed interface SessionTimelineItem {
         override val contentType: String get() = entry::class.simpleName ?: "entry"
     }
 
+    @Immutable
     data class WorkflowCard(
         val suggestion: WorkflowSuggestion,
     ) : SessionTimelineItem {
@@ -210,6 +215,7 @@ internal sealed interface SessionTimelineItem {
     }
 
     /** Per-turn file changes summary card rendered once the turn settles. */
+    @Immutable
     data class Changes(
         val id: String,
         val files: List<TurnFileChange>,
@@ -219,6 +225,7 @@ internal sealed interface SessionTimelineItem {
     }
 
     /** 整轮回复结束后的极简唯一底栏（1:1 对齐 iOS TurnFooter：用时 + 轻量复制/更多图标，绝不每条消息重复堆按钮）。 */
+    @Immutable
     data class TurnFooter(
         val id: String,
         val reply: AgentEntry,
@@ -233,6 +240,7 @@ internal sealed interface SessionTimelineItem {
 /**
  * 增量时间线分组结果，同时产出渲染时间线项目和本地兜底大纲，避免流式期间反复全表扫描。
  */
+@Immutable
 internal data class TimelineGroupResult(
     val items: List<SessionTimelineItem>,
     val localOutline: List<OutlineEntry>,

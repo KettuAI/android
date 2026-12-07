@@ -100,10 +100,12 @@ import kotlin.math.max
 @Composable
 internal fun RequestStoreObserver(
     app: AppModel,
+    isMainPhase: Boolean,
     readingRequests: Boolean,
 ) {
     val appState by app.state.collectAsState()
     val requestSnapshot by app.requests.state.collectAsState()
+    val effectiveReadingRequests = readingRequests || (isMainPhase && requestSnapshot.sheetOpen)
     val hosts = appState.hosts
     val hostStates = hosts.associate { it.id to it.state.collectAsState().value }
 
@@ -112,22 +114,22 @@ internal fun RequestStoreObserver(
         app.requests.syncRoutineHosts(hosts)
     }
 
-    val askTargets = remember(readingRequests, hosts, hostStates, requestSnapshot.routinesByHost) {
-        if (readingRequests) app.requests.collectAskTargets(hosts, hostStates, requestSnapshot) else emptyList()
+    val askTargets = remember(effectiveReadingRequests, hosts, hostStates, requestSnapshot.routinesByHost) {
+        if (effectiveReadingRequests) app.requests.collectAskTargets(hosts, hostStates, requestSnapshot) else emptyList()
     }
-    val taskTargets = remember(readingRequests, hosts, hostStates) {
-        if (readingRequests) app.requests.collectTaskTargets(hosts, hostStates) else emptyList()
+    val taskTargets = remember(effectiveReadingRequests, hosts, hostStates) {
+        if (effectiveReadingRequests) app.requests.collectTaskTargets(hosts, hostStates) else emptyList()
     }
     val askKey = askTargets.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
     val taskKey = taskTargets.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
 
-    LaunchedEffect(readingRequests, askKey) {
-        if (readingRequests && askTargets.isNotEmpty()) {
+    LaunchedEffect(effectiveReadingRequests, askKey) {
+        if (effectiveReadingRequests && askTargets.isNotEmpty()) {
             app.requests.refreshSessionAsks(askTargets)
         }
     }
-    LaunchedEffect(readingRequests, taskKey) {
-        if (readingRequests && taskTargets.isNotEmpty()) {
+    LaunchedEffect(effectiveReadingRequests, taskKey) {
+        if (effectiveReadingRequests && taskTargets.isNotEmpty()) {
             app.requests.refreshTaskViews(taskTargets)
         }
     }
