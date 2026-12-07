@@ -730,8 +730,8 @@ private fun OverviewInboxContent(
         if (allWaitingEntries.isNotEmpty()) {
             val chips = listOf(
                 InboxRequestFilter.All to KettuStrings.t("All"),
-                InboxRequestFilter.Permissions to KettuStrings.t("Permissions"),
-                InboxRequestFilter.Questions to KettuStrings.t("Questions"),
+                InboxRequestFilter.Permissions to KettuStrings.t("Permissions (inbox)"),
+                InboxRequestFilter.Questions to KettuStrings.t("Questions (inbox)"),
                 InboxRequestFilter.Plans to KettuStrings.t("Plans"),
             )
             LazyRow(
