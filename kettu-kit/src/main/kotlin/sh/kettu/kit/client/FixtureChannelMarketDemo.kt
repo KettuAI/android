@@ -1100,7 +1100,7 @@ internal fun registerMarketplaceDemo(channel: FixtureChannel, nowMs: Double) {
     channel.respondOk("market.acceptMcpTools")
 
     channel.handle("market.checkFolder") { params ->
-        val path = params.str("path").orEmpty()
+        val path = params.str("path").orEmpty().ifBlank { "~/.kettu/workflows/worktree-cleanup.yaml" }
         buildJsonObject {
             put("problems", JsonArray(emptyList()))
             put(
@@ -1112,6 +1112,7 @@ internal fun registerMarketplaceDemo(channel: FixtureChannel, nowMs: Double) {
                     put("version", "1.1.0")
                     put("visibility", "public")
                     put("notes", "Check stale branches safely")
+                    put("folder", path)
                     put("bytes", 4200)
                     put(
                         "item",
@@ -1122,10 +1123,25 @@ internal fun registerMarketplaceDemo(channel: FixtureChannel, nowMs: Double) {
                             put("description", "Find stale worktrees and branches, show what would go, remove them once you agree.")
                         },
                     )
-                    put("files", JsonArray(listOf(buildJsonObject { put("path", path.ifBlank { "workflow.yaml" }); put("size", 4200) })))
+                    put("files", JsonArray(listOf(buildJsonObject { put("path", path); put("size", 4200) })))
                     put("adds", JsonArray(listOf(buildJsonObject { put("label", "steps"); put("items", JsonArray(listOf(JsonPrimitive("Scan"), JsonPrimitive("Confirm"), JsonPrimitive("Remove")))) })))
                 },
             )
+        }
+    }
+
+    channel.handle("market.publishFolder") { _ ->
+        buildJsonObject {
+            put("id", "lst-worktree-cleanup")
+            put("slug", "worktree-cleanup")
+            put("kind", "workflow")
+            put("name", "Worktree cleanup")
+            put("description", "Find stale worktrees and branches, show what would go, remove them once you agree.")
+            put("visibility", "public")
+            put("standing", "listed")
+            put("installs", buildJsonObject { put("total", 86); put("week", 31); put("daily", JsonArray(emptyList())) })
+            put("versions", JsonArray(emptyList()))
+            put("held", "1.1.0")
         }
     }
 }
