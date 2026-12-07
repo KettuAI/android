@@ -185,7 +185,6 @@ import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.UnsentMessage
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.activeSpeed
-import sh.kettu.kit.model.holding
 import sh.kettu.kit.model.lengthMs
 import sh.kettu.kit.model.model
 import sh.kettu.kit.model.plainText
@@ -193,7 +192,6 @@ import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import sh.kettu.kit.model.scope
 import sh.kettu.kit.model.shownEffortLabel
 import sh.kettu.kit.model.switches
-import sh.kettu.kit.model.tightest
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -637,17 +635,16 @@ fun ComposerTray(
         }
     }
 
-    // Resolve the tightest plan-limit window isolated to the active model pool
+    // 当前会话原智能体（上下文、流式插话与 Prompt 缓存归属始终保持原智能体）
     val currentAgent = remember(agentId, hostState.agents) {
         hostState.agents.firstOrNull { it.id == agentId }
     }
-    val activeModelForLimits = remember(modelOption, sessionState.pendingSwitchAgentId, summary?.model) {
-        modelOption
-            ?: if (sessionState.pendingSwitchAgentId == null) {
-                ConfigOption.modelOption(null, summary?.model)
-            } else {
-                null
-            }
+    // 待切换智能体时若本地尚未缓存目标智能体的启动配置，在线静默拉取一次以准确匹配其模型限额池
+    LaunchedEffect(sessionState.pendingSwitchAgentId, isOnline) {
+        val targetId = sessionState.pendingSwitchAgentId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (isOnline && hostState.agentOptions.none { it.agentId == targetId }) {
+            host.refreshAgentOptions()
+        }
     }
     val usage = sessionState.sessionUsage
 
@@ -853,10 +850,25 @@ fun ComposerTray(
                 delay(waitMs)
             }
         }
-        val tightestLimitWindow = remember(currentAgent, activeModelForLimits, cacheNowMs) {
-            currentAgent?.limits
-                ?.holding(activeModelForLimits)
-                ?.tightest(cacheNowMs.toDouble())
+        // 底栏限额胶囊：待切换智能体时跟随目标智能体及其模型池，避免与旧智能体限额错配
+        val tightestLimitWindow = remember(
+            agentId,
+            sessionState.pendingSwitchAgentId,
+            hostState.agents,
+            modelOption,
+            summary?.model,
+            hostState.agentOptions,
+            cacheNowMs,
+        ) {
+            resolveComposerTightestLimitWindow(
+                sessionAgentId = agentId,
+                pendingSwitchAgentId = sessionState.pendingSwitchAgentId,
+                agents = hostState.agents,
+                sessionModelOption = modelOption,
+                summaryModel = summary?.model,
+                agentOptions = hostState.agentOptions,
+                nowMs = cacheNowMs.toDouble(),
+            )
         }
         val promptCacheIndicator = remember(
             promptCacheSnapshot,
