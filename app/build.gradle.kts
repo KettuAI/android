@@ -69,6 +69,11 @@ android {
     }
 }
 
+composeCompiler {
+    // 声明 :kettu-kit 跨模块纯不可变数据类稳定性，减少 Compose 编译器保守全量重组
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 baselineProfile {
     // The profiles are generated on a device by hand and committed, so a release build needs none.
     automaticGenerationDuringBuild = false

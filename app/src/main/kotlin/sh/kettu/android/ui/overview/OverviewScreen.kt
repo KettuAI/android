@@ -89,6 +89,7 @@ import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.formatElapsedSince
 import sh.kettu.android.ui.home.formatRelativeClock
 import sh.kettu.android.ui.home.formatShortAgo
+import sh.kettu.android.ui.home.hostHomeDerivedCache
 import sh.kettu.android.ui.home.isWaitingUser
 import sh.kettu.android.ui.home.isWorking
 import sh.kettu.android.ui.home.projectDisplayName
@@ -208,12 +209,11 @@ internal fun classifyOverviewBucket(
     }
 }
 
-/** 计算主顶栏 Overview 按钮待处理角标数（所有主机 NeedsYou 总和）。 */
+/** 计算主顶栏 Overview 按钮待处理角标数（所有主机 NeedsYou 总和，复用单槽建树缓存）。 */
 internal fun computeOverviewAttentionCount(hosts: List<Pair<sh.kettu.android.app.HostModel, sh.kettu.android.app.HostUiState>>): Int {
     var count = 0
     for ((host, state) in hosts) {
-        val nodes = buildHostHomeTree(host, state)
-        count += nodes.count { it.needsYou }
+        count += hostHomeDerivedCache(host, state).overviewAttentionCount
     }
     return count
 }
@@ -511,7 +511,7 @@ private fun OverviewInboxContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (needsYou.isEmpty() && ready.isEmpty()) {
-            item(key = "inbox_clear") {
+            item(key = "inbox_clear", contentType = "overview_inbox_clear") {
                 KettuCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -544,14 +544,14 @@ private fun OverviewInboxContent(
         }
 
         if (needsYou.isNotEmpty()) {
-            item(key = "hdr_needs") {
+            item(key = "hdr_needs", contentType = "overview_section_header") {
                 KettuSectionHeader(
                     title = KettuStrings.t("Needs you"),
                     count = needsYou.size,
                     modifier = Modifier.padding(horizontal = 0.dp),
                 )
             }
-            items(needsYou, key = { "needs/${it.id}" }) { item ->
+            items(needsYou, key = { "needs/${it.id}" }, contentType = { "overview_work_card" }) { item ->
                 OverviewWorkCard(
                     item = item,
                     multipleHosts = multipleHosts,
@@ -565,14 +565,14 @@ private fun OverviewInboxContent(
         }
 
         if (ready.isNotEmpty()) {
-            item(key = "hdr_ready") {
+            item(key = "hdr_ready", contentType = "overview_section_header") {
                 KettuSectionHeader(
                     title = KettuStrings.t("Ready to deliver"),
                     count = ready.size,
                     modifier = Modifier.padding(horizontal = 0.dp),
                 )
             }
-            items(ready, key = { "ready/${it.id}" }) { item ->
+            items(ready, key = { "ready/${it.id}" }, contentType = { "overview_work_card" }) { item ->
                 OverviewWorkCard(
                     item = item,
                     multipleHosts = multipleHosts,
@@ -586,7 +586,7 @@ private fun OverviewInboxContent(
         }
 
         if (running.isNotEmpty()) {
-            item(key = "fold_running") {
+            item(key = "fold_running", contentType = "overview_fold_row") {
                 OverviewFoldRow(
                     title = KettuStrings.t("Running"),
                     count = running.size,
@@ -596,7 +596,7 @@ private fun OverviewInboxContent(
                 )
             }
             if (runningExpanded) {
-                items(running, key = { "run/${it.id}" }) { item ->
+                items(running, key = { "run/${it.id}" }, contentType = { "overview_work_card" }) { item ->
                     OverviewWorkCard(
                         item = item,
                         multipleHosts = multipleHosts,
@@ -611,7 +611,7 @@ private fun OverviewInboxContent(
         }
 
         if (stopped.isNotEmpty()) {
-            item(key = "fold_stopped") {
+            item(key = "fold_stopped", contentType = "overview_fold_row") {
                 OverviewFoldRow(
                     title = KettuStrings.t("Stopped"),
                     count = stopped.size,
@@ -621,7 +621,7 @@ private fun OverviewInboxContent(
                 )
             }
             if (stoppedExpanded) {
-                items(stopped, key = { "stop/${it.id}" }) { item ->
+                items(stopped, key = { "stop/${it.id}" }, contentType = { "overview_work_card" }) { item ->
                     OverviewWorkCard(
                         item = item,
                         multipleHosts = multipleHosts,
@@ -758,7 +758,7 @@ private fun OverviewFlowContent(
                     } else {
                         sampleNode.hostState.projectIcon(sampleNode.projectPath)
                     }
-                    item(key = "proj_hdr/$project") {
+                    item(key = "proj_hdr/$project", contentType = "overview_project_header") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -790,7 +790,7 @@ private fun OverviewFlowContent(
                             )
                         }
                     }
-                    items(groupItems, key = { "flow/${it.id}" }) { item ->
+                    items(groupItems, key = { "flow/${it.id}" }, contentType = { "overview_work_card" }) { item ->
                         OverviewWorkCard(
                             item = item,
                             multipleHosts = multipleHosts,
@@ -816,14 +816,14 @@ private fun OverviewFlowContent(
                 bucketsOrder.forEach { (bucket, title) ->
                     val list = filtered.filter { it.bucket == bucket }
                     if (list.isNotEmpty()) {
-                        item(key = "bucket_hdr/${bucket.name}") {
+                        item(key = "bucket_hdr/${bucket.name}", contentType = "overview_section_header") {
                             KettuSectionHeader(
                                 title = title,
                                 count = list.size,
                                 modifier = Modifier.padding(horizontal = 0.dp),
                             )
                         }
-                        items(list, key = { "flow/${it.id}" }) { item ->
+                        items(list, key = { "flow/${it.id}" }, contentType = { "overview_work_card" }) { item ->
                             OverviewWorkCard(
                                 item = item,
                                 multipleHosts = multipleHosts,
@@ -1134,7 +1134,7 @@ private fun OverviewTimelineContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // 顶部 2 小时时间刻度轴头
-        item(key = "tl_axis") {
+        item(key = "tl_axis", contentType = "overview_timeline_axis") {
             KettuCard(padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1158,7 +1158,7 @@ private fun OverviewTimelineContent(
             }
         }
 
-        items(sorted, key = { "tl/${it.id}" }) { item ->
+        items(sorted, key = { "tl/${it.id}" }, contentType = { "overview_timeline_row" }) { item ->
             val selected = selectedId == item.id
             val barColor = when (item.bucket) {
                 OverviewBucket.Running -> colors.fox

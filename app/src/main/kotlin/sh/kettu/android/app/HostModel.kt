@@ -1,5 +1,7 @@
 package sh.kettu.android.app
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -211,6 +213,7 @@ data class HostUpdateBadge(
 }
 
 /** 单台已配对电脑的响应式 UI 状态快照。 */
+@Immutable
 data class HostUiState(
     val id: String,
     val name: String,
@@ -337,13 +340,14 @@ data class HostUiState(
         get() = closingReason == ClosingReason.UPDATE_HOST && linkVisual != HostLinkVisual.Online
 
     /** Active non-archived Bot work sessions waiting for user approval or input. */
-    val waitingBotWorkSessions: List<SessionSummary>
-        get() = sessions.filter {
+    val waitingBotWorkSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        sessions.filter {
             it.isBotWork &&
                 it.prepared == null &&
                 !isSessionArchived(it.id) &&
                 (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION)
         }
+    }
 
     /** Number of active waiting Bot work sessions owned by [botId] on this host. */
     fun waitingBotWorkCount(botId: String): Int =
@@ -439,35 +443,53 @@ data class HostUiState(
         }
     }
     /** 当前快照下的会话 ID 索引表，用于高效递归检测祖先归档状态。 */
-    private val sessionsById: Map<String, SessionSummary> by lazy(LazyThreadSafetyMode.NONE) {
+    private val sessionsById: Map<String, SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         sessions.associateBy { it.id }
     }
+
+    /** 按 ID 以 O(1) 查找当前快照内的会话摘要。 */
+    fun session(sessionId: String): SessionSummary? = sessionsById[sessionId]
 
     /** 判断指定会话自身或其任一祖先是否已归档（桌面端整树归档仅在父会话记录 `archivedAt`）。 */
     fun isSessionArchived(sessionId: String): Boolean =
         isSessionArchived(sessionsById, sessionId)
 
     /** 默认会话列表展示的顶层未归档会话（排除已归档、祖先已归档、预热会话及 Routine/Task）。 */
-    val visibleSessions: List<SessionSummary>
-        get() = filterVisibleSessions(sessionsById)
+    val visibleSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        filterVisibleSessions(sessionsById)
+    }
 
     /** 全部活跃的用户发起会话（包含未随父归档的子会话，排除预热会话与 Subagent/Routine/Task）。 */
-    val activeUserSessions: List<SessionSummary>
-        get() = filterActiveUserSessions(sessionsById)
+    val activeUserSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        filterActiveUserSessions(sessionsById)
+    }
 
     /** 归档会话页展示的会话列表（按归档时间降序，排除 Subagent 与随父一并隐藏的子会话）。 */
-    val archivedSessions: List<SessionSummary>
-        get() = filterArchivedSessions(sessionsById)
+    val archivedSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        filterArchivedSessions(sessionsById)
+    }
 
     /** 处于活跃等待用户回答的请求总数（排除自身或祖先已归档及预热会话）。 */
-    val waitingCount: Int
-        get() = sessions.filter { it.prepared == null && !isSessionArchived(it.id) }.sumOf { it.permissionCount }
+    val waitingCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var total = 0
+        for (s in sessions) {
+            if (s.prepared == null && !isSessionArchived(s.id)) {
+                total += s.permissionCount
+            }
+        }
+        total
+    }
 
     /** 正在运行（且不含等你的）活跃会话数（排除自身或祖先已归档及预热会话）。 */
-    val runningCount: Int
-        get() = sessions.count {
-            it.status.isRunning && it.permissionCount == 0 && it.prepared == null && !isSessionArchived(it.id)
+    val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var count = 0
+        for (s in sessions) {
+            if (s.status.isRunning && s.permissionCount == 0 && s.prepared == null && !isSessionArchived(s.id)) {
+                count++
+            }
         }
+        count
+    }
 
     /** 当前是否正在经由直连接入。 */
     val isDirectReach: Boolean
@@ -575,6 +597,7 @@ data class HostUiState(
  * 单台 Kettu 主机的运行时控制器（1:1 复刻 iOS HostModel.swift）。
  * 封装加密通道 `RemoteChannel`（或测试 `FixtureChannel`）、`HostClient`、离线缓存、会话状态池与实时负载轮询。
  */
+@Stable
 class HostModel(
     val knownHost: KnownHost,
     val channel: HostChannel,
@@ -599,6 +622,9 @@ class HostModel(
     }
 
     val id: String = knownHost.id
+    /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */
+    @Volatile
+    internal var homeDerivedCache: Any? = null
     val remote: RemoteChannel? = channel as? RemoteChannel
     val client = HostClient(channel)
     val terminals = TerminalClient(channel)
