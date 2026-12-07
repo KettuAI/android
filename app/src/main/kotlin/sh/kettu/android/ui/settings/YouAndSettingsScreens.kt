@@ -146,6 +146,8 @@ import sh.kettu.android.ui.common.kettuHazeSource
 import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.HostBanner
+import sh.kettu.android.ui.hosts.OwnRelayDiscoverySetupSheet
+import sh.kettu.android.ui.hosts.formatOwnRelayDiscoverySummary
 import sh.kettu.android.ui.hosts.routePillColors
 import sh.kettu.kit.account.AccountClient
 import sh.kettu.kit.account.AccountStatus
@@ -2940,6 +2942,7 @@ private fun ConnectionSettingsSubScreen(
     val snapshot by app.regionSnapshot.collectAsState()
     var measuring by remember { mutableStateOf(false) }
     var showRegionPicker by remember { mutableStateOf(false) }
+    var showOwnRelayDiscoverySheet by remember { mutableStateOf(false) }
 
     // Normalize any legacy global Own relay preference back to Automatic on entry.
     LaunchedEffect(ui.preferredRelay) {
@@ -3112,6 +3115,52 @@ private fun ConnectionSettingsSubScreen(
                 }
             }
 
+            // 2.5 自建中继免账号发现管理区（未登录官方账号同样可用）
+            item(key = "conn_own_relay_discovery") {
+                val savedDiscovery = ui.ownRelayDiscovery
+                SettingsGroupSection(
+                    header = KettuStrings.t("Self-hosted relay discovery"),
+                    footer = KettuStrings.t(
+                        "Access key is stored encrypted on this device and only sent to your own relay when listing computers.",
+                    ),
+                ) {
+                    if (savedDiscovery == null) {
+                        SettingsItemRow(
+                            title = KettuStrings.t("Find on your own relay"),
+                            subtitle = KettuStrings.t(
+                                "Save your kettu-relay link to discover online computers without a Kettu account.",
+                            ),
+                            icon = KettuIcon.Relay,
+                            value = KettuStrings.t("Set up (action)"),
+                            valueColor = colors.control,
+                            showChevron = true,
+                            onClick = { showOwnRelayDiscoverySheet = true },
+                        )
+                    } else {
+                        SettingsItemRow(
+                            title = savedDiscovery.displayName,
+                            subtitle = formatOwnRelayDiscoverySummary(savedDiscovery),
+                            icon = KettuIcon.Relay,
+                            value = KettuStrings.t("Change"),
+                            valueColor = colors.control,
+                            showChevron = true,
+                            onClick = { showOwnRelayDiscoverySheet = true },
+                        )
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = KettuStrings.t("Remove saved relay"),
+                            icon = KettuIcon.Trash,
+                            iconTint = colors.dangerStrong,
+                            titleColor = colors.dangerStrong,
+                            onClick = {
+                                app.clearOwnRelayDiscovery()
+                                app.showToast(KettuStrings.t("Cleared"))
+                            },
+                        )
+                    }
+                }
+            }
+
             // 3. Connected computers route status summary list (tapping navigates to computer detail)
             if (hostPairs.isNotEmpty()) {
                 item(key = "conn_hosts_now") {
@@ -3238,6 +3287,22 @@ private fun ConnectionSettingsSubScreen(
                 app.setPreferredRelay(next)
             },
             onDismiss = { showRegionPicker = false },
+        )
+    }
+
+    if (showOwnRelayDiscoverySheet) {
+        OwnRelayDiscoverySetupSheet(
+            summary = ui.ownRelayDiscovery,
+            onSave = { link -> app.saveOwnRelayDiscovery(link) },
+            onClear = {
+                app.clearOwnRelayDiscovery()
+                app.showToast(KettuStrings.t("Cleared"))
+            },
+            onSaved = {
+                showOwnRelayDiscoverySheet = false
+                app.showToast(KettuStrings.t("Self-hosted relay saved"))
+            },
+            onDismiss = { showOwnRelayDiscoverySheet = false },
         )
     }
 }
