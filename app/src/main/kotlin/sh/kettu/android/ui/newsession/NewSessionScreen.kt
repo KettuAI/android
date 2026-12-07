@@ -3,6 +3,10 @@ package sh.kettu.android.ui.newsession
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,6 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -77,6 +83,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -124,6 +131,7 @@ import sh.kettu.android.ui.composer.ComposerModeIconButton
 import sh.kettu.android.ui.composer.ComposerPlusButton
 import sh.kettu.android.ui.composer.ComposerSendFace
 import sh.kettu.android.ui.composer.HorizontalFitOrCompact
+import sh.kettu.android.ui.composer.InlineSlashCommandPopup
 import sh.kettu.android.ui.composer.KettuGlassComposerTray
 import sh.kettu.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
 import sh.kettu.android.ui.composer.MAX_PROMPT_BYTES
@@ -131,8 +139,13 @@ import sh.kettu.android.ui.composer.ModelComposerPill
 import sh.kettu.android.ui.composer.PermissionModeSheet
 import sh.kettu.android.ui.composer.PlusSheetActionRow
 import sh.kettu.android.ui.composer.SendFace
+import sh.kettu.android.ui.composer.SlashCommandsSheet
+import sh.kettu.android.ui.composer.applySlashCommandSelection
 import sh.kettu.android.ui.composer.estimatePromptBytes
+import sh.kettu.android.ui.composer.filterSlashCommands
+import sh.kettu.android.ui.composer.findActiveSlashTrigger
 import sh.kettu.android.ui.composer.pickMode
+import sh.kettu.android.ui.composer.programmaticDraftValue
 import sh.kettu.android.ui.composer.readUriAttachment
 import sh.kettu.android.ui.composer.rememberCameraAttachmentPicker
 import sh.kettu.android.ui.composer.rememberMultiAttachmentPickers
@@ -316,8 +329,12 @@ fun NewSessionScreen(
     var stepPinsExpanded by remember { mutableStateOf(false) }
     val stepPins = remember(selectedWorkflowId) { mutableStateMapOf<String, StepPick>() }
 
-    // Draft text, staged attachments (shared + in-screen picked), and submit state
-    var draft by remember(target.draft) { mutableStateOf(target.draft) }
+    // 草稿编辑状态（含光标选区与 IME composing）、待发送附件与提交状态
+    var draftFieldValue by remember(target.draft) {
+        mutableStateOf(programmaticDraftValue(target.draft))
+    }
+    val draft = draftFieldValue.text
+    val editorFocusRequester = remember { FocusRequester() }
     val attachmentsController = remember(scope, appContext) {
         NewSessionAttachmentsController(
             scope = scope,
@@ -339,8 +356,50 @@ fun NewSessionScreen(
     var showFolderBrowser by remember { mutableStateOf(false) }
     var showWorktreeSheet by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
+    var showCommandsSheet by remember { mutableStateOf(false) }
     var showModeSheet by remember { mutableStateOf(false) }
     var showOptionsSheet by remember { mutableStateOf(false) }
+
+    // 基于当前电脑、项目与智能体解析可用斜杠命令与 Skill 列表，并接入 `/` 实时触发过滤
+    val availableSlashCommands = remember(
+        selectedHostState?.prepared,
+        selectedHostState?.kettuCommands,
+        preparedState.preparedForKey,
+        startKey,
+        selectedAgentId,
+        composeKind,
+    ) {
+        resolveNewSessionSlashCommands(
+            prepared = selectedHostState?.prepared,
+            preparedForKey = preparedState.preparedForKey,
+            expectedKey = startKey,
+            agentId = selectedAgentId,
+            kettuCommands = selectedHostState?.kettuCommands.orEmpty(),
+            isWorkflowMode = composeKind == ComposeKind.Workflow,
+        )
+    }
+    LaunchedEffect(selectedHost?.id, isOnline, composeKind) {
+        val h = selectedHost ?: return@LaunchedEffect
+        if (!isOnline || composeKind != ComposeKind.Session) return@LaunchedEffect
+        h.refreshKettuCommands()
+    }
+    val activeSlashTrigger = remember(draftFieldValue, availableSlashCommands, composeKind) {
+        if (composeKind != ComposeKind.Session) {
+            null
+        } else {
+            findActiveSlashTrigger(draftFieldValue, availableSlashCommands)
+        }
+    }
+    LaunchedEffect(activeSlashTrigger != null, selectedHost?.id, isOnline, composeKind) {
+        val h = selectedHost ?: return@LaunchedEffect
+        if (activeSlashTrigger != null && isOnline && composeKind == ComposeKind.Session) {
+            h.refreshKettuCommands()
+        }
+    }
+    val inlineSlashCommands = remember(activeSlashTrigger, availableSlashCommands) {
+        val trigger = activeSlashTrigger ?: return@remember emptyList()
+        filterSlashCommands(availableSlashCommands, trigger.query, limit = 8)
+    }
 
     LaunchedEffect(composeKind, selectedHost?.id, selectedAgentId) {
         // 切换电脑、智能体或模式时清理旧的发送失败横幅，避免误导。
@@ -350,6 +409,7 @@ fun NewSessionScreen(
     LaunchedEffect(composeKind) {
         if (composeKind == ComposeKind.Workflow) {
             showAttachSheet = false
+            showCommandsSheet = false
             showModeSheet = false
         }
     }
@@ -1116,6 +1176,27 @@ fun NewSessionScreen(
                 )
             }
 
+            // 复用已有会话的内联 `/` 斜杠命令与 Skill 候选浮层，点选时仅插入或替换触发段，保留原正文草稿
+            AnimatedVisibility(
+                visible = inlineSlashCommands.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                InlineSlashCommandPopup(
+                    commands = inlineSlashCommands,
+                    onPick = { cmd ->
+                        draftFieldValue = applySlashCommandSelection(
+                            current = draftFieldValue,
+                            chosen = cmd,
+                            availableCommands = availableSlashCommands,
+                            trigger = activeSlashTrigger,
+                        )
+                        errorText = null
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                )
+            }
+
             KettuGlassComposerTray(
                 modifier = Modifier.padding(top = 4.dp),
             ) {
@@ -1163,9 +1244,9 @@ fun NewSessionScreen(
                                 (selectedWorkflow != null && selectedProjectPath != null && attachmentsState.isEmpty)
                             )
                     BasicTextField(
-                        value = draft,
+                        value = draftFieldValue,
                         onValueChange = {
-                            draft = it
+                            draftFieldValue = it
                             errorText = null
                         },
                         textStyle = KettuType.body.copy(color = colors.ink),
@@ -1184,6 +1265,7 @@ fun NewSessionScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(editorFocusRequester)
                             .onPreviewKeyEvent { keyEvent ->
                                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 if (keyEvent.key != Key.Enter && keyEvent.key != Key.NumPadEnter) {
@@ -1192,7 +1274,7 @@ fun NewSessionScreen(
                                 val action = ReturnKeyPolicy.resolveHardwareReturn(
                                     returnToSend = ui.returnToSend,
                                     hasSubmitHandler = canReturnSubmit,
-                                    isComposing = false,
+                                    isComposing = draftFieldValue.composition != null,
                                     modifiers = ReturnKeyModifiers(
                                         shift = keyEvent.isShiftPressed,
                                         alt = keyEvent.isAltPressed,
@@ -1408,10 +1490,11 @@ fun NewSessionScreen(
         }
     }
 
-    // Attachment picker sheet (photo library, camera, local files)
+    // Attachment picker sheet (photo library, camera, local files, slash commands)
     if (showAttachSheet && composeKind == ComposeKind.Session) {
         NewSessionAttachmentSheet(
             hasCamera = cameraPicker.isAvailable,
+            hasCommands = availableSlashCommands.isNotEmpty(),
             onPickImages = {
                 showAttachSheet = false
                 attachmentPickers.pickImages()
@@ -1424,7 +1507,33 @@ fun NewSessionScreen(
                 showAttachSheet = false
                 attachmentPickers.pickFiles()
             },
+            onOpenCommands = {
+                showAttachSheet = false
+                selectedHost?.takeIf { isOnline }?.let { h ->
+                    scope.launch { h.refreshKettuCommands() }
+                }
+                showCommandsSheet = true
+            },
             onDismiss = { showAttachSheet = false },
+        )
+    }
+
+    // 复用已有会话的斜杠命令与 Skill 选择弹窗，点选时保留原有正文草稿
+    if (showCommandsSheet && composeKind == ComposeKind.Session) {
+        SlashCommandsSheet(
+            commands = availableSlashCommands,
+            onPick = { cmd ->
+                draftFieldValue = applySlashCommandSelection(
+                    current = draftFieldValue,
+                    chosen = cmd,
+                    availableCommands = availableSlashCommands,
+                )
+                errorText = null
+                showCommandsSheet = false
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                runCatching { editorFocusRequester.requestFocus() }
+            },
+            onDismiss = { showCommandsSheet = false },
         )
     }
 
@@ -1493,9 +1602,11 @@ fun NewSessionScreen(
 @Composable
 private fun NewSessionAttachmentSheet(
     hasCamera: Boolean,
+    hasCommands: Boolean,
     onPickImages: () -> Unit,
     onTakePhoto: () -> Unit,
     onPickFiles: () -> Unit,
+    onOpenCommands: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -1539,6 +1650,14 @@ private fun NewSessionAttachmentSheet(
                 subtitle = KettuStrings.t("Upload files to the host"),
                 onClick = onPickFiles,
             )
+            if (hasCommands) {
+                PlusSheetActionRow(
+                    icon = KettuIcon.Slash,
+                    title = KettuStrings.t("Slash commands"),
+                    subtitle = KettuStrings.t("Browse available session commands"),
+                    onClick = onOpenCommands,
+                )
+            }
         }
     }
 }

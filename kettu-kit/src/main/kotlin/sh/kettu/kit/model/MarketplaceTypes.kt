@@ -2038,9 +2038,13 @@ data class CommandRun(
     val sent: String,
 )
 
-/** 将文件命令与 Agent 自带斜杠命令合并，遇重名时自动为文件命令加上前缀。 */
+/** 将文件命令与 Agent 自带斜杠命令合并，遇重名时自动为文件命令加上前缀，并对 Agent 自身重复项稳定去重。 */
 fun List<SlashCommand>.mergedWithKettu(kettu: List<KettuCommand>): List<SlashCommand> {
-    val agentNames = map { it.name }.toSet()
+    val dedupedAgent = LinkedHashMap<String, SlashCommand>()
+    for (command in this) {
+        dedupedAgent.putIfAbsent(command.name, command)
+    }
+    val agentNames = dedupedAgent.keys
     val counts = kettu.groupingBy { it.name }.eachCount()
     val files = kettu.map { cmd ->
         val clash = cmd.name in agentNames || (counts[cmd.name] ?: 0) > 1
@@ -2051,7 +2055,7 @@ fun List<SlashCommand>.mergedWithKettu(kettu: List<KettuCommand>): List<SlashCom
             source = CommandSource.from(cmd.origin),
         )
     }
-    return files + this
+    return files + dedupedAgent.values
 }
 
 /** 角色对新建会话的建议配置。 */

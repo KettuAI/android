@@ -88,6 +88,7 @@ import sh.kettu.kit.client.deleteTask as rpcDeleteTask
 import sh.kettu.kit.client.hostDetails
 import sh.kettu.kit.client.hostSettings
 import sh.kettu.kit.client.issue
+import sh.kettu.kit.client.kettuCommands
 import sh.kettu.kit.client.moveProject as rpcMoveProject
 import sh.kettu.kit.client.noProject as rpcNoProject
 import sh.kettu.kit.client.pluginRefs
@@ -160,6 +161,7 @@ import sh.kettu.kit.model.HostLoad
 import sh.kettu.kit.model.HostLoadProtocol
 import sh.kettu.kit.model.HostUpdateStatus
 import sh.kettu.kit.model.HostUpdateTracker
+import sh.kettu.kit.model.KettuCommand
 import sh.kettu.kit.model.LiveLoad
 import sh.kettu.kit.model.NoProject
 import sh.kettu.kit.model.OpenRequests
@@ -279,6 +281,8 @@ data class HostUiState(
     val planLimits: List<PlanLimit> = emptyList(),
     /** Installed plugin `@` mention & link-card sources returned by `plugins.refs`. */
     val pluginRefSources: List<PluginRefSource> = emptyList(),
+    /** 主机插件与用户目录提供的 Kettu 斜杠命令（来自 `commands.list`）。 */
+    val kettuCommands: List<KettuCommand> = emptyList(),
     /** Open desktop browser tabs attached to each session (from `browser.tabs` RPC and events). */
     val browserTabsBySession: Map<String, List<SessionBrowserTab>> = emptyMap(),
     /** Other connected windows/devices currently viewing each session (from `session.viewers` events). */
@@ -1288,6 +1292,7 @@ class HostModel(
                         ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                     if (otherEventName == "plugins.changed") {
                         scope.launch { refreshPluginRefs() }
+                        scope.launch { refreshKettuCommands() }
                     }
                     SessionViewer.fromEvent(parsed.json)?.let { (sid, viewers) ->
                         _state.update { cur ->
@@ -1996,6 +2001,14 @@ class HostModel(
         return refs
     }
 
+    /** 刷新主机插件与用户目录提供的 Kettu 斜杠命令（旧宿主不支持时静默忽略）。 */
+    suspend fun refreshKettuCommands(): List<KettuCommand> {
+        if (!isOnline) return _state.value.kettuCommands
+        val commands = runCatching { client.kettuCommands() }.getOrNull() ?: return _state.value.kettuCommands
+        _state.update { cur -> if (cur.kettuCommands == commands) cur else cur.copy(kettuCommands = commands) }
+        return commands
+    }
+
     /** Returns the cached open desktop browser tabs for [sessionId]. */
     fun browserTabs(sessionId: String): List<SessionBrowserTab> = browserTabsTracker.tabs(sessionId)
 
@@ -2057,6 +2070,7 @@ class HostModel(
         }
         runCatching { client.hostSettings() }.getOrNull()?.let { applyCloudEnabled(it.cloudEnabled) }
         runCatching { refreshPluginRefs() }
+        runCatching { refreshKettuCommands() }
         val supportsUpdates = details?.updates ?: _state.value.hostDetails?.updates ?: true
         val latest = if (supportsUpdates) {
             runCatching { client.updateStatus() }.getOrNull()
