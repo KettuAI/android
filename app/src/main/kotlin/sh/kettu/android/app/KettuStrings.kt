@@ -8576,5 +8576,13 @@ object KettuStrings {
         m["Terminal apps & backups"] = "终端应用与备份"
         m["This sign-in session has expired. Close and try signing in again."] = "本次登录已过期，请关闭后重新发起登录。"
         m["Turn on to choose which terminal apps sync with Kettu"] = "开启后可选择要与 Kettu 同步的终端应用"
+        // Bot 工作审批在主对话内直提与引导文案
+        m["Respond to this request in the Bot's chat."] = "请在 Bot 的主对话里处理这个请求。"
+        m["Open main chat"] = "前往主对话审批"
+        m["Handle in %@"] = "前往 %@ 主对话审批"
+        m["Loading approval…"] = "正在加载审批…"
+        m["Approval details haven't synced yet. Refresh to retry."] = "审批详情尚未同步，请刷新重试。"
+        m["Review below"] = "在下方审批"
+        m["Approve this request on the computer hosting %@."] = "请在托管 %@ 的电脑上处理此请求。"
     }
 }

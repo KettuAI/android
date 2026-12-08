@@ -7,11 +7,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.answerCall
 import sh.kettu.kit.client.FixtureChannel
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.core.HostRpcException
@@ -22,6 +24,7 @@ import sh.kettu.kit.model.ReportNotBuiltException
 import sh.kettu.kit.model.ReportNotSubmittedException
 import sh.kettu.kit.model.ReportRange
 import sh.kettu.kit.model.SubmittedReport
+import sh.kettu.kit.model.ThreadRequest
 import java.util.Base64
 
 class ProblemReportActionsTest {
@@ -244,5 +247,76 @@ class ProblemReportActionsTest {
         assertTrue(url.contains("version=0.1.25"))
         assertTrue(url.contains("os=macOS+15.4"))
         assertTrue(url.contains("logs=Problem+report+KR-7F3K2Q"))
+    }
+
+    @Test
+    fun `bot main chat problem report send packs, submits, and settles via RequestAnswers`() = runBlocking {
+        val entry = ProblemReportEntry(
+            id = "bot-report-1",
+            title = "Bot failed to sync tool output",
+            details = "Occurred in Bot main chat after reconnect.",
+            error = "E_SYNC_TIMEOUT",
+        )
+        val draft = createProblemReportDraft(
+            sessionId = "bot-main-sess-1",
+            agentId = "claude-code",
+            entry = entry,
+        )
+        assertEquals("bot-main-sess-1", draft.sessionId)
+        assertEquals("claude-code", draft.context.agentId)
+        assertEquals("E_SYNC_TIMEOUT", draft.context.error)
+
+        val zipBase64 = Base64.getEncoder().encodeToString(byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+        val channel = FixtureChannel()
+            .respondJson(
+                "host.report",
+                """
+                {
+                  "ok": true,
+                  "ref": "bundle-bot-1",
+                  "size": 4,
+                  "files": [{ "path": "host.log", "size": 4 }],
+                  "zip": "$zipBase64"
+                }
+                """.trimIndent(),
+            )
+            .respondJson(
+                "host.submitReport",
+                """
+                {
+                  "ok": true,
+                  "id": "rpt-bot-42",
+                  "version": "0.1.58",
+                  "system": "macOS 15.4"
+                }
+                """.trimIndent(),
+            )
+            .respondOk("sessions.answerReport")
+        val client = HostClient(channel)
+
+        // 与 BotChatScreen / SessionScreen 共用控制器一致：打包上传后经 answerCall 回填 sent + reportId
+        val submitted = sendDraftedProblemReport(
+            client = client,
+            sessionId = "bot-main-sess-1",
+            entryId = entry.id,
+            description = problemReportDraftDescription(entry),
+            range = ReportRange.HOUR,
+            extras = emptyList(),
+            context = draft.context,
+            recordOutcome = false,
+        )
+        assertEquals("rpt-bot-42", submitted.id)
+        assertEquals(listOf("host.report", "host.submitReport"), channel.recorded.map { it.method })
+
+        val req = ThreadRequest.ProblemReport(entry)
+        val call = answerCall("bot-main-sess-1", req, "sent", mapOf("reportId" to submitted.id))
+        assertNotNull(call)
+        call!!.invoke(client)
+        assertEquals("sessions.answerReport", channel.recorded.last().method)
+        assertEquals("bot-main-sess-1", channel.recorded.last().params["sessionId"]?.jsonPrimitive?.content)
+        assertEquals(
+            "rpt-bot-42",
+            channel.recorded.last().params["outcome"]?.jsonObject?.get("reportId")?.jsonPrimitive?.content,
+        )
     }
 }

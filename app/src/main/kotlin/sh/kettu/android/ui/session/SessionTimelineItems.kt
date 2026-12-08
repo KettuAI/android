@@ -86,6 +86,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
+import sh.kettu.android.ui.common.deliverableFileDisplayName
+import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
@@ -3230,6 +3232,7 @@ internal fun TaskDeliveryCard(
     projectFolder: String,
     onNavigate: (AppRoute) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onToast: (String) -> Unit = {},
 ) {
     val colors = Palette.colors
     val statusColor = when (entry.status) {
@@ -3284,8 +3287,17 @@ internal fun TaskDeliveryCard(
                         is TaskDeliveryEntry.Deliverable.Document -> Triple(KettuIcon.Artifacts, d.title) {
                             onNavigate(AppRoute.Artifact(host.id, d.artifactId))
                         }
-                        is TaskDeliveryEntry.Deliverable.File -> Triple(KettuIcon.File, d.title.ifBlank { d.path }) {
-                            onNavigate(AppRoute.FileViewer(host.id, projectFolder, d.path))
+                        is TaskDeliveryEntry.Deliverable.File -> Triple(
+                            KettuIcon.File,
+                            d.title.ifBlank { deliverableFileDisplayName(d.path) },
+                        ) {
+                            openDeliverableFile(
+                                hostId = host.id,
+                                projectPath = projectFolder,
+                                rawPath = d.path,
+                                onNavigate = onNavigate,
+                                onError = onToast,
+                            )
                         }
                         is TaskDeliveryEntry.Deliverable.Link -> Triple(KettuIcon.Link, d.title.ifBlank { d.url }) {
                             onOpenUrl(d.url)

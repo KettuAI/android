@@ -79,6 +79,8 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.bots.BotAvatarView
+import sh.kettu.android.ui.bots.isBotWorkHostRestricted
+import sh.kettu.android.ui.bots.resolveBotWorkMainAnswerSession
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
@@ -812,25 +814,69 @@ private fun RequestSheetPage(
                         }
                     }
                     explicitRequest != null && item.sessionId != null -> {
-                        val targetSessionId = item.sessionId!!
-                        SheetThreadRequestBody(
+                        val isBotWorkSession = (item.kind as? NeedItem.Kind.Session)?.summary?.isBotWork == true
+                        val botMainTarget = resolveBotWorkMainAnswerSession(
+                            isBotWorkSession = isBotWorkSession,
                             request = explicitRequest,
-                            failure = sessionAnswers.failure(explicitRequest),
-                            hostState = item.hostState,
-                            connected = connected,
-                            onAnswer = { decision, payload ->
-                                if (!connected) return@SheetThreadRequestBody
-                                item.host.answers.answer(
-                                    sessionId = targetSessionId,
-                                    request = explicitRequest,
-                                    decision = decision,
-                                    payload = payload,
-                                    onAnswered = { onAnswered() },
-                                )
-                            },
-                            onOpenSession = onOpen,
-                            onOpenRoutine = onOpenRoutine,
+                            needBot = bot,
                         )
+                        val botHomeHost = botMainTarget?.first?.let { app.hostById(it) }
+                        val botHomeAnswersMap = botHomeHost?.answers?.state?.collectAsState()?.value.orEmpty()
+                        val effectiveFailure = if (botMainTarget != null && botHomeHost != null) {
+                            botHomeAnswersMap[botMainTarget.second]?.failure(explicitRequest)
+                        } else {
+                            sessionAnswers.failure(explicitRequest)
+                        }
+                        if (isBotWorkSession && explicitRequest.isBotWorkHostRestricted && (botMainTarget == null || botHomeHost == null)) {
+                            // 无法定位所属 Bot 主对话时，不直接向工作会话发受限权限，引导前往 Bot 页面处理
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = KettuStrings.t("Respond to this request in the Bot's chat."),
+                                    style = KettuType.facts,
+                                    color = colors.ink2,
+                                )
+                                KettuButton(
+                                    text = KettuStrings.t("Open Bot chat"),
+                                    icon = KettuIcon.Chat,
+                                    style = KettuButtonStyle.Primary,
+                                    compact = true,
+                                    onClick = onOpen,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        } else {
+                            val targetHost = if (botMainTarget != null && botHomeHost != null) botHomeHost else item.host
+                            val targetSessionId = botMainTarget?.second ?: item.sessionId!!
+                            val targetConnected = if (botMainTarget != null && botHomeHost != null) {
+                                botHomeHost.isOnline
+                            } else {
+                                connected
+                            }
+                            SheetThreadRequestBody(
+                                request = explicitRequest,
+                                failure = effectiveFailure,
+                                hostState = item.hostState,
+                                connected = targetConnected,
+                                onAnswer = { decision, payload ->
+                                    if (!targetConnected) return@SheetThreadRequestBody
+                                    targetHost.answers.answer(
+                                        sessionId = targetSessionId,
+                                        request = explicitRequest,
+                                        decision = decision,
+                                        payload = payload,
+                                        onAnswered = {
+                                            if (botMainTarget != null) {
+                                                app.requests.invalidateSession(targetHost.id, targetSessionId)
+                                                targetHost.scheduleRefresh()
+                                            }
+                                            onAnswered()
+                                        },
+                                    )
+                                },
+                                onOpenSession = onOpen,
+                                onOpenRoutine = onOpenRoutine,
+                            )
+                        }
                     }
                     item.kind is NeedItem.Kind.Task -> {
                         val kind = item.kind

@@ -98,6 +98,8 @@ import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.deliverableFileDisplayName
+import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -422,8 +424,14 @@ fun TaskScreen(
                         onOpenArtifact = { artifactId ->
                             onNavigate(AppRoute.Artifact(host.id, artifactId))
                         },
-                        onOpenFile = { relPath ->
-                            onNavigate(AppRoute.FileViewer(host.id, currentView.summary.projectPath, relPath))
+                        onOpenFile = { rawPath ->
+                            openDeliverableFile(
+                                hostId = host.id,
+                                projectPath = currentView.summary.projectPath,
+                                rawPath = rawPath,
+                                onNavigate = onNavigate,
+                                onError = { app.showToast(it) },
+                            )
                         },
                         onRetryStep = { stepId, note ->
                             runTaskAction(successToast = KettuStrings.t("Retrying step")) {
@@ -2146,7 +2154,7 @@ private fun DeliverableRow(
         )
         is TaskDeliveryEntry.Deliverable.File -> Quad(
             KettuIcon.File,
-            item.title.ifBlank { item.path.substringAfterLast('/') },
+            item.title.ifBlank { deliverableFileDisplayName(item.path) },
             item.detail ?: item.path,
             { onOpenFile(item.path) },
         )

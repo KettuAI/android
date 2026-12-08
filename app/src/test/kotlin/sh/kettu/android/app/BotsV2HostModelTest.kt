@@ -33,8 +33,12 @@ import sh.kettu.kit.model.BotTargetAccessEntry
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWorkRequestEntry
 import sh.kettu.kit.model.DeviceCache
+import sh.kettu.kit.model.FormValue
+import sh.kettu.kit.model.PendingElicitation
 import sh.kettu.kit.model.PendingPermission
+import sh.kettu.kit.model.PendingQuestion
 import sh.kettu.kit.model.PermissionKind
+import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.remote.KnownHost
 import java.io.File
@@ -214,9 +218,57 @@ class BotsV2HostModelTest {
         )
         assertEquals("perm-99", workReq.answerKey)
         assertTrue(answerAllows(workReq, "allow_once", emptyMap()))
+        // 主机协议要求升级后的工作审批必须提交到 Bot 主对话 sessionId，而非工作会话 s-work
         answerCall("s-main", workReq, "allow_once", emptyMap())!!.invoke(client)
         assertEquals("permissions.respond", channel.lastRequest?.method)
-        assertEquals("s-work", channel.lastRequest?.params?.str("sessionId"))
+        assertEquals("s-main", channel.lastRequest?.params?.str("sessionId"))
+        assertEquals("perm-99", channel.lastRequest?.params?.str("requestId"))
+
+        // 跨机工作审批（workHostId 非空）同样提交至 Bot 主对话 s-main，由 homeHost 代理转发
+        val remoteWorkReq = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(
+                id = "e-work-remote",
+                workSessionId = "s-remote-work",
+                workHostId = "remote-host-1",
+                permission = perm,
+            ),
+        )
+        answerCall("s-main", remoteWorkReq, "allow_once", emptyMap())!!.invoke(client)
+        assertEquals("permissions.respond", channel.lastRequest?.method)
+        assertEquals("s-main", channel.lastRequest?.params?.str("sessionId"))
+
+        // 升级的 Questions 问答请求通过 respondToQuestions 提交至 s-main 且不触发允许型二次验证
+        val qPerm = PendingPermission(
+            requestId = "perm-q",
+            questions = listOf(PendingQuestion(header = "Env", question = "Pick environment?")),
+        )
+        val qWorkReq = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(id = "e-work-q", workSessionId = "s-work", permission = qPerm),
+        )
+        assertFalse(answerAllows(qWorkReq, "questions", mapOf("answers" to listOf(QuestionAnswer(0, listOf(0), null)))))
+        answerCall("s-main", qWorkReq, "questions", mapOf("answers" to listOf(QuestionAnswer(0, listOf(0), null))))!!.invoke(client)
+        assertEquals("permissions.respond", channel.lastRequest?.method)
+        assertEquals("s-main", channel.lastRequest?.params?.str("sessionId"))
+        assertEquals("perm-q", channel.lastRequest?.params?.str("requestId"))
+
+        // 升级的 Elicitation 表单请求支持 values 提交与拒绝选项
+        val ePerm = PendingPermission(
+            requestId = "perm-form",
+            options = listOf(
+                PendingPermission.Option("opt-ok", "Submit", PermissionKind.ALLOW_ONCE),
+                PendingPermission.Option("opt-no", "Cancel", PermissionKind.REJECT_ONCE),
+            ),
+            elicitation = PendingElicitation.Form(server = "gh", message = "Token", fields = emptyList()),
+        )
+        val eWorkReq = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(id = "e-work-form", workSessionId = "s-work", permission = ePerm),
+        )
+        assertTrue(answerAllows(eWorkReq, "submit", mapOf("values" to mapOf("token" to FormValue.Text("abc")))))
+        assertFalse(answerAllows(eWorkReq, "reject_once", emptyMap()))
+        answerCall("s-main", eWorkReq, "submit", mapOf("values" to mapOf("token" to FormValue.Text("abc"))))!!.invoke(client)
+        assertEquals("permissions.respond", channel.lastRequest?.method)
+        assertEquals("s-main", channel.lastRequest?.params?.str("sessionId"))
+        assertEquals("perm-form", channel.lastRequest?.params?.str("requestId"))
 
         val deliveryReq = ThreadRequest.BotDelivery(
             BotDeliveryEntry(
