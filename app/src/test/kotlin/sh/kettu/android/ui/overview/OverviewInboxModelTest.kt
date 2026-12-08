@@ -16,8 +16,10 @@ import sh.kettu.android.app.expandWaitingRequestEntries
 import sh.kettu.android.ui.requests.orderSheetEntries
 import sh.kettu.kit.client.FixtureChannel
 import sh.kettu.kit.core.KettuJson
+import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.OpenRequests
 import sh.kettu.kit.model.SessionAttention
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.remote.KnownHost
@@ -282,5 +284,60 @@ class OverviewInboxModelTest {
         val empty = computeOverviewBadgeState(waitingRequestCount = 0, readyItemCount = 0)
         assertEquals(OverviewBadgeTone.None, empty.tone)
         assertFalse(empty.visible)
+    }
+
+    @Test
+    fun `bot_work permissions are excluded from direct work-session batch selection`() {
+        val host = testHost("Studio Mac", seed = 19)
+        val botWorkSummary = SessionSummary(
+            id = "s-bot-work",
+            agentId = "claude-code",
+            projectPath = "/work/kettu",
+            title = "Bot task",
+            status = SessionStatus.AWAITING_PERMISSION,
+            attention = SessionAttention.PERMISSION,
+            permissionCount = 1,
+            origin = SessionOrigin.BOT_WORK,
+            bot = BotSessionRef(botId = "bot-1", botName = "Ops Fox"),
+            createdAt = 1_000.0,
+            updatedAt = 2_000.0,
+        )
+        val hostState = HostUiState(id = host.id, name = "Studio Mac", platform = "macOS", sessions = listOf(botWorkSummary))
+        val needItem = NeedItem(
+            host = host,
+            hostState = hostState,
+            node = null,
+            kind = NeedItem.Kind.Session(botWorkSummary),
+            parentTitle = null,
+            askedAt = 2_000.0,
+        )
+        val open = OpenRequests(
+            entries = listOf(
+                jsonObj(
+                    """{
+                      "id": "t-safe-bot",
+                      "kind": "tool",
+                      "title": "Read README.md",
+                      "toolKind": "read",
+                      "status": "pending",
+                      "permission": {
+                        "requestId": "req-bot-safe",
+                        "risk": "safe",
+                        "options": [
+                          {"id":"a1","name":"Allow once","kind":"allow_once"}
+                        ]
+                      }
+                    }""",
+                ),
+            ),
+        )
+        val snapshot = RequestStore.Snapshot(asksByKey = mapOf("${host.id}/s-bot-work" to open))
+        val entries = expandWaitingRequestEntries(
+            needItems = listOf(needItem),
+            answersByHost = emptyMap(),
+            snapshot = snapshot,
+        )
+        assertEquals(1, entries.size)
+        assertFalse(isInboxEntryBatchEligible(entries.single()))
     }
 }

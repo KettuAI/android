@@ -72,6 +72,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.bots.resolveBotWorkApprovalSubRequest
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -401,7 +402,7 @@ private fun answersOnCard(request: ThreadRequest): Boolean = when (request) {
     is ThreadRequest.WorkflowProposal,
     is ThreadRequest.GenUi,
     -> false
-    is ThreadRequest.BotWorkRequest -> request.entry.workHostId == null
+    is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation == null
     else -> true
 }
 
@@ -3201,6 +3202,9 @@ private fun SelectableFormChip(
 }
 
 private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (request) {
+    is ThreadRequest.BotWorkRequest -> request.entry.permission?.let {
+        it.questions.isNullOrEmpty() && it.plan == null && it.elicitation == null
+    } ?: true
     is ThreadRequest.Permission,
     is ThreadRequest.DeviceAccess,
     is ThreadRequest.ProjectMcp,
@@ -3213,7 +3217,6 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     is ThreadRequest.BotChange,
     is ThreadRequest.BotTargetAccess,
     is ThreadRequest.BotSshAccess,
-    is ThreadRequest.BotWorkRequest,
     is ThreadRequest.RoutineChange,
     is ThreadRequest.McpChange,
     is ThreadRequest.GenUi,
@@ -3536,79 +3539,28 @@ private fun BotWorkRequestBody(
     onOpenSession: (() -> Unit)?,
 ) {
     val entry = request.entry
-    val permission = entry.permission
-    val options = permission?.options.orEmpty()
-    val risk = permission?.let { resolvePermissionRisk(it, entry.toolKind) } ?: PermissionRisk.SAFE
-    val isDestructive = risk == PermissionRisk.DESTRUCTIVE
+    val subRequest = remember(entry) { resolveBotWorkApprovalSubRequest(entry) }
+    val sourceMeta = listOfNotNull(
+        entry.workSessionTitle.takeIf { it.isNotBlank() },
+        entry.workHostName?.takeIf { it.isNotBlank() },
+    ).joinToString(" · ").takeIf { it.isNotBlank() }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (risk != PermissionRisk.SAFE) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                PermissionRiskTag(risk = risk)
-            }
-        }
-        RequestResourceRow(
-            icon = toolKindIcon(entry.toolKind),
-            title = entry.toolTitle.ifBlank { KettuStrings.t("Work approval") },
-            subtitle = entry.workSessionTitle.takeIf { it.isNotBlank() },
-        )
-        if (!entry.reason.isNullOrBlank()) RequestReasonQuote(entry.reason!!)
-        if (entry.workHostId == null && options.isNotEmpty()) {
-            val denyOpt = options.firstOrNull { !it.kind.allows }
-            val allowOpt = if (isDestructive) {
-                options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
-                    ?: options.firstOrNull { it.kind.allows && it.kind != PermissionKind.ALLOW_ALWAYS }
-            } else {
-                options.firstOrNull { it.kind.allows }
-            }
-            if (isDestructive) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (allowOpt != null) {
-                        PermissionActionCardButton(
-                            label = allowOpt.name.ifBlank { KettuStrings.t("Allow once") },
-                            description = allowOpt.description,
-                            role = PermissionActionRole.DestructiveAllow,
-                            onClick = { onAnswer(allowOpt.kind.rawValue, mapOf("optionId" to allowOpt.id)) },
-                        )
-                    }
-                    if (denyOpt != null) {
-                        PermissionActionCardButton(
-                            label = denyOpt.name.ifBlank { KettuStrings.t("Decline") },
-                            description = denyOpt.description,
-                            role = PermissionActionRole.Destructive,
-                            onClick = { onAnswer(denyOpt.kind.rawValue, mapOf("optionId" to denyOpt.id)) },
-                        )
-                    }
-                }
-            } else {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (denyOpt != null) {
-                        KettuButton(
-                            text = denyOpt.name.ifBlank { KettuStrings.t("Decline") },
-                            onClick = { onAnswer(denyOpt.kind.rawValue, mapOf("optionId" to denyOpt.id)) },
-                            style = KettuButtonStyle.Subtle,
-                            modifier = Modifier.weight(1f),
-                            compact = compact,
-                        )
-                    }
-                    if (allowOpt != null) {
-                        KettuButton(
-                            text = allowOpt.name.ifBlank { KettuStrings.t("Allow once") },
-                            onClick = { onAnswer(allowOpt.kind.rawValue, mapOf("optionId" to allowOpt.id)) },
-                            style = KettuButtonStyle.Primary,
-                            modifier = Modifier.weight(1.2f),
-                            compact = compact,
-                        )
-                    }
-                }
-            }
-        } else if (onOpenSession != null) {
-            KettuButton(
-                text = KettuStrings.t("Open session"),
-                onClick = onOpenSession,
-                style = KettuButtonStyle.Primary,
-                modifier = Modifier.fillMaxWidth(),
-                compact = compact,
+        if (sourceMeta != null) {
+            RequestResourceRow(
+                icon = KettuIcon.Bot,
+                title = sourceMeta,
+                subtitle = null,
             )
+        }
+        when (subRequest) {
+            is ThreadRequest.Permission -> PermissionRequestBody(subRequest, compact, onAnswer)
+            is ThreadRequest.Questions -> QuestionsRequestBody(subRequest, compact, onAnswer)
+            is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(subRequest, compact, onAnswer, onOpenSession)
+            is ThreadRequest.Elicitation -> ElicitationRequestBody(subRequest, compact, onAnswer)
+            else -> {
+                if (!entry.reason.isNullOrBlank()) RequestReasonQuote(entry.reason!!)
+            }
         }
     }
 }

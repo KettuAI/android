@@ -90,10 +90,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,10 +99,12 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.BotComposerController
 import sh.kettu.android.app.HostModel
+import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.failureWords
 import sh.kettu.android.app.resolveBotActiveModelLabel
 import sh.kettu.android.app.resolveBotComposerOptions
 import sh.kettu.android.app.resolveBotModeOption
@@ -181,10 +181,11 @@ import sh.kettu.android.ui.composer.UnsentMessagesStrip
 import sh.kettu.android.ui.composer.readUriAttachment
 import sh.kettu.android.ui.composer.rememberMultiAttachmentPickers
 import sh.kettu.android.ui.genui.GenUiTimelineCard
-import sh.kettu.android.ui.requests.RequestCodePreviewBox
+import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.requests.RequestDock
+import sh.kettu.android.ui.requests.RequestInteractiveContent
+import sh.kettu.android.ui.requests.rememberProblemReportCardController
 import sh.kettu.android.ui.routines.RoutineChangeTimelineCard
-import sh.kettu.android.ui.routines.routineChangeTargetSummary
 import sh.kettu.android.ui.session.AgentReplyBlock
 import sh.kettu.android.ui.session.ArtifactRow
 import sh.kettu.android.ui.session.CompactionCard
@@ -194,16 +195,12 @@ import sh.kettu.android.ui.session.ChangesCard
 import sh.kettu.android.ui.session.GitEventRow
 import sh.kettu.android.ui.session.McpChangeTimelineItem
 import sh.kettu.android.ui.session.NoticeCard
-import sh.kettu.android.ui.session.mcpChangeHeadline
 import sh.kettu.android.ui.session.PluginDenialCard
 import sh.kettu.android.ui.session.SessionTimelineItem
 import sh.kettu.android.ui.session.SshAccessTimelineItem
 import sh.kettu.android.ui.session.SshAlertCard
 import sh.kettu.android.ui.session.SshExecTimelineItem
 import sh.kettu.android.ui.session.SubagentCard
-import sh.kettu.android.ui.session.sshAccessHeadline
-import sh.kettu.android.ui.session.sshExecHeadline
-import sh.kettu.android.ui.session.sshRolloutHeadline
 import sh.kettu.android.ui.session.TakeoverDivider
 import sh.kettu.android.ui.session.TaskDeliveryCard
 import sh.kettu.android.ui.session.ThreadRequestTimelineCard
@@ -232,7 +229,6 @@ import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.LocalFileLink
-import sh.kettu.kit.model.OpenRequests
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.QueuePresentationState
 import sh.kettu.kit.model.QueuedPrompt
@@ -248,19 +244,6 @@ import sh.kettu.kit.model.UnsentMessage
 import sh.kettu.kit.model.activeSpeed
 import sh.kettu.kit.model.shownEffortLabel
 import sh.kettu.kit.model.switches
-
-/** Pending work-session approval surfaced in the BotChatScreen bottom thumb-zone dock. */
-private data class BotWorkApprovalItem(
-    val key: String,
-    val title: String,
-    val projectName: String,
-    val hostName: String,
-    val targetHost: HostModel?,
-    val workSessionId: String?,
-    val sourceKind: BotRequestSourceKind?,
-    val sourceLabel: String?,
-    val summary: String?,
-)
 
 /**
  * Contact-style Bot coordinator chat screen:
@@ -354,7 +337,12 @@ fun BotChatScreen(
         return matchedState.projectIcon(projectPath)
     }
 
-    // Collect waiting_user requests for this Bot for the bottom thumb-zone Approval Dock.
+    val mainPendingRequests = sessionState?.pendingRequests.orEmpty()
+    val hostOnline = hostState.effectiveLinkVisual() == HostLinkVisual.Online
+    val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
+    val isViewingBotMainChat = isDefaultChat || (botMainSessionId != null && mainSessionId == botMainSessionId)
+
+    // 收集当前 Bot 下全部 waiting_user 工作项，供底部审批停靠区与主对话同步使用
     val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id) {
         val out = mutableListOf<BotWorkApprovalItem>()
         val seenSessions = mutableSetOf<String>()
@@ -366,18 +354,20 @@ fun BotChatScreen(
             out.add(
                 BotWorkApprovalItem(
                     key = "req:${req.id}",
-                    title = req.title.ifBlank { req.projectName.ifBlank { KettuStrings.t("Waiting for approval") } },
+                    title = req.waitingTitle?.takeIf { it.isNotBlank() }
+                        ?: req.title.ifBlank { req.projectName.ifBlank { KettuStrings.t("Waiting for approval") } },
                     projectName = req.projectName.ifBlank { req.projectPath.substringAfterLast('/') },
                     hostName = req.targetHostName.ifBlank { targetHost?.state?.value?.name ?: hostState.name },
                     targetHost = targetHost,
                     workSessionId = sid,
+                    escalatedEntryId = req.escalatedEntryId,
                     sourceKind = req.source.kind,
                     sourceLabel = req.source.badgeLabel,
                     summary = req.summary,
                 ),
             )
         }
-        // Also surface any live bot_work session with pending permissions across paired hosts.
+        // 同时收集已配对主机上存在未决权限的活跃 bot_work 会话
         for ((h, st) in allHostPairs) {
             for (s in st.sessions) {
                 if (!s.isBotWork || s.bot?.botId != bot.id) continue
@@ -395,6 +385,7 @@ fun BotChatScreen(
                         hostName = st.name,
                         targetHost = h,
                         workSessionId = s.id,
+                        escalatedEntryId = null,
                         sourceKind = s.bot?.sourceKind,
                         sourceLabel = s.bot?.let { resolveBotSessionSourceLabel(it, hostState.botRequests) },
                         summary = null,
@@ -405,27 +396,75 @@ fun BotChatScreen(
         out
     }
 
-    // Fetch open requests for pending work sessions so the Approval Dock can answer natively.
-    val workOpenRequests = remember(bot.id) { mutableStateMapOf<String, OpenRequests>() }
-    val approvalFetchKey = remember(waitingWorkApprovals) {
-        waitingWorkApprovals.joinToString(";") {
-            "${it.key}/${it.targetHost?.id}/${it.workSessionId}/${it.targetHost?.isOnline}"
-        }
+    // 始终从 Bot 主对话会话拉取升级后的 bot_work_request（主机协议禁止向 workSessionId 直发审批）
+    val hostAnswersMap by host.answers.state.collectAsState()
+    val botMainAnswers = botMainSessionId?.let { hostAnswersMap[it] } ?: SessionAnswers()
+    var escalatedWorkRequests by remember(bot.id, botMainSessionId) {
+        mutableStateOf<List<ThreadRequest.BotWorkRequest>>(emptyList())
     }
-    LaunchedEffect(approvalFetchKey) {
-        coroutineScope {
-            waitingWorkApprovals
-                .filter { it.targetHost != null && it.workSessionId != null && it.targetHost.isOnline }
-                .map { item ->
-                    async {
-                        val h = item.targetHost!!
-                        val sid = item.workSessionId!!
-                        runCatching { h.client.requests(sid) }.onSuccess { openReqs ->
-                            workOpenRequests[item.key] = openReqs
-                        }
-                    }
-                }
-                .awaitAll()
+    var escalatedLoading by remember(bot.id, botMainSessionId) { mutableStateOf(false) }
+    var escalatedFetchError by remember(bot.id, botMainSessionId) { mutableStateOf<String?>(null) }
+    var approvalRefreshNonce by remember(bot.id, botMainSessionId) { mutableIntStateOf(0) }
+
+    val dockWorkApprovals = remember(
+        waitingWorkApprovals,
+        mainPendingRequests,
+        isViewingBotMainChat,
+        sessionState?.replyInsteadMode,
+        escalatedWorkRequests,
+        botMainAnswers,
+    ) {
+        filterDockWorkApprovals(
+            waitingWorkApprovals = waitingWorkApprovals,
+            mainPendingRequests = mainPendingRequests,
+            isViewingBotMainChat = isViewingBotMainChat,
+            replyInsteadMode = sessionState?.replyInsteadMode == true,
+            escalatedMainRequests = escalatedWorkRequests,
+            botMainAnswers = botMainAnswers,
+        )
+    }
+
+    val approvalFetchKey = remember(waitingWorkApprovals, mainPendingRequests.size) {
+        waitingWorkApprovals.joinToString(";") {
+            "${it.key}/${it.workSessionId}/${it.escalatedEntryId}"
+        } + "|main:${mainPendingRequests.size}"
+    }
+    LaunchedEffect(bot.id, botMainSessionId, hostOnline, approvalFetchKey, approvalRefreshNonce) {
+        if (waitingWorkApprovals.isEmpty()) {
+            escalatedWorkRequests = emptyList()
+            escalatedLoading = false
+            escalatedFetchError = null
+            return@LaunchedEffect
+        }
+        if (!hostOnline) {
+            escalatedLoading = false
+            return@LaunchedEffect
+        }
+        if (botMainSessionId == null) {
+            // 主对话 ID 尚未同步到本地状态时，主动刷新一次 Bot 视图以获取最新 mainSessionId
+            escalatedLoading = true
+            escalatedFetchError = null
+            host.refreshBot(bot.id)
+            escalatedLoading = false
+            return@LaunchedEffect
+        }
+        // 在主对话内若还有 waitingWorkApprovals 未出现在当前时间线快照中，主动重载快照以便 RequestDock 立刻呈现
+        if (isViewingBotMainChat && sessionModel != null && dockWorkApprovals.isNotEmpty()) {
+            sessionModel.reloadSnapshot()
+        }
+        escalatedLoading = true
+        escalatedFetchError = null
+        try {
+            val openReqs = host.client.requests(botMainSessionId)
+            val parsed = waitingRequests(openReqs.entries.map { ThreadEntry.fromJson(it) })
+                .filterIsInstance<ThreadRequest.BotWorkRequest>()
+            escalatedWorkRequests = parsed
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            escalatedFetchError = failureWords(e, hostState.name)
+        } finally {
+            escalatedLoading = false
         }
     }
 
@@ -640,7 +679,18 @@ fun BotChatScreen(
         }
     }
 
-    val mainPendingRequests = sessionState?.pendingRequests.orEmpty()
+    val problemReportController = rememberProblemReportCardController(
+        app = app,
+        host = host,
+        hostState = hostState,
+        sessionId = mainSessionId,
+        sessionModel = sessionModel,
+        agentId = activeAgentId,
+        isOnline = hostOnline,
+        localMode = appState.localMode,
+        pendingRequests = mainPendingRequests,
+        onOpenUrl = { url -> pendingExternalUrl = url },
+    )
     val isMainRunning = sessionState?.isRunning == true || preSessionState.sending
     val tasksBadgeCount = bot.totalWaitingCount + botRequests.count { it.status == BotRequestStatus.Running }
     val hazeState = rememberKettuHazeState()
@@ -1170,7 +1220,26 @@ fun BotChatScreen(
                                             entry = entry.entry,
                                             app = app,
                                             host = host,
+                                            sessionId = activeSid,
                                             onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
+                                            onAnswer = { decision, payload ->
+                                                sessionModel.answerRequest(
+                                                    ThreadRequest.BotWorkRequest(entry.entry),
+                                                    decision,
+                                                    payload,
+                                                )
+                                            },
+                                            onFocusPending = if (entry.entry.waits) {
+                                                {
+                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    if (idx >= 0) {
+                                                        sessionModel.setActiveRequestIndex(idx)
+                                                        sessionModel.setReplyInstead(false)
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
                                         )
 
                                         is ThreadEntry.RoutineChange -> RoutineChangeTimelineCard(
@@ -1254,9 +1323,13 @@ fun BotChatScreen(
                                         is ThreadEntry.TaskDelivery -> TaskDeliveryCard(
                                             entry = entry.entry,
                                             host = host,
-                                            projectFolder = "",
+                                            projectFolder = hostState.tasks
+                                                .firstOrNull { it.id == entry.entry.taskId }
+                                                ?.projectPath
+                                                .orEmpty(),
                                             onNavigate = onNavigate,
                                             onOpenUrl = { url -> pendingExternalUrl = url },
+                                            onToast = { app.showToast(it) },
                                         )
 
                                         is ThreadEntry.PluginDenial -> PluginDenialCard(entry.entry)
@@ -1396,44 +1469,72 @@ fun BotChatScreen(
                     .imePadding()
                     .onSizeChanged { bottomTrayHeightPx = it.height },
             ) {
-                // 3. Bottom thumb-zone Approval Dock for active bot_work waiting_user requests
+                // 3. 底部工作审批停靠区：仅展示尚未被主对话 RequestDock 覆盖的待审批项，且直接在主对话协议通道完成审批
                 AnimatedVisibility(
-                    visible = waitingWorkApprovals.isNotEmpty(),
+                    visible = dockWorkApprovals.isNotEmpty(),
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut(),
                 ) {
-                    if (waitingWorkApprovals.isNotEmpty()) {
-                        val safeIdx = approvalIndex.coerceIn(0, waitingWorkApprovals.lastIndex)
-                        val currentItem = waitingWorkApprovals[safeIdx]
+                    if (dockWorkApprovals.isNotEmpty()) {
+                        val safeIdx = approvalIndex.coerceIn(0, dockWorkApprovals.lastIndex)
+                        val currentItem = dockWorkApprovals[safeIdx]
+                        val matchedEscalated = resolveEscalatedWorkRequest(
+                            item = currentItem,
+                            escalatedRequests = botMainAnswers.showing(escalatedWorkRequests)
+                                .filterIsInstance<ThreadRequest.BotWorkRequest>(),
+                            totalApprovalCount = dockWorkApprovals.size,
+                        )
+                        val dockMode = resolveBotWorkDockMode(
+                            isOnline = hostOnline,
+                            isViewingBotMainChat = isViewingBotMainChat,
+                            bot = bot,
+                            matchedRequest = matchedEscalated,
+                            isLoading = escalatedLoading,
+                            fetchError = escalatedFetchError,
+                        )
                         BotWorkApprovalDock(
-                            items = waitingWorkApprovals,
+                            items = dockWorkApprovals,
                             activeIndex = safeIdx,
-                            openRequests = workOpenRequests[currentItem.key],
+                            mode = dockMode,
+                            hostState = hostState,
+                            failure = (dockMode as? BotWorkDockMode.DirectAnswer)
+                                ?.let { botMainAnswers.failure(it.request) },
                             onSelectIndex = { approvalIndex = it },
-                            onApprove = { req ->
-                                val target = currentItem.targetHost
-                                val sid = currentItem.workSessionId
-                                if (target != null && sid != null && req != null) {
-                                    target.answers.answer(sid, req, "allow_once") {
-                                        haptics.confirm()
-                                    }
-                                } else {
-                                    openWorkSession(currentItem.targetHost?.id, sid)
+                            onAnswer = { targetMainSessionId, req, decision, payload ->
+                                host.answers.answer(
+                                    sessionId = targetMainSessionId,
+                                    request = req,
+                                    decision = decision,
+                                    payload = payload,
+                                    onAnswered = {
+                                        approvalRefreshNonce += 1
+                                        scope.launch { host.refreshBot(bot.id) }
+                                        if (isViewingBotMainChat) {
+                                            sessionModel?.reloadSnapshot()
+                                        }
+                                    },
+                                )
+                            },
+                            onSwitchToMainChat = { targetChatId ->
+                                onNavigate(
+                                    AppRoute.BotChat(
+                                        hostId = host.id,
+                                        botId = bot.id,
+                                        chatId = targetChatId,
+                                    ),
+                                )
+                            },
+                            onRetry = {
+                                approvalRefreshNonce += 1
+                                scope.launch { host.refreshBot(bot.id) }
+                                if (isViewingBotMainChat) {
+                                    sessionModel?.reloadSnapshot()
                                 }
                             },
-                            onReject = { req ->
-                                val target = currentItem.targetHost
-                                val sid = currentItem.workSessionId
-                                if (target != null && sid != null && req != null) {
-                                    target.answers.answer(sid, req, "reject_once") {
-                                        haptics.reject()
-                                    }
-                                } else {
-                                    openWorkSession(currentItem.targetHost?.id, sid)
-                                }
-                            },
-                            onOpen = {
-                                openWorkSession(currentItem.targetHost?.id, currentItem.workSessionId)
+                            onOpenWorkSession = if (!currentItem.workSessionId.isNullOrBlank()) {
+                                { openWorkSession(currentItem.targetHost?.id, currentItem.workSessionId) }
+                            } else {
+                                null
                             },
                         )
                     }
@@ -1455,7 +1556,15 @@ fun BotChatScreen(
                             onAnswer = { req, decision, payload ->
                                 sessionModel.answerRequest(req, decision, payload)
                             },
-                            failure = { req -> sessionState.answers.failure(req) },
+                            failure = { req ->
+                                sessionState.answers.failure(req)
+                                    ?: problemReportController.failureFor(req)
+                            },
+                            problemReportSaveOnly = problemReportController.saveOnly,
+                            problemReportBusy = problemReportController.busy,
+                            onProblemReportSend = { problemReportController.send(it) },
+                            onProblemReportSave = { problemReportController.save(it) },
+                            onProblemReportEdit = { problemReportController.openEdit(it) },
                             hostState = hostState,
                             onOpenRoutine = { routineId ->
                                 onNavigate(AppRoute.RoutineDetail(host.id, routineId))
@@ -1762,6 +1871,8 @@ fun BotChatScreen(
             onDismiss = { showPausedCalls = false },
         )
     }
+
+    problemReportController.EditSheetHost()
 
     pendingExternalUrl?.let { url ->
         LinkConfirmationDialog(
@@ -2108,46 +2219,26 @@ private fun BotEmptyChatView(
 }
 
 /**
- * Floating thumb-zone Approval Dock surfaced above the Bot composer whenever any active
- * `bot_work` request is in `waiting_user` state.
+ * Bot 对话页底部悬浮工作审批停靠区：
+ * - 就绪时直接复用 [RequestInteractiveContent] 原地提交至 Bot 主对话 `mainSessionId`（支持全量权限选项、问答与计划审批）；
+ * - 位于非主对话需要完整交互时一键切到 Bot 主对话；
+ * - 加载中或待同步时明确提示并支持刷新重试，绝不将审批按钮错误回退到只读工作会话页造成互跳死循环。
  */
 @Composable
 private fun BotWorkApprovalDock(
     items: List<BotWorkApprovalItem>,
     activeIndex: Int,
-    openRequests: OpenRequests?,
+    mode: BotWorkDockMode,
+    hostState: HostUiState,
+    failure: String?,
     onSelectIndex: (Int) -> Unit,
-    onApprove: (ThreadRequest?) -> Unit,
-    onReject: (ThreadRequest?) -> Unit,
-    onOpen: () -> Unit,
+    onAnswer: (mainSessionId: String, request: ThreadRequest.BotWorkRequest, decision: String, payload: Map<String, Any?>) -> Unit,
+    onSwitchToMainChat: (mainChatId: String) -> Unit,
+    onRetry: () -> Unit,
+    onOpenWorkSession: (() -> Unit)?,
 ) {
     val colors = Palette.colors
     val item = items[activeIndex.coerceIn(0, items.lastIndex)]
-    val targetAnswersMap = item.targetHost?.answers?.state?.collectAsState()?.value.orEmpty()
-    val sessionAnswers = item.workSessionId?.let { targetAnswersMap[it] } ?: SessionAnswers()
-    val pendingRequest = remember(openRequests, sessionAnswers) {
-        val waiting = openRequests?.entries?.let { entries ->
-            waitingRequests(entries.map { ThreadEntry.fromJson(it) })
-        }.orEmpty()
-        sessionAnswers.showing(waiting).firstOrNull()
-    }
-    val canDirectApprove = item.targetHost?.isOnline == true &&
-        pendingRequest is ThreadRequest.Permission
-
-    val previewText = when (val req = pendingRequest) {
-        is ThreadRequest.Permission -> req.tool.rawInput?.takeIf { it.isNotBlank() }
-            ?: req.tool.description?.takeIf { it.isNotBlank() }
-            ?: req.tool.title
-        is ThreadRequest.Questions -> req.questions.firstOrNull()?.question
-        is ThreadRequest.PlanApproval -> KettuStrings.t("Plan waiting for approval")
-        is ThreadRequest.RoutineChange -> routineChangeTargetSummary(req.entry.action, req.entry.routine.name)
-        is ThreadRequest.McpChange -> mcpChangeHeadline(req.entry, item.targetHost?.state?.value?.name)
-        is ThreadRequest.GenUi -> req.entry.title.ifBlank { KettuStrings.t("Interactive UI waiting") }
-        is ThreadRequest.SshAccess -> sshAccessHeadline(req.entry, item.targetHost?.state?.value?.name)
-        is ThreadRequest.SshExec -> sshExecHeadline(req.entry)
-        is ThreadRequest.SshRollout -> sshRolloutHeadline(req.entry)
-        else -> item.summary
-    }
 
     val dockShape = RoundedCornerShape(30.dp)
     Box(
@@ -2167,7 +2258,7 @@ private fun BotWorkApprovalDock(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Header: dot + Waiting for approval + host/project + source badge + pager
+            // 顶部状态行：提醒圆点 + 主机/项目信息 + 外部来源标 + 次要日志入口 + 多项翻页
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2188,6 +2279,18 @@ private fun BotWorkApprovalDock(
                 )
                 item.sourceKind?.takeIf { it.isExternal }?.let { src ->
                     BotSourceTag(kind = src, label = item.sourceLabel)
+                }
+                if (onOpenWorkSession != null) {
+                    Text(
+                        text = KettuStrings.t("Open"),
+                        style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.control,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(colors.controlTint)
+                            .clickable(onClick = onOpenWorkSession)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
                 }
                 if (items.size > 1) {
                     Row(
@@ -2230,58 +2333,78 @@ private fun BotWorkApprovalDock(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            if (!previewText.isNullOrBlank()) {
-                RequestCodePreviewBox(text = previewText.trim(), maxLines = 3)
-            }
-
-            // Thumb-zone actions: Approve, Reject, Open
-            if (canDirectApprove) {
-                KettuButton(
-                    text = KettuStrings.t("Approve"),
-                    icon = KettuIcon.Check,
-                    style = KettuButtonStyle.Primary,
-                    maxLines = Int.MAX_VALUE,
-                    onClick = { onApprove(pendingRequest) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    KettuButton(
-                        text = KettuStrings.t("Reject"),
-                        icon = KettuIcon.Close,
-                        style = KettuButtonStyle.Danger,
-                        maxLines = Int.MAX_VALUE,
-                        onClick = { onReject(pendingRequest) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp),
+            when (mode) {
+                is BotWorkDockMode.DirectAnswer -> {
+                    RequestInteractiveContent(
+                        request = mode.request,
+                        compact = true,
+                        onAnswer = { decision, payload ->
+                            onAnswer(mode.mainSessionId, mode.request, decision, payload)
+                        },
+                        onOpenSession = null,
+                        hostState = hostState,
+                    )
+                    if (!failure.isNullOrBlank()) {
+                        HostBanner(text = failure)
+                    }
+                }
+                is BotWorkDockMode.SwitchToMainChat -> {
+                    Text(
+                        text = KettuStrings.t("Respond to this request in the Bot's chat."),
+                        style = KettuType.facts,
+                        color = colors.ink2,
                     )
                     KettuButton(
-                        text = KettuStrings.t("Open"),
-                        icon = KettuIcon.External,
-                        style = KettuButtonStyle.Subtle,
+                        text = KettuStrings.t("Open main chat"),
+                        icon = KettuIcon.Chat,
+                        style = KettuButtonStyle.Primary,
                         maxLines = Int.MAX_VALUE,
-                        onClick = onOpen,
+                        onClick = { onSwitchToMainChat(mode.mainChatId) },
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .heightIn(min = 44.dp),
                     )
                 }
-            } else {
-                KettuButton(
-                    text = KettuStrings.t("Open session"),
-                    icon = KettuIcon.External,
-                    style = KettuButtonStyle.Primary,
-                    maxLines = Int.MAX_VALUE,
-                    onClick = onOpen,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp),
-                )
+                BotWorkDockMode.Loading -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                        Text(
+                            text = KettuStrings.t("Loading approval…"),
+                            style = KettuType.facts,
+                            color = colors.ink3,
+                        )
+                    }
+                }
+                is BotWorkDockMode.RetryInMainChat -> {
+                    if (!mode.error.isNullOrBlank()) {
+                        HostBanner(text = mode.error)
+                    } else {
+                        Text(
+                            text = KettuStrings.t("Approval details haven't synced yet. Refresh to retry."),
+                            style = KettuType.facts,
+                            color = colors.ink2,
+                        )
+                    }
+                    KettuButton(
+                        text = KettuStrings.t("Refresh"),
+                        icon = KettuIcon.Refresh,
+                        style = KettuButtonStyle.Primary,
+                        maxLines = Int.MAX_VALUE,
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
+                    )
+                }
+                BotWorkDockMode.Offline -> {
+                    HostBanner(text = KettuStrings.t("Computer is offline"))
+                }
             }
         }
     }

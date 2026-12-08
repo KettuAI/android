@@ -88,6 +88,8 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.DropdownMenu
+import sh.kettu.android.ui.common.deliverableFileDisplayName
+import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -2149,11 +2151,20 @@ fun OverviewDetailScreen(
                                     }
                                     is TaskDeliveryEntry.Deliverable.File -> {
                                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                                        val deliverableProjectPath = taskView?.summary?.projectPath
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: node.projectPath
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    onNavigate(AppRoute.FileViewer(host.id, node.projectPath, d.path))
+                                                    openDeliverableFile(
+                                                        hostId = host.id,
+                                                        projectPath = deliverableProjectPath,
+                                                        rawPath = d.path,
+                                                        onNavigate = onNavigate,
+                                                        onError = { app.showToast(it) },
+                                                    )
                                                 }
                                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -2161,7 +2172,11 @@ fun OverviewDetailScreen(
                                         ) {
                                             KettuIconView(icon = KettuIcon.File, size = 17.dp, tint = colors.ink2)
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(text = d.title, style = KettuType.buttonSmall, color = colors.ink)
+                                                Text(
+                                                    text = d.title.ifBlank { deliverableFileDisplayName(d.path) },
+                                                    style = KettuType.buttonSmall,
+                                                    color = colors.ink,
+                                                )
                                                 Text(text = d.path, style = KettuType.code, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             KettuIconView(icon = KettuIcon.ChevronRight, size = 15.dp, tint = colors.faint)

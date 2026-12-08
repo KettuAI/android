@@ -354,9 +354,24 @@ internal fun answerCall(
     }
     is ThreadRequest.BotWorkRequest -> {
         val permission = request.entry.permission
-        val workSid = request.entry.workSessionId
-        if (permission != null && workSid.isNotEmpty() && request.entry.workHostId == null) {
-            permissionCall(workSid, permission, decision, payload)
+        if (permission != null && sessionId.isNotBlank()) {
+            // 主机协议要求升级的工作会话权限必须提交至 Bot 主对话 sessionId，由主对话所属主机转发（含跨机）
+            when {
+                !permission.questions.isNullOrEmpty() -> {
+                    val answers = (payload["answers"] as? List<*>)?.filterIsInstance<QuestionAnswer>() ?: emptyList()
+                    ({ client -> client.respondToQuestions(sessionId, permission.requestId, answers) })
+                }
+                permission.elicitation != null -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val values = payload["values"] as? Map<String, FormValue>
+                    if (values != null) {
+                        ({ client -> client.respondWithValues(sessionId, permission.requestId, values) })
+                    } else {
+                        permissionCall(sessionId, permission, decision, payload)
+                    }
+                }
+                else -> permissionCall(sessionId, permission, decision, payload)
+            }
         } else {
             null
         }
@@ -478,7 +493,12 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         is ThreadRequest.BotSshAccess -> decision == "allow_once" || decision == "allow_permanent"
         is ThreadRequest.BotChannelReply -> decision == "send" || decision == "allow"
         is ThreadRequest.BotWorkRequest -> request.entry.permission?.let { perm ->
-            optionAllows(perm.options, permissionOptionId(perm.options, decision, payload))
+            when {
+                !perm.questions.isNullOrEmpty() -> false
+                perm.elicitation != null -> payload["values"] != null ||
+                    optionAllows(perm.options, permissionOptionId(perm.options, decision, payload))
+                else -> optionAllows(perm.options, permissionOptionId(perm.options, decision, payload))
+            }
         } == true
         is ThreadRequest.RoutineChange -> routineChangeDecision(decision) == RoutineChangeEntry.Decision.CONFIRM
         is ThreadRequest.SshAccess -> decision == "allow" || decision == "allow_readonly"
