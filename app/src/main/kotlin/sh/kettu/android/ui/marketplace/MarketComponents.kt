@@ -46,6 +46,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -197,7 +201,7 @@ internal fun MarketTopBar(
     }
 }
 
-/** Top-right circular avatar button for Your page (D1), with an orange attention dot when action is needed. */
+/** 右上角圆形账号头像入口（带待办橙点），优先使用账号显示名称作为无障碍标签。 */
 @Composable
 internal fun MarketAvatarButton(
     signedIn: Boolean,
@@ -207,9 +211,19 @@ internal fun MarketAvatarButton(
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val label = if (!displayName.isNullOrBlank()) {
+        "${KettuStrings.t("Your page")}, $displayName"
+    } else {
+        KettuStrings.t("Your page")
+    }
     Box(
         modifier = Modifier
             .size(38.dp)
+            .clip(CircleShape)
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

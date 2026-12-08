@@ -1,5 +1,16 @@
 package sh.kettu.android.ui.marketplace
 
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,8 +47,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +77,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.isSystemAnimationEnabled
 import sh.kettu.kit.client.addCommunityWorkflow
 import sh.kettu.kit.client.addSkill
 import sh.kettu.kit.client.applyPluginUpdate
@@ -651,6 +667,31 @@ fun MarketplaceScreen(
         ?: hostMarketAccount?.name?.takeIf { it.isNotBlank() }
         ?: hostMarketAccount?.email
     val yourPageAttentionCount = remember(published) { countYourPageAttention(published) }
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val animationsEnabled = remember(context) { isSystemAnimationEnabled(context) }
+    val listState = rememberLazyListState()
+    val spaceReveal = remember { Animatable(1f) }
+    var previousSpace by remember(activeHost.id) { mutableStateOf(selectedTab) }
+
+    // 跨空间切换时立即归顶并播放 200ms 微模糊上浮过渡；首次挂载与关闭系统动效时保持静止。
+    LaunchedEffect(selectedTab, activeHost.id, animationsEnabled) {
+        if (previousSpace == selectedTab) return@LaunchedEffect
+        previousSpace = selectedTab
+        listState.scrollToItem(0)
+        if (!animationsEnabled) {
+            spaceReveal.snapTo(1f)
+            return@LaunchedEffect
+        }
+        spaceReveal.snapTo(0f)
+        spaceReveal.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = 200,
+                easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+            ),
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -675,7 +716,19 @@ fun MarketplaceScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (selectedTab == MarketTabKind.Installed) {
+                        AnimatedVisibility(
+                            visible = selectedTab == MarketTabKind.Installed,
+                            enter = fadeIn(tween(if (animationsEnabled) 180 else 0)) +
+                                expandHorizontally(
+                                    animationSpec = tween(if (animationsEnabled) 180 else 0),
+                                    expandFrom = Alignment.End,
+                                ),
+                            exit = fadeOut(tween(if (animationsEnabled) 140 else 0)) +
+                                shrinkHorizontally(
+                                    animationSpec = tween(if (animationsEnabled) 140 else 0),
+                                    shrinkTowards = Alignment.End,
+                                ),
+                        ) {
                             MarketplaceTopAddMenu(
                                 expanded = modals.showAddMenu,
                                 onExpandedChange = { modals.showAddMenu = it },
@@ -698,7 +751,7 @@ fun MarketplaceScreen(
                 },
             )
 
-            // Two spaces only: Discover / Installed (D1)
+            // 顶部分段固定条：仅保留发现 / 已安装两段
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -720,9 +773,22 @@ fun MarketplaceScreen(
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = { scope.launch { reloadCore(refreshRemote = true) } },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val progress = spaceReveal.value
+                        alpha = progress
+                        translationY = with(density) { (1f - progress) * 4.dp.toPx() }
+                        renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && progress < 0.999f) {
+                            val blurPx = with(density) { ((1f - progress) * 2.dp.toPx()).coerceAtLeast(0.5f) }
+                            RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP).asComposeRenderEffect()
+                        } else {
+                            null
+                        }
+                    },
             ) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 84.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
