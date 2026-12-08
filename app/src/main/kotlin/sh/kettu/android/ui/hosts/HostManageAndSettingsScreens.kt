@@ -1076,7 +1076,8 @@ private fun HarnessItemCard(
                 }.joinToString(" · ")
                 if (info.isNotEmpty()) {
                     Text(text = info, style = KettuType.facts, color = colors.ink3)
-                } else if (!agent.detail.isNullOrBlank()) {
+                } else if (agent.uninstalled != true && !agent.detail.isNullOrBlank()) {
+                    // 已卸载项统一按普通“未安装”展示，避免旧版主机下发“已卸载”文案。
                     Text(text = agent.detail!!, style = KettuType.facts, color = colors.ink3, maxLines = 2)
                 }
             }
