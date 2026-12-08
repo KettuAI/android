@@ -79,11 +79,11 @@ import sh.kettu.kit.client.bundlePrepare
 import sh.kettu.kit.client.cancelConnect
 import sh.kettu.kit.client.communityListing
 import sh.kettu.kit.client.communityWorkflow
-import sh.kettu.kit.client.connectServer
 import sh.kettu.kit.client.discardPlugin
 import sh.kettu.kit.client.editMarketServers
 import sh.kettu.kit.client.inspectPlugin
 import sh.kettu.kit.client.marketCatalog
+import sh.kettu.kit.client.marketConnect
 import sh.kettu.kit.client.marketConnections
 import sh.kettu.kit.client.marketSkills
 import sh.kettu.kit.client.marketplace
@@ -116,7 +116,7 @@ import sh.kettu.kit.model.StepBy
 import sh.kettu.kit.model.WorkflowOrigin
 import sh.kettu.kit.model.WorkflowEntry
 
-/** Three-stage install modal state for MCP servers that require choice, keys, or sign-in. */
+/** MCP 服务器安装与 OAuth 登录流弹窗阶段模型（配置 -> 确认/等待浏览器或设备码 -> 就绪）。 */
 internal sealed interface McpInstallFlowStage {
     data class Configure(
         val serverId: String,
@@ -127,6 +127,15 @@ internal sealed interface McpInstallFlowStage {
         val website: String?,
     ) : McpInstallFlowStage
 
+    /** 已安装浏览器 OAuth 服务的重新登录确认页（主按钮为“在 <电脑> 上继续”）。 */
+    data class ConfirmSignIn(
+        val serverId: String,
+        val title: String,
+        val domain: String,
+        val agentSummary: String,
+        val isExpired: Boolean = false,
+    ) : McpInstallFlowStage
+
     data class WaitingBrowser(
         val serverId: String,
         val title: String,
@@ -134,6 +143,10 @@ internal sealed interface McpInstallFlowStage {
         val authUrl: String,
         val domain: String,
         val agentSummary: String,
+        /** 主机是否已自动拉起本地浏览器（`true` 已打开，`false` 无头/失败，`null` 旧宿主未返回）。 */
+        val openedOnHost: Boolean? = null,
+        /** `true` 表示首次安装流程，`false` 表示已安装服务的重新登录流程。 */
+        val isInstallFlow: Boolean = true,
     ) : McpInstallFlowStage
 
     data class WaitingDevice(
@@ -1760,6 +1773,10 @@ internal fun MarketMcpInstallFlowSheet(
         is McpInstallFlowStage.WaitingDevice -> stage.device.loginId
         else -> null
     }
+    val waitingAgentSummary = when (stage) {
+        is McpInstallFlowStage.WaitingBrowser -> stage.agentSummary
+        else -> agentListSummary
+    }
 
     LaunchedEffect(activeHost.id, waitingServerId) {
         val srvId = waitingServerId ?: return@LaunchedEffect
@@ -1774,7 +1791,7 @@ internal fun MarketMcpInstallFlowSheet(
                                 serverId = srvId,
                                 title = srvTitle,
                                 account = conn.account,
-                                agentSummary = agentListSummary,
+                                agentSummary = waitingAgentSummary,
                                 tryPrompt = KettuStrings.tf("Use %@ to help with this project", srvTitle),
                             ),
                         )
@@ -1802,7 +1819,7 @@ internal fun MarketMcpInstallFlowSheet(
                         serverId = srvId,
                         title = srvTitle,
                         account = conn.account,
-                        agentSummary = agentListSummary,
+                        agentSummary = waitingAgentSummary,
                         tryPrompt = KettuStrings.tf("Use %@ to help with this project", srvTitle),
                     ),
                 )
@@ -2081,16 +2098,24 @@ internal fun MarketMcpInstallFlowSheet(
                                         onSettingsUpdated(updated)
 
                                         if (stage.spec.oauthFlow != null) {
-                                            when (val start = activeHost.client.connectServer(stage.serverId)) {
+                                            when (val start = activeHost.client.marketConnect(stage.serverId, openOnHost = true)) {
                                                 is ConnectStart.Browser -> {
+                                                    val displayDomain = extractOAuthDisplayDomain(
+                                                        authUrl = start.url,
+                                                        website = stage.website,
+                                                        serverUrl = stage.spec.url,
+                                                        fallback = domain,
+                                                    )
                                                     onStageChange(
                                                         McpInstallFlowStage.WaitingBrowser(
                                                             serverId = stage.serverId,
                                                             title = stage.title,
                                                             loginId = start.loginId,
                                                             authUrl = start.url,
-                                                            domain = domain,
+                                                            domain = displayDomain,
                                                             agentSummary = agentListSummary,
+                                                            openedOnHost = start.openedOnHost,
+                                                            isInstallFlow = true,
                                                         ),
                                                     )
                                                 }
@@ -2135,7 +2160,128 @@ internal fun MarketMcpInstallFlowSheet(
                     }
                 }
 
+                is McpInstallFlowStage.ConfirmSignIn -> {
+                    MarketSheetHeader(
+                        title = if (stage.isExpired) {
+                            KettuStrings.t("Sign in again")
+                        } else {
+                            KettuStrings.tf("Sign in to %@", stage.title)
+                        },
+                        onClose = onDismiss,
+                    )
+
+                    if (!error.isNullOrBlank()) {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            MarketBanner(text = error!!, tone = "danger")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.primaryBg)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Laptop, size = 18.dp, tint = colors.primaryInk)
+                        Text(
+                            text = KettuStrings.tf(
+                                "%@ signs in through a browser, so you finish on %@: %@ opens there.",
+                                stage.title,
+                                hostUi.name,
+                                stage.domain,
+                            ),
+                            style = KettuType.facts.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                            color = colors.ink,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MarketPillButton(
+                            text = KettuStrings.t("Cancel"),
+                            variant = MarketPillButtonVariant.Plain,
+                            enabled = !busy,
+                            onClick = onDismiss,
+                        )
+                        MarketPillButton(
+                            text = KettuStrings.tf("Continue on %@", hostUi.name),
+                            variant = MarketPillButtonVariant.Primary,
+                            loading = busy,
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                busy = true
+                                error = null
+                                scope.launch {
+                                    runCatching {
+                                        when (val start = activeHost.client.marketConnect(stage.serverId, openOnHost = true)) {
+                                            is ConnectStart.Browser -> {
+                                                val displayDomain = extractOAuthDisplayDomain(
+                                                    authUrl = start.url,
+                                                    fallback = stage.domain,
+                                                )
+                                                onStageChange(
+                                                    McpInstallFlowStage.WaitingBrowser(
+                                                        serverId = stage.serverId,
+                                                        title = stage.title,
+                                                        loginId = start.loginId,
+                                                        authUrl = start.url,
+                                                        domain = displayDomain,
+                                                        agentSummary = stage.agentSummary,
+                                                        openedOnHost = start.openedOnHost,
+                                                        isInstallFlow = false,
+                                                    ),
+                                                )
+                                            }
+                                            is ConnectStart.Device -> {
+                                                onStageChange(
+                                                    McpInstallFlowStage.WaitingDevice(
+                                                        serverId = stage.serverId,
+                                                        title = stage.title,
+                                                        device = start,
+                                                        domain = stage.domain,
+                                                    ),
+                                                )
+                                            }
+                                            is ConnectStart.Open -> {
+                                                onStageChange(
+                                                    McpInstallFlowStage.Ready(
+                                                        serverId = stage.serverId,
+                                                        title = stage.title,
+                                                        account = null,
+                                                        agentSummary = stage.agentSummary,
+                                                        tryPrompt = KettuStrings.tf("Use %@ to help with this project", stage.title),
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }.onFailure { error = it.message ?: KettuStrings.t("Could not sign in") }
+                                    busy = false
+                                }
+                            },
+                        )
+                    }
+                }
+
                 is McpInstallFlowStage.WaitingBrowser -> {
+                    var reopenBusy by remember(stage.loginId) { mutableStateOf(false) }
+                    var hostOpenDegraded by remember(stage.loginId) { mutableStateOf(false) }
+                    val openedOnHost = stage.openedOnHost == true && !hostOpenDegraded
+                    val cancelLabel = if (stage.isInstallFlow) {
+                        KettuStrings.t("Cancel install")
+                    } else {
+                        KettuStrings.t("Cancel")
+                    }
+
                     MarketSheetHeader(title = "", onClose = { cancelWaitingAndClose() })
 
                     Column(
@@ -2162,11 +2308,20 @@ internal fun MarketMcpInstallFlowSheet(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = KettuStrings.tf(
-                                "Complete sign-in for %@ in Kettu on %@ (or open the sign-in link there). This updates by itself.",
-                                stage.domain,
-                                hostUi.name,
-                            ),
+                            text = if (openedOnHost) {
+                                KettuStrings.tf(
+                                    "%@ opened on %@. Complete sign-in there — this updates by itself.",
+                                    stage.domain,
+                                    hostUi.name,
+                                )
+                            } else {
+                                KettuStrings.tf(
+                                    "Could not open %@ automatically on %@. Copy the sign-in link and open it in a browser on %@ — this updates by itself.",
+                                    stage.domain,
+                                    hostUi.name,
+                                    hostUi.name,
+                                )
+                            },
                             style = KettuType.body.copy(fontSize = 15.sp, lineHeight = 21.sp),
                             color = colors.ink2,
                             textAlign = TextAlign.Center,
@@ -2204,7 +2359,11 @@ internal fun MarketMcpInstallFlowSheet(
                                         color = colors.ink,
                                     )
                                     Text(
-                                        text = KettuStrings.tf("Installed for %@ · not usable until then", stage.agentSummary),
+                                        text = if (stage.isInstallFlow) {
+                                            KettuStrings.tf("Installed for %@ · not usable until then", stage.agentSummary)
+                                        } else {
+                                            KettuStrings.tf("Agents can't use %@ until you sign in", stage.title)
+                                        },
                                         style = KettuType.facts.copy(fontSize = 13.sp),
                                         color = colors.ink2,
                                     )
@@ -2213,28 +2372,112 @@ internal fun MarketMcpInstallFlowSheet(
                         }
                     }
 
-                    // Android side-by-side footer buttons: secondary left, primary right
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MarketPillButton(
-                            text = KettuStrings.t("Cancel install"),
-                            variant = MarketPillButtonVariant.Plain,
-                            onClick = { cancelWaitingAndClose() },
-                        )
-                        MarketPillButton(
-                            text = KettuStrings.t("Copy sign-in link"),
-                            variant = MarketPillButtonVariant.Primary,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                clipboard.setText(AnnotatedString(stage.authUrl))
-                                app.showToast(KettuStrings.t("Sign-in link copied"))
-                            },
-                        )
+                    // 主机已打开浏览器时：主按钮为“重新打开 <domain>”，次级为“复制登录链接”与“取消”
+                    // 主机无头/旧版未能自动打开时：保持“复制登录链接”为主操作按钮
+                    if (openedOnHost) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MarketPillButton(
+                                text = KettuStrings.tf("Open %@ again", stage.domain),
+                                variant = MarketPillButtonVariant.Primary,
+                                loading = reopenBusy,
+                                enabled = !reopenBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    reopenBusy = true
+                                    error = null
+                                    scope.launch {
+                                        when (val outcome = executeMarketOpenConnect(activeHost.client, stage.loginId)) {
+                                            ReopenBrowserOutcome.Reopened -> {
+                                                app.showToast(KettuStrings.tf("Opened %@ on %@", stage.domain, hostUi.name))
+                                            }
+                                            ReopenBrowserOutcome.FallbackToCopyLink -> {
+                                                hostOpenDegraded = true
+                                                clipboard.setText(AnnotatedString(stage.authUrl))
+                                                app.showToast(
+                                                    KettuStrings.tf(
+                                                        "Couldn't open automatically on %@ — sign-in link copied",
+                                                        hostUi.name,
+                                                    ),
+                                                )
+                                            }
+                                            ReopenBrowserOutcome.LoginNotFound -> {
+                                                val conn = runCatching {
+                                                    activeHost.client.marketConnections()[stage.serverId]
+                                                }.getOrNull()
+                                                if (conn is MarketConnection.Connected) {
+                                                    onStageChange(
+                                                        McpInstallFlowStage.Ready(
+                                                            serverId = stage.serverId,
+                                                            title = stage.title,
+                                                            account = conn.account,
+                                                            agentSummary = stage.agentSummary,
+                                                            tryPrompt = KettuStrings.tf(
+                                                                "Use %@ to help with this project",
+                                                                stage.title,
+                                                            ),
+                                                        ),
+                                                    )
+                                                } else {
+                                                    error = KettuStrings.t("This sign-in session has expired. Close and try signing in again.")
+                                                }
+                                            }
+                                            is ReopenBrowserOutcome.Failed -> {
+                                                error = outcome.message
+                                            }
+                                        }
+                                        reopenBusy = false
+                                    }
+                                },
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MarketPillButton(
+                                    text = cancelLabel,
+                                    variant = MarketPillButtonVariant.Plain,
+                                    onClick = { cancelWaitingAndClose() },
+                                )
+                                MarketPillButton(
+                                    text = KettuStrings.t("Copy sign-in link"),
+                                    variant = MarketPillButtonVariant.Tonal,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(stage.authUrl))
+                                        app.showToast(KettuStrings.t("Sign-in link copied"))
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MarketPillButton(
+                                text = cancelLabel,
+                                variant = MarketPillButtonVariant.Plain,
+                                onClick = { cancelWaitingAndClose() },
+                            )
+                            MarketPillButton(
+                                text = KettuStrings.t("Copy sign-in link"),
+                                variant = MarketPillButtonVariant.Primary,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(stage.authUrl))
+                                    app.showToast(KettuStrings.t("Sign-in link copied"))
+                                },
+                            )
+                        }
                     }
                 }
 

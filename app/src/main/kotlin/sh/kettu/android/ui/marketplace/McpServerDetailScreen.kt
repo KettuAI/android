@@ -71,9 +71,9 @@ import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.client.acceptMcpTools
 import sh.kettu.kit.client.checkMcp
-import sh.kettu.kit.client.connectServer
 import sh.kettu.kit.client.disconnectServer
 import sh.kettu.kit.client.editMarketServers
+import sh.kettu.kit.client.marketConnect
 import sh.kettu.kit.client.marketConnections
 import sh.kettu.kit.client.marketKeys
 import sh.kettu.kit.client.marketplace
@@ -233,18 +233,25 @@ fun McpServerDetailScreen(
     }
 
     fun startSignIn(srv: MarketServer) {
+        val title = srv.title.ifBlank { srv.name }
+        val agentsText = formatAgentScopeSummary(srv.agents, agentNames)
+        val domain = extractOAuthDisplayDomain(serverUrl = srv.spec.url, fallback = title)
+        // 浏览器 OAuth 需在主机端拉起浏览器，先弹出确认页（主按钮为“在 <电脑> 上继续”）再触发 market.connect
+        if (srv.spec.oauthFlow == "browser") {
+            reconnectStage = McpInstallFlowStage.ConfirmSignIn(
+                serverId = srv.id,
+                title = title,
+                domain = domain,
+                agentSummary = agentsText,
+                isExpired = connection is MarketConnection.NeedsReconnect,
+            )
+            return
+        }
         scope.launch {
             busy = true
             error = null
             runCatching {
-                val res = host.client.connectServer(srv.id)
-                val title = srv.title.ifBlank { srv.name }
-                val agentsText = formatAgentScopeSummary(srv.agents, agentNames)
-                val domain = srv.spec.url
-                    ?.removePrefix("https://")
-                    ?.removePrefix("http://")
-                    ?.substringBefore('/')
-                    .orEmpty()
+                val res = host.client.marketConnect(srv.id, openOnHost = true)
                 when (res) {
                     is ConnectStart.Browser -> {
                         reconnectStage = McpInstallFlowStage.WaitingBrowser(
@@ -252,8 +259,14 @@ fun McpServerDetailScreen(
                             title = title,
                             loginId = res.loginId,
                             authUrl = res.url,
-                            domain = domain.ifBlank { res.url },
+                            domain = extractOAuthDisplayDomain(
+                                authUrl = res.url,
+                                serverUrl = srv.spec.url,
+                                fallback = title,
+                            ),
                             agentSummary = agentsText,
+                            openedOnHost = res.openedOnHost,
+                            isInstallFlow = false,
                         )
                     }
                     is ConnectStart.Device -> {
@@ -261,7 +274,11 @@ fun McpServerDetailScreen(
                             serverId = srv.id,
                             title = title,
                             device = res,
-                            domain = domain.ifBlank { res.verificationUri },
+                            domain = extractOAuthDisplayDomain(
+                                authUrl = res.verificationUri,
+                                serverUrl = srv.spec.url,
+                                fallback = title,
+                            ),
                         )
                     }
                     is ConnectStart.Open -> {
@@ -343,7 +360,7 @@ fun McpServerDetailScreen(
                         }
                         if (terminalRows.isNotEmpty()) {
                             DropdownMenuItem(
-                                text = { Text(KettuStrings.t("Terminal & apps"), color = colors.ink) },
+                                text = { Text(KettuStrings.t("Terminal apps & backups"), color = colors.ink) },
                                 onClick = {
                                     showOverflowMenu = false
                                     showTerminalAppsSheet = true
@@ -546,20 +563,18 @@ fun McpServerDetailScreen(
                 }
             }
 
-            // 2. Who can use it card (All your agents + D5 "Also in the terminal")
+            // 2. Who can use it card (All your agents + D5 per-server "Also in the terminal")
             item(key = "mcp_who_can_use") {
                 val isAllAgents = server.agents is MarketAgents.All
                 val chosenIds = when (val a = server.agents) {
                     MarketAgents.All -> allAgentIds.toSet()
                     is MarketAgents.Some -> a.ids.toSet()
                 }
-                val cliTargets = terminalRows.filter { McpTerminalApps.appOf(it.target) == null && !it.switchDisabled }
-                val effectiveTargets = cliTargets.ifEmpty { terminalRows.filter { !it.switchDisabled } }
-                val terminalAnyOn = effectiveTargets.any { it.on }
-                val driftedTargets = terminalRows.filter { it.changed > 0 }
-                val cliNames = effectiveTargets
-                    .map { McpTerminalApps.displayName(it.target, agentNames[it.target]) }
-                    .distinct()
+                val terminalState = computeMcpServerTerminalState(
+                    server = server,
+                    terminalRows = terminalRows,
+                    agentNames = agentNames,
+                )
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MarketSectionHeader(title = KettuStrings.t("Who can use it"))
@@ -626,15 +641,14 @@ fun McpServerDetailScreen(
                             }
                         }
 
-                        // D5: Also in the terminal (host-level terminal MCP sync for CLI agents)
-                        if (effectiveTargets.isNotEmpty()) {
+                        // D5：单服务“同时用于终端”开关（读写 MarketServer.terminal，绝不借单服务开关改写整机接管）
+                        if (terminalRows.isNotEmpty()) {
                             MarketCardDivider()
-                            val agentsPhrase = when (cliNames.size) {
-                                0 -> KettuStrings.t("Your terminal agents")
-                                1 -> cliNames[0]
-                                2 -> "${cliNames[0]} ${KettuStrings.t("and")} ${cliNames[1]}"
-                                else -> cliNames.joinToString(", ")
-                            }
+                            val subtitleText = formatTerminalSwitchSubtitle(
+                                state = terminalState,
+                                hostName = hostUi.name,
+                                isChinese = KettuStrings.isChinese(),
+                            )
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -654,39 +668,72 @@ fun McpServerDetailScreen(
                                             color = colors.ink,
                                         )
                                         Text(
-                                            text = KettuStrings.tf(
-                                                "%@ use Kettu's copy when you run them yourself on %@",
-                                                agentsPhrase,
-                                                hostUi.name,
-                                            ),
+                                            text = subtitleText,
                                             style = KettuType.facts,
                                             color = colors.ink3,
                                         )
                                     }
                                     KettuSwitch(
-                                        checked = terminalAnyOn,
+                                        checked = terminalState.checked,
                                         enabled = !busy,
-                                        onCheckedChange = { enable ->
-                                            scope.launch {
-                                                busy = true
-                                                error = null
-                                                runCatching {
-                                                    effectiveTargets.forEach { row ->
-                                                        if (enable && !row.on) {
-                                                            val plan = host.client.mcpTerminalPlan(row.target)
-                                                            host.client.mcpTerminalOn(row.target, plan.id)
-                                                        } else if (!enable && row.on) {
-                                                            host.client.mcpTerminalOff(row.target)
+                                        onCheckedChange = { desired ->
+                                            when (
+                                                val action = decideMcpServerTerminalToggle(
+                                                    server = server,
+                                                    hasTerminalTakeover = terminalState.hasTerminalTakeover,
+                                                    desiredChecked = desired,
+                                                )
+                                            ) {
+                                                is McpTerminalToggleAction.UpdateServerTerminal -> {
+                                                    scope.launch {
+                                                        busy = true
+                                                        error = null
+                                                        runCatching {
+                                                            settings = host.client.editMarketServers(
+                                                                put = listOf(action.updatedServer),
+                                                                kept = settings.mcp,
+                                                            )
+                                                        }.onFailure { err ->
+                                                            error = if (isUnsupportedServerTerminalError(err)) {
+                                                                formatUnsupportedServerTerminalMessage(hostUi.name)
+                                                            } else {
+                                                                err.message
+                                                            }
                                                         }
+                                                        busy = false
                                                     }
-                                                    terminalRows = host.client.mcpTerminal()
-                                                }.onFailure { error = it.message }
-                                                busy = false
+                                                }
+                                                is McpTerminalToggleAction.OpenTakeoverSetup -> {
+                                                    val toEnable = action.serverToEnable
+                                                    if (toEnable != null) {
+                                                        scope.launch {
+                                                            busy = true
+                                                            error = null
+                                                            runCatching {
+                                                                settings = host.client.editMarketServers(
+                                                                    put = listOf(toEnable),
+                                                                    kept = settings.mcp,
+                                                                )
+                                                            }.onFailure { err ->
+                                                                error = if (isUnsupportedServerTerminalError(err)) {
+                                                                    formatUnsupportedServerTerminalMessage(hostUi.name)
+                                                                } else {
+                                                                    err.message
+                                                                }
+                                                            }
+                                                            busy = false
+                                                            showTerminalAppsSheet = true
+                                                        }
+                                                    } else {
+                                                        showTerminalAppsSheet = true
+                                                    }
+                                                }
+                                                McpTerminalToggleAction.NoOp -> Unit
                                             }
                                         },
                                     )
                                 }
-                                if (driftedTargets.isNotEmpty()) {
+                                if (terminalState.driftedRows.isNotEmpty()) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -694,7 +741,7 @@ fun McpServerDetailScreen(
                                         MarketWarningInline(
                                             text = KettuStrings.tf(
                                                 "%lld terminal config changed outside Kettu",
-                                                driftedTargets.size,
+                                                terminalState.driftedRows.size,
                                             ),
                                         )
                                         Text(
@@ -702,11 +749,19 @@ fun McpServerDetailScreen(
                                             style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
                                             color = colors.primaryInk,
                                             modifier = Modifier.clickable {
-                                                terminalAction = TerminalSheetAction.ResolveDrift(driftedTargets.first())
+                                                terminalAction = TerminalSheetAction.ResolveDrift(
+                                                    terminalState.driftedRows.first(),
+                                                )
                                             },
                                         )
                                     }
                                 }
+                                Text(
+                                    text = KettuStrings.t("Manage terminal apps"),
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.primaryInk,
+                                    modifier = Modifier.clickable { showTerminalAppsSheet = true },
+                                )
                             }
                         }
                     }
@@ -1993,7 +2048,7 @@ private fun McpTerminalAppsSheet(
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            MarketSheetHeader(title = KettuStrings.t("Terminal & apps"), onClose = onDismiss)
+            MarketSheetHeader(title = KettuStrings.t("Terminal apps & backups"), onClose = onDismiss)
             if (!error.isNullOrBlank()) MarketBanner(text = error!!, tone = "danger")
             Column(
                 modifier = Modifier

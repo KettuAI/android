@@ -73,7 +73,6 @@ import sh.kettu.kit.client.checkPluginUpdates
 import sh.kettu.kit.client.checkSkillUpdates
 import sh.kettu.kit.client.communityInstalled
 import sh.kettu.kit.client.communityListing
-import sh.kettu.kit.client.connectServer
 import sh.kettu.kit.client.discardPlugin
 import sh.kettu.kit.client.discoverMcp
 import sh.kettu.kit.client.dismissMcpNotice
@@ -81,6 +80,7 @@ import sh.kettu.kit.client.editMarketServers
 import sh.kettu.kit.client.inspectPlugin
 import sh.kettu.kit.client.marketCatalog
 import sh.kettu.kit.client.marketCommunity
+import sh.kettu.kit.client.marketConnect
 import sh.kettu.kit.client.marketConnections
 import sh.kettu.kit.client.marketKeys
 import sh.kettu.kit.client.marketPublished
@@ -418,12 +418,42 @@ fun MarketplaceScreen(
     }
 
     fun startOAuthConnect(serverId: String, title: String) {
+        val srv = settings.mcp.firstOrNull { it.id == serverId }
+        val agentsText = srv?.let { formatAgentScopeSummary(it.agents, agentNames) }
+            ?: KettuStrings.t("All your agents")
+        val domain = extractOAuthDisplayDomain(serverUrl = srv?.spec?.url, fallback = title)
+        // 浏览器 OAuth 需在主机打开回调，先展示统一确认弹窗（主按钮“在 <电脑> 上继续”）
+        if (srv?.spec?.oauthFlow == "browser") {
+            modals.installFlowStage = McpInstallFlowStage.ConfirmSignIn(
+                serverId = serverId,
+                title = title,
+                domain = domain,
+                agentSummary = agentsText,
+                isExpired = connections[serverId] is MarketConnection.NeedsReconnect,
+            )
+            return
+        }
         scope.launch {
-            runCatching { activeHost.client.connectServer(serverId) }
+            runCatching { activeHost.client.marketConnect(serverId, openOnHost = true) }
                 .onSuccess { start ->
                     when (start) {
                         is ConnectStart.Device -> modals.deviceAuth = DeviceAuthSession(serverId = serverId, title = title, device = start)
-                        is ConnectStart.Browser -> modals.confirmUrl = start.url
+                        is ConnectStart.Browser -> {
+                            modals.installFlowStage = McpInstallFlowStage.WaitingBrowser(
+                                serverId = serverId,
+                                title = title,
+                                loginId = start.loginId,
+                                authUrl = start.url,
+                                domain = extractOAuthDisplayDomain(
+                                    authUrl = start.url,
+                                    serverUrl = srv?.spec?.url,
+                                    fallback = title,
+                                ),
+                                agentSummary = agentsText,
+                                openedOnHost = start.openedOnHost,
+                                isInstallFlow = false,
+                            )
+                        }
                         is ConnectStart.Open -> {
                             connections = runCatching { activeHost.client.marketConnections() }.getOrDefault(connections)
                             app.showToast(KettuStrings.tf("%@ connected", title))
