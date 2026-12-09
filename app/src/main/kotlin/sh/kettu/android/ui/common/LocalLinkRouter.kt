@@ -102,7 +102,7 @@ internal fun routeLinkTap(
                             outOfProjectMediaNotice(trimmed)
                         }
                     }
-                    MediaKind.AUDIO, MediaKind.OTHER -> {
+                    MediaKind.AUDIO, MediaKind.DOCUMENT, MediaKind.OTHER -> {
                         if (projectRel != null) {
                             LinkTapDecision.OpenProjectFile(relativePath = projectRel, line = null)
                         } else {

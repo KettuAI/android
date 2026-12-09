@@ -86,7 +86,11 @@ import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.createRemoteMediaViewerImage
 import sh.kettu.android.ui.common.routeLinkTap
 import sh.kettu.android.ui.common.shareImage
+import sh.kettu.android.ui.hosts.shareArchiveBytes
+import sh.kettu.android.ui.hosts.shareOrOpenExportedFile
 import sh.kettu.android.ui.main.SecondaryTopBar
+import sh.kettu.kit.client.archiveFiles
+import sh.kettu.kit.client.downloadFileToDir
 import sh.kettu.kit.client.fileDiff
 import sh.kettu.kit.client.files
 import sh.kettu.kit.client.gitChanges
@@ -133,7 +137,9 @@ fun FilesPanelScreen(
     onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var archivingZip by remember { mutableStateOf(false) }
 
     var fileList by remember(host.id, projectPath) { mutableStateOf<FileList?>(null) }
     var gitStatusByPath by remember(host.id, projectPath) { mutableStateOf<Map<String, ChangeStatus>>(emptyMap()) }
@@ -244,6 +250,32 @@ fun FilesPanelScreen(
                         ) {
                             KettuIconView(icon = KettuIcon.Shrink, size = 16.dp, tint = colors.ink)
                         }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, CircleShape)
+                            .clickable(enabled = !archivingZip) {
+                                scope.launch {
+                                    archivingZip = true
+                                    runCatching {
+                                        val zip = host.client.archiveFiles(
+                                            paths = listOf("."),
+                                            projectPath = projectPath,
+                                            filename = "$projectName.zip",
+                                        )
+                                        shareArchiveBytes(context, zip.filename, zip.bytes)
+                                    }.onFailure { err ->
+                                        app.showToast(err.message ?: KettuStrings.t("Download failed"))
+                                    }
+                                    archivingZip = false
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink)
                     }
                     Box(
                         modifier = Modifier
@@ -663,7 +695,26 @@ fun FileViewerScreen(
     var lineMarks by remember(host.id, projectPath, filePath) { mutableStateOf<Map<Int, DiffLine.Kind>>(emptyMap()) }
     var hasGitDiff by remember(host.id, projectPath, filePath) { mutableStateOf(false) }
     var loading by remember(host.id, projectPath, filePath) { mutableStateOf(true) }
+    var downloadingFile by remember(host.id, projectPath, filePath) { mutableStateOf(false) }
     var errorText by remember(host.id, projectPath, filePath) { mutableStateOf<String?>(null) }
+
+    fun downloadAndShareFile(preferOpen: Boolean) {
+        if (downloadingFile) return
+        scope.launch {
+            downloadingFile = true
+            runCatching {
+                val (file, _, mime) = host.client.downloadFileToDir(
+                    cacheRoot = context.cacheDir,
+                    path = filePath,
+                    projectPath = projectPath,
+                )
+                shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
+            }.onFailure { err ->
+                app.showToast(err.message ?: KettuStrings.t("Download failed"))
+            }
+            downloadingFile = false
+        }
+    }
 
     val previewKind = remember(filePath) { filePreviewKind(filePath) }
     var showPreview by remember(filePath, initialLine, previewKind) {
@@ -832,6 +883,17 @@ fun FileViewerScreen(
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, CircleShape)
+                            .clickable(enabled = !downloadingFile) { downloadAndShareFile(preferOpen = false) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Download, size = 16.dp, tint = colors.ink)
                     }
                     if (hasGitDiff) {
                         Box(
@@ -1017,6 +1079,13 @@ fun FileViewerScreen(
                                 style = KettuType.facts,
                                 color = colors.ink3,
                             )
+                            Spacer(Modifier.height(10.dp))
+                            KettuButton(
+                                text = if (downloadingFile) KettuStrings.t("Downloading…") else if (KettuStrings.isChinese()) "下载 / 打开" else "Download / Open",
+                                compact = true,
+                                enabled = !downloadingFile,
+                                onClick = { downloadAndShareFile(preferOpen = true) },
+                            )
                         }
                     }
                 }
@@ -1024,17 +1093,23 @@ fun FileViewerScreen(
             content is FileContent.Binary -> {
                 val bin = content as FileContent.Binary
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         KettuIconView(icon = KettuIcon.File, size = 32.dp, tint = colors.faint)
                         Text(text = KettuStrings.t("Binary file"), style = KettuType.navTitle, color = colors.ink)
                         Text(text = formatByteSize(bin.size), style = KettuType.facts, color = colors.ink3)
+                        KettuButton(
+                            text = if (downloadingFile) KettuStrings.t("Downloading…") else if (KettuStrings.isChinese()) "下载 / 打开" else "Download / Open",
+                            compact = true,
+                            enabled = !downloadingFile,
+                            onClick = { downloadAndShareFile(preferOpen = true) },
+                        )
                     }
                 }
             }
             content is FileContent.TooLarge -> {
                 val large = content as FileContent.TooLarge
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         KettuIconView(icon = KettuIcon.AlertCircle, size = 32.dp, tint = colors.warning)
                         SelectionContainer {
                             Column(
@@ -1049,6 +1124,12 @@ fun FileViewerScreen(
                                 )
                             }
                         }
+                        KettuButton(
+                            text = if (downloadingFile) KettuStrings.t("Downloading…") else if (KettuStrings.isChinese()) "下载文件" else "Download file",
+                            compact = true,
+                            enabled = !downloadingFile,
+                            onClick = { downloadAndShareFile(preferOpen = false) },
+                        )
                     }
                 }
             }

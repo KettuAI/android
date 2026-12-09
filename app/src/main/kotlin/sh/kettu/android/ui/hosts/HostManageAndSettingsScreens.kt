@@ -113,10 +113,14 @@ import sh.kettu.kit.client.connectCloudflare
 import sh.kettu.kit.client.deviceActivity
 import sh.kettu.kit.client.diagnosticsStatus
 import sh.kettu.kit.client.draftReport
+import sh.kettu.kit.client.forwardsCloseAll
+import sh.kettu.kit.client.forwardsDiscover
+import sh.kettu.kit.client.forwardsStatus
 import sh.kettu.kit.client.gitTools
 import sh.kettu.kit.client.hostDetails
 import sh.kettu.kit.client.hostSettings
 import sh.kettu.kit.client.importMemory
+import sh.kettu.kit.client.inboxStatus
 import sh.kettu.kit.client.installAgent
 import sh.kettu.kit.client.isCloudflareToken
 import sh.kettu.kit.client.lightAgents
@@ -181,11 +185,13 @@ import sh.kettu.kit.model.CloudflareConnection
 import sh.kettu.kit.model.DeviceActivity
 import sh.kettu.kit.model.DeviceReport
 import sh.kettu.kit.model.DirectStatus
+import sh.kettu.kit.model.DiscoveredLoopbackPort
 import sh.kettu.kit.model.EnvironmentInfo
 import sh.kettu.kit.model.GitTools
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.HostDetails
 import sh.kettu.kit.model.HostDiagnosticsStatus
+import sh.kettu.kit.model.HostInboxStatus
 import sh.kettu.kit.model.HostSettings
 import sh.kettu.kit.model.HostSettingsPatch
 import sh.kettu.kit.model.HostUpdateStatus
@@ -216,6 +222,7 @@ import sh.kettu.kit.model.SharingTarget
 import sh.kettu.kit.model.SubmittedReport
 import sh.kettu.kit.model.UpdateConfirmationAction
 import sh.kettu.kit.model.UsageStatus
+import sh.kettu.kit.model.UserForwardsStatus
 import sh.kettu.kit.model.WorkflowSettings
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.kit.push.NotificationsState
@@ -249,6 +256,8 @@ fun HostManageScreen(
         HostManagePage.Agents -> HostAgentsManagePage(app, host, onBack, onNavigate)
         HostManagePage.Harnesses -> HostHarnessesManagePage(app, host, onBack, onNavigate)
         HostManagePage.RemoteAccess -> HostRemoteAccessPage(app, host, onBack)
+        HostManagePage.HostFiles -> HostFileBrowserScreen(app, host, onBack)
+        HostManagePage.CloudSync -> HostCloudSyncScreen(app, host, onBack)
         HostManagePage.Updates -> HostUpdatesPage(app, host, onBack, onNavigate)
         HostManagePage.Memory -> HostMemoryPage(app, host, onBack)
         HostManagePage.Sharing -> HostSharingPage(app, host, onBack)
@@ -1271,6 +1280,9 @@ private fun HostRemoteAccessPage(
     var status by remember { mutableStateOf<RemoteAccessStatus?>(null) }
     var settings by remember { mutableStateOf<HostSettings?>(null) }
     var details by remember { mutableStateOf<HostDetails?>(null) }
+    var forwards by remember { mutableStateOf<UserForwardsStatus?>(null) }
+    var discoveredPorts by remember { mutableStateOf<List<DiscoveredLoopbackPort>>(emptyList()) }
+    var inbox by remember { mutableStateOf<HostInboxStatus?>(null) }
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var measuringRelays by remember { mutableStateOf(false) }
@@ -1293,6 +1305,10 @@ private fun HostRemoteAccessPage(
             settings = cfg
             details = det
             hostNameDraft = cfg.remote.name ?: st.hostName
+            if (det?.remoteDataControl == true) {
+                forwards = runCatching { host.client.forwardsStatus() }.getOrNull()
+                inbox = runCatching { host.client.inboxStatus() }.getOrNull()
+            }
         }.onFailure { error = it.message ?: KettuStrings.t("Could not load remote access status") }
         loading = false
     }
@@ -1306,6 +1322,8 @@ private fun HostRemoteAccessPage(
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.RemoteChanged -> status = ev.status
                 is HostAdminEvent.SettingsChanged -> settings = ev.settings
+                is HostAdminEvent.ForwardsChanged -> forwards = ev.status
+                is HostAdminEvent.InboxChanged -> inbox = ev.status
                 else -> Unit
             }
         }
@@ -2033,6 +2051,89 @@ private fun HostRemoteAccessPage(
                         color = colors.ink3,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
+                }
+
+                if (details?.remoteDataControl == true && cfg != null) {
+                    item {
+                        KettuSectionHeader(title = if (KettuStrings.isChinese()) "端口转发与文件收件箱" else "Port tunnels & file inbox")
+                        Spacer(Modifier.height(4.dp))
+                        KettuCard(modifier = Modifier.fillMaxWidth()) {
+                            HostSwitchRow(
+                                title = if (KettuStrings.isChinese()) "允许端口转发隧道" else "Allow port tunnels",
+                                checked = forwards?.allowUserForwards ?: (cfg.remote.allowUserForwards ?: true),
+                                enabled = !busy,
+                                onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowUserForwards(on)) },
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            HostSwitchRow(
+                                title = if (KettuStrings.isChinese()) "允许局域网端口转发" else "Allow LAN port forwarding",
+                                checked = forwards?.allowLanForwards ?: (cfg.remote.allowLanForwards ?: false),
+                                enabled = !busy,
+                                onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowLanForwards(on)) },
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            HostSwitchRow(
+                                title = if (KettuStrings.isChinese()) "接收文件前确认" else "Confirm incoming files",
+                                checked = inbox?.requireConfirm ?: (cfg.remote.inbox?.requireConfirm ?: false),
+                                enabled = !busy,
+                                onCheckedChange = { on -> updateSettings(HostSettingsPatch().inboxRequireConfirm(on)) },
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KettuButton(
+                                    text = if (KettuStrings.isChinese()) "扫描监听端口" else "Scan ports",
+                                    style = KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    enabled = !busy,
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            runCatching { discoveredPorts = host.client.forwardsDiscover() }
+                                                .onFailure { error = it.message }
+                                            busy = false
+                                        }
+                                    },
+                                )
+                                val activeCount = forwards?.active?.size ?: 0
+                                if (activeCount > 0) {
+                                    KettuButton(
+                                        text = if (KettuStrings.isChinese()) "断开隧道 ($activeCount)" else "Close tunnels ($activeCount)",
+                                        style = KettuButtonStyle.Subtle,
+                                        compact = true,
+                                        enabled = !busy,
+                                        onClick = {
+                                            scope.launch {
+                                                busy = true
+                                                runCatching {
+                                                    host.client.forwardsCloseAll()
+                                                    forwards = host.client.forwardsStatus()
+                                                }.onFailure { error = it.message }
+                                                busy = false
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            if (discoveredPorts.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = discoveredPorts.joinToString(" · ") { p ->
+                                        if (p.label.isNullOrBlank()) "${p.host}:${p.port}" else "${p.label} (${p.port})"
+                                    },
+                                    style = KettuType.facts,
+                                    color = colors.ink3,
+                                )
+                            }
+                            inbox?.dir?.takeIf { it.isNotBlank() }?.let { dir ->
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = (if (KettuStrings.isChinese()) "收件箱目录：" else "Inbox: ") + dir,
+                                    style = KettuType.facts,
+                                    color = colors.ink3,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -6423,9 +6524,15 @@ fun HostSettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                         HostNavRow(
-                            title = KettuStrings.t("Remote Access"),
+                            title = if (KettuStrings.isChinese()) "远程与中继" else "Remote & Relay",
                             icon = KettuIcon.Relay,
                             onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.RemoteAccess)) },
+                        )
+                        HostCardDivider()
+                        HostNavRow(
+                            title = if (KettuStrings.isChinese()) "云与同步" else "Cloud & Sync",
+                            icon = KettuIcon.Cloud,
+                            onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.CloudSync)) },
                         )
                         HostCardDivider()
                         HostNavRow(
