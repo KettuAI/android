@@ -291,7 +291,7 @@ class RemoteChannel private constructor(
 
     private class ActiveDownload(
         val callId: Int,
-        val expectedSize: Int,
+        val expectedSize: Int?,
         val kind: DownloadKind = DownloadKind.Field,
         val buffer: ByteArrayOutputStream = ByteArrayOutputStream(),
     )
@@ -3278,7 +3278,8 @@ class RemoteChannel private constructor(
     private fun onStreamBytesLocked(stream: UInt, data: ByteArray) {
         val download = downloadsByStream[stream] ?: return
         download.buffer.write(data)
-        if (download.buffer.size() > download.expectedSize) {
+        val limit = download.expectedSize ?: MAX_UNKNOWN_STREAM_BYTES
+        if (download.buffer.size() > limit) {
             downloadsByStream.remove(stream)
             calls[download.callId]?.waitingStreams?.remove(stream)
             sendJsonLocked(streamCancelMessage(stream))
@@ -3290,7 +3291,7 @@ class RemoteChannel private constructor(
         val download = downloadsByStream.remove(stream) ?: return null
         val call = calls[download.callId] ?: return null
         call.waitingStreams.remove(stream)
-        if (download.buffer.size() != download.expectedSize) {
+        if (download.expectedSize != null && download.buffer.size() != download.expectedSize) {
             finishCallLocked(download.callId, Result.failure(brokenStreamError()))
             return null
         }
@@ -3676,15 +3677,18 @@ class RemoteChannel private constructor(
             return value.toUInt()
         }
 
-        private fun parseStreamRef(obj: JsonObject): Pair<UInt, Int>? {
-            if (obj.size != 2) return null
+        private const val MAX_UNKNOWN_STREAM_BYTES = 512 * 1024 * 1024
+
+        private fun parseStreamRef(obj: JsonObject): Pair<UInt, Int?>? {
+            if (obj.size != 1 && obj.size != 2) return null
             val stream = parseStreamId(obj["\$stream"]) ?: return null
+            if (obj.size == 1) return stream to null
             val size = obj["size"]?.primOrNull()?.takeIf { !it.isString }?.intOrNull ?: return null
             if (size < 0) return null
             return stream to size
         }
 
-        private fun findStreamRefs(element: JsonElement): List<Pair<UInt, Int>> = when (element) {
+        private fun findStreamRefs(element: JsonElement): List<Pair<UInt, Int?>> = when (element) {
             is JsonObject -> {
                 val ref = parseStreamRef(element)
                 if (ref != null) listOf(ref) else element.values.flatMap { findStreamRefs(it) }

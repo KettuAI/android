@@ -41,6 +41,7 @@ enum class MediaKind(val rawValue: String) {
     IMAGE("image"),
     AUDIO("audio"),
     VIDEO("video"),
+    DOCUMENT("document"),
     OTHER("other");
 
     companion object {
@@ -237,6 +238,7 @@ object FilePath {
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg")
     private val VIDEO_EXTS = setOf("mp4", "m4v", "webm", "mov", "mkv")
     private val AUDIO_EXTS = setOf("mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "weba")
+    private val DOCUMENT_EXTS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "pages", "numbers", "key", "epub")
 
     fun name(path: String): String = path.substringAfterLast('/')
 
@@ -258,6 +260,8 @@ object FilePath {
     }
 
     fun isImage(path: String): Boolean = extensionOf(path) in IMAGE_EXTS
+
+    fun isDocument(path: String): Boolean = extensionOf(path) in DOCUMENT_EXTS
 
     fun isPlayable(path: String): Boolean {
         val ext = extensionOf(path)

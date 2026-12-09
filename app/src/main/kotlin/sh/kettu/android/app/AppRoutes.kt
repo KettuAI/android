@@ -63,6 +63,8 @@ enum class HostManagePage {
     Agents,
     Harnesses,
     RemoteAccess,
+    HostFiles,
+    CloudSync,
     Updates,
     Memory,
     Sharing,

@@ -269,6 +269,9 @@ data class HostSettings(
         val discoverable: Boolean? = null,
         val relayChoice: RelayChoice? = null,
         val ownRelay: OwnRelaySettings? = null,
+        val allowUserForwards: Boolean? = null,
+        val allowLanForwards: Boolean? = null,
+        val inbox: RemoteInboxSettings? = null,
     ) {
         @Serializable
         data class Direct(
@@ -554,6 +557,19 @@ data class HostSettingsPatch(
                 "relayRegions",
                 regions?.let { list -> JsonArray(list.map { JsonPrimitive(it) }) } ?: JsonNull,
             )
+        },
+    )
+
+    /** Writable remotely when host supports remoteDataControl. */
+    fun allowUserForwards(on: Boolean): HostSettingsPatch = remote(buildJsonObject { put("allowUserForwards", on) })
+
+    /** Writable remotely when host supports remoteDataControl. */
+    fun allowLanForwards(on: Boolean): HostSettingsPatch = remote(buildJsonObject { put("allowLanForwards", on) })
+
+    /** Writable remotely when host supports remoteDataControl. */
+    fun inboxRequireConfirm(on: Boolean): HostSettingsPatch = remote(
+        buildJsonObject {
+            put("inbox", buildJsonObject { put("requireConfirm", on) })
         },
     )
 
@@ -1123,6 +1139,10 @@ data class HostDetails(
     val logsPath: String? = null,
     /** Whether the host supports `diagnostics.*` RPCs, `diagnostics.verboseUntil`, and `diagnostics.changed` events. */
     val diagnostics: Boolean? = null,
+    /** Whether the host unlocks remote file/tunnel/inbox control (`file.read`, `file.archive`, `fs.*`, `forwards.*`, `inbox.status`). */
+    val remoteDataControl: Boolean? = null,
+    /** Whether the host supports remote E2EE Cloud Sync management (`sync.*`). */
+    val configSync: Boolean? = null,
 )
 
 /** 远程更新时机确认可选动作，与主机端 `UpdateConfirmationAction` 协议严格一致。 */
@@ -1918,6 +1938,9 @@ sealed class HostAdminEvent {
     data class SharingChanged(val status: SharingStatus) : HostAdminEvent()
     data class UpdatesChanged(val status: HostUpdateStatus) : HostAdminEvent()
     data class DiagnosticsChanged(val status: HostDiagnosticsStatus) : HostAdminEvent()
+    data class ForwardsChanged(val status: UserForwardsStatus) : HostAdminEvent()
+    data class InboxChanged(val status: HostInboxStatus) : HostAdminEvent()
+    data class SyncChanged(val state: HostConfigSyncState) : HostAdminEvent()
 
     companion object {
         fun fromJson(json: JsonObject): HostAdminEvent? = when (json.str("type")) {
@@ -1944,6 +1967,15 @@ sealed class HostAdminEvent {
             "diagnostics.changed" -> json["status"]
                 ?.let { runCatching { ModelJson.decodeFromJsonElement<HostDiagnosticsStatus>(it) }.getOrNull() }
                 ?.let { DiagnosticsChanged(it) }
+            "forwards.changed" -> json["status"]
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<UserForwardsStatus>(it) }.getOrNull() }
+                ?.let { ForwardsChanged(it) }
+            "inbox.changed" -> json["status"]
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<HostInboxStatus>(it) }.getOrNull() }
+                ?.let { InboxChanged(it) }
+            "sync.changed" -> json["state"]
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<HostConfigSyncState>(it) }.getOrNull() }
+                ?.let { SyncChanged(it) }
             else -> null
         }
     }

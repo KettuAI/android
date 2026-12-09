@@ -149,7 +149,7 @@ object LocalFileLink {
             when (mediaKind) {
                 MediaKind.IMAGE, MediaKind.VIDEO -> return Action.Media(path = mediaPath, kind = mediaKind)
                 MediaKind.AUDIO -> return Action.Audio(path = mediaPath)
-                MediaKind.OTHER -> Unit
+                MediaKind.DOCUMENT, MediaKind.OTHER -> Unit
             }
         }
 
