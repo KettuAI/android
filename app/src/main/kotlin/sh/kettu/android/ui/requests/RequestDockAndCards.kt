@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -167,109 +168,85 @@ fun RequestDock(
     val current = requests[safeIndex]
 
     val dockShape = RoundedCornerShape(30.dp)
-    Box(
+    val preferredMaxHeight = resolveRequestDockMaxHeightDp(LocalConfiguration.current.screenHeightDp).dp
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-            .kettuGlass(
-                shape = dockShape,
-                style = KettuGlassStyle.Tray,
-                borderColor = colors.attRing,
-                borderWidth = 1.dp,
-            ),
+            .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
-        Column(
+        val resolvedMaxHeight = if (constraints.hasBoundedHeight && maxHeight > 0.dp) {
+            minOf(maxHeight, preferredMaxHeight)
+        } else {
+            preferredMaxHeight
+        }
+        val bodyScrollState = rememberScrollState()
+        LaunchedEffect(current.answerKey) {
+            bodyScrollState.scrollTo(0)
+        }
+
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .heightIn(max = resolvedMaxHeight)
+                .kettuGlass(
+                    shape = dockShape,
+                    style = KettuGlassStyle.Tray,
+                    borderColor = colors.attRing,
+                    borderWidth = 1.dp,
+                ),
         ) {
-            // Header row: icon, full wrapped headline, and pager / countdown / Reply instead.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 1.dp)
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(colors.attTint),
-                    contentAlignment = Alignment.Center,
+                // Header row: icon, clamped 2-line headline, and pager / countdown / Reply instead.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    KettuIconView(
-                        icon = requestIcon(current),
-                        size = 14.dp,
-                        tint = colors.attDot,
-                    )
-                }
-                Text(
-                    text = requestHeadline(current, hostState?.name),
-                    style = KettuType.rowTitle.copy(fontSize = 15.sp),
-                    color = colors.ink,
-                    softWrap = true,
-                    modifier = Modifier.weight(1f),
-                )
-
-                // 多请求翻页控制 < 1 / 3 >
-                if (requests.size > 1) {
-                    RequestPagerBar(
-                        index = safeIndex,
-                        count = requests.size,
-                        onPrev = {
-                            haptics.segmentTick()
-                            onSelectIndex((safeIndex - 1 + requests.size) % requests.size)
-                        },
-                        onNext = {
-                            haptics.segmentTick()
-                            onSelectIndex((safeIndex + 1) % requests.size)
-                        },
-                    )
-                } else {
-                    val expires = requestExpiresAt(current)
-                    if (expires != null) {
-                        RequestCountdownChip(
-                            expiresAtMs = expires,
-                            isSettings = current is ThreadRequest.SettingsChange ||
-                                current is ThreadRequest.RoutineChange ||
-                                current is ThreadRequest.BotChange ||
-                                current is ThreadRequest.McpChange,
-                        )
-                    } else if (supportsReplyInstead(current)) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onToggleReplyInstead(!replyInstead) }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            KettuIconView(
-                                icon = KettuIcon.Keyboard,
-                                size = 14.dp,
-                                tint = colors.ink2,
-                            )
-                            Text(
-                                text = KettuStrings.t("Reply instead"),
-                                style = KettuType.facts,
-                                color = colors.ink2,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 多请求时若当前请求支持 "Reply instead" 或带倒计时，则在次行呈现
-            if (requests.size > 1) {
-                val expires = requestExpiresAt(current)
-                val showReplyToggle = supportsReplyInstead(current)
-                if (expires != null || showReplyToggle) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(colors.attTint),
+                        contentAlignment = Alignment.Center,
                     ) {
+                        KettuIconView(
+                            icon = requestIcon(current),
+                            size = 14.dp,
+                            tint = colors.attDot,
+                        )
+                    }
+                    Text(
+                        text = formatRequestHeaderHeadline(requestHeadline(current, hostState?.name)),
+                        style = KettuType.rowTitle.copy(fontSize = 15.sp),
+                        color = colors.ink,
+                        maxLines = REQUEST_HEADER_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = true,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    // Multi-request pager control < 1 / 3 >
+                    if (requests.size > 1) {
+                        RequestPagerBar(
+                            index = safeIndex,
+                            count = requests.size,
+                            onPrev = {
+                                haptics.segmentTick()
+                                onSelectIndex((safeIndex - 1 + requests.size) % requests.size)
+                            },
+                            onNext = {
+                                haptics.segmentTick()
+                                onSelectIndex((safeIndex + 1) % requests.size)
+                            },
+                        )
+                    } else {
+                        val expires = requestExpiresAt(current)
                         if (expires != null) {
                             RequestCountdownChip(
                                 expiresAtMs = expires,
@@ -278,56 +255,108 @@ fun RequestDock(
                                     current is ThreadRequest.BotChange ||
                                     current is ThreadRequest.McpChange,
                             )
-                        } else {
-                            Spacer(Modifier.width(1.dp))
-                        }
-                        if (showReplyToggle) {
+                        } else if (supportsReplyInstead(current)) {
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { onToggleReplyInstead(!replyInstead) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                KettuIconView(icon = KettuIcon.Keyboard, size = 13.dp, tint = colors.ink3)
+                                KettuIconView(
+                                    icon = KettuIcon.Keyboard,
+                                    size = 14.dp,
+                                    tint = colors.ink2,
+                                )
                                 Text(
                                     text = KettuStrings.t("Reply instead"),
                                     style = KettuType.facts,
-                                    color = colors.ink3,
+                                    color = colors.ink2,
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            // 请求主体内容与回答交互按钮（切换请求时淡入淡出）
-            AnimatedContent(
-                targetState = current,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                contentKey = { it.answerKey },
-                label = "requestDockBody",
-            ) { req ->
-                RequestInteractiveContent(
-                    request = req,
-                    compact = false,
-                    onAnswer = { decision, payload -> onAnswer(req, decision, payload) },
-                    onOpenSession = null,
-                    problemReportSaveOnly = problemReportSaveOnly,
-                    problemReportBusy = problemReportBusy,
-                    onProblemReportSend = onProblemReportSend,
-                    onProblemReportSave = onProblemReportSave,
-                    onProblemReportEdit = onProblemReportEdit,
-                    onJumpToEntry = onJumpToEntry,
-                    hostState = hostState,
-                    onOpenRoutine = onOpenRoutine,
-                    onEditBotChange = onEditBotChange,
-                    sessionId = sessionId,
-                )
-            }
+                // Secondary row for countdown / Reply instead when pager occupies the header's trailing slot.
+                if (requests.size > 1) {
+                    val expires = requestExpiresAt(current)
+                    val showReplyToggle = supportsReplyInstead(current)
+                    if (expires != null || showReplyToggle) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            if (expires != null) {
+                                RequestCountdownChip(
+                                    expiresAtMs = expires,
+                                    isSettings = current is ThreadRequest.SettingsChange ||
+                                        current is ThreadRequest.RoutineChange ||
+                                        current is ThreadRequest.BotChange ||
+                                        current is ThreadRequest.McpChange,
+                                )
+                            } else {
+                                Spacer(Modifier.width(1.dp))
+                            }
+                            if (showReplyToggle) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onToggleReplyInstead(!replyInstead) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    KettuIconView(icon = KettuIcon.Keyboard, size = 13.dp, tint = colors.ink3)
+                                    Text(
+                                        text = KettuStrings.t("Reply instead"),
+                                        style = KettuType.facts,
+                                        color = colors.ink3,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
-            failure(current)?.let { HostBanner(text = it) }
+                // Scrollable body: hugs short requests tightly while keeping header pinned and
+                // actions reachable whenever previews expand or viewport height is constrained.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(bodyScrollState),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AnimatedContent(
+                        targetState = current,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        contentKey = { it.answerKey },
+                        label = "requestDockBody",
+                    ) { req ->
+                        RequestInteractiveContent(
+                            request = req,
+                            compact = false,
+                            onAnswer = { decision, payload -> onAnswer(req, decision, payload) },
+                            onOpenSession = null,
+                            problemReportSaveOnly = problemReportSaveOnly,
+                            problemReportBusy = problemReportBusy,
+                            onProblemReportSend = onProblemReportSend,
+                            onProblemReportSave = onProblemReportSave,
+                            onProblemReportEdit = onProblemReportEdit,
+                            onJumpToEntry = onJumpToEntry,
+                            hostState = hostState,
+                            onOpenRoutine = onOpenRoutine,
+                            onEditBotChange = onEditBotChange,
+                            sessionId = sessionId,
+                        )
+                    }
+
+                    failure(current)?.let { HostBanner(text = it) }
+                }
+            }
         }
     }
 }
@@ -364,9 +393,11 @@ fun InlinePendingRequestCard(
                 modifier = Modifier.padding(top = 2.dp),
             )
             Text(
-                text = requestHeadline(request, hostState?.name),
+                text = formatRequestHeaderHeadline(requestHeadline(request, hostState?.name)),
                 style = KettuType.buttonSmall,
                 color = colors.ink,
+                maxLines = REQUEST_HEADER_MAX_LINES,
+                overflow = TextOverflow.Ellipsis,
                 softWrap = true,
                 modifier = Modifier.weight(1f),
             )
@@ -2922,15 +2953,25 @@ private fun RequestReasonQuote(reason: String) {
                     .heightIn(min = 18.dp)
                     .background(colors.lineStrong, RoundedCornerShape(1.dp)),
             )
-            SelectionContainer(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = trimmed,
-                    style = KettuType.facts,
-                    color = colors.threadMuted,
-                    softWrap = true,
-                    maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
-                    overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                )
+            val textContainerModifier = if (expanded) {
+                Modifier
+                    .weight(1f)
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState())
+            } else {
+                Modifier.weight(1f)
+            }
+            Box(modifier = textContainerModifier) {
+                SelectionContainer {
+                    Text(
+                        text = trimmed,
+                        style = KettuType.facts,
+                        color = colors.threadMuted,
+                        softWrap = true,
+                        maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
+                        overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         if (expandable) {
