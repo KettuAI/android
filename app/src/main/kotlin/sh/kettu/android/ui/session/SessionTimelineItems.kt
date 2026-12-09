@@ -2910,16 +2910,50 @@ internal fun CompactionCard(entry: CompactionEntry) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NoticeCard(
     entry: NoticeEntry,
-    onRetry: () -> Unit,
+    actions: NoticeCardActions = NoticeCardActions(),
+    actionBusy: Boolean = false,
+    onRetry: () -> Unit = {},
+    onResume: () -> Unit = {},
+    onOpenUsage: (() -> Unit)? = null,
+    onLinkClick: ((String) -> Unit)? = null,
 ) {
     val colors = Palette.colors
-    val (bg, border, fg, icon) = when (entry.severity) {
-        NoticeEntry.Severity.ERROR -> Quad(colors.dangerTint, colors.dangerBorder, colors.dangerStrong, KettuIcon.Alert)
-        NoticeEntry.Severity.WARNING -> Quad(colors.warningTint, colors.line, colors.warning, KettuIcon.Alert)
-        NoticeEntry.Severity.INFO -> Quad(colors.infoTint, colors.line, colors.info, KettuIcon.Info)
+    val clipboard = LocalClipboardManager.current
+    val presentation = remember(entry.severity, entry.cause) { resolveNoticePresentation(entry) }
+    val (bg, border, fg) = when (presentation.tone) {
+        NoticeVisualTone.ERROR -> Triple(colors.dangerTint, colors.dangerBorder, colors.dangerStrong)
+        NoticeVisualTone.WARNING -> Triple(colors.warningTint, colors.line, colors.warning)
+        NoticeVisualTone.INFO -> Triple(colors.infoTint, colors.line, colors.info)
+    }
+    val icon = when (presentation.icon) {
+        NoticeIconKind.ERROR -> KettuIcon.AlertCircle
+        NoticeIconKind.WARNING -> KettuIcon.Alert
+        NoticeIconKind.WALLET -> KettuIcon.Wallet
+        NoticeIconKind.PAUSE -> KettuIcon.Pause
+        NoticeIconKind.INFO -> KettuIcon.Info
+    }
+    val description = entry.description?.takeIf { it.isNotBlank() }
+    val linkedDescription = remember(description, colors.control, onLinkClick) {
+        description?.let {
+            buildUserBubbleText(
+                text = it,
+                query = "",
+                markColor = Color.Transparent,
+                linkColor = colors.control,
+                onLinkClick = onLinkClick,
+            )
+        }
+    }
+    var copied by remember(entry.id) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
     }
 
     KettuCard(
@@ -2944,23 +2978,68 @@ internal fun NoticeCard(
                             style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
                             color = fg,
                         )
-                        if (!entry.description.isNullOrBlank()) {
-                            Text(text = entry.description!!, style = KettuType.facts, color = colors.ink2)
-                        }
-                        if (!entry.cause.isNullOrBlank()) {
-                            Text(text = entry.cause!!, style = KettuType.code.copy(fontSize = 11.5.sp), color = colors.ink3)
+                        if (linkedDescription != null) {
+                            Text(
+                                text = linkedDescription,
+                                style = KettuType.facts,
+                                color = colors.ink2,
+                            )
                         }
                     }
                 }
-                if (entry.severity == NoticeEntry.Severity.ERROR) {
+                if (actions.hasAnyAction) {
                     Spacer(Modifier.height(4.dp))
-                    KettuButton(
-                        text = KettuStrings.t("Retry"),
-                        onClick = onRetry,
-                        style = KettuButtonStyle.Subtle,
-                        icon = KettuIcon.Refresh,
-                        compact = true,
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        when (actions.primaryAction) {
+                            NoticePrimaryAction.RETRY -> {
+                                KettuButton(
+                                    text = if (actionBusy) KettuStrings.t("Retrying…") else KettuStrings.t("Retry"),
+                                    onClick = onRetry,
+                                    style = KettuButtonStyle.Subtle,
+                                    icon = KettuIcon.Refresh,
+                                    compact = true,
+                                    loading = actionBusy,
+                                    enabled = !actionBusy,
+                                )
+                            }
+                            NoticePrimaryAction.RESUME -> {
+                                KettuButton(
+                                    text = KettuStrings.t("Resume"),
+                                    onClick = onResume,
+                                    style = KettuButtonStyle.Subtle,
+                                    icon = KettuIcon.Play,
+                                    compact = true,
+                                    loading = actionBusy,
+                                    enabled = !actionBusy,
+                                )
+                            }
+                            null -> Unit
+                        }
+                        if (actions.showUsageAction && onOpenUsage != null) {
+                            KettuButton(
+                                text = KettuStrings.t("View usage"),
+                                onClick = onOpenUsage,
+                                style = KettuButtonStyle.Subtle,
+                                icon = KettuIcon.Chart,
+                                compact = true,
+                            )
+                        }
+                        if (actions.showCopyDetails) {
+                            KettuButton(
+                                text = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy details"),
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(formatNoticeCopyText(entry)))
+                                    copied = true
+                                },
+                                style = KettuButtonStyle.Ghost,
+                                icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
+                                compact = true,
+                            )
+                        }
+                    }
                 }
             }
         }

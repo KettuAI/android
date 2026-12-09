@@ -316,6 +316,25 @@ fun SessionScreen(
             archived = isArchived,
         )
     }
+    val sessionStatus = view?.status ?: summary?.status
+    val sessionOrigin = view?.origin ?: summary?.origin
+    val noticeActionsById = remember(
+        sessionState.entries,
+        sessionState.hasOlder,
+        sessionStatus,
+        sessionOrigin,
+        isOnline,
+        isArchived,
+    ) {
+        resolveNoticeCardActionsMap(
+            entries = sessionState.entries,
+            hasOlder = sessionState.hasOlder,
+            status = sessionStatus,
+            origin = sessionOrigin,
+            isOnline = isOnline,
+            isArchived = isArchived,
+        )
+    }
     val lastTurnUserId = remember(sessionState.entries) { lastUserEntryId(sessionState.entries) }
     val lastTurnEndId = remember(sessionState.entries) {
         sessionState.entries.lastOrNull { it is ThreadEntry.TurnEnd }?.id
@@ -1161,7 +1180,12 @@ fun SessionScreen(
 
                                     is ThreadEntry.Notice -> NoticeCard(
                                         entry = entry.entry,
+                                        actions = noticeActionsById[entry.entry.id] ?: NoticeCardActions(),
+                                        actionBusy = sessionState.noticeActionBusy,
                                         onRetry = { sessionModel.retryTurn() },
+                                        onResume = { sessionModel.resumeTurn() },
+                                        onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                                        onLinkClick = { url -> handleMarkdownLink(url) },
                                     )
 
                                     is ThreadEntry.ControlNote -> ControlNoteRow(entry.entry)

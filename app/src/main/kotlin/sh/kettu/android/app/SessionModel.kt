@@ -132,9 +132,16 @@ data class SessionUiState(
     val rewinding: Boolean = false,
     /** True while `sessions.putBack` is in flight, disabling the Put back button. */
     val puttingBack: Boolean = false,
+    /** True while `sessions.retry` is in flight, preventing duplicate retry requests. */
+    val retryingTurn: Boolean = false,
+    /** True while a notice Resume action (`sessions.queue("Continue")`) is in flight. */
+    val resumingTurn: Boolean = false,
     /** Increments whenever an MCP check, tool-change, or connection event arrives from the host. */
     val mcpEventRevision: Long = 0L,
 ) {
+    /** True while a notice card recovery action (Retry / Resume) is currently in flight. */
+    val noticeActionBusy: Boolean
+        get() = retryingTurn || resumingTurn
     /** The composer holds something to send. */
     val hasDraftPayload: Boolean
         get() = draft.isNotBlank() || pasted.isNotEmpty() || attachments.isNotEmpty() ||
@@ -1435,9 +1442,49 @@ class SessionModel(
     }
 
     fun retryTurn() {
+        if (!host.isOnline) {
+            host.reportActionError(KettuStrings.t("Host is offline"))
+            return
+        }
+        val cur = _state.value
+        if (cur.retryingTurn || cur.resumingTurn) return
+        _state.update { it.copy(retryingTurn = true) }
         scope.launch {
-            runCatching { host.client.retry(ref.sessionId) }
-                .onFailure { host.reportActionError(it.message) }
+            try {
+                host.client.retry(ref.sessionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                host.reportActionError(e.message)
+            } finally {
+                _state.update { it.copy(retryingTurn = false) }
+            }
+        }
+    }
+
+    /**
+     * Continues a turn cut short by agent exit or post-update restart block by queuing
+     * the localized Continue prompt, matching Desktop (`CutTurnEnd` / `UpdateResumeBlockedNotice`)
+     * and iOS (`SessionModel.resume`).
+     */
+    fun resumeTurn() {
+        if (!host.isOnline) {
+            host.reportActionError(KettuStrings.t("Host is offline"))
+            return
+        }
+        val cur = _state.value
+        if (cur.retryingTurn || cur.resumingTurn) return
+        _state.update { it.copy(resumingTurn = true) }
+        scope.launch {
+            try {
+                host.client.queue(ref.sessionId, listOf(UserContent.Text(KettuStrings.t("Continue"))))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                host.reportActionError(e.message)
+            } finally {
+                _state.update { it.copy(resumingTurn = false) }
+            }
         }
     }
 

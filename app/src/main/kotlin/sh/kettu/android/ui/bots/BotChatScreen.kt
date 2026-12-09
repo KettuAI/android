@@ -195,7 +195,9 @@ import sh.kettu.android.ui.session.ChangesCard
 import sh.kettu.android.ui.session.GitEventRow
 import sh.kettu.android.ui.session.McpChangeTimelineItem
 import sh.kettu.android.ui.session.NoticeCard
+import sh.kettu.android.ui.session.NoticeCardActions
 import sh.kettu.android.ui.session.PluginDenialCard
+import sh.kettu.android.ui.session.resolveNoticeCardActionsMap
 import sh.kettu.android.ui.session.SessionTimelineItem
 import sh.kettu.android.ui.session.SshAccessTimelineItem
 import sh.kettu.android.ui.session.SshAlertCard
@@ -972,6 +974,24 @@ fun BotChatScreen(
                     }
                     else -> {
                         val activeSid = mainSessionId
+                        val botSessionStatus = sessionState.sessionView?.status ?: sessionState.summary?.status
+                        val botSessionOrigin = sessionState.sessionView?.origin ?: sessionState.summary?.origin
+                        val botNoticeActionsById = remember(
+                            sessionState.entries,
+                            sessionState.hasOlder,
+                            botSessionStatus,
+                            botSessionOrigin,
+                            hostOnline,
+                        ) {
+                            resolveNoticeCardActionsMap(
+                                entries = sessionState.entries,
+                                hasOlder = sessionState.hasOlder,
+                                status = botSessionStatus,
+                                origin = botSessionOrigin,
+                                isOnline = hostOnline,
+                                isArchived = false,
+                            )
+                        }
                         val openImage: (ConversationImage, ByteArray?) -> Unit = { picked, preloadedBytes ->
                             viewingImages = buildViewerGallery(
                                 entries = sessionState.entries,
@@ -1304,7 +1324,12 @@ fun BotChatScreen(
 
                                         is ThreadEntry.Notice -> NoticeCard(
                                             entry = entry.entry,
+                                            actions = botNoticeActionsById[entry.entry.id] ?: NoticeCardActions(),
+                                            actionBusy = sessionState.noticeActionBusy,
                                             onRetry = { sessionModel?.retryTurn() },
+                                            onResume = { sessionModel?.resumeTurn() },
+                                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                                            onLinkClick = { url -> handleBotLink(url) },
                                         )
 
                                         is ThreadEntry.ControlNote -> ControlNoteRow(entry.entry)
