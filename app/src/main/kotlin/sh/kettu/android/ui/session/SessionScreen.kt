@@ -137,9 +137,13 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotChangeTimelineCard
 import sh.kettu.android.ui.bots.BotDispatchCard
 import sh.kettu.android.ui.bots.BotHandoffRow
+import sh.kettu.android.ui.bots.BotWorkApprovalRoute
 import sh.kettu.android.ui.bots.BotWorkAttributionChip
+import sh.kettu.android.ui.bots.findBotWorkRequest
 import sh.kettu.android.ui.bots.isBotWorkHostRestricted
 import sh.kettu.android.ui.bots.resolveBotSessionSourceLabel
+import sh.kettu.android.ui.bots.resolveBotWorkApprovalRoute
+import sh.kettu.android.ui.bots.resolveBotWorkExecutionLevel
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionCountBadge
 import sh.kettu.android.ui.common.AttentionDot
@@ -832,6 +836,38 @@ fun SessionScreen(
         val botHomeState by botHomeHost.state.collectAsState()
         val owningBot = remember(botHomeState.bots, botSessionRef?.botId) {
             botSessionRef?.botId?.let { bid -> botHomeState.bot(bid) }
+        }
+        val matchingBotWorkRequest = remember(
+            botHomeState.botRequests,
+            sessionRef.sessionId,
+            botSessionRef?.requestId,
+        ) {
+            if (isBotWorkSession) {
+                findBotWorkRequest(
+                    requests = botHomeState.botRequests,
+                    workSessionId = sessionRef.sessionId,
+                    explicitRequestId = botSessionRef?.requestId,
+                )
+            } else {
+                null
+            }
+        }
+        val botWorkExecutionLevel = remember(agentId, matchingBotWorkRequest, view?.config) {
+            if (isBotWorkSession) {
+                resolveBotWorkExecutionLevel(
+                    agentId = agentId,
+                    request = matchingBotWorkRequest,
+                    config = view?.config,
+                )
+            } else {
+                null
+            }
+        }
+        // Older hosts predating #4795 reject direct permissions.respond on bot_work with `restricted`.
+        // Track per-session fallback state only if direct submit fails with `restricted` and no auto-fallback succeeds.
+        var botWorkDirectRestricted by remember(sessionRef.sessionId) { mutableStateOf(false) }
+        LaunchedEffect(pendingRequests.isEmpty()) {
+            if (pendingRequests.isEmpty()) botWorkDirectRestricted = false
         }
         if (isBotWorkSession && botSessionRef != null) {
             Row(
@@ -1613,14 +1649,15 @@ fun SessionScreen(
                     }
                 }
 
-                // Bottom interactive tray: RequestDock vs BotWorkEscalatedApprovalBar vs Archived vs BotWork vs ComposerTray
+                // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs BotWork watch-only bar vs ComposerTray
                 if (openFailure == null) {
-                    val botWorkRestrictedRequests = if (isBotWorkSession && botSessionRef != null) {
+                    val botHomeOnline = botHomeState.effectiveLinkVisual() == HostLinkVisual.Online
+                    val botWorkFallbackRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
                         pendingRequests.filter { it.isBotWorkHostRestricted }
                     } else {
                         emptyList()
                     }
-                    val directPendingRequests = if (isBotWorkSession && botSessionRef != null) {
+                    val directPendingRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
                         pendingRequests.filterNot { it.isBotWorkHostRestricted }
                     } else {
                         pendingRequests
@@ -1630,7 +1667,7 @@ fun SessionScreen(
                             .fillMaxWidth()
                             .onSizeChanged { bottomTrayHeightPx = it.height },
                     ) {
-                        if (directPendingRequests.isNotEmpty() && !sessionState.replyInsteadMode) {
+                        if (directPendingRequests.isNotEmpty() && (isBotWorkSession || !sessionState.replyInsteadMode)) {
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
                                 surfaceColor = colors.app,
@@ -1640,10 +1677,56 @@ fun SessionScreen(
                                     requests = directPendingRequests,
                                     activeIndex = activeRequestIndex.coerceIn(0, directPendingRequests.lastIndex),
                                     onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
-                                    replyInstead = sessionState.replyInsteadMode,
-                                    onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
+                                    replyInstead = if (isBotWorkSession) false else sessionState.replyInsteadMode,
+                                    allowReplyInstead = !isBotWorkSession,
+                                    onToggleReplyInstead = {
+                                        if (!isBotWorkSession) sessionModel.setReplyInstead(it)
+                                    },
                                     onAnswer = { req, decision, payload ->
-                                        sessionModel.answerRequest(req, decision, payload)
+                                        if (isBotWorkSession && req.isBotWorkHostRestricted) {
+                                            val route = resolveBotWorkApprovalRoute(
+                                                isBotWorkSession = true,
+                                                request = req,
+                                                workHostId = host.id,
+                                                workSessionId = sessionRef.sessionId,
+                                                workRequest = matchingBotWorkRequest,
+                                                botHomeHostId = botHomeHostId,
+                                                botHomeHostOnline = botHomeOnline,
+                                                botMainSessionId = owningBot?.mainSessionId,
+                                                directRestrictedByHost = botWorkDirectRestricted,
+                                            )
+                                            when (route) {
+                                                is BotWorkApprovalRoute.Direct -> {
+                                                    val targetHost = if (route.targetHostId == botHomeHost.id) botHomeHost else host
+                                                    val fallbackHost = route.fallbackHostId?.let { fhid ->
+                                                        if (fhid == botHomeHost.id) botHomeHost else app.hostById(fhid)
+                                                    }
+                                                    host.answers.answerWithFallback(
+                                                        trackingSessionId = sessionRef.sessionId,
+                                                        targetSessionId = route.targetSessionId,
+                                                        targetClient = targetHost.client,
+                                                        request = req,
+                                                        decision = decision,
+                                                        payload = payload,
+                                                        fallbackClient = fallbackHost?.client,
+                                                        fallbackSessionId = route.fallbackSessionId,
+                                                        onRestrictedFailure = {
+                                                            botWorkDirectRestricted = true
+                                                        },
+                                                        onAnswered = {
+                                                            if (botHomeHost.id != host.id || route.fallbackSessionId != null) {
+                                                                botHomeHost.scheduleRefresh()
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                                BotWorkApprovalRoute.FallbackBanner -> {
+                                                    botWorkDirectRestricted = true
+                                                }
+                                            }
+                                        } else {
+                                            sessionModel.answerRequest(req, decision, payload)
+                                        }
                                     },
                                     failure = { req ->
                                         sessionState.answers.failure(req)
@@ -1670,8 +1753,8 @@ fun SessionScreen(
                                     sessionId = sessionRef.sessionId,
                                 )
                             }
-                        } else if (isBotWorkSession && botSessionRef != null && botWorkRestrictedRequests.isNotEmpty()) {
-                            val firstRestricted = botWorkRestrictedRequests.first()
+                        } else if (isBotWorkSession && botSessionRef != null && botWorkFallbackRequests.isNotEmpty()) {
+                            val firstRestricted = botWorkFallbackRequests.first()
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
                                 surfaceColor = colors.app,
@@ -1686,7 +1769,7 @@ fun SessionScreen(
                                     canOpenBotMainChat = pairedBotHomeHost != null,
                                     host = host,
                                     pendingTitle = requestHeadline(firstRestricted, hostState.name),
-                                    pendingCount = botWorkRestrictedRequests.size,
+                                    pendingCount = botWorkFallbackRequests.size,
                                     isRunning = sessionState.isRunning,
                                     isOnline = isOnline,
                                     onStop = { sessionModel.stopTurn() },
@@ -1723,6 +1806,7 @@ fun SessionScreen(
                                     host = host,
                                     isRunning = sessionState.isRunning,
                                     isOnline = isOnline,
+                                    executionLevel = botWorkExecutionLevel,
                                     onStop = { sessionModel.stopTurn() },
                                     onNavigate = onNavigate,
                                     onToast = { app.showToast(it) },

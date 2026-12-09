@@ -79,7 +79,10 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.bots.BotAvatarView
+import sh.kettu.android.ui.bots.BotWorkApprovalRoute
+import sh.kettu.android.ui.bots.findBotWorkRequest
 import sh.kettu.android.ui.bots.isBotWorkHostRestricted
+import sh.kettu.android.ui.bots.resolveBotWorkApprovalRoute
 import sh.kettu.android.ui.bots.resolveBotWorkMainAnswerSession
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.HostLinkVisual
@@ -814,21 +817,39 @@ private fun RequestSheetPage(
                         }
                     }
                     explicitRequest != null && item.sessionId != null -> {
-                        val isBotWorkSession = (item.kind as? NeedItem.Kind.Session)?.summary?.isBotWork == true
+                        val sessionSummary = (item.kind as? NeedItem.Kind.Session)?.summary
+                        val isBotWorkSession = sessionSummary?.isBotWork == true
                         val botMainTarget = resolveBotWorkMainAnswerSession(
                             isBotWorkSession = isBotWorkSession,
                             request = explicitRequest,
                             needBot = bot,
                         )
-                        val botHomeHost = botMainTarget?.first?.let { app.hostById(it) }
-                        val botHomeAnswersMap = botHomeHost?.answers?.state?.collectAsState()?.value.orEmpty()
-                        val effectiveFailure = if (botMainTarget != null && botHomeHost != null) {
-                            botHomeAnswersMap[botMainTarget.second]?.failure(explicitRequest)
+                        val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.hostById(it) }
+                        val botHomeState = botHomeHost?.state?.collectAsState()?.value
+                        val matchingWorkReq = if (isBotWorkSession) {
+                            findBotWorkRequest(
+                                requests = botHomeState?.botRequests ?: item.hostState.botRequests,
+                                workSessionId = item.sessionId!!,
+                                explicitRequestId = sessionSummary?.bot?.requestId,
+                            )
                         } else {
-                            sessionAnswers.failure(explicitRequest)
+                            null
                         }
-                        if (isBotWorkSession && explicitRequest.isBotWorkHostRestricted && (botMainTarget == null || botHomeHost == null)) {
-                            // 无法定位所属 Bot 主对话时，不直接向工作会话发受限权限，引导前往 Bot 页面处理
+                        var directRestricted by remember(item.id, explicitRequest.id) { mutableStateOf(false) }
+                        val route = resolveBotWorkApprovalRoute(
+                            isBotWorkSession = isBotWorkSession,
+                            request = explicitRequest,
+                            workHostId = item.host.id,
+                            workSessionId = item.sessionId!!,
+                            workRequest = matchingWorkReq,
+                            botHomeHostId = bot?.hostId ?: botMainTarget?.first,
+                            botHomeHostOnline = botHomeHost?.isOnline == true,
+                            botMainSessionId = botMainTarget?.second ?: bot?.bot?.mainSessionId,
+                            directRestrictedByHost = directRestricted,
+                        )
+                        val effectiveFailure = sessionAnswers.failure(explicitRequest)
+                        if (route is BotWorkApprovalRoute.FallbackBanner) {
+                            // 旧版主机拒绝工作会话直审且无可用自动回落目标时，引导前往 Bot 主对话处理
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = KettuStrings.t("Respond to this request in the Bot's chat."),
@@ -845,10 +866,17 @@ private fun RequestSheetPage(
                                 )
                             }
                         } else {
-                            val targetHost = if (botMainTarget != null && botHomeHost != null) botHomeHost else item.host
-                            val targetSessionId = botMainTarget?.second ?: item.sessionId!!
-                            val targetConnected = if (botMainTarget != null && botHomeHost != null) {
-                                botHomeHost.isOnline
+                            val directRoute = route as BotWorkApprovalRoute.Direct
+                            val targetHost = if (botHomeHost != null && directRoute.targetHostId == botHomeHost.id) {
+                                botHomeHost
+                            } else {
+                                item.host
+                            }
+                            val fallbackHost = directRoute.fallbackHostId?.let { fhid ->
+                                if (fhid == botHomeHost?.id) botHomeHost else app.hostById(fhid)
+                            }
+                            val targetConnected = if (targetHost.id != item.host.id) {
+                                targetHost.isOnline
                             } else {
                                 connected
                             }
@@ -859,15 +887,24 @@ private fun RequestSheetPage(
                                 connected = targetConnected,
                                 onAnswer = { decision, payload ->
                                     if (!targetConnected) return@SheetThreadRequestBody
-                                    targetHost.answers.answer(
-                                        sessionId = targetSessionId,
+                                    item.host.answers.answerWithFallback(
+                                        trackingSessionId = item.sessionId!!,
+                                        targetSessionId = directRoute.targetSessionId,
+                                        targetClient = targetHost.client,
                                         request = explicitRequest,
                                         decision = decision,
                                         payload = payload,
+                                        fallbackClient = fallbackHost?.client,
+                                        fallbackSessionId = directRoute.fallbackSessionId,
+                                        onRestrictedFailure = { directRestricted = true },
                                         onAnswered = {
-                                            if (botMainTarget != null) {
-                                                app.requests.invalidateSession(targetHost.id, targetSessionId)
+                                            if (targetHost.id != item.host.id) {
+                                                app.requests.invalidateSession(targetHost.id, directRoute.targetSessionId)
                                                 targetHost.scheduleRefresh()
+                                            }
+                                            if (fallbackHost != null && directRoute.fallbackSessionId != null) {
+                                                app.requests.invalidateSession(fallbackHost.id, directRoute.fallbackSessionId)
+                                                fallbackHost.scheduleRefresh()
                                             }
                                             onAnswered()
                                         },

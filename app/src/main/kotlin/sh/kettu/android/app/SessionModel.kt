@@ -1974,9 +1974,18 @@ class SessionModel(
         request: ThreadRequest,
         decision: String,
         payload: Map<String, Any?> = emptyMap(),
+        fallbackOnRestricted: (suspend () -> Any?)? = null,
+        onRestrictedFailure: (() -> Unit)? = null,
         onAnswered: () -> Unit = {},
     ) {
-        host.answers.answer(ref.sessionId, request, decision, payload) { result ->
+        host.answers.answer(
+            sessionId = ref.sessionId,
+            request = request,
+            decision = decision,
+            payload = payload,
+            fallbackOnRestricted = fallbackOnRestricted,
+            onRestrictedFailure = onRestrictedFailure,
+        ) { result ->
             if (result is WorkflowSuggestion) {
                 _state.update { cur ->
                     cur.copy(suggestions = cur.suggestions.filterNot { it.id == result.id } + result)

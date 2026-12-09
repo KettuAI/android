@@ -139,6 +139,8 @@ import sh.kettu.kit.model.GitEntry
 import sh.kettu.kit.model.GitHubIssue
 import sh.kettu.kit.model.GitHubReference
 import sh.kettu.kit.model.HostRequestEntry
+import sh.kettu.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
+import sh.kettu.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import sh.kettu.kit.model.IssueLookup
 import sh.kettu.kit.model.LineDiff
 import sh.kettu.kit.model.MarketPublishEntry
@@ -3515,7 +3517,11 @@ internal fun ThreadRequestTimelineCard(
             val (statusLabel, tone, device, subtitle) = when (val res = t.permissionResult) {
                 is PermissionResult.Answered -> {
                     val allowed = res.kind.allows
-                    val label = res.details?.name ?: if (allowed) KettuStrings.t("Allowed") else KettuStrings.t("Denied")
+                    val label = when (res.optionId) {
+                        KETTU_ALLOW_BOT_MCP_OPTION_ID -> KettuStrings.t("Always allowed for this Bot")
+                        KETTU_ALLOW_SESSION_OPTION_ID -> KettuStrings.t("Allowed in this session")
+                        else -> res.details?.name ?: if (allowed) KettuStrings.t("Allowed") else KettuStrings.t("Denied")
+                    }
                     val extra = buildList {
                         res.details?.note?.takeIf { it.isNotBlank() }?.let { add(it) }
                         res.details?.questions?.forEach { q ->

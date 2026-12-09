@@ -3,11 +3,20 @@ package sh.kettu.android.ui.bots
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.NeedBot
 import sh.kettu.android.app.SessionAnswers
+import sh.kettu.kit.core.HostRpcException
+import sh.kettu.kit.model.BotGrantLevel
+import sh.kettu.kit.model.BotPermissionMode
+import sh.kettu.kit.model.BotRequest
 import sh.kettu.kit.model.BotRequestSourceKind
+import sh.kettu.kit.model.BotRequestStatus
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWorkRequestEntry
+import sh.kettu.kit.model.ConfigOption
+import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
+import java.util.Locale
 
 /** Bot 对话页底部工作审批停靠区展示的待审批工作项。 */
 internal data class BotWorkApprovalItem(
@@ -24,14 +33,168 @@ internal data class BotWorkApprovalItem(
 )
 
 /**
- * 判断该请求是否走主机 `permissions.respond` 通道——对于 `bot_work` 工作会话，
- * 主机会强制拦截直连调用并返回 `restricted`（要求在 Bot 主对话里处理）。
+ * 判断该请求是否走主机 `permissions.respond` 通道——对于 `bot_work` 工作会话：
+ * - 新版主机（`#4795` 及之后）支持在 `bot_work` 会话内直接通过 `permissions.respond` 就地审批并双向结算；
+ * - 旧版主机仍会拦截并返回 `restricted`，需要自动回落到 Bot 主对话或展示回落引导条。
  */
 internal val ThreadRequest.isBotWorkHostRestricted: Boolean
     get() = this is ThreadRequest.Permission ||
         this is ThreadRequest.Questions ||
         this is ThreadRequest.PlanApproval ||
         this is ThreadRequest.Elicitation
+
+/** 判断一条 Bot 工作请求是否正处于等待用户审批状态（含审批超时释放槽位但卡片仍开启的情形）。 */
+internal fun isBotRequestAwaitingApproval(request: BotRequest): Boolean {
+    if (request.archivedAt != null) return false
+    if (request.status == BotRequestStatus.WaitingUser) return true
+    return request.status == BotRequestStatus.ApprovalTimeout && !request.escalatedEntryId.isNullOrBlank()
+}
+
+/**
+ * 按工作会话 ID（及可选显式 `requestId`）查找最新的关联 `BotRequest`：
+ * 优先匹配未归档、未被取代且处于待审批/活跃状态的记录，避免返工或重跑后误命中历史终态记录。
+ */
+internal fun findBotWorkRequest(
+    requests: List<BotRequest>,
+    workSessionId: String,
+    explicitRequestId: String? = null,
+): BotRequest? {
+    if (!explicitRequestId.isNullOrBlank()) {
+        requests.firstOrNull { it.id == explicitRequestId }?.let { return it }
+    }
+    var best: BotRequest? = null
+    var bestRank = -1
+    for (req in requests) {
+        if (req.sessionId != workSessionId) continue
+        val rank = when {
+            req.archivedAt == null && req.supersededBy == null && isBotRequestAwaitingApproval(req) -> 4
+            req.archivedAt == null && req.supersededBy == null && !req.status.isTerminal -> 3
+            req.archivedAt == null && req.supersededBy == null -> 2
+            req.archivedAt == null -> 1
+            else -> 0
+        }
+        if (rank > bestRank || (rank == bestRank && best != null && req.updatedAt >= best.updatedAt)) {
+            best = req
+            bestRank = rank
+        }
+    }
+    return best
+}
+
+/**
+ * `bot_work` 工作会话内待审批请求的提交路由决策（兼容 `#4795` 新主机直审与旧主机 `restricted` 回落）：
+ * - [Direct]：直接提交至 `targetHostId`/`targetSessionId`，若旧主机返回 `restricted` 且存在 [fallbackSessionId] 则自动转发至 Bot 主对话；
+ * - [FallbackBanner]：旧主机已明确拒绝直审且无可用自动回落目标，改为展示一键前往 Bot 主对话的引导横幅。
+ */
+internal sealed class BotWorkApprovalRoute {
+    data class Direct(
+        val targetHostId: String,
+        val targetSessionId: String,
+        val fallbackHostId: String? = null,
+        val fallbackSessionId: String? = null,
+    ) : BotWorkApprovalRoute()
+
+    data object FallbackBanner : BotWorkApprovalRoute()
+}
+
+/** 判断直连 `bot_work` 审批报错是否属于旧主机拒绝直审（`restricted`）。 */
+internal fun shouldFallbackFromBotWorkDirectError(error: Throwable): Boolean =
+    error is HostRpcException && error.code == "restricted"
+
+/**
+ * 解析 `bot_work` 会话内一条待审批请求（`Permission` / `Questions` / `PlanApproval` / `Elicitation`）的交互与提交路由：
+ * 1. 若此前已探测到当前主机拒绝直审且无可用回落会话，则展示 [BotWorkApprovalRoute.FallbackBanner]；
+ * 2. 若属跨主机升级且 Bot 主机在线并已知 `escalatedSessionId`，直接发往 Bot 主机以确保两端同步与并发槽位一致；
+ * 3. 否则默认就地直连 `workSessionId`，并附带可选旧主机回落目标（`botMainSessionId`）。
+ */
+internal fun resolveBotWorkApprovalRoute(
+    isBotWorkSession: Boolean,
+    request: ThreadRequest,
+    workHostId: String,
+    workSessionId: String,
+    workRequest: BotRequest?,
+    botHomeHostId: String?,
+    botHomeHostOnline: Boolean,
+    botMainSessionId: String?,
+    directRestrictedByHost: Boolean = false,
+): BotWorkApprovalRoute {
+    if (!isBotWorkSession || !request.isBotWorkHostRestricted) {
+        return BotWorkApprovalRoute.Direct(
+            targetHostId = workHostId,
+            targetSessionId = workSessionId,
+        )
+    }
+    val escalatedSessionId = workRequest?.escalatedSessionId?.takeIf { it.isNotBlank() }
+    val resolvedMainSid = escalatedSessionId ?: botMainSessionId?.takeIf { it.isNotBlank() }
+    val resolvedHomeHostId = botHomeHostId?.takeIf { it.isNotBlank() } ?: workHostId
+    val isCrossHostEscalation = escalatedSessionId != null &&
+        resolvedHomeHostId != workHostId &&
+        botHomeHostOnline
+
+    if (isCrossHostEscalation) {
+        return BotWorkApprovalRoute.Direct(
+            targetHostId = resolvedHomeHostId,
+            targetSessionId = escalatedSessionId,
+        )
+    }
+    if (directRestrictedByHost) {
+        return BotWorkApprovalRoute.FallbackBanner
+    }
+    val hasUsableFallback = resolvedMainSid != null &&
+        (resolvedHomeHostId == workHostId || botHomeHostOnline)
+    return BotWorkApprovalRoute.Direct(
+        targetHostId = workHostId,
+        targetSessionId = workSessionId,
+        fallbackHostId = if (hasUsableFallback) resolvedHomeHostId else null,
+        fallbackSessionId = if (hasUsableFallback) resolvedMainSid else null,
+    )
+}
+
+/**
+ * 解析 `bot_work` 工作会话实际运行权限级别（与“仅可查看 / Watch-only”交互限制解耦，匹配桌面端 `#4023` / `#4843`）：
+ * 优先取 `request.level`，其次 `request.scope.level`，最后从无歧义的会话模式选项推算。
+ */
+internal fun resolveBotWorkExecutionLevel(
+    agentId: String,
+    request: BotRequest?,
+    config: List<ConfigOption>? = null,
+): BotGrantLevel? {
+    request?.level?.let { return it }
+    request?.scope?.level?.let { scopeLevel ->
+        return when (scopeLevel) {
+            PermissionScope.Level.READ -> BotGrantLevel.READ
+            PermissionScope.Level.EDIT -> BotGrantLevel.WRITE
+            PermissionScope.Level.COMMANDS -> BotGrantLevel.COMMANDS
+        }
+    }
+    val modeOpt = config?.firstOrNull { it.category == ConfigOption.Category.MODE }
+    val modeVal = (modeOpt?.value as? ConfigValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val lower = modeVal.lowercase(Locale.ROOT)
+    if (lower == "plan" || lower == "read-only" || lower == "read") return BotGrantLevel.READ
+    if (BotPermissionMode.isFullAccess(modeVal)) return BotGrantLevel.FULL
+    return when (BotPermissionMode.harness(agentId)) {
+        "claude-code" -> when (modeVal) {
+            "auto" -> BotGrantLevel.COMMANDS
+            "acceptEdits" -> BotGrantLevel.WRITE
+            else -> null
+        }
+        "codex" -> when (modeVal) {
+            "agent" -> BotGrantLevel.COMMANDS
+            "workspace-write" -> BotGrantLevel.WRITE
+            else -> null
+        }
+        "deepseek" -> when (modeVal) {
+            "workspace-write" -> BotGrantLevel.WRITE
+            else -> null
+        }
+        "antigravity" -> when (modeVal) {
+            "auto" -> BotGrantLevel.COMMANDS
+            "accept-edits" -> BotGrantLevel.WRITE
+            else -> null
+        }
+        else -> null
+    }
+}
 
 /**
  * 精准定位承载 `bot_work_request` 升级卡片的 Bot 主对话 `chatId`：
