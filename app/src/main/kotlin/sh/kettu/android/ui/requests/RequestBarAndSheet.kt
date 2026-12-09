@@ -568,7 +568,7 @@ private fun RequestSheetPage(
         }
     }
 
-    val maxPageHeight = (LocalConfiguration.current.screenHeightDp * 0.76f).dp.coerceIn(560.dp, 680.dp)
+    val maxPageHeight = resolveRequestSheetMaxHeightDp(LocalConfiguration.current.screenHeightDp).dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1144,9 +1144,11 @@ private fun SheetThreadRequestBody(
             KettuIconView(icon = requestIcon(request), size = 13.dp, tint = colors.attDot)
         }
         Text(
-            text = requestHeadline(request, hostState.name),
+            text = formatRequestHeaderHeadline(requestHeadline(request, hostState.name)),
             style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
             color = colors.ink,
+            maxLines = REQUEST_HEADER_MAX_LINES,
+            overflow = TextOverflow.Ellipsis,
             softWrap = true,
             modifier = Modifier.weight(1f),
         )

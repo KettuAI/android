@@ -263,6 +263,91 @@ class RequestCardLayoutTest {
         assertTrue(permissionBody.contains("RequestCodePreviewBox("))
     }
 
+    @Test
+    fun `formatRequestHeaderHeadline collapses multiline commands and whitespace`() {
+        val raw = "  uv run --no-sync\n  python -c \"import sqlite3;\tprint(1)\"\r\n  "
+        assertEquals(
+            "uv run --no-sync python -c \"import sqlite3; print(1)\"",
+            formatRequestHeaderHeadline(raw),
+        )
+        assertEquals("", formatRequestHeaderHeadline("   \n\t  "))
+    }
+
+    @Test
+    fun `buildPermissionRequestPresentation preserves full target preview when long command is only in title`() {
+        val longCommand = "uv run --no-sync python -c \"import sqlite3; " +
+            "conn=sqlite3.connect('file:E:/ai/ake.db?mode=ro', uri=True); " +
+            "print('attachments:', conn.execute('SELECT count(*) FROM card_attachments').fetchone()[0])\""
+        val titleOnlyCommandTool = ToolEntry(
+            id = "t-long-title",
+            title = longCommand,
+            toolKind = ToolEntry.Kind.EXECUTE,
+        )
+        val presentation = buildPermissionRequestPresentation(titleOnlyCommandTool)
+        assertEquals(longCommand, presentation.headline)
+        assertEquals(
+            longCommand,
+            presentation.targetText,
+            "Long title-only commands must still populate targetText so RequestCodePreviewBox renders them",
+        )
+
+        val multilineTitleTool = ToolEntry(
+            id = "t-multiline-title",
+            title = "echo line1\necho line2",
+            toolKind = ToolEntry.Kind.EXECUTE,
+        )
+        val multilinePresentation = buildPermissionRequestPresentation(multilineTitleTool)
+        assertEquals("echo line1\necho line2", multilinePresentation.targetText)
+    }
+
+    @Test
+    fun `resolveRequestDockMaxHeightDp and resolveRequestSheetMaxHeightDp clamp across screen heights`() {
+        assertEquals(520f, resolveRequestDockMaxHeightDp(0))
+        assertEquals(220f, resolveRequestDockMaxHeightDp(260))
+        assertEquals(288f, resolveRequestDockMaxHeightDp(400), 0.1f)
+        assertEquals(600f, resolveRequestDockMaxHeightDp(844))
+        assertEquals(600f, resolveRequestDockMaxHeightDp(1200))
+
+        assertEquals(600f, resolveRequestSheetMaxHeightDp(0))
+        assertEquals(280f, resolveRequestSheetMaxHeightDp(320))
+        assertEquals(304f, resolveRequestSheetMaxHeightDp(400), 0.1f)
+        assertEquals(641.44f, resolveRequestSheetMaxHeightDp(844), 0.1f)
+        assertEquals(680f, resolveRequestSheetMaxHeightDp(1200))
+    }
+
+    @Test
+    fun `request dock, inline card, sheet header, and expanded reason clamp height to keep actions reachable`() {
+        val uiRoot = listOf(
+            File("src/main/kotlin/sh/kettu/android/ui"),
+            File("app/src/main/kotlin/sh/kettu/android/ui"),
+        ).firstOrNull { it.isDirectory }
+            ?: error("Could not locate Android UI source directory")
+
+        val dockSource = File(uiRoot, "requests/RequestDockAndCards.kt").readText()
+        val sheetSource = File(uiRoot, "requests/RequestBarAndSheet.kt").readText()
+
+        val requestDockBody = extractFunctionBody(dockSource, "RequestDock")
+        assertTrue(requestDockBody.contains("formatRequestHeaderHeadline("))
+        assertTrue(requestDockBody.contains("maxLines = REQUEST_HEADER_MAX_LINES"))
+        assertTrue(requestDockBody.contains("overflow = TextOverflow.Ellipsis"))
+        assertTrue(requestDockBody.contains("heightIn(max = resolvedMaxHeight)"))
+        assertTrue(requestDockBody.contains(".verticalScroll(bodyScrollState)"))
+
+        val inlineCardBody = extractFunctionBody(dockSource, "InlinePendingRequestCard")
+        assertTrue(inlineCardBody.contains("formatRequestHeaderHeadline("))
+        assertTrue(inlineCardBody.contains("maxLines = REQUEST_HEADER_MAX_LINES"))
+        assertTrue(inlineCardBody.contains("overflow = TextOverflow.Ellipsis"))
+
+        val reasonQuoteBody = extractFunctionBody(dockSource, "RequestReasonQuote")
+        assertTrue(reasonQuoteBody.contains("heightIn(max = 180.dp)"))
+        assertTrue(reasonQuoteBody.contains(".verticalScroll("))
+
+        val sheetRequestBody = extractFunctionBody(sheetSource, "SheetThreadRequestBody")
+        assertTrue(sheetRequestBody.contains("formatRequestHeaderHeadline("))
+        assertTrue(sheetRequestBody.contains("maxLines = REQUEST_HEADER_MAX_LINES"))
+        assertTrue(sheetRequestBody.contains("overflow = TextOverflow.Ellipsis"))
+    }
+
     private fun extractFunctionBody(source: String, functionName: String): String {
         val match = Regex("""\bfun\s+$functionName\s*\(""").find(source)
             ?: error("Could not locate function $functionName")
