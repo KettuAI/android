@@ -721,6 +721,7 @@ data class Routine(
     val prompt: String,
     val agentId: String,
     val projectPath: String? = null,
+    val botId: String? = null,
     val options: List<RoutineOption> = emptyList(),
     val trigger: RoutineTrigger,
     val scope: PermissionScope = PermissionScope.STANDARD,

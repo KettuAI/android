@@ -583,4 +583,147 @@ class BotTypesV2Test {
         assertFalse(client.botWorkspaceReveal("b1"))
         assertTrue(client.botMemoryProposals("b1").isEmpty())
     }
+
+    @Test
+    fun `serializes BotWebhookAuthMode, defaults legacy webhooks to signature, validates authHeader, and clears authHeader`() {
+        val legacyWebhook = ModelJson.decodeFromString<BotWebhook>(
+            """{"id":"wh-legacy","name":"CI","instruction":"Check","maxLevel":"read"}""",
+        )
+        assertEquals(BotWebhookAuthMode.SIGNATURE, legacyWebhook.authMode)
+        assertNull(legacyWebhook.authHeader)
+
+        val tokenWebhook = ModelJson.decodeFromString<BotWebhook>(
+            """{"id":"wh-tok","name":"Codeup","instruction":"Review","maxLevel":"write","authMode":"token","authHeader":"X-Codeup-Token"}""",
+        )
+        assertEquals(BotWebhookAuthMode.TOKEN, tokenWebhook.authMode)
+        assertEquals("x-codeup-token", tokenWebhook.authHeader)
+        assertEquals(tokenWebhook, ModelJson.decodeFromString<BotWebhook>(ModelJson.encodeToString(tokenWebhook)))
+
+        val noneWebhook = ModelJson.decodeFromString<BotWebhook>(
+            """{"id":"wh-none","name":"Ping","instruction":"Ack","authMode":"none"}""",
+        )
+        assertEquals(BotWebhookAuthMode.NONE, noneWebhook.authMode)
+        assertNull(noneWebhook.authHeader)
+
+        assertEquals("x-gitlab-token", cleanBotWebhookAuthHeader("  X-Gitlab-Token  "))
+        assertNull(cleanBotWebhookAuthHeader("   "))
+        assertNull(cleanBotWebhookAuthHeader("X Bad Header"))
+        assertNull(cleanBotWebhookAuthHeader("X:Colon"))
+        val max64 = "x-" + "a".repeat(BOT_WEBHOOK_AUTH_HEADER_MAX_CHARS - 2)
+        assertEquals(max64, cleanBotWebhookAuthHeader(max64))
+        assertNull(cleanBotWebhookAuthHeader(max64 + "z"))
+        assertTrue(isValidBotWebhookAuthHeaderInput(""))
+        assertTrue(isValidBotWebhookAuthHeaderInput("X-Codeup-Token"))
+        assertFalse(isValidBotWebhookAuthHeaderInput("bad header!"))
+
+        val tokenInput = BotWebhookInput(
+            name = "Codeup",
+            authMode = BotWebhookAuthMode.TOKEN,
+            authHeader = "x-codeup-token",
+        ).toJsonObject()
+        assertEquals("token", tokenInput.str("authMode"))
+        assertEquals("x-codeup-token", tokenInput.str("authHeader"))
+
+        val clearHeaderInput = BotWebhookInput(
+            authMode = BotWebhookAuthMode.SIGNATURE,
+            clearAuthHeader = true,
+        ).toJsonObject()
+        assertEquals("signature", clearHeaderInput.str("authMode"))
+        assertEquals(JsonNull, clearHeaderInput["authHeader"])
+    }
+
+    @Test
+    fun `round-trips BotGrant McpTool and preserves it across project and SSH grant mutations`() {
+        val mcpWithTs = BotGrant.McpTool(server = "github", tool = "create_issue", grantedAt = 1730000000L)
+        val mcpNoTs = BotGrant.McpTool(server = "linear", tool = "list_issues", grantedAt = null)
+        assertEquals("github · create_issue", mcpWithTs.displayName)
+        assertFalse(mcpWithTs.isPlaceGrant)
+        assertFalse(mcpWithTs.isFullAccess)
+
+        val encodedWithTs = ModelJson.encodeToString<BotGrant>(mcpWithTs)
+        assertTrue(encodedWithTs.contains(""""kind":"mcp_tool""""))
+        assertTrue(encodedWithTs.contains(""""grantedAt":1730000000"""))
+        assertEquals(mcpWithTs, ModelJson.decodeFromString<BotGrant>(encodedWithTs))
+
+        val encodedNoTs = ModelJson.encodeToString<BotGrant>(mcpNoTs)
+        assertFalse(encodedNoTs.contains("grantedAt"))
+        assertEquals(mcpNoTs, ModelJson.decodeFromString<BotGrant>(encodedNoTs))
+
+        val project = BotGrant.Project(hostId = null, hostName = "Mac", path = "/repo", name = "repo", level = BotGrantLevel.READ)
+        val ssh = BotGrant.Ssh(serverId = "srv-1", name = "prod", level = BotSshGrantLevel.READ)
+        assertTrue(project.isPlaceGrant)
+        assertFalse(ssh.isPlaceGrant)
+
+        val initial = listOf<BotGrant>(project, ssh, mcpWithTs)
+        val afterUpdate = BotGrant.updating(initial, project.withLevel(BotGrantLevel.COMMANDS))
+        assertEquals(listOf(project.copy(level = BotGrantLevel.COMMANDS), ssh, mcpWithTs), afterUpdate)
+
+        val afterMerge = BotGrant.merging(afterUpdate, listOf(BotGrant.Computer(hostId = "h2", hostName = "Linux", level = BotGrantLevel.WRITE)))
+        assertTrue(mcpWithTs in afterMerge)
+        assertEquals(4, afterMerge.size)
+
+        val afterRemoveProject = BotGrant.removing(afterMerge, project.id)
+        assertTrue(mcpWithTs in afterRemoveProject)
+        assertFalse(afterRemoveProject.any { it.id == project.id })
+
+        val afterRevokeMcp = BotGrant.removing(afterRemoveProject, mcpWithTs.id)
+        assertFalse(afterRevokeMcp.any { it is BotGrant.McpTool })
+        assertEquals(2, afterRevokeMcp.size)
+
+        assertEquals("__kettu_allow_bot_mcp__", KETTU_ALLOW_BOT_MCP_OPTION_ID)
+        assertEquals("__kettu_allow_session__", KETTU_ALLOW_SESSION_OPTION_ID)
+    }
+
+    @Test
+    fun `decodes registerProjectOnly, promotedProject, Routine botId, and sends registerProject wire param`() = runTest {
+        val registerOnly = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-reg","botId":"b1","botName":"Dev","hostId":null,"hostName":"Mac","requestedProjectPath":"/Users/me/notes","requestedProjectName":"notes","requestedFolder":true,"registerProjectOnly":true,"level":"commands","expiresAt":999,"outcome":null}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+        assertTrue(registerOnly.entry.registerProjectOnly)
+        assertEquals(true, registerOnly.entry.requestedFolder)
+        assertTrue(registerOnly.toPendingRequest() is ThreadRequest.BotTargetAccess)
+
+        val promoted = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-reg-done","botId":"b1","hostName":"Mac","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/Users/me/notes"],"level":"commands","promotedProject":true}}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+        assertNull(promoted.toPendingRequest())
+        val outcome = promoted.entry.outcome as BotTargetAccessOutcome.Allowed
+        assertTrue(outcome.promotedProject)
+        assertTrue(outcome.permanent)
+
+        val grantAsk = ModelJson.decodeFromString<BotGrantAsk>(
+            """{"sessionId":"s1","entryId":"e-reg","projectName":"notes","hostName":"Mac","level":"commands","expiresAt":999,"registerProjectOnly":true}""",
+        )
+        assertTrue(grantAsk.registerProjectOnly)
+
+        val routine = ModelJson.decodeFromString<Routine>(
+            """{"id":"rt-1","name":"Daily triage","prompt":"Check issues","agentId":"claude-code","projectPath":"/repo","botId":"b1","trigger":{"kind":"schedule","schedule":{"kind":"cron","expression":"0 9 * * *"}},"scope":{"level":"read"},"enabled":true}""",
+        )
+        assertEquals("b1", routine.botId)
+
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val client = HostClient(channel)
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e-reg",
+            decision = BotTargetAccessDecision.ALLOW_PERMANENT,
+            level = BotGrantLevel.COMMANDS,
+            registerProject = true,
+        )
+        assertEquals(true, channel.lastRequest?.params?.bool("registerProject"))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e-reg",
+            decision = BotTargetAccessDecision.ALLOW_ONCE,
+            level = BotGrantLevel.READ,
+            registerProject = false,
+        )
+        assertFalse("registerProject" in (channel.lastRequest?.params ?: emptyMap()))
+    }
 }

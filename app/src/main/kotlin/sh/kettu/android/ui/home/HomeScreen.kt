@@ -596,7 +596,7 @@ fun HomeScreen(
                         onNavigate(AppRoute.BotPanel(hostId, botId, BotPanelSection.Tasks))
                     },
                     onOpenBotSettings = { hostId, botId ->
-                        onNavigate(AppRoute.BotSettings(hostId, botId, BotSettingsTab.Role))
+                        onNavigate(AppRoute.BotSettings(hostId, botId, BotSettingsTab.Brain))
                     },
                     onTogglePause = { item -> item.host.setBotPaused(item.bot.id, !item.bot.paused) },
                     onEditOrder = enterEditOrder,

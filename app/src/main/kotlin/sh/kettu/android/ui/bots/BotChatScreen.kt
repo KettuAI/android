@@ -1877,19 +1877,19 @@ fun BotChatScreen(
                     BotV2Labels.grantLevelLabel(ceiling),
                 )
             } else {
-                KettuStrings.t("Applies to this chat only. Resources and grants stay capped by Settings › Resources.")
+                KettuStrings.t("Applies to this chat only. Resources and grants stay capped by Settings › Access.")
             },
             footerActionLabel = if (isOutsideCapped) {
-                KettuStrings.t("Open Settings › Entries")
+                KettuStrings.t("Open Settings › Triggers")
             } else {
-                KettuStrings.t("Open Settings › Resources")
+                KettuStrings.t("Open Settings › Access")
             },
             onFooterAction = {
                 onNavigate(
                     AppRoute.BotSettings(
                         hostId = host.id,
                         botId = bot.id,
-                        tab = if (isOutsideCapped) BotSettingsTab.Entries else BotSettingsTab.Resources,
+                        tab = if (isOutsideCapped) BotSettingsTab.Triggers else BotSettingsTab.Access,
                     ),
                 )
             },
@@ -2190,11 +2190,11 @@ private fun BotChatTopBarV2(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text(KettuStrings.t("Resources"), style = KettuType.buttonSmall, color = colors.ink) },
+                        text = { Text(KettuStrings.t("Access"), style = KettuType.buttonSmall, color = colors.ink) },
                         leadingIcon = { KettuIconView(icon = KettuIcon.Shield, size = 15.dp, tint = colors.ink2) },
                         onClick = {
                             moreMenuExpanded = false
-                            onOpenSettings(BotSettingsTab.Resources)
+                            onOpenSettings(BotSettingsTab.Access)
                         },
                     )
                     DropdownMenuItem(
@@ -2202,7 +2202,7 @@ private fun BotChatTopBarV2(
                         leadingIcon = { KettuIconView(icon = KettuIcon.Settings, size = 15.dp, tint = colors.ink2) },
                         onClick = {
                             moreMenuExpanded = false
-                            onOpenSettings(BotSettingsTab.Role)
+                            onOpenSettings(BotSettingsTab.Brain)
                         },
                     )
                     DropdownMenuItem(

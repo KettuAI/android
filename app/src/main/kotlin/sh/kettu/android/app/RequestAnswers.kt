@@ -117,6 +117,8 @@ class RequestAnswerer(
         decision: String,
         payload: Map<String, Any?> = emptyMap(),
         skipVerification: Boolean = false,
+        fallbackOnRestricted: (suspend () -> Any?)? = null,
+        onRestrictedFailure: (() -> Unit)? = null,
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
@@ -128,6 +130,51 @@ class RequestAnswerer(
             allows = answerAllows(request, decision, payload),
             call = call,
             skipVerification = skipVerification,
+            fallbackOnRestricted = fallbackOnRestricted,
+            onRestrictedFailure = onRestrictedFailure,
+            onFailed = onFailed,
+            onSettled = onSettled,
+            onAnswered = onAnswered,
+        )
+    }
+
+    /**
+     * Answers [request] while tracking optimistic hide/error state under [trackingSessionId]:
+     * sends the RPC to [targetClient]/[targetSessionId], and if the host rejects with `restricted`
+     * (older host predating `#4795`), transparently retries via [fallbackClient]/[fallbackSessionId]
+     * or triggers [onRestrictedFailure] so the caller can show a one-tap Bot chat fallback banner.
+     */
+    fun answerWithFallback(
+        trackingSessionId: String,
+        targetSessionId: String,
+        targetClient: HostClient = client,
+        request: ThreadRequest,
+        decision: String,
+        payload: Map<String, Any?> = emptyMap(),
+        fallbackClient: HostClient? = null,
+        fallbackSessionId: String? = null,
+        skipVerification: Boolean = false,
+        onRestrictedFailure: (() -> Unit)? = null,
+        onFailed: (String) -> Unit = {},
+        onSettled: () -> Unit = {},
+        onAnswered: (Any?) -> Unit = {},
+    ): Boolean {
+        val primaryCall = answerCall(targetSessionId, request, decision, payload) ?: return false
+        val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
+            answerCall(fallbackSessionId, request, decision, payload)?.let { fn ->
+                suspend { fn(fallbackClient) }
+            }
+        } else {
+            null
+        }
+        return send(
+            sessionId = trackingSessionId,
+            requestId = request.answerKey,
+            allows = answerAllows(request, decision, payload),
+            call = { primaryCall(targetClient) },
+            skipVerification = skipVerification,
+            fallbackOnRestricted = fallbackCall,
+            onRestrictedFailure = onRestrictedFailure,
             onFailed = onFailed,
             onSettled = onSettled,
             onAnswered = onAnswered,
@@ -141,6 +188,8 @@ class RequestAnswerer(
         allows: Boolean,
         call: suspend (HostClient) -> Any?,
         skipVerification: Boolean = false,
+        fallbackOnRestricted: (suspend () -> Any?)? = null,
+        onRestrictedFailure: (() -> Unit)? = null,
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
@@ -159,6 +208,28 @@ class RequestAnswerer(
                 } catch (e: Throwable) {
                     // Answered first on another device, or ended: nothing waits for this answer any more.
                     if (e is HostRpcException && e.code == "not_found") return@launch
+                    if (e is HostRpcException && e.code == "restricted") {
+                        if (fallbackOnRestricted != null) {
+                            try {
+                                val fallbackResult = fallbackOnRestricted()
+                                answered(sessionId)
+                                onAnswered(fallbackResult)
+                                return@launch
+                            } catch (fe: CancellationException) {
+                                edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
+                                throw fe
+                            } catch (fe: Throwable) {
+                                if (fe is HostRpcException && fe.code == "not_found") return@launch
+                                onRestrictedFailure?.invoke()
+                                val words = failureWords(fe, computerName())
+                                edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
+                                onFailed(words)
+                                return@launch
+                            }
+                        } else {
+                            onRestrictedFailure?.invoke()
+                        }
+                    }
                     val words = failureWords(e, computerName())
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
                     onFailed(words)
@@ -324,6 +395,7 @@ internal fun answerCall(
         val projectMode = payload["projectMode"] as? BotHostProjectMode
         val projectPaths = (payload["projectPaths"] as? List<*>)?.filterIsInstance<String>()
         val level = payload["level"] as? BotGrantLevel
+        val registerProject = payload["registerProject"] as? Boolean
         ({ client ->
             client.answerBotTargetAccess(
                 sessionId = sessionId,
@@ -332,6 +404,7 @@ internal fun answerCall(
                 projectMode = projectMode,
                 projectPaths = projectPaths,
                 level = level,
+                registerProject = registerProject,
             )
         })
     }

@@ -99,6 +99,7 @@ import sh.kettu.android.ui.session.sshAccessHeadline
 import sh.kettu.android.ui.session.sshExecHeadline
 import sh.kettu.android.ui.session.sshRolloutHeadline
 import sh.kettu.kit.model.BotChangeEntry
+import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.ControlAskEntry
 import sh.kettu.kit.model.ControlSurface
 import sh.kettu.kit.model.DeviceAccessEntry
@@ -106,6 +107,8 @@ import sh.kettu.kit.model.DiffLine
 import sh.kettu.kit.model.FormField
 import sh.kettu.kit.model.FormValue
 import sh.kettu.kit.model.HostRequestEntry
+import sh.kettu.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
+import sh.kettu.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import sh.kettu.kit.model.LineDiff
 import sh.kettu.kit.model.MarketPublishEntry
 import sh.kettu.kit.model.MemoryWriteEntry
@@ -149,6 +152,7 @@ fun RequestDock(
     onToggleReplyInstead: (Boolean) -> Unit,
     onAnswer: (ThreadRequest, String, Map<String, Any?>) -> Unit,
     modifier: Modifier = Modifier,
+    allowReplyInstead: Boolean = true,
     failure: (ThreadRequest) -> String? = { null },
     problemReportSaveOnly: Boolean = false,
     problemReportBusy: String? = null,
@@ -255,7 +259,7 @@ fun RequestDock(
                                     current is ThreadRequest.BotChange ||
                                     current is ThreadRequest.McpChange,
                             )
-                        } else if (supportsReplyInstead(current)) {
+                        } else if (allowReplyInstead && supportsReplyInstead(current)) {
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -282,7 +286,7 @@ fun RequestDock(
                 // Secondary row for countdown / Reply instead when pager occupies the header's trailing slot.
                 if (requests.size > 1) {
                     val expires = requestExpiresAt(current)
-                    val showReplyToggle = supportsReplyInstead(current)
+                    val showReplyToggle = allowReplyInstead && supportsReplyInstead(current)
                     if (expires != null || showReplyToggle) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -698,10 +702,17 @@ private fun PermissionRequestBody(
                 ) {
                     orderedOptions.forEach { ordered ->
                         val opt = ordered.option
+                        val optLabel = localizedPermissionOptionLabel(opt)
+                        val optIcon = when (opt.id) {
+                            KETTU_ALLOW_BOT_MCP_OPTION_ID -> KettuIcon.Bot
+                            KETTU_ALLOW_SESSION_OPTION_ID -> KettuIcon.ShieldCheck
+                            else -> null
+                        }
                         PermissionActionCardButton(
-                            label = opt.name,
+                            label = optLabel,
                             description = opt.description,
                             role = ordered.role,
+                            iconOverride = optIcon,
                             onClick = {
                                 onAnswer(opt.kind.rawValue, mapOf("optionId" to opt.id))
                             },
@@ -2546,6 +2557,7 @@ private fun PermissionActionCardButton(
     role: PermissionActionRole,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    iconOverride: KettuIcon? = null,
 ) {
     val colors = Palette.colors
     val shape = RoundedCornerShape(12.dp)
@@ -2575,7 +2587,7 @@ private fun PermissionActionCardButton(
         PermissionActionRole.Destructive -> colors.danger.copy(alpha = 0.9f)
         PermissionActionRole.DestructiveAllow -> colors.danger.copy(alpha = 0.9f)
     }
-    val icon = when (role) {
+    val icon = iconOverride ?: when (role) {
         PermissionActionRole.Primary -> KettuIcon.Check
         PermissionActionRole.Secondary -> KettuIcon.CheckDouble
         PermissionActionRole.Destructive -> KettuIcon.Close
@@ -3416,8 +3428,16 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
         BotChangeEntry.Action.DELETE -> KettuStrings.t("Delete Bot")
         BotChangeEntry.Action.ROLE_EDIT -> KettuStrings.t("Update Bot role")
     }
-    is ThreadRequest.BotTargetAccess -> request.entry.requestedProjectName?.takeIf { it.isNotBlank() }
-        ?: request.entry.hostName.ifBlank { KettuStrings.t("Target access") }
+    is ThreadRequest.BotTargetAccess -> {
+        val target = request.entry.requestedProjectName?.takeIf { it.isNotBlank() }
+            ?: request.entry.requestedProjectPath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: request.entry.hostName.ifBlank { KettuStrings.t("Target access") }
+        if (request.entry.registerProjectOnly) {
+            KettuStrings.tf("Register %@ as project", target)
+        } else {
+            target
+        }
+    }
     is ThreadRequest.BotSshAccess -> request.entry.alias.ifBlank {
         request.entry.endpoint.ifBlank { KettuStrings.t("SSH access") }
     }
@@ -3437,6 +3457,12 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.SshRollout -> sshRolloutHeadline(request.entry)
 }
 
+internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String = when (option.id) {
+    KETTU_ALLOW_BOT_MCP_OPTION_ID -> KettuStrings.t("Always allow for this Bot")
+    KETTU_ALLOW_SESSION_OPTION_ID -> KettuStrings.t("Always allow in this session")
+    else -> option.name
+}
+
 @Composable
 private fun BotTargetAccessRequestBody(
     request: ThreadRequest.BotTargetAccess,
@@ -3444,42 +3470,86 @@ private fun BotTargetAccessRequestBody(
     onAnswer: (String, Map<String, Any?>) -> Unit,
 ) {
     val entry = request.entry
+    val registerOnly = entry.registerProjectOnly
+    val canPromoteProject = entry.requestedFolder == true &&
+        entry.hostId == null &&
+        !entry.requestedProjectPath.isNullOrBlank() &&
+        !registerOnly
     val targetTitle = entry.requestedProjectName?.takeIf { it.isNotBlank() }
         ?: entry.requestedProjectPath?.takeIf { it.isNotBlank() }
         ?: entry.hostName
+    val subtitle = buildList {
+        if (registerOnly) add(KettuStrings.t("Register folder as project"))
+        entry.hostName.takeIf { it.isNotBlank() && it != targetTitle }?.let { add(it) }
+    }.joinToString(" · ").takeIf { it.isNotBlank() }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RequestResourceRow(
-            icon = KettuIcon.FolderOpen,
+            icon = if (registerOnly) KettuIcon.FolderAdd else KettuIcon.FolderOpen,
             title = targetTitle.ifBlank { KettuStrings.t("Target access") },
-            subtitle = entry.hostName.takeIf { it.isNotBlank() && it != targetTitle },
+            subtitle = subtitle,
         )
         if (entry.reason.isNotBlank()) RequestReasonQuote(entry.reason)
+        val paths = entry.requestedProjectPath?.let { listOf(it) }
+        val mode = if (paths != null) BotHostProjectMode.SELECTED_PROJECTS else BotHostProjectMode.ALL_PROJECTS
         val payload = buildMap<String, Any?> {
-            entry.requestedProjectPath?.let { put("projectPaths", listOf(it)) }
+            put("projectMode", mode)
+            if (paths != null) put("projectPaths", paths)
             put("level", entry.requestedLevel)
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KettuButton(
-                text = KettuStrings.t("Decline"),
-                onClick = { onAnswer("decline", emptyMap()) },
-                style = KettuButtonStyle.Subtle,
-                modifier = Modifier.weight(1f),
-                compact = compact,
-            )
-            KettuButton(
-                text = KettuStrings.t("Allow once"),
-                onClick = { onAnswer("allow_once", payload) },
-                style = KettuButtonStyle.Primary,
-                modifier = Modifier.weight(1f),
-                compact = compact,
-            )
-            KettuButton(
-                text = KettuStrings.t("Always allow"),
-                onClick = { onAnswer("allow_permanent", payload) },
-                style = KettuButtonStyle.Subtle,
-                modifier = Modifier.weight(1f),
-                compact = compact,
-            )
+        val promotePayload = payload + ("registerProject" to true)
+        if (registerOnly) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KettuButton(
+                    text = KettuStrings.t("Decline"),
+                    onClick = { onAnswer("decline", emptyMap()) },
+                    style = KettuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+                KettuButton(
+                    text = KettuStrings.t("Add as project & allow"),
+                    icon = KettuIcon.FolderAdd,
+                    onClick = { onAnswer("allow_permanent", promotePayload) },
+                    style = KettuButtonStyle.Primary,
+                    modifier = Modifier.weight(1.6f),
+                    compact = compact,
+                )
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KettuButton(
+                    text = KettuStrings.t("Decline"),
+                    onClick = { onAnswer("decline", emptyMap()) },
+                    style = KettuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+                KettuButton(
+                    text = KettuStrings.t("Allow once"),
+                    onClick = { onAnswer("allow_once", payload) },
+                    style = KettuButtonStyle.Primary,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+                KettuButton(
+                    text = if (canPromoteProject) KettuStrings.t("Allow folder") else KettuStrings.t("Always allow"),
+                    onClick = { onAnswer("allow_permanent", payload) },
+                    style = KettuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+            }
+            if (canPromoteProject) {
+                KettuButton(
+                    text = KettuStrings.t("Add as project & allow"),
+                    icon = KettuIcon.FolderAdd,
+                    onClick = { onAnswer("allow_permanent", promotePayload) },
+                    style = KettuButtonStyle.Subtle,
+                    modifier = Modifier.fillMaxWidth(),
+                    compact = compact,
+                )
+            }
         }
     }
 }
@@ -3755,6 +3825,11 @@ private fun BotChangeRequestBody(
                             is sh.kettu.kit.model.BotGrant.Project -> sh.kettu.android.ui.bots.BotGrantLevelPill(grant.level)
                             is sh.kettu.kit.model.BotGrant.Folder -> sh.kettu.android.ui.bots.BotGrantLevelPill(grant.level)
                             is sh.kettu.kit.model.BotGrant.Computer -> sh.kettu.android.ui.bots.BotGrantLevelPill(grant.level)
+                            is sh.kettu.kit.model.BotGrant.McpTool -> sh.kettu.android.ui.bots.BotMiniTag(
+                                text = KettuStrings.t("Always allow"),
+                                fg = colors.control,
+                                bg = colors.controlTint,
+                            )
                         }
                     }
                 }

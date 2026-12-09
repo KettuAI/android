@@ -31,6 +31,7 @@ import sh.kettu.kit.client.TerminalClient
 import sh.kettu.kit.client.answerBotChannelGroup
 import sh.kettu.kit.client.answerBotChannelReply
 import sh.kettu.kit.client.answerBotMemoryProposal
+import sh.kettu.kit.client.answerBotTargetAccess
 import sh.kettu.kit.client.archiveBotChat
 import sh.kettu.kit.client.archiveBotRequests
 import sh.kettu.kit.client.archiveDoneBotRequests
@@ -136,6 +137,7 @@ import sh.kettu.kit.model.BotDraft
 import sh.kettu.kit.model.BotExportResult
 import sh.kettu.kit.model.BotGrantLevel
 import sh.kettu.kit.model.BotHandoffResult
+import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.BotHostTarget
 import sh.kettu.kit.model.BotList
 import sh.kettu.kit.model.BotMemoryProposal
@@ -144,6 +146,7 @@ import sh.kettu.kit.model.BotPairingCode
 import sh.kettu.kit.model.BotRequest
 import sh.kettu.kit.model.BotSendMainResult
 import sh.kettu.kit.model.BotSpaceList
+import sh.kettu.kit.model.BotTargetAccessDecision
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWebhookInput
 import sh.kettu.kit.model.BotWebhookSecretResult
@@ -2977,6 +2980,27 @@ class HostModel(
         publishCache()
         persistLists()
         updated
+    }
+
+    /** Answers an in-session Bot target access card (`sessions.answerBotTargetAccess`). */
+    suspend fun answerBotTargetAccess(
+        sessionId: String,
+        entryId: String,
+        decision: BotTargetAccessDecision,
+        projectMode: BotHostProjectMode? = null,
+        projectPaths: List<String>? = null,
+        level: BotGrantLevel? = null,
+        registerProject: Boolean? = null,
+    ): Result<Unit> = runCatching {
+        client.answerBotTargetAccess(
+            sessionId = sessionId,
+            entryId = entryId,
+            decision = decision,
+            projectMode = projectMode,
+            projectPaths = projectPaths,
+            level = level,
+            registerProject = registerProject,
+        )
     }
 
     /** Creates a Bot webhook and returns its one-time signing secret (`bots.webhookCreate`). */

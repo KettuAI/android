@@ -66,8 +66,8 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.requests.localizedPermissionOptionLabel
 import sh.kettu.kit.client.answerBotSshAccess
-import sh.kettu.kit.client.answerBotTargetAccess
 import sh.kettu.kit.model.BotChannelReplyEntry
 import sh.kettu.kit.model.BotDelivery
 import sh.kettu.kit.model.BotDeliveryAction
@@ -92,6 +92,8 @@ import sh.kettu.kit.model.BotTargetAccessEntry
 import sh.kettu.kit.model.BotTargetAccessOutcome
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWorkRequestEntry
+import sh.kettu.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
+import sh.kettu.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.PermissionResult
 import sh.kettu.kit.model.ThreadRequest
@@ -788,6 +790,11 @@ fun BotTargetAccessCard(
     var busy by remember(entry.id) { mutableStateOf(false) }
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
 
+    val registerOnly = entry.registerProjectOnly
+    val canPromoteProject = entry.requestedFolder == true &&
+        entry.hostId == null &&
+        !entry.requestedProjectPath.isNullOrBlank() &&
+        !registerOnly
     val allowedLevels = remember(entry.requestedLevel) {
         BotGrantLevel.upTo(entry.requestedLevel)
     }
@@ -795,28 +802,28 @@ fun BotTargetAccessCard(
         ?: entry.requestedProjectPath?.let { BotV2Labels.shortenGrantPath(it) }
         ?: entry.hostName.ifBlank { KettuStrings.t("Computer") }
     val scopeIcon = when {
+        registerOnly -> KettuIcon.FolderAdd
         entry.requestedFolder == true -> KettuIcon.Folder
         !entry.requestedProjectPath.isNullOrBlank() -> KettuIcon.Branch
         else -> KettuIcon.Computer
     }
 
-    fun submit(decision: BotTargetAccessDecision) {
+    fun submit(decision: BotTargetAccessDecision, registerProject: Boolean = false) {
         if (busy) return
         busy = true
         error = null
         scope.launch {
             val paths = entry.requestedProjectPath?.let { listOf(it) }
             val mode = if (paths != null) BotHostProjectMode.SELECTED_PROJECTS else BotHostProjectMode.ALL_PROJECTS
-            runCatching {
-                host.client.answerBotTargetAccess(
-                    sessionId = sessionId,
-                    entryId = entry.id,
-                    decision = decision,
-                    projectMode = if (decision != BotTargetAccessDecision.DECLINE) mode else null,
-                    projectPaths = if (decision != BotTargetAccessDecision.DECLINE) paths else null,
-                    level = if (decision != BotTargetAccessDecision.DECLINE) selectedLevel else null,
-                )
-            }.onSuccess {
+            host.answerBotTargetAccess(
+                sessionId = sessionId,
+                entryId = entry.id,
+                decision = decision,
+                projectMode = if (decision != BotTargetAccessDecision.DECLINE) mode else null,
+                projectPaths = if (decision != BotTargetAccessDecision.DECLINE) paths else null,
+                level = if (decision != BotTargetAccessDecision.DECLINE) selectedLevel else null,
+                registerProject = if (decision == BotTargetAccessDecision.ALLOW_PERMANENT && registerProject) true else null,
+            ).onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }.onFailure { err ->
                 error = err.message ?: KettuStrings.t("Action failed")
@@ -848,7 +855,11 @@ fun BotTargetAccessCard(
                 KettuIconView(icon = scopeIcon, size = 17.dp, tint = colors.att)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = targetTitle,
+                        text = if (registerOnly) {
+                            KettuStrings.tf("Register %@ as project", targetTitle)
+                        } else {
+                            targetTitle
+                        },
                         style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
                         maxLines = 1,
@@ -860,6 +871,7 @@ fun BotTargetAccessCard(
                     ) {
                         HostSystemIcon(system = entry.platform, size = 11.dp, tint = colors.ink3)
                         val hostSubtitle = buildList {
+                            if (registerOnly) add(KettuStrings.t("Register folder as project"))
                             if (entry.hostName.isNotBlank()) add(entry.hostName)
                             if (!entry.requestedProjectPath.isNullOrBlank()) {
                                 add(BotV2Labels.shortenGrantPath(entry.requestedProjectPath!!))
@@ -932,33 +944,68 @@ fun BotTargetAccessCard(
                 Text(text = error!!, style = KettuType.tag, color = colors.dangerStrong)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                KettuButton(
-                    text = KettuStrings.t("Decline"),
-                    style = KettuButtonStyle.Ghost,
-                    compact = true,
-                    enabled = host.isOnline && !busy,
-                    onClick = { submit(BotTargetAccessDecision.DECLINE) },
-                )
-                KettuButton(
-                    text = KettuStrings.t("Allow once"),
-                    style = KettuButtonStyle.Subtle,
-                    compact = true,
-                    enabled = host.isOnline && !busy,
-                    modifier = Modifier.weight(1f),
-                    onClick = { submit(BotTargetAccessDecision.ALLOW_ONCE) },
-                )
-                KettuButton(
-                    text = KettuStrings.t("Always allow"),
-                    style = KettuButtonStyle.Primary,
-                    compact = true,
-                    enabled = host.isOnline && !busy,
-                    modifier = Modifier.weight(1f),
-                    onClick = { submit(BotTargetAccessDecision.ALLOW_PERMANENT) },
-                )
+            if (registerOnly) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KettuButton(
+                        text = KettuStrings.t("Decline"),
+                        style = KettuButtonStyle.Ghost,
+                        compact = true,
+                        enabled = host.isOnline && !busy,
+                        onClick = { submit(BotTargetAccessDecision.DECLINE) },
+                    )
+                    KettuButton(
+                        text = KettuStrings.t("Add as project & allow"),
+                        icon = KettuIcon.FolderAdd,
+                        style = KettuButtonStyle.Primary,
+                        compact = true,
+                        enabled = host.isOnline && !busy,
+                        modifier = Modifier.weight(1f),
+                        onClick = { submit(BotTargetAccessDecision.ALLOW_PERMANENT, registerProject = true) },
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KettuButton(
+                        text = KettuStrings.t("Decline"),
+                        style = KettuButtonStyle.Ghost,
+                        compact = true,
+                        enabled = host.isOnline && !busy,
+                        onClick = { submit(BotTargetAccessDecision.DECLINE) },
+                    )
+                    KettuButton(
+                        text = KettuStrings.t("Allow once"),
+                        style = KettuButtonStyle.Subtle,
+                        compact = true,
+                        enabled = host.isOnline && !busy,
+                        modifier = Modifier.weight(1f),
+                        onClick = { submit(BotTargetAccessDecision.ALLOW_ONCE) },
+                    )
+                    KettuButton(
+                        text = if (canPromoteProject) KettuStrings.t("Allow folder") else KettuStrings.t("Always allow"),
+                        style = KettuButtonStyle.Primary,
+                        compact = true,
+                        enabled = host.isOnline && !busy,
+                        modifier = Modifier.weight(1f),
+                        onClick = { submit(BotTargetAccessDecision.ALLOW_PERMANENT) },
+                    )
+                }
+                if (canPromoteProject) {
+                    KettuButton(
+                        text = KettuStrings.t("Add as project & allow"),
+                        icon = KettuIcon.FolderAdd,
+                        style = KettuButtonStyle.Subtle,
+                        compact = true,
+                        enabled = host.isOnline && !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { submit(BotTargetAccessDecision.ALLOW_PERMANENT, registerProject = true) },
+                    )
+                }
             }
         }
     }
@@ -976,7 +1023,11 @@ private fun BotTargetAccessLine(
     val (label, tint) = when (outcome) {
         is BotTargetAccessOutcome.Allowed -> {
             val lvl = outcome.level?.let { " · ${BotV2Labels.grantLevelLabel(it)}" }.orEmpty()
-            val prefix = if (outcome.permanent) KettuStrings.t("Always allowed") else KettuStrings.t("Allowed once")
+            val prefix = when {
+                outcome.promotedProject -> KettuStrings.t("Added as project & allowed")
+                outcome.permanent -> KettuStrings.t("Always allowed")
+                else -> KettuStrings.t("Allowed once")
+            }
             "$prefix$lvl" to colors.success
         }
         BotTargetAccessOutcome.Declined -> KettuStrings.t("Declined") to colors.dangerStrong
@@ -984,7 +1035,7 @@ private fun BotTargetAccessLine(
         BotTargetAccessOutcome.Ended -> KettuStrings.t("Ended") to colors.ink3
     }
     BotSettledCardLine(
-        icon = KettuIcon.FolderOpen,
+        icon = if (outcome is BotTargetAccessOutcome.Allowed && outcome.promotedProject) KettuIcon.FolderAdd else KettuIcon.FolderOpen,
         title = target,
         status = label,
         statusTint = tint,
@@ -1452,9 +1503,13 @@ fun BotWorkRequestCard(
     if (!entry.waits) {
         val (status, tint) = when (val res = entry.permissionResult) {
             is PermissionResult.Answered -> {
-                val allowed = res.optionId.lowercase(Locale.ROOT).contains("allow")
-                (if (allowed) KettuStrings.t("Allowed") else KettuStrings.t("Declined")) to
-                    (if (allowed) colors.success else colors.dangerStrong)
+                val allowed = res.kind.allows || res.optionId.lowercase(Locale.ROOT).contains("allow")
+                val label = when (res.optionId) {
+                    KETTU_ALLOW_BOT_MCP_OPTION_ID -> KettuStrings.t("Always allowed for this Bot")
+                    KETTU_ALLOW_SESSION_OPTION_ID -> KettuStrings.t("Allowed in this session")
+                    else -> if (allowed) KettuStrings.t("Allowed") else KettuStrings.t("Declined")
+                }
+                label to (if (allowed) colors.success else colors.dangerStrong)
             }
             else -> KettuStrings.t("Ended") to colors.ink3
         }
@@ -1593,46 +1648,63 @@ fun BotWorkRequestCard(
                     )
                 }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val options = perm.options
-                    val rejectOpt = options.firstOrNull { !it.kind.allows }
-                    val allowOnce = options.firstOrNull {
-                        it.kind == PermissionKind.ALLOW_ONCE
-                    } ?: options.firstOrNull { it != rejectOpt }
-                    val allowAlways = options.firstOrNull {
-                        it != rejectOpt && it != allowOnce && it.kind == PermissionKind.ALLOW_ALWAYS
-                    }
+                val options = perm.options
+                val rejectOpt = options.firstOrNull { !it.kind.allows }
+                val allowOnce = options.firstOrNull {
+                    it.kind == PermissionKind.ALLOW_ONCE
+                } ?: options.firstOrNull { it != rejectOpt }
+                val botMcpOpt = options.firstOrNull { it.id == KETTU_ALLOW_BOT_MCP_OPTION_ID }
+                val otherAllowAlways = options.firstOrNull {
+                    it != rejectOpt && it != allowOnce && it != botMcpOpt && it.kind == PermissionKind.ALLOW_ALWAYS
+                }
+                val inlineAlways = otherAllowAlways ?: botMcpOpt
+                val extraBotMcpOpt = if (otherAllowAlways != null) botMcpOpt else null
 
-                    if (rejectOpt != null) {
-                        KettuButton(
-                            text = rejectOpt.name.ifBlank { KettuStrings.t("Deny") },
-                            style = KettuButtonStyle.Ghost,
-                            compact = true,
-                            enabled = host.isOnline && !busy,
-                            onClick = { answerOption(rejectOpt.kind, rejectOpt.id) },
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (rejectOpt != null) {
+                            KettuButton(
+                                text = rejectOpt.name.ifBlank { KettuStrings.t("Deny") },
+                                style = KettuButtonStyle.Ghost,
+                                compact = true,
+                                enabled = host.isOnline && !busy,
+                                onClick = { answerOption(rejectOpt.kind, rejectOpt.id) },
+                            )
+                        }
+                        if (inlineAlways != null) {
+                            KettuButton(
+                                text = localizedPermissionOptionLabel(inlineAlways).ifBlank { KettuStrings.t("Allow always") },
+                                icon = if (inlineAlways.id == KETTU_ALLOW_BOT_MCP_OPTION_ID) KettuIcon.Bot else null,
+                                style = KettuButtonStyle.Subtle,
+                                compact = true,
+                                enabled = host.isOnline && !busy,
+                                modifier = Modifier.weight(1f),
+                                onClick = { answerOption(inlineAlways.kind, inlineAlways.id) },
+                            )
+                        }
+                        if (allowOnce != null) {
+                            KettuButton(
+                                text = localizedPermissionOptionLabel(allowOnce).ifBlank { KettuStrings.t("Allow") },
+                                style = KettuButtonStyle.Primary,
+                                compact = true,
+                                enabled = host.isOnline && !busy,
+                                modifier = Modifier.weight(1f),
+                                onClick = { answerOption(allowOnce.kind, allowOnce.id) },
+                            )
+                        }
                     }
-                    if (allowAlways != null) {
+                    if (extraBotMcpOpt != null) {
                         KettuButton(
-                            text = allowAlways.name.ifBlank { KettuStrings.t("Allow always") },
+                            text = localizedPermissionOptionLabel(extraBotMcpOpt),
+                            icon = KettuIcon.Bot,
                             style = KettuButtonStyle.Subtle,
                             compact = true,
                             enabled = host.isOnline && !busy,
-                            modifier = Modifier.weight(1f),
-                            onClick = { answerOption(allowAlways.kind, allowAlways.id) },
-                        )
-                    }
-                    if (allowOnce != null) {
-                        KettuButton(
-                            text = allowOnce.name.ifBlank { KettuStrings.t("Allow") },
-                            style = KettuButtonStyle.Primary,
-                            compact = true,
-                            enabled = host.isOnline && !busy,
-                            modifier = Modifier.weight(1f),
-                            onClick = { answerOption(allowOnce.kind, allowOnce.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { answerOption(extraBotMcpOpt.kind, extraBotMcpOpt.id) },
                         )
                     }
                 }
@@ -1714,6 +1786,7 @@ fun BotWorkReadOnlyBar(
     onNavigate: (AppRoute) -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier,
+    executionLevel: BotGrantLevel? = null,
     applyBottomInsets: Boolean = true,
 ) {
     val colors = Palette.colors
@@ -1774,18 +1847,35 @@ fun BotWorkReadOnlyBar(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = KettuStrings.tf("Read-only · Run by %@", botDisplayName),
+                        text = if (isRunning) {
+                            KettuStrings.tf("%@ is running this session · Watch-only", botDisplayName)
+                        } else {
+                            KettuStrings.tf("%@ ran this session · Watch-only", botDisplayName)
+                        },
                         style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = KettuStrings.t("Reply in the Bot chat to guide it, or copy this session to take over."),
+                        text = KettuStrings.t("You can only watch here. Guide the Bot in chat or copy this session to take over."),
                         style = KettuType.tag,
                         color = colors.ink3,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (executionLevel != null) {
+                    val isFull = executionLevel == BotGrantLevel.FULL
+                    BotMiniTag(
+                        text = if (isRunning) {
+                            KettuStrings.tf("Runs at %@", BotV2Labels.grantLevelLabel(executionLevel))
+                        } else {
+                            KettuStrings.tf("Ran at %@", BotV2Labels.grantLevelLabel(executionLevel))
+                        },
+                        fg = if (isFull) colors.dangerStrong else colors.ink2,
+                        bg = if (isFull) colors.dangerTint else colors.subtle,
+                        border = if (isFull) colors.dangerBorder else colors.lineSubtle,
                     )
                 }
             }
