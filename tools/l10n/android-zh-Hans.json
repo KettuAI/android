@@ -2507,5 +2507,11 @@
   "Per-server terminal sync requires a newer version of Kettu on %@. Update Kettu or manage terminal apps directly.": "单服务终端同步需要 %@ 上更新版本的 Kettu。请升级电脑端 Kettu，或直接管理终端应用。",
   "Terminal apps & backups": "终端应用与备份",
   "This sign-in session has expired. Close and try signing in again.": "本次登录已过期，请关闭后重新发起登录。",
-  "Turn on to choose which terminal apps sync with Kettu": "开启后可选择要与 Kettu 同步的终端应用"
+  "Turn on to choose which terminal apps sync with Kettu": "开启后可选择要与 Kettu 同步的终端应用",
+  "Hand off to Bot %@": "将转交给 Bot %@",
+  "Handed off to %@ (@%@)": "已转交给 %1$@（@%2$@）",
+  "Remove Bot handoff": "取消转交给 Bot",
+  "Failed to hand off to Bot": "转交给 Bot 失败",
+  "Uses context from this session": "将带上当前会话上下文",
+  "Change model and effort": "切换模型与推理强度"
 }
