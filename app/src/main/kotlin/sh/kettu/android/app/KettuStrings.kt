@@ -8582,5 +8582,12 @@ object KettuStrings {
         m["Approval details haven't synced yet. Refresh to retry."] = "审批详情尚未同步，请刷新重试。"
         m["Review below"] = "在下方审批"
         m["Approve this request on the computer hosting %@."] = "请在托管 %@ 的电脑上处理此请求。"
+        // 会话 @handle Bot 转交与目标智能体模型/推理强度选择文案
+        m["Hand off to Bot %@"] = "将转交给 Bot %@"
+        m["Handed off to %@ (@%@)"] = "已转交给 %1\$@（@%2\$@）"
+        m["Remove Bot handoff"] = "取消转交给 Bot"
+        m["Failed to hand off to Bot"] = "转交给 Bot 失败"
+        m["Uses context from this session"] = "将带上当前会话上下文"
+        m["Change model and effort"] = "切换模型与推理强度"
     }
 }

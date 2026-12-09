@@ -319,6 +319,8 @@ fun ModelPickerSheet(
     isOnline: Boolean = true,
     loading: Boolean = false,
     footerNote: String? = null,
+    activeSwitchSourceAgentId: String? = null,
+    switchAgentFooterNote: String? = null,
 ) {
     val colors = Palette.colors
     val haptics = rememberKettuHaptics()
@@ -1106,11 +1108,22 @@ fun ModelPickerSheet(
                                                 interactionSource = agentInteraction,
                                                 indication = null,
                                             ) {
-                                                if (!isCurrent) {
+                                                if (isCurrent) {
+                                                    dismissAnimated()
+                                                } else {
                                                     haptics.segmentTick()
                                                     onSwitchAgent?.invoke(item.id)
+                                                    if (activeSwitchSourceAgentId != null && item.id == activeSwitchSourceAgentId) {
+                                                        dismissAnimated()
+                                                    } else {
+                                                        // Transition directly to the target agent's model & effort level so
+                                                        // choosing a target model before sending is effortless and obvious.
+                                                        searchQuery = ""
+                                                        footHint = null
+                                                        pressedModelValue = null
+                                                        level = ModelPickerLevel.Main
+                                                    }
                                                 }
-                                                dismissAnimated()
                                             }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1148,7 +1161,7 @@ fun ModelPickerSheet(
                                 }
                             }
                             ModelMenuFooterLine(
-                                text = KettuStrings.t("Takes over from your next message"),
+                                text = switchAgentFooterNote ?: KettuStrings.t("Takes over from your next message"),
                             )
                         }
                     }

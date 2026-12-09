@@ -40,6 +40,8 @@ data class UnsentMessage(
     val createdAt: Long,
     /** The agent the message hands the session to, when it was sent with a switch. */
     val switchAgentId: String? = null,
+    /** Target agent config options (model, effort, speed, mode) staged for the handoff. */
+    val switchOptions: Map<String, ConfigValue> = emptyMap(),
     val summarize: Boolean = true,
     /** Why it was not sent; null while it waits for the computer to be back. */
     val failure: String? = null,
@@ -73,6 +75,8 @@ data class SessionDraft(
     val unsent: List<UnsentMessage> = emptyList(),
     /** The agent the next message hands the session to, as staged in the composer. */
     val switchAgentId: String? = null,
+    /** Target agent config options (model, effort, speed, mode) staged for the pending switch. */
+    val switchOptions: Map<String, ConfigValue> = emptyMap(),
     val summarize: Boolean = true,
 ) {
     val isEmpty: Boolean

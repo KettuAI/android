@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +65,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -74,6 +78,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -84,6 +89,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -108,6 +114,7 @@ import sh.kettu.android.app.failureWords
 import sh.kettu.android.app.resolveBotActiveModelLabel
 import sh.kettu.android.app.resolveBotComposerOptions
 import sh.kettu.android.app.resolveBotModeOption
+import sh.kettu.android.app.resolvePendingSwitchOptions
 import sh.kettu.android.app.waitingRequests
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.composer.ComposerActionControls
@@ -119,11 +126,16 @@ import sh.kettu.android.ui.composer.ComposerPlusButton
 import sh.kettu.android.ui.composer.HostSystemIconWithSignal
 import sh.kettu.android.ui.composer.PermissionModeSheet
 import sh.kettu.android.ui.composer.SessionInfoSheet
+import sh.kettu.android.ui.composer.SuggestionInlineOverlay
+import sh.kettu.android.ui.composer.SwitchAgentBanner
 import sh.kettu.android.ui.composer.TrayConnectionBadge
 import sh.kettu.android.ui.composer.TwoPartTrayPlaceLayout
 import sh.kettu.android.ui.composer.buildComposerFooterModel
 import sh.kettu.android.ui.composer.buildPromptCacheFooterIndicator
+import sh.kettu.android.ui.composer.formatPendingSwitchConfigSummary
 import sh.kettu.android.ui.composer.nextPromptCacheTickDelayMs
+import sh.kettu.android.ui.composer.programmaticDraftValue
+import sh.kettu.android.ui.composer.reconcileComposerDraft
 import sh.kettu.android.ui.composer.resolveComposerActionControls
 import sh.kettu.android.ui.composer.resolveComposerFooterTierPlan
 import sh.kettu.android.ui.composer.resolveComposerTightestLimitWindow
@@ -232,6 +244,7 @@ import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.LocalFileLink
 import sh.kettu.kit.model.ProjectIcon
+import sh.kettu.kit.model.PromptSuggestion
 import sh.kettu.kit.model.QueuePresentationState
 import sh.kettu.kit.model.QueuedPrompt
 import sh.kettu.kit.model.ReturnKeyAction
@@ -516,13 +529,6 @@ fun BotChatScreen(
         }
     }
 
-    // Ensure agent options are loaded for pre-session native Permission Mode & Model pills.
-    LaunchedEffect(host.id, bot.agentId, host.isOnline, hostState.agentOptions.isEmpty()) {
-        if (host.isOnline && hostState.agentOptions.isEmpty()) {
-            host.refreshAgentOptions()
-        }
-    }
-
     val hasMainSession = sessionModel != null && sessionState != null
     val activeDraft = if (hasMainSession) sessionState!!.draft else preSessionState.draft
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
@@ -530,28 +536,70 @@ fun BotChatScreen(
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
 
-    val activeAgentId = sessionState?.sessionView?.agentId ?: sessionState?.summary?.agentId ?: bot.agentId
-    val activeAgentDisplayName = remember(activeAgentId, hostState.agents) {
-        hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+    // Session's current agent (for timeline cards, cache, steering) vs composer's effective agent
+    // (follows pending agent switch in active chats, or pre-session agent override before first message).
+    val sessionAgentId = sessionState?.sessionView?.agentId ?: sessionState?.summary?.agentId ?: bot.agentId
+    val switchTargetId = if (hasMainSession) sessionState?.pendingSwitchAgentId?.takeIf { it.isNotBlank() } else null
+    val preSessionAgentId = if (!hasMainSession) preSessionState.effectiveAgentId(bot) else null
+    val composerAgentId = switchTargetId ?: preSessionAgentId ?: sessionAgentId
+    val activeAgentId = sessionAgentId
+
+    // Ensure agent options are loaded for pre-session overrides and staged target agent switches.
+    LaunchedEffect(host.id, composerAgentId, host.isOnline, hostState.agentOptions) {
+        if (host.isOnline && hostState.agentOptions.none { it.agentId == composerAgentId }) {
+            loadingModelOptions = true
+            host.refreshAgentOptions()
+            loadingModelOptions = false
+        } else {
+            loadingModelOptions = false
+        }
+    }
+
+    val composerAgentDisplayName = remember(composerAgentId, hostState.agents) {
+        hostState.agents.firstOrNull { it.id == composerAgentId }?.name
+    }
+    val pendingSwitchConfig = remember(
+        switchTargetId,
+        sessionState?.pendingSwitchOptions,
+        hostState.agentOptions,
+    ) {
+        if (switchTargetId != null) {
+            resolvePendingSwitchOptions(
+                targetAgentId = switchTargetId,
+                pendingPicks = sessionState?.pendingSwitchOptions.orEmpty(),
+                agentOptions = hostState.agentOptions,
+            )
+        } else {
+            emptyList()
+        }
     }
     val resolvedModelOptions = remember(
         bot,
+        switchTargetId,
+        pendingSwitchConfig,
         sessionState?.configOptions,
         hostState.agentOptions,
+        preSessionState.agentId,
         preSessionState.preSessionPicks,
     ) {
-        resolveBotComposerOptions(
-            bot = bot,
-            sessionOptions = sessionState?.configOptions.orEmpty(),
-            agentOptions = hostState.agentOptions,
-            preSessionPicks = preSessionState.preSessionPicks,
-        )
+        if (switchTargetId != null) {
+            pendingSwitchConfig.filterNot { it.category == ConfigOption.Category.MODE }
+        } else {
+            resolveBotComposerOptions(
+                bot = bot,
+                sessionOptions = sessionState?.configOptions.orEmpty(),
+                agentOptions = hostState.agentOptions,
+                preSessionPicks = preSessionState.preSessionPicks,
+                preSessionAgentId = preSessionState.agentId,
+            )
+        }
     }
-    val activeModelLabel = remember(bot, resolvedModelOptions, activeAgentDisplayName) {
+    val activeModelLabel = remember(bot, resolvedModelOptions, composerAgentDisplayName, composerAgentId) {
         resolveBotActiveModelLabel(
             bot = bot,
             options = resolvedModelOptions,
-            agentDisplayName = activeAgentDisplayName,
+            agentDisplayName = composerAgentDisplayName,
+            effectiveAgentId = composerAgentId,
         )
     }
     val activeSpeed = remember(resolvedModelOptions) { resolvedModelOptions.activeSpeed() }
@@ -566,17 +614,32 @@ fun BotChatScreen(
     val resolvedModeOption = remember(
         bot,
         currentChat,
+        switchTargetId,
         sessionState?.configOptions,
+        sessionState?.pendingSwitchOptions,
         hostState.agentOptions,
+        preSessionState.agentId,
         preSessionState.preSessionPicks,
     ) {
-        resolveBotModeOption(
-            bot = bot,
-            chat = currentChat,
-            sessionOptions = sessionState?.configOptions.orEmpty(),
-            agentOptions = hostState.agentOptions,
-            preSessionPicks = preSessionState.preSessionPicks,
-        )
+        if (switchTargetId != null) {
+            resolveBotModeOption(
+                bot = bot,
+                chat = currentChat,
+                sessionOptions = emptyList(),
+                agentOptions = hostState.agentOptions,
+                preSessionPicks = sessionState?.pendingSwitchOptions.orEmpty(),
+                preSessionAgentId = switchTargetId,
+            )
+        } else {
+            resolveBotModeOption(
+                bot = bot,
+                chat = currentChat,
+                sessionOptions = sessionState?.configOptions.orEmpty(),
+                agentOptions = hostState.agentOptions,
+                preSessionPicks = preSessionState.preSessionPicks,
+                preSessionAgentId = preSessionState.agentId,
+            )
+        }
     }
     val effortLabel = if (ultracodeOn) null else effortOption?.let(::shownEffortLabel)
 
@@ -703,6 +766,9 @@ fun BotChatScreen(
     val activeAgent = remember(activeAgentId, hostState.agents) {
         hostState.agents.firstOrNull { it.id == activeAgentId }
     }
+    val sessionModelOption = remember(sessionState?.configOptions) {
+        sessionState?.configOptions?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+    }
     val activeModelOption = remember(resolvedModelOptions) {
         resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     }
@@ -725,23 +791,28 @@ fun BotChatScreen(
             delay(waitMs)
         }
     }
+    val limitPendingAgentId = switchTargetId ?: preSessionAgentId?.takeIf { it != bot.agentId }
+    val pendingModelOption = if (limitPendingAgentId != null) activeModelOption else null
     val tightestLimitWindow = remember(
         activeAgentId,
-        sessionState?.pendingSwitchAgentId,
+        limitPendingAgentId,
         hostState.agents,
+        sessionModelOption,
         activeModelOption,
+        pendingModelOption,
         sessionState?.summary?.model,
         hostState.agentOptions,
         cacheNowMs,
     ) {
         resolveComposerTightestLimitWindow(
             sessionAgentId = activeAgentId,
-            pendingSwitchAgentId = sessionState?.pendingSwitchAgentId,
+            pendingSwitchAgentId = limitPendingAgentId,
             agents = hostState.agents,
-            sessionModelOption = activeModelOption,
+            sessionModelOption = if (hasMainSession) sessionModelOption else activeModelOption,
             summaryModel = sessionState?.summary?.model,
             agentOptions = hostState.agentOptions,
             nowMs = cacheNowMs.toDouble(),
+            pendingModelOption = pendingModelOption,
         )
     }
     val promptCacheIndicator = remember(
@@ -1601,7 +1672,16 @@ fun BotChatScreen(
                         )
                     }
                 } else {
+                    val switchTargetName = remember(switchTargetId, hostState.agents) {
+                        switchTargetId?.let { tid ->
+                            hostState.agents.firstOrNull { it.id == tid }?.name ?: tid
+                        }
+                    }
+                    val switchModelSummary = remember(pendingSwitchConfig) {
+                        formatPendingSwitchConfigSummary(pendingSwitchConfig)
+                    }
                     BotComposerBar(
+                        composerKey = "${host.id}:${bot.id}:$activeChatId:$mainSessionId",
                         botName = bot.name,
                         hostName = hostState.name,
                         hostPlatform = hostState.platform,
@@ -1610,7 +1690,7 @@ fun BotChatScreen(
                         footerMetrics = botFooterMetrics,
                         onOpenSessionInfo = if (sessionModel != null) ({ showSessionInfo = true }) else null,
                         onOpenBotProjects = if (host.isOnline) ({ showProjectsSheet = true }) else null,
-                        agentId = activeAgentId,
+                        agentId = composerAgentId,
                         modeOption = resolvedModeOption,
                         modePickerOpen = showModePicker,
                         onOpenModePicker = ::openModePicker,
@@ -1620,6 +1700,13 @@ fun BotChatScreen(
                         effortLabel = effortLabel,
                         ultracodeOn = ultracodeOn,
                         text = activeDraft,
+                        latestModelDraft = {
+                            if (sessionModel != null) {
+                                sessionModel.state.value.draft
+                            } else {
+                                botComposer.state.value.draft
+                            }
+                        },
                         onTextChange = { incoming ->
                             if (sessionModel != null) {
                                 sessionModel.updateDraft(incoming)
@@ -1627,6 +1714,23 @@ fun BotChatScreen(
                                 botComposer.updateDraft(incoming)
                             }
                         },
+                        activeSuggestion = sessionState?.activeSuggestion,
+                        suggestionHoldingSend = sessionState?.suggestionHoldingSend == true,
+                        isHeldOut = sessionState?.sessionView?.heldOutside == true,
+                        isRewound = sessionState?.rewound != null,
+                        isChatArchived = currentChat?.archived == true,
+                        hasBlockingPendingRequests = mainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode != true,
+                        onSendSuggestion = { raw ->
+                            sessionModel?.sendSuggestion(raw, runningMode = appState.runningSendMode)
+                        },
+                        onDismissSuggestion = { sessionModel?.dismissSuggestion() },
+                        pendingSwitchAgentId = switchTargetId,
+                        pendingSwitchAgentName = switchTargetName,
+                        pendingSwitchModelSummary = switchModelSummary,
+                        loadingSwitchOptions = switchTargetId != null && loadingModelOptions,
+                        summarizeBeforeSwitch = sessionState?.summarizeBeforeSwitch ?: true,
+                        onToggleSummarizeSwitch = { sessionModel?.setSummarizeBeforeSwitch(it) },
+                        onCancelAgentSwitch = { sessionModel?.cancelAgentSwitch() },
                         attachments = activeAttachments,
                         uploadingCount = activeUploading,
                         attachmentErrors = activeAttachmentErrors,
@@ -1716,26 +1820,41 @@ fun BotChatScreen(
     // Model picker sheet (scoped to this Bot conversation; never mutates global Bot settings)
     if (showModelPicker) {
         ModelPickerSheet(
-            agentId = activeAgentId,
+            agentId = composerAgentId,
             host = host,
             options = resolvedModelOptions,
-            running = isMainRunning,
+            running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isOnline = host.isOnline,
             loading = loadingModelOptions,
             footerNote = KettuStrings.t("Applies to this conversation only"),
+            activeSwitchSourceAgentId = if (switchTargetId != null) sessionAgentId else null,
+            switchAgentFooterNote = if (!hasMainSession) KettuStrings.t("Applies to this conversation only") else null,
             onSetOption = { optId, value ->
+                when {
+                    sessionModel != null && switchTargetId != null ->
+                        sessionModel.setPendingSwitchOption(optId, value)
+                    sessionModel != null ->
+                        sessionModel.setConfigOption(optId, value)
+                    else ->
+                        botComposer.pickPreSessionOption(
+                            optionId = optId,
+                            value = value,
+                            agentId = composerAgentId,
+                            agentOptions = hostState.agentOptions,
+                        )
+                }
+            },
+            onSwitchAgent = { targetId ->
                 if (sessionModel != null) {
-                    sessionModel.setConfigOption(optId, value)
+                    sessionModel.stageAgentSwitch(targetId)
                 } else {
-                    botComposer.pickPreSessionOption(
-                        optionId = optId,
-                        value = value,
-                        agentId = activeAgentId,
+                    botComposer.selectPreSessionAgent(
+                        targetAgentId = targetId,
+                        bot = bot,
                         agentOptions = hostState.agentOptions,
                     )
                 }
             },
-            onSwitchAgent = null,
             onDismiss = { showModelPicker = false },
         )
     }
@@ -1746,9 +1865,9 @@ fun BotChatScreen(
         val isOutsideCapped = isOutsideGroup && ceiling != BotGrantLevel.FULL
         PermissionModeSheet(
             option = resolvedModeOption,
-            running = isMainRunning,
+            running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isAllowed = if (isOutsideCapped) {
-                { mode -> BotPermissionMode.isAllowed(activeAgentId, mode, ceiling) }
+                { mode -> BotPermissionMode.isAllowed(composerAgentId, mode, ceiling) }
             } else {
                 null
             },
@@ -1775,15 +1894,18 @@ fun BotChatScreen(
                 )
             },
             onSelect = { chosen ->
-                if (sessionModel != null) {
-                    sessionModel.setConfigOption(resolvedModeOption.id, ConfigValue.Text(chosen))
-                } else {
-                    botComposer.pickPreSessionOption(
-                        optionId = resolvedModeOption.id,
-                        value = ConfigValue.Text(chosen),
-                        agentId = activeAgentId,
-                        agentOptions = hostState.agentOptions,
-                    )
+                when {
+                    sessionModel != null && switchTargetId != null ->
+                        sessionModel.setPendingSwitchOption(resolvedModeOption.id, ConfigValue.Text(chosen))
+                    sessionModel != null ->
+                        sessionModel.setConfigOption(resolvedModeOption.id, ConfigValue.Text(chosen))
+                    else ->
+                        botComposer.pickPreSessionOption(
+                            optionId = resolvedModeOption.id,
+                            value = ConfigValue.Text(chosen),
+                            agentId = composerAgentId,
+                            agentOptions = hostState.agentOptions,
+                        )
                 }
             },
             onDismiss = { showModePicker = false },
@@ -2469,6 +2591,7 @@ internal fun botProjectsChipText(bot: BotView): String {
 
 @Composable
 private fun BotComposerBar(
+    composerKey: String,
     botName: String,
     hostName: String,
     hostPlatform: String?,
@@ -2487,7 +2610,23 @@ private fun BotComposerBar(
     effortLabel: String?,
     ultracodeOn: Boolean,
     text: String,
+    latestModelDraft: () -> String,
     onTextChange: (String) -> Unit,
+    activeSuggestion: String?,
+    suggestionHoldingSend: Boolean,
+    isHeldOut: Boolean,
+    isRewound: Boolean,
+    isChatArchived: Boolean,
+    hasBlockingPendingRequests: Boolean,
+    onSendSuggestion: (String) -> Unit,
+    onDismissSuggestion: () -> Unit,
+    pendingSwitchAgentId: String?,
+    pendingSwitchAgentName: String?,
+    pendingSwitchModelSummary: String?,
+    loadingSwitchOptions: Boolean,
+    summarizeBeforeSwitch: Boolean,
+    onToggleSummarizeSwitch: (Boolean) -> Unit,
+    onCancelAgentSwitch: () -> Unit,
     attachments: List<Attachment>,
     uploadingCount: Int,
     attachmentErrors: List<String>,
@@ -2528,6 +2667,7 @@ private fun BotComposerBar(
 ) {
     val colors = Palette.colors
     val haptics = rememberKettuHaptics()
+    val density = LocalDensity.current
     val imeVisible by rememberImeVisibleState()
     // 底行仅在屏幕底部圆角安全区展示，固定使用收起态水平圆角安全距，防止退场动画期间水平横跳
     val footerHorizontalPadding = rememberBottomRowHorizontalPadding(
@@ -2537,6 +2677,31 @@ private fun BotComposerBar(
     )
     val trayFooterHorizontalPadding = (footerHorizontalPadding - 8.dp).coerceAtLeast(14.dp)
     val foldFooterForSoftIme = ComposerTrayFoldPolicy.shouldFoldFooter(softImeVisible = imeVisible)
+
+    val editorFocusRequester = remember { FocusRequester() }
+    var textFieldValue by remember(composerKey) {
+        mutableStateOf(programmaticDraftValue(text))
+    }
+    val draftSync = reconcileComposerDraft(
+        current = textFieldValue,
+        composedDraft = text,
+        latestModelDraft = latestModelDraft(),
+    )
+    val effectiveTextFieldValue = draftSync.value
+    if (draftSync.shouldCommit) {
+        SideEffect {
+            textFieldValue = draftSync.value
+        }
+    }
+    val draft = effectiveTextFieldValue.text
+
+    fun applyProgrammaticDraft(nextText: String, requestFocus: Boolean = false) {
+        textFieldValue = programmaticDraftValue(nextText)
+        onTextChange(nextText)
+        if (requestFocus) {
+            runCatching { editorFocusRequester.requestFocus() }
+        }
+    }
 
     val uploading = uploadingCount > 0
     val canSendIdle = hasDraftPayload && !uploading && !sending && (isOnline || hasMainSession)
@@ -2627,6 +2792,29 @@ private fun BotComposerBar(
             )
         }
 
+        // 3.5. Pending agent switch banner for active Bot chats (with tappable target model/effort)
+        AnimatedVisibility(
+            visible = pendingSwitchAgentId != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            if (pendingSwitchAgentId != null) {
+                SwitchAgentBanner(
+                    targetAgentId = pendingSwitchAgentId,
+                    targetAgentName = pendingSwitchAgentName ?: pendingSwitchAgentId,
+                    modelSummary = pendingSwitchModelSummary,
+                    loadingOptions = loadingSwitchOptions,
+                    summarize = summarizeBeforeSwitch,
+                    onPickModel = {
+                        haptics.contextClick()
+                        onOpenModelPicker()
+                    },
+                    onToggleSummarize = onToggleSummarizeSwitch,
+                    onCancel = onCancelAgentSwitch,
+                )
+            }
+        }
+
         // 4. Concentric 30dp / 25dp Liquid Glass composer tray with Bot bottom tray row
         KettuGlassComposerTray(
             modifier = Modifier.padding(top = 4.dp),
@@ -2661,33 +2849,84 @@ private fun BotComposerBar(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 
-            // 4.2 Adaptive multi-line text field
+            // 4.2 Adaptive multi-line text field with Plan B1 inline next-message suggestion (`→|`)
+            val visibleSuggestion = remember(
+                hasMainSession,
+                activeSuggestion,
+                draft,
+                attachments.size,
+                isRunning,
+                isChatArchived,
+                isOnline,
+                hasBlockingPendingRequests,
+                isHeldOut,
+                pendingSwitchAgentId,
+                isRewound,
+                suggestionHoldingSend,
+                effectiveTextFieldValue.composition,
+            ) {
+                if (!hasMainSession) return@remember null
+                val input = PromptSuggestion.VisibilityInput(
+                    suggestion = activeSuggestion,
+                    draftText = draft,
+                    hasAttachments = attachments.isNotEmpty(),
+                    isRunning = isRunning,
+                    isDisabled = isChatArchived || !isOnline,
+                    hasPendingRequests = hasBlockingPendingRequests,
+                    isHeldOut = isHeldOut,
+                    isSwitchingAgent = pendingSwitchAgentId != null,
+                    isRewound = isRewound,
+                    isInFlightSend = suggestionHoldingSend,
+                    isComposingMarkedText = effectiveTextFieldValue.composition != null,
+                )
+                if (PromptSuggestion.canDisplay(input)) activeSuggestion else null
+            }
+
+            fun acceptVisibleSuggestion() {
+                val accepted = PromptSuggestion.acceptedText(visibleSuggestion) ?: return
+                applyProgrammaticDraft(accepted, requestFocus = true)
+            }
+
+            val swipeAcceptThresholdPx = with(density) { 36.dp.toPx() }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp)
-                    .heightIn(min = 26.dp, max = 148.dp),
-                contentAlignment = Alignment.CenterStart,
+                    .heightIn(min = 26.dp, max = 148.dp)
+                    .then(
+                        if (visibleSuggestion != null) {
+                            Modifier.pointerInput(visibleSuggestion, swipeAcceptThresholdPx) {
+                                var totalDragX = 0f
+                                var triggered = false
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        totalDragX = 0f
+                                        triggered = false
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        totalDragX += dragAmount
+                                        if (!triggered && totalDragX >= swipeAcceptThresholdPx) {
+                                            triggered = true
+                                            haptics.threshold()
+                                            acceptVisibleSuggestion()
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.TopStart,
             ) {
-                if (text.isEmpty()) {
-                    val hint = when {
-                        !isOnline && hasMainSession -> KettuStrings.t("Offline — messages queue until reconnected")
-                        !isOnline -> KettuStrings.t("Computer is offline")
-                        isRunning && hasMainSession && steersByDefault -> KettuStrings.t("Send into this turn…")
-                        isRunning && hasMainSession -> KettuStrings.t("Queue a follow-up…")
-                        else -> KettuStrings.tf("Message %@…", botName)
-                    }
-                    Text(
-                        text = hint,
-                        style = KettuType.body,
-                        color = colors.faint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
+                    value = effectiveTextFieldValue,
+                    onValueChange = { incomingValue ->
+                        textFieldValue = incomingValue
+                        if (incomingValue.text != latestModelDraft()) {
+                            onTextChange(incomingValue.text)
+                        }
+                    },
                     textStyle = KettuType.body.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.control),
                     maxLines = 6,
@@ -2703,15 +2942,28 @@ private fun BotComposerBar(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(editorFocusRequester)
                         .onPreviewKeyEvent { keyEvent ->
                             if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            if (
+                                keyEvent.key == Key.Tab &&
+                                visibleSuggestion != null &&
+                                !keyEvent.isShiftPressed &&
+                                !keyEvent.isCtrlPressed &&
+                                !keyEvent.isMetaPressed &&
+                                !keyEvent.isAltPressed
+                            ) {
+                                haptics.contextClick()
+                                acceptVisibleSuggestion()
+                                return@onPreviewKeyEvent true
+                            }
                             if (keyEvent.key != Key.Enter && keyEvent.key != Key.NumPadEnter) {
                                 return@onPreviewKeyEvent false
                             }
                             val action = ReturnKeyPolicy.resolveHardwareReturn(
                                 returnToSend = returnToSend,
                                 hasSubmitHandler = canReturnSubmit,
-                                isComposing = false,
+                                isComposing = effectiveTextFieldValue.composition != null,
                                 modifiers = ReturnKeyModifiers(
                                     shift = keyEvent.isShiftPressed,
                                     alt = keyEvent.isAltPressed,
@@ -2727,6 +2979,38 @@ private fun BotComposerBar(
                             }
                         },
                 )
+
+                if (visibleSuggestion != null) {
+                    SuggestionInlineOverlay(
+                        rawSuggestion = visibleSuggestion,
+                        textStyle = KettuType.body,
+                        onAccept = { acceptVisibleSuggestion() },
+                        onSendNow = {
+                            haptics.confirm()
+                            onSendSuggestion(visibleSuggestion)
+                        },
+                        onDismiss = {
+                            haptics.contextClick()
+                            onDismissSuggestion()
+                        },
+                    )
+                } else if (draft.isEmpty()) {
+                    val hint = when {
+                        !isOnline && hasMainSession -> KettuStrings.t("Offline — messages queue until reconnected")
+                        !isOnline -> KettuStrings.t("Computer is offline")
+                        pendingSwitchAgentId != null -> KettuStrings.t("Message for new agent…")
+                        isRunning && hasMainSession && steersByDefault -> KettuStrings.t("Send into this turn…")
+                        isRunning && hasMainSession -> KettuStrings.t("Queue a follow-up…")
+                        else -> KettuStrings.tf("Message %@…", botName)
+                    }
+                    Text(
+                        text = hint,
+                        style = KettuType.body,
+                        color = colors.faint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             // 4.3 Control row: bare +, bare icon-only mode, right-aligned bare model chip, trailing actions
