@@ -1441,12 +1441,8 @@ class RelayRegionService(
                 if (times[region.origin]?.rtt != rtt) changed = true
                 times[region.origin] = TimedSample(rtt = rtt, atMs = now)
                 val id = regionIdForStatsLocked(region.origin)
-                if (id != null) {
-                    if (rtt != null) {
-                        saved.stats.sample(id, rtt, now, zone)
-                    } else {
-                        saved.stats.connected(id, ok = false, atMs = now, zone = zone)
-                    }
+                if (id != null && rtt != null) {
+                    saved.stats.sample(id, rtt, now, zone)
                 }
             }
             saveLocked()
