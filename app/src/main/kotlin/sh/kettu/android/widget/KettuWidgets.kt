@@ -1,5 +1,7 @@
 package sh.kettu.android.widget
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -17,11 +19,11 @@ import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.updateAll
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -340,7 +342,7 @@ object WidgetSnapshotStore {
 
     suspend fun savePlan(context: Context, snapshot: WidgetPlanSnapshot) {
         runCatching { planFile(context).writeText(json.encodeToString(snapshot)) }
-        runCatching { PlanLimitsWidget().updateAll(context) }
+        runCatching { PlanLimitsWidgetReceiver().updateInstances(context) }
     }
 
     fun readPlan(context: Context): WidgetPlanSnapshot {
@@ -353,7 +355,7 @@ object WidgetSnapshotStore {
 
     suspend fun saveSessions(context: Context, snapshot: WidgetSessionsSnapshot) {
         runCatching { sessionsFile(context).writeText(json.encodeToString(snapshot)) }
-        runCatching { SessionsWidget().updateAll(context) }
+        runCatching { SessionsWidgetReceiver().updateInstances(context) }
     }
 
     fun readSessions(context: Context): WidgetSessionsSnapshot {
@@ -362,6 +364,22 @@ object WidgetSnapshotStore {
             if (file.exists()) json.decodeFromString<WidgetSessionsSnapshot>(file.readText())
             else WidgetSessionsSnapshot()
         }.getOrDefault(WidgetSessionsSnapshot())
+    }
+}
+
+private suspend fun GlanceAppWidgetReceiver.updateInstances(context: Context) {
+    // R8 can merge the Glance widget classes. Use the manifest receiver to find its own instances.
+    val receiver = ComponentName(context, javaClass)
+    val appWidgetIds = AppWidgetManager.getInstance(context).getAppWidgetIds(receiver)
+    val glanceManager = GlanceAppWidgetManager(context)
+    for (appWidgetId in appWidgetIds) {
+        val glanceId = try {
+            glanceManager.getGlanceIdBy(appWidgetId)
+        } catch (_: IllegalArgumentException) {
+            // The widget was removed after its ID was queried.
+            continue
+        }
+        glanceAppWidget.update(context, glanceId)
     }
 }
 
