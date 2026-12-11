@@ -119,6 +119,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
+import sh.kettu.android.app.resolvePendingSwitchOptions
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuColors
@@ -127,6 +128,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.ContextPie
 import sh.kettu.android.ui.common.DashedFolderMark
@@ -149,6 +151,8 @@ import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.client.searchMentions
 import sh.kettu.kit.model.ActiveSpeed
+import sh.kettu.kit.model.BotSessionRef
+import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.CardWindow
 import sh.kettu.kit.model.ComposerChipExtractor
 import sh.kettu.kit.model.ComposerGitHubChip
@@ -178,6 +182,7 @@ import sh.kettu.kit.model.ReturnKeyModifiers
 import sh.kettu.kit.model.ReturnKeyPolicy
 import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionBrowserTab
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.QueuePresentationState
 import sh.kettu.kit.model.ReplyAnnotation
@@ -186,13 +191,16 @@ import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.UnsentMessage
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.activeSpeed
+import sh.kettu.kit.model.filterMentionBots
 import sh.kettu.kit.model.lengthMs
+import sh.kettu.kit.model.matchLeadingBotHandoff
 import sh.kettu.kit.model.mergedWithKettu
 import sh.kettu.kit.model.model
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import sh.kettu.kit.model.scope
 import sh.kettu.kit.model.shownEffortLabel
+import sh.kettu.kit.model.stripLeadingBotMention
 import sh.kettu.kit.model.switches
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -397,19 +405,47 @@ fun ComposerTray(
     val isRunning = sessionState.isRunning
     val isOnline = host.isOnline
     val isArchived = summary?.archivedAt != null || hostState.isSessionArchived(sessionState.ref.sessionId)
+    val isBotSession = view?.origin == SessionOrigin.BOT_MAIN ||
+        summary?.isBotMain == true ||
+        view?.bot?.role == BotSessionRef.Role.MAIN ||
+        summary?.isBotWork == true
 
-    val modeOption = remember(options) {
-        options.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
+    // Pending agent switch binds model, effort, speed, and mode controls to the target agent.
+    val switchTargetId = sessionState.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+    val effectiveAgentId = switchTargetId ?: agentId
+    var loadingSwitchOptions by remember(switchTargetId) { mutableStateOf(false) }
+    val pendingSwitchConfig = remember(
+        switchTargetId,
+        sessionState.pendingSwitchOptions,
+        hostState.agentOptions,
+    ) {
+        if (switchTargetId != null) {
+            resolvePendingSwitchOptions(
+                targetAgentId = switchTargetId,
+                pendingPicks = sessionState.pendingSwitchOptions,
+                agentOptions = hostState.agentOptions,
+            )
+        } else {
+            emptyList()
+        }
     }
-    val modelOption = remember(options) {
+    val effectiveOptions = if (switchTargetId != null) pendingSwitchConfig else options
+
+    val sessionModelOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     }
-    val effortOption = remember(options) {
-        options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+    val modeOption = remember(effectiveOptions) {
+        effectiveOptions.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
     }
-    val activeSpeed = remember(options) { options.activeSpeed() }
-    val ultracodeOn = remember(options) {
-        options.switches().any {
+    val modelOption = remember(effectiveOptions) {
+        effectiveOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+    }
+    val effortOption = remember(effectiveOptions) {
+        effectiveOptions.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+    }
+    val activeSpeed = remember(effectiveOptions) { effectiveOptions.activeSpeed() }
+    val ultracodeOn = remember(effectiveOptions) {
+        effectiveOptions.switches().any {
             it.id.contains("ultra", ignoreCase = true) && (it.value as? ConfigValue.Bool)?.value == true
         }
     }
@@ -582,6 +618,25 @@ fun ComposerTray(
     val visiblePluginGroups = remember(pluginMentionGroups) {
         pluginMentionGroups.filter { it.items.isNotEmpty() || it.failure != null }
     }
+    val inlineMentionBots = remember(inlineAtToken, hostState.bots, isBotSession) {
+        val q = inlineAtToken ?: return@remember emptyList()
+        if (isBotSession) emptyList() else filterMentionBots(hostState.bots, q, limit = 6)
+    }
+    val leadingBotHandoff = remember(draft, hostState.bots, isBotSession) {
+        if (isBotSession) null else matchLeadingBotHandoff(draft, hostState.bots, requireDelimiter = true)
+    }
+    val hasBotHandoffBody = remember(
+        leadingBotHandoff,
+        sessionState.pasted,
+        sessionState.annotations,
+        sessionState.pendingFiles,
+    ) {
+        val h = leadingBotHandoff ?: return@remember false
+        h.body.isNotBlank() ||
+            sessionState.pasted.isNotEmpty() ||
+            sessionState.annotations.isNotEmpty() ||
+            sessionState.pendingFiles.isNotEmpty()
+    }
     val inlineBrowserTabs = remember(inlineAtToken, sessionBrowserTabs) {
         val q = inlineAtToken ?: return@remember emptyList()
         sessionBrowserTabs.filter { it.matches(q) }.take(6)
@@ -619,7 +674,7 @@ fun ComposerTray(
     }
 
     // 计算当前是否可发送
-    val hasPayload = sessionState.hasDraftPayload
+    val hasPayload = if (leadingBotHandoff != null) hasBotHandoffBody else sessionState.hasDraftPayload
     val uploading = sessionState.uploading > 0
     val supportsSteering = remember(agentId, hostState.agents) {
         hostState.agents.firstOrNull { it.id == agentId }?.capabilities?.steering == true
@@ -645,11 +700,21 @@ fun ComposerTray(
     val currentAgent = remember(agentId, hostState.agents) {
         hostState.agents.firstOrNull { it.id == agentId }
     }
-    // 待切换智能体时若本地尚未缓存目标智能体的启动配置，在线静默拉取一次以准确匹配其模型限额池
-    LaunchedEffect(sessionState.pendingSwitchAgentId, isOnline) {
-        val targetId = sessionState.pendingSwitchAgentId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+    val composerAgent = remember(effectiveAgentId, hostState.agents) {
+        hostState.agents.firstOrNull { it.id == effectiveAgentId }
+    }
+    // 待切换智能体时若本地尚未缓存目标智能体的启动配置，在线拉取一次以供模型/推理强度选择与限额池匹配
+    LaunchedEffect(switchTargetId, isOnline, hostState.agentOptions) {
+        val targetId = switchTargetId ?: run {
+            loadingSwitchOptions = false
+            return@LaunchedEffect
+        }
         if (isOnline && hostState.agentOptions.none { it.agentId == targetId }) {
+            loadingSwitchOptions = true
             host.refreshAgentOptions()
+            loadingSwitchOptions = false
+        } else {
+            loadingSwitchOptions = false
         }
     }
     val usage = sessionState.sessionUsage
@@ -744,8 +809,7 @@ fun ComposerTray(
             )
         }
 
-        // 4. 换 Agent 确认横幅（含 Summarize context 开关与取消按钮）
-        val switchTargetId = sessionState.pendingSwitchAgentId
+        // 4. 换 Agent 确认横幅（含目标模型与推理强度摘要、Summarize context 开关与取消按钮）
         AnimatedVisibility(
             visible = switchTargetId != null,
             enter = expandVertically() + fadeIn(),
@@ -753,12 +817,43 @@ fun ComposerTray(
         ) {
             if (switchTargetId != null) {
                 val targetName = hostState.agents.firstOrNull { it.id == switchTargetId }?.name ?: switchTargetId
+                val targetSummary = remember(pendingSwitchConfig) {
+                    formatPendingSwitchConfigSummary(pendingSwitchConfig)
+                }
                 SwitchAgentBanner(
                     targetAgentId = switchTargetId,
                     targetAgentName = targetName,
+                    modelSummary = targetSummary,
+                    loadingOptions = loadingSwitchOptions,
                     summarize = sessionState.summarizeBeforeSwitch,
+                    onPickModel = {
+                        haptics.contextClick()
+                        showModelPicker = true
+                    },
                     onToggleSummarize = { sessionModel.setSummarizeBeforeSwitch(it) },
                     onCancel = { sessionModel.cancelAgentSwitch() },
+                )
+            }
+        }
+
+        // 4.2. Leading `@<handle>` Bot handoff banner (regular sessions only)
+        AnimatedVisibility(
+            visible = leadingBotHandoff != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            val handoff = leadingBotHandoff
+            if (handoff != null) {
+                BotHandoffBanner(
+                    bot = handoff.bot,
+                    host = host,
+                    onCancel = {
+                        haptics.contextClick()
+                        applyProgrammaticDraft(
+                            stripLeadingBotMention(draft, handoff.bot.handle),
+                            requestFocus = true,
+                        )
+                    },
                 )
             }
         }
@@ -804,18 +899,27 @@ fun ComposerTray(
             )
         }
 
-        // 6. Inline `@` mention popup (browser tabs + project files + installed plugin mention sources)
+        // 6. Inline `@` mention popup (Bots + browser tabs + project files + installed plugin mention sources)
         AnimatedVisibility(
             visible = inlineAtToken != null &&
-                (inlineBrowserTabs.isNotEmpty() || inlineMentionFiles.isNotEmpty() || visiblePluginGroups.isNotEmpty() || loadingProjectFiles || loadingPluginMentions),
+                (inlineMentionBots.isNotEmpty() || inlineBrowserTabs.isNotEmpty() || inlineMentionFiles.isNotEmpty() || visiblePluginGroups.isNotEmpty() || loadingProjectFiles || loadingPluginMentions),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
             InlineMentionFilesPopup(
+                host = host,
+                bots = inlineMentionBots,
                 browserTabs = inlineBrowserTabs,
                 paths = inlineMentionFiles,
                 pluginGroups = visiblePluginGroups,
                 loading = loadingProjectFiles || loadingPluginMentions,
+                onPickBot = { pickedBot ->
+                    applyProgrammaticDraft(
+                        replaceTrailingAtQuery(draft, "@${pickedBot.handle} "),
+                        requestFocus = true,
+                    )
+                    haptics.contextClick()
+                },
                 onPickBrowserTab = { tab ->
                     applyProgrammaticDraft(replaceTrailingAtQuery(draft, "${tab.mentionToken} "))
                     sessionModel.addPageMention(tab)
@@ -864,23 +968,26 @@ fun ComposerTray(
             }
         }
         // 底栏限额胶囊：待切换智能体时跟随目标智能体及其模型池，避免与旧智能体限额错配
+        val pendingModelOption = if (switchTargetId != null) modelOption else null
         val tightestLimitWindow = remember(
             agentId,
-            sessionState.pendingSwitchAgentId,
+            switchTargetId,
             hostState.agents,
-            modelOption,
+            sessionModelOption,
+            pendingModelOption,
             summary?.model,
             hostState.agentOptions,
             cacheNowMs,
         ) {
             resolveComposerTightestLimitWindow(
                 sessionAgentId = agentId,
-                pendingSwitchAgentId = sessionState.pendingSwitchAgentId,
+                pendingSwitchAgentId = switchTargetId,
                 agents = hostState.agents,
-                sessionModelOption = modelOption,
+                sessionModelOption = sessionModelOption,
                 summaryModel = summary?.model,
                 agentOptions = hostState.agentOptions,
                 nowMs = cacheNowMs.toDouble(),
+                pendingModelOption = pendingModelOption,
             )
         }
         val promptCacheIndicator = remember(
@@ -1227,12 +1334,12 @@ fun ComposerTray(
                     )
                 }
 
-                // Right-aligned bare model chip (no horizontalScroll clipping; shrinks speed badge before ellipsizing)
+                // Right-aligned bare model chip (follows target agent while staging an agent switch)
                 val currentModelName = modelOption?.let { opt ->
                     val curVal = (opt.value as? ConfigValue.Text)?.value
                     val choice = opt.choices?.firstOrNull { it.value == curVal }
                     if (choice != null) splitModelChoice(choice).first else opt.valueName
-                } ?: (currentAgent?.name ?: agentId)
+                } ?: (composerAgent?.name ?: effectiveAgentId)
                 val effortSuffix = if (ultracodeOn) {
                     null
                 } else {
@@ -1246,7 +1353,7 @@ fun ComposerTray(
                     val availableWidth = maxWidth
                     val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
                         ModelComposerPill(
-                            agentId = agentId,
+                            agentId = effectiveAgentId,
                             modelName = currentModelName,
                             activeSpeed = activeSpeed,
                             effortLabel = effortSuffix,
@@ -1303,12 +1410,20 @@ fun ComposerTray(
 
     if (showModelPicker) {
         ModelPickerSheet(
-            agentId = agentId,
+            agentId = effectiveAgentId,
             host = host,
-            options = options,
-            running = isRunning,
+            options = effectiveOptions,
+            running = if (switchTargetId != null) false else isRunning,
             isOnline = isOnline,
-            onSetOption = { optId, value -> sessionModel.setConfigOption(optId, value) },
+            loading = switchTargetId != null && loadingSwitchOptions,
+            activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
+            onSetOption = { optId, value ->
+                if (switchTargetId != null) {
+                    sessionModel.setPendingSwitchOption(optId, value)
+                } else {
+                    sessionModel.setConfigOption(optId, value)
+                }
+            },
             onSwitchAgent = { targetId -> sessionModel.stageAgentSwitch(targetId) },
             onDismiss = { showModelPicker = false },
         )
@@ -1317,10 +1432,16 @@ fun ComposerTray(
     if (showModePicker && modeOption != null) {
         PermissionModeSheet(
             option = modeOption,
-            running = isRunning,
+            running = if (switchTargetId != null) false else isRunning,
             onSelect = { chosen ->
                 val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen }
-                val apply = { sessionModel.setConfigOption(modeOption.id, ConfigValue.Text(chosen)) }
+                val apply = {
+                    if (switchTargetId != null) {
+                        sessionModel.setPendingSwitchOption(modeOption.id, ConfigValue.Text(chosen))
+                    } else {
+                        sessionModel.setConfigOption(modeOption.id, ConfigValue.Text(chosen))
+                    }
+                }
                 if (choice == null) {
                     apply()
                 } else {
@@ -1598,11 +1719,39 @@ private fun RewoundBanner(
     }
 }
 
+/**
+ * Formats the target agent's effective model, speed tier, and reasoning effort summary displayed
+ * in [SwitchAgentBanner] before the handoff message is sent.
+ */
+internal fun formatPendingSwitchConfigSummary(options: List<ConfigOption>): String? {
+    val modelOpt = options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+    val modelName = modelOpt?.let { opt ->
+        val curVal = (opt.value as? ConfigValue.Text)?.value
+        val choice = opt.choices?.firstOrNull { it.value == curVal }
+        if (choice != null) splitModelChoice(choice).first else opt.valueName
+    }?.takeIf { it.isNotBlank() }
+    val ultracodeOn = options.switches().any {
+        it.id.contains("ultra", ignoreCase = true) && (it.value as? ConfigValue.Bool)?.value == true
+    }
+    val effortOpt = options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+    val effortLabel = if (ultracodeOn) {
+        "Ultracode"
+    } else {
+        effortOpt?.let(::shownEffortLabel)?.takeIf { it.isNotBlank() }
+    }
+    val speedLabel = options.activeSpeed()?.label?.takeIf { it.isNotBlank() }
+    val parts = listOfNotNull(modelName, speedLabel, effortLabel)
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
 @Composable
-private fun SwitchAgentBanner(
+internal fun SwitchAgentBanner(
     targetAgentId: String,
     targetAgentName: String,
+    modelSummary: String? = null,
+    loadingOptions: Boolean = false,
     summarize: Boolean,
+    onPickModel: (() -> Unit)? = null,
     onToggleSummarize: (Boolean) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -1624,14 +1773,58 @@ private fun SwitchAgentBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             AgentMark(agentId = targetAgentId, size = 18.dp)
-            Text(
-                text = KettuStrings.tf("Next message switches to %@", targetAgentName),
-                style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.primaryInk,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Column(
                 modifier = Modifier.weight(1f),
-            )
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = KettuStrings.tf("Next message switches to %@", targetAgentName),
+                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.primaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (modelSummary != null || loadingOptions) {
+                    val pillA11y = KettuStrings.t("Change model and effort")
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.composerCard.copy(alpha = 0.85f))
+                            .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                            .then(
+                                if (onPickModel != null) {
+                                    Modifier
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = pillA11y
+                                            role = Role.Button
+                                        }
+                                        .clickable(onClick = onPickModel)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = modelSummary ?: KettuStrings.t("Loading models…"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = if (modelSummary != null) colors.ink else colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (onPickModel != null) {
+                            KettuIconView(
+                                icon = KettuIcon.ChevronDown,
+                                size = 11.dp,
+                                tint = colors.ink3,
+                            )
+                        }
+                    }
+                }
+            }
             Text(
                 text = KettuStrings.t("Cancel"),
                 style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
@@ -1661,6 +1854,70 @@ private fun SwitchAgentBanner(
             }
             KettuSwitch(checked = summarize, onCheckedChange = onToggleSummarize)
         }
+    }
+}
+
+@Composable
+private fun BotHandoffBanner(
+    bot: BotView,
+    host: HostModel,
+    onCancel: () -> Unit,
+) {
+    val colors = Palette.colors
+    val removeLabel = KettuStrings.t("Remove Bot handoff")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.composerCard)
+            .border(0.5.dp, colors.lineStrong, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BotAvatarView(
+            avatar = bot.avatar,
+            name = bot.name,
+            size = 22.dp,
+            botId = bot.id,
+            host = host,
+            status = bot.effectiveStatus,
+            showStatusDot = true,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = KettuStrings.tf("Hand off to Bot %@", bot.name),
+                style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "@${bot.handle} · ${KettuStrings.t("Uses context from this session")}",
+                style = KettuType.tag,
+                color = colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        KettuIconView(
+            icon = KettuIcon.Close,
+            size = 14.dp,
+            tint = colors.ink3,
+            modifier = Modifier
+                .clip(CircleShape)
+                .semantics {
+                    contentDescription = removeLabel
+                    role = Role.Button
+                }
+                .clickable(onClickLabel = removeLabel, onClick = onCancel)
+                .padding(4.dp),
+        )
     }
 }
 
@@ -1733,10 +1990,13 @@ internal data class PluginMentionGroup(
 
 @Composable
 private fun InlineMentionFilesPopup(
+    host: HostModel,
+    bots: List<BotView>,
     browserTabs: List<SessionBrowserTab>,
     paths: List<String>,
     pluginGroups: List<PluginMentionGroup>,
     loading: Boolean,
+    onPickBot: (BotView) -> Unit,
     onPickBrowserTab: (SessionBrowserTab) -> Unit,
     onPickFile: (String) -> Unit,
     onPickPlugin: (PluginMentionGroup, PluginMentionItem) -> Unit,
@@ -1754,7 +2014,7 @@ private fun InlineMentionFilesPopup(
             .heightIn(max = 260.dp)
             .verticalScroll(rememberScrollState()),
     ) {
-        if (loading && browserTabs.isEmpty() && paths.isEmpty() && pluginGroups.isEmpty()) {
+        if (loading && bots.isEmpty() && browserTabs.isEmpty() && paths.isEmpty() && pluginGroups.isEmpty()) {
             Text(
                 text = KettuStrings.t("Loading project files…"),
                 style = KettuType.facts,
@@ -1762,6 +2022,94 @@ private fun InlineMentionFilesPopup(
                 modifier = Modifier.padding(12.dp),
             )
         } else {
+            if (bots.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(colors.subtle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Bot, size = 11.dp, tint = colors.ink2)
+                    }
+                    Text(
+                        text = KettuStrings.t("Bots"),
+                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink3,
+                        maxLines = 1,
+                    )
+                }
+                bots.forEachIndexed { idx, bot ->
+                    if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPickBot(bot) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BotAvatarView(
+                            avatar = bot.avatar,
+                            name = bot.name,
+                            size = 20.dp,
+                            botId = bot.id,
+                            host = host,
+                            status = bot.effectiveStatus,
+                            showStatusDot = true,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = bot.name,
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (bot.paused) {
+                                    Text(
+                                        text = KettuStrings.t("Paused"),
+                                        style = KettuType.tag,
+                                        color = colors.warning,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            if (bot.description.isNotBlank()) {
+                                Text(
+                                    text = bot.description,
+                                    style = KettuType.tag,
+                                    color = colors.faint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "@${bot.handle}",
+                            style = KettuType.code.copy(fontSize = 11.sp),
+                            color = colors.ink3,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (browserTabs.isNotEmpty() || paths.isNotEmpty() || pluginGroups.isNotEmpty()) {
+                    HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                }
+            }
+
             if (browserTabs.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -3960,7 +4308,7 @@ internal fun compactModeLabel(raw: String): String {
 }
 
 private fun extractTrailingAtQuery(draft: String): String? {
-    val idx = draft.lastIndexOf('@')
+    val idx = draft.lastIndexOfAny(charArrayOf('@', '\uFF20'))
     if (idx < 0) return null
     if (idx > 0 && !draft[idx - 1].isWhitespace()) return null
     val tail = draft.substring(idx + 1)

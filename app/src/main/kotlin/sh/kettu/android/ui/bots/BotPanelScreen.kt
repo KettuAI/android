@@ -156,7 +156,7 @@ fun BotPanelScreen(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .clickable { onNavigate(AppRoute.BotSettings(host.id, botId, BotSettingsTab.Role)) },
+                        .clickable { onNavigate(AppRoute.BotSettings(host.id, botId, BotSettingsTab.Brain)) },
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Settings, size = 19.dp, tint = colors.ink2)

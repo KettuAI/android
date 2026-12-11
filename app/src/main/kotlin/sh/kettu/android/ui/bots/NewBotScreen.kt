@@ -574,6 +574,11 @@ fun NewBotScreen(
                                     is BotGrant.Project -> BotGrantLevelPill(grant.level)
                                     is BotGrant.Folder -> BotGrantLevelPill(grant.level)
                                     is BotGrant.Computer -> BotGrantLevelPill(grant.level)
+                                    is BotGrant.McpTool -> BotMiniTag(
+                                        text = KettuStrings.t("Always allow"),
+                                        fg = colors.control,
+                                        bg = colors.controlTint,
+                                    )
                                 }
                                 KettuIconView(
                                     icon = KettuIcon.Close,

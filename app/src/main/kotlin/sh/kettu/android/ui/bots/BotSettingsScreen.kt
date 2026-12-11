@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -60,6 +61,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.SessionRef
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -69,7 +71,6 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
-import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
@@ -77,7 +78,10 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.hosts.MemoryEditorSheet
 import sh.kettu.android.ui.session.SessionBackButton
+import sh.kettu.kit.client.memoryEntries
+import sh.kettu.kit.client.routines
 import sh.kettu.kit.model.BotChanges
 import sh.kettu.kit.model.BotChannelMode
 import sh.kettu.kit.model.BotCheckFolderResult
@@ -86,30 +90,35 @@ import sh.kettu.kit.model.BotExportResult
 import sh.kettu.kit.model.BotGrant
 import sh.kettu.kit.model.BotGrantLevel
 import sh.kettu.kit.model.BotHandoffStatus
-import sh.kettu.kit.model.BotLimits
+import sh.kettu.kit.model.BotMemoryProposal
 import sh.kettu.kit.model.BotNotify
+import sh.kettu.kit.model.BotSpaceList
 import sh.kettu.kit.model.BotSshGrantLevel
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWebhookSecretResult
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ManagedSshServer
+import sh.kettu.kit.model.MemoryEntry
+import sh.kettu.kit.model.MemoryScope
 import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.menuAgents
+import java.util.Locale
+
+private val DELIVERY_SECTION_REGEX = Regex("(?im)^#{1,3}\\s*(delivery|交付|交付规则)")
 
 /**
- * 5-tab instant-save Bot Settings screen matching iOS `BotSettingsView.swift`:
- * 1. Role (identity header + avatar picker, `ROLE.md` editor, Agent/Model/Effort/Default chat level)
- * 2. Resources (unified `BotGrant` list for Projects, Folders, Computers, Managed SSH + Full-access confirm)
- * 3. Collab (accept handoffs, Private Bot, exceptions list, recent handoffs)
- * 4. Entries (installed chat channels + Webhooks)
- * 5. Advanced (Notifications, Guardrails & limits, Move home computer, Reset main, Pause, Export `.zip`, Delete)
+ * 4-tab Bot v3 instant-save settings screen matching iOS `BotSettingsView.swift` & Desktop:
+ * 1. Brain (Identity + avatar picker, Default engine & chatLevel, ROLE.md, Bot memory summary & proposals)
+ * 2. Access (Pending grantAsks, Projects/Folders/Computers, Managed SSH, MCP Tool Grants, Workspace entry)
+ * 3. Triggers (Private mode linkage, You, Chat channels, Webhooks with auth mode badge, Routines, Privacy & Collab)
+ * 4. System (Notifications, Optional limits, Move home computer, Pause, Reset default chat, Export .zip, Delete)
  */
 @Composable
 fun BotSettingsScreen(
     app: AppModel,
     host: HostModel,
     botId: String,
-    initialTab: BotSettingsTab = BotSettingsTab.Role,
+    initialTab: BotSettingsTab = BotSettingsTab.Brain,
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
     onDeleted: () -> Unit,
@@ -122,6 +131,19 @@ fun BotSettingsScreen(
     val isOnline = hostState.effectiveLinkVisual() == HostLinkVisual.Online
 
     var selectedTab by rememberSaveable(host.id, botId, initialTab) { mutableStateOf(initialTab) }
+    var spaceSummary by remember(host.id, botId) { mutableStateOf<BotSpaceList?>(null) }
+    var botRoutines by remember(host.id, botId) { mutableStateOf<List<Routine>>(emptyList()) }
+    var memoryEntries by remember(host.id, botId) { mutableStateOf<List<MemoryEntry>>(emptyList()) }
+
+    fun reloadMemories() {
+        if (!isOnline) return
+        scope.launch {
+            host.refreshBotMemoryProposals(botId)
+            runCatching { host.client.memoryEntries(MemoryScope.Bot(botId)) }
+                .onSuccess { memoryEntries = it }
+            host.refreshBot(botId)
+        }
+    }
 
     LaunchedEffect(host.id, botId, isOnline) {
         if (isOnline) {
@@ -129,9 +151,15 @@ fun BotSettingsScreen(
             host.refreshBotTargets(botId)
             host.refreshSshServers()
             host.refreshBotChannels()
+            host.refreshBotMemoryProposals(botId)
             if (hostState.agentOptions.isEmpty()) {
                 host.refreshAgentOptions()
             }
+            host.botSpaceList(botId).onSuccess { spaceSummary = it }
+            runCatching { host.client.routines() }
+                .onSuccess { list -> botRoutines = list.routines.filter { it.botId == botId } }
+            runCatching { host.client.memoryEntries(MemoryScope.Bot(botId)) }
+                .onSuccess { memoryEntries = it }
         }
     }
 
@@ -140,7 +168,7 @@ fun BotSettingsScreen(
             .fillMaxSize()
             .background(colors.app),
     ) {
-        // Top bar + 5 horizontal pill tabs
+        // Top bar + 4 Bot v3 segmented tabs
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -174,36 +202,14 @@ fun BotSettingsScreen(
                 }
             }
 
-            // 5 pill tabs
-            Row(
+            KettuSegmentedControl(
+                options = BotSettingsTab.entries.map { it to it.localizedTitle() },
+                selected = selectedTab,
+                onSelect = { selectedTab = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                BotSettingsTab.entries.forEach { tab ->
-                    val selected = tab == selectedTab
-                    val shape = RoundedCornerShape(10.dp)
-                    Box(
-                        modifier = Modifier
-                            .clip(shape)
-                            .background(if (selected) colors.primaryInk else colors.card)
-                            .border(0.5.dp, if (selected) colors.primaryInk else colors.line, shape)
-                            .clickable { selectedTab = tab }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = tab.localizedTitle(),
-                            style = KettuType.tag.copy(
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (selected) Color.White else colors.ink2,
-                        )
-                    }
-                }
-            }
+            )
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         }
 
@@ -225,42 +231,43 @@ fun BotSettingsScreen(
         }
 
         when (selectedTab) {
-            BotSettingsTab.Role -> BotSettingsRoleTab(
+            BotSettingsTab.Brain -> BotSettingsBrainTab(
                 app = app,
                 host = host,
                 hostState = hostState,
                 bot = bot,
+                memoryEntries = memoryEntries,
+                memoryProposals = hostState.botMemoryProposals[bot.id].orEmpty(),
                 isOnline = isOnline,
                 onUpdate = ::instantUpdate,
-            )
-
-            BotSettingsTab.Resources -> BotSettingsResourcesTab(
-                host = host,
-                hostState = hostState,
-                bot = bot,
-                isOnline = isOnline,
-                onUpdateGrants = { nextGrants ->
-                    instantUpdate(BotChanges(grants = nextGrants))
-                },
-            )
-
-            BotSettingsTab.Collab -> BotSettingsCollabTab(
-                hostState = hostState,
-                bot = bot,
-                isOnline = isOnline,
-                onUpdateCollab = { next -> instantUpdate(BotChanges(collab = next)) },
-            )
-
-            BotSettingsTab.Entries -> BotSettingsEntriesTab(
-                app = app,
-                host = host,
-                hostState = hostState,
-                bot = bot,
-                isOnline = isOnline,
+                onReloadMemories = ::reloadMemories,
                 onNavigate = onNavigate,
             )
 
-            BotSettingsTab.Advanced -> BotSettingsAdvancedTab(
+            BotSettingsTab.Access -> BotSettingsAccessTab(
+                host = host,
+                hostState = hostState,
+                bot = bot,
+                spaceSummary = spaceSummary,
+                isOnline = isOnline,
+                onUpdateGrants = { nextGrants, toast ->
+                    instantUpdate(BotChanges(grants = nextGrants), toast)
+                },
+                onNavigate = onNavigate,
+            )
+
+            BotSettingsTab.Triggers -> BotSettingsTriggersTab(
+                app = app,
+                host = host,
+                hostState = hostState,
+                bot = bot,
+                botRoutines = botRoutines,
+                isOnline = isOnline,
+                onUpdateCollab = { next -> instantUpdate(BotChanges(collab = next)) },
+                onNavigate = onNavigate,
+            )
+
+            BotSettingsTab.System -> BotSettingsSystemTab(
                 app = app,
                 host = host,
                 hostState = hostState,
@@ -274,19 +281,24 @@ fun BotSettingsScreen(
 }
 
 // ============================================================================
-// Tab 1: Role (Identity, ROLE.md, Agent / Model / Effort / Default Chat Level)
+// Tab 1: Brain (Identity, Default Engine & Chat Level, ROLE.md, Bot Memory)
 // ============================================================================
 
 @Composable
-private fun BotSettingsRoleTab(
+private fun BotSettingsBrainTab(
     app: AppModel,
     host: HostModel,
     hostState: HostUiState,
     bot: BotView,
+    memoryEntries: List<MemoryEntry>,
+    memoryProposals: List<BotMemoryProposal>,
     isOnline: Boolean,
     onUpdate: (BotChanges, String?) -> Unit,
+    onReloadMemories: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
+    val scope = rememberCoroutineScope()
     var name by remember(bot.id, bot.name) { mutableStateOf(bot.name) }
     var handle by remember(bot.id, bot.handle) { mutableStateOf(bot.handle) }
     var description by remember(bot.id, bot.description) { mutableStateOf(bot.description) }
@@ -296,9 +308,16 @@ private fun BotSettingsRoleTab(
     var modelMenuOpen by remember { mutableStateOf(false) }
     var effortMenuOpen by remember { mutableStateOf(false) }
     var levelMenuOpen by remember { mutableStateOf(false) }
+    var memoryEditorOpen by remember { mutableStateOf(false) }
+    var editingMemory by remember { mutableStateOf<MemoryEntry?>(null) }
+    var memoryEditorInitialEdit by remember { mutableStateOf(false) }
+    var answeringProposalId by remember { mutableStateOf<String?>(null) }
 
     val identityDirty = name.trim() != bot.name || handle.trim() != bot.handle || description.trim() != bot.description
     val roleDirty = roleText != bot.roleMarkdown
+    val hasDeliveryRules = remember(bot.roleMarkdown) { DELIVERY_SECTION_REGEX.containsMatchIn(bot.roleMarkdown) }
+    val memoryScope = remember(bot.id) { MemoryScope.Bot(bot.id) }
+    val totalMemoryCount = maxOf(bot.memoryCount, memoryEntries.size)
 
     val availableAgents = remember(hostState.agents) {
         val listed = hostState.agents.menuAgents()
@@ -327,7 +346,7 @@ private fun BotSettingsRoleTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Identity card
-        item(key = "role_identity") {
+        item(key = "brain_identity") {
             BotFormSectionCard(title = KettuStrings.t("Identity")) {
                 Column(
                     modifier = Modifier
@@ -397,54 +416,12 @@ private fun BotSettingsRoleTab(
             }
         }
 
-        // ROLE.md card
-        item(key = "role_md") {
-            val updatedAt = BotV2Labels.formatRelativeTime(bot.roleChangedAt)
+        // Default engine & persistent default chat level (Desktop #4807)
+        item(key = "brain_engine") {
             BotFormSectionCard(
-                title = "ROLE.md",
-                headerTrailing = if (updatedAt.isNotBlank()) {
-                    { Text(KettuStrings.tf("Updated %@", updatedAt), style = KettuType.tag, color = colors.faint) }
-                } else null,
+                title = KettuStrings.t("Default engine"),
+                footer = KettuStrings.t("Direct chats start at this default permission level; dispatched project work stays within Access."),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        if (roleText.isEmpty()) {
-                            Text(
-                                text = KettuStrings.t("Write instructions, boundaries, and delivery preferences…"),
-                                style = KettuType.facts,
-                                color = colors.faint,
-                            )
-                        }
-                        BasicTextField(
-                            value = roleText,
-                            onValueChange = { roleText = it },
-                            minLines = 5,
-                            maxLines = 16,
-                            textStyle = KettuType.code.copy(fontSize = 13.sp, color = colors.ink),
-                            cursorBrush = SolidColor(colors.control),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (roleDirty && isOnline) {
-                        KettuButton(
-                            text = KettuStrings.t("Save ROLE.md"),
-                            style = KettuButtonStyle.Primary,
-                            compact = true,
-                            onClick = { onUpdate(BotChanges(roleMarkdown = roleText), KettuStrings.t("ROLE.md saved")) },
-                        )
-                    }
-                }
-            }
-        }
-
-        // Default engine & chat level
-        item(key = "role_engine") {
-            BotFormSectionCard(title = KettuStrings.t("Defaults")) {
                 // Agent
                 Box {
                     val agentName = availableAgents.firstOrNull { it.id == bot.agentId }?.name ?: bot.agentId
@@ -545,7 +522,7 @@ private fun BotSettingsRoleTab(
                     Box {
                         val effortLabel = effortChoices.firstOrNull { it.value == bot.effort }?.name
                             ?: bot.effort?.takeIf { it.isNotBlank() }
-                            ?: KettuStrings.t("Default")
+                            ?: KettuStrings.t("Model default")
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -565,7 +542,7 @@ private fun BotSettingsRoleTab(
                             containerColor = colors.raised,
                         ) {
                             DropdownMenuItem(
-                                text = { Text(KettuStrings.t("Default"), style = KettuType.facts, color = colors.ink) },
+                                text = { Text(KettuStrings.t("Model default"), style = KettuType.facts, color = colors.ink) },
                                 trailingIcon = if (bot.effort.isNullOrBlank()) {
                                     { KettuIconView(icon = KettuIcon.Check, size = 14.dp, tint = colors.control) }
                                 } else null,
@@ -590,7 +567,7 @@ private fun BotSettingsRoleTab(
                     }
                 }
 
-                // Default chat level
+                // Default chat level (kept persistent per Desktop #4807)
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                 Box {
                     val curLevel = bot.chatLevel ?: BotView.DEFAULT_CHAT_LEVEL
@@ -637,6 +614,246 @@ private fun BotSettingsRoleTab(
                 }
             }
         }
+
+        // ROLE.md card
+        item(key = "brain_role_md") {
+            val updatedAt = BotV2Labels.formatRelativeTime(bot.roleChangedAt)
+            BotFormSectionCard(
+                title = "ROLE.md",
+                footer = KettuStrings.tf(
+                    "Include a Delivery section if you want %@ to push, open PRs, or merge automatically.",
+                    bot.name,
+                ),
+                headerTrailing = if (hasDeliveryRules || updatedAt.isNotBlank()) {
+                    {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (hasDeliveryRules) {
+                                BotMiniTag(
+                                    text = KettuStrings.t("Delivery rules"),
+                                    fg = colors.success,
+                                    bg = colors.successTint,
+                                )
+                            }
+                            if (updatedAt.isNotBlank()) {
+                                Text(KettuStrings.tf("Updated %@", updatedAt), style = KettuType.tag, color = colors.faint)
+                            }
+                        }
+                    }
+                } else null,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (roleText.isEmpty()) {
+                            Text(
+                                text = KettuStrings.t("Write instructions, boundaries, and delivery preferences…"),
+                                style = KettuType.facts,
+                                color = colors.faint,
+                            )
+                        }
+                        BasicTextField(
+                            value = roleText,
+                            onValueChange = { roleText = it },
+                            minLines = 5,
+                            maxLines = 16,
+                            textStyle = KettuType.code.copy(fontSize = 13.sp, color = colors.ink),
+                            cursorBrush = SolidColor(colors.control),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (roleDirty && isOnline) {
+                        KettuButton(
+                            text = KettuStrings.t("Save ROLE.md"),
+                            style = KettuButtonStyle.Primary,
+                            compact = true,
+                            onClick = { onUpdate(BotChanges(roleMarkdown = roleText), KettuStrings.t("ROLE.md saved")) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bot Memory summary & quick management
+        item(key = "brain_memory") {
+            BotFormSectionCard(
+                title = KettuStrings.tf("Bot memory (%lld)", totalMemoryCount.toLong()),
+                footer = KettuStrings.tf(
+                    "Priority: Project › %@ › Global. Shared across every chat with %@.",
+                    bot.name,
+                    bot.name,
+                ),
+                headerTrailing = if (isOnline) {
+                    {
+                        Text(
+                            text = KettuStrings.t("+ Add"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.control,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    editingMemory = null
+                                    memoryEditorInitialEdit = true
+                                    memoryEditorOpen = true
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                } else null,
+            ) {
+                // Pending external memory proposals inline
+                if (memoryProposals.isNotEmpty()) {
+                    memoryProposals.forEachIndexed { idx, prop ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.attTint.copy(alpha = 0.55f))
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                KettuIconView(icon = KettuIcon.Idea, size = 14.dp, tint = colors.att)
+                                Text(
+                                    text = prop.title.ifBlank { KettuStrings.t("Memory proposal") },
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (prop.description.isNotBlank()) {
+                                Text(
+                                    text = prop.description,
+                                    style = KettuType.tag,
+                                    color = colors.ink2,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val busy = answeringProposalId == prop.id
+                                KettuButton(
+                                    text = KettuStrings.t("Remember"),
+                                    style = KettuButtonStyle.Primary,
+                                    compact = true,
+                                    enabled = isOnline && !busy,
+                                    onClick = {
+                                        answeringProposalId = prop.id
+                                        scope.launch {
+                                            host.answerBotMemoryProposal(bot.id, prop.sessionId, prop.entryId, remember = true)
+                                                .onSuccess { onReloadMemories() }
+                                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Action failed")) }
+                                            answeringProposalId = null
+                                        }
+                                    },
+                                )
+                                KettuButton(
+                                    text = KettuStrings.t("Skip"),
+                                    style = KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    enabled = isOnline && !busy,
+                                    onClick = {
+                                        answeringProposalId = prop.id
+                                        scope.launch {
+                                            host.answerBotMemoryProposal(bot.id, prop.sessionId, prop.entryId, remember = false)
+                                                .onSuccess { onReloadMemories() }
+                                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Action failed")) }
+                                            answeringProposalId = null
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        if (idx < memoryProposals.lastIndex || memoryEntries.isNotEmpty()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        }
+                    }
+                }
+
+                if (memoryEntries.isEmpty() && memoryProposals.isEmpty()) {
+                    Text(
+                        text = KettuStrings.tf("No shared memories yet. Tap + Add to write one for %@.", bot.name),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                } else {
+                    memoryEntries.take(5).forEachIndexed { idx, entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    editingMemory = entry
+                                    memoryEditorInitialEdit = false
+                                    memoryEditorOpen = true
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            KettuIconView(icon = KettuIcon.Idea, size = 15.dp, tint = colors.ink3)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = entry.title.ifBlank { entry.id },
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub = entry.description.ifBlank { entry.body }.trim()
+                                if (sub.isNotEmpty()) {
+                                    Text(
+                                        text = sub,
+                                        style = KettuType.tag,
+                                        color = colors.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                        }
+                        if (idx < minOf(memoryEntries.lastIndex, 4)) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        }
+                    }
+                }
+
+                // Always offer quick jump to full Bot Memory screen
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onNavigate(AppRoute.BotPanel(host.id, bot.id, BotPanelSection.Memory)) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    KettuIconView(icon = KettuIcon.Layers, size = 16.dp, tint = colors.control)
+                    Text(
+                        text = if (totalMemoryCount > 5) {
+                            KettuStrings.tf("View all %lld memories", totalMemoryCount.toLong())
+                        } else {
+                            KettuStrings.t("View all memories")
+                        },
+                        style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.control,
+                        modifier = Modifier.weight(1f),
+                    )
+                    KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                }
+            }
+        }
     }
 
     if (avatarPickerOpen) {
@@ -655,22 +872,52 @@ private fun BotSettingsRoleTab(
             onDismiss = { avatarPickerOpen = false },
         )
     }
+
+    if (memoryEditorOpen) {
+        MemoryEditorSheet(
+            host = host,
+            scope = memoryScope,
+            existing = editingMemory,
+            initialEditMode = memoryEditorInitialEdit,
+            onDismiss = { memoryEditorOpen = false },
+            onSaved = {
+                memoryEditorOpen = false
+                onReloadMemories()
+            },
+            onDeleted = {
+                memoryEditorOpen = false
+                onReloadMemories()
+            },
+            onMovedToGlobal = {
+                memoryEditorOpen = false
+                onReloadMemories()
+            },
+        )
+    }
 }
 
 // ============================================================================
-// Tab 2: Resources (Unified BotGrant list + Full access danger confirm + Add)
+// Tab 2: Access (Pending Grant Asks, Projects/Folders/Computers, SSH, MCP Tools, Workspace)
 // ============================================================================
 
 @Composable
-private fun BotSettingsResourcesTab(
+private fun BotSettingsAccessTab(
     host: HostModel,
     hostState: HostUiState,
     bot: BotView,
+    spaceSummary: BotSpaceList?,
     isOnline: Boolean,
-    onUpdateGrants: (List<BotGrant>) -> Unit,
+    onUpdateGrants: (List<BotGrant>, String?) -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
+    // Always mutate against the full `grants` list so BotGrant.McpTool entries are never dropped.
     val grants = bot.effectiveGrants
+    val placeGrants = remember(grants) { grants.filter { it.isPlaceGrant } }
+    val sshGrants = remember(grants) { grants.filterIsInstance<BotGrant.Ssh>() }
+    val mcpToolGrants = remember(grants) { grants.filterIsInstance<BotGrant.McpTool>() }
+    val grantAsks = bot.grantAsks.orEmpty()
+
     var addOpen by remember { mutableStateOf(false) }
     var pendingFullConfirm by remember { mutableStateOf<BotGrant?>(null) }
 
@@ -679,13 +926,11 @@ private fun BotSettingsResourcesTab(
             pendingFullConfirm = grant
             return
         }
-        val next = grants.map { if (it.id == grant.id) it.withLevel(level) else it }
-        onUpdateGrants(next)
+        onUpdateGrants(BotGrant.updating(grants, grant.withLevel(level)), null)
     }
 
     fun applySshLevel(grant: BotGrant.Ssh, level: BotSshGrantLevel) {
-        val next = grants.map { if (it.id == grant.id) it.withSshLevel(level) else it }
-        onUpdateGrants(next)
+        onUpdateGrants(BotGrant.updating(grants, grant.withSshLevel(level)), null)
     }
 
     LazyColumn(
@@ -693,35 +938,137 @@ private fun BotSettingsResourcesTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item(key = "res_add_cta") {
-            KettuButton(
-                text = KettuStrings.t("Add resource"),
-                icon = KettuIcon.Plus,
-                style = KettuButtonStyle.Primary,
-                enabled = isOnline,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { addOpen = true },
-            )
-        }
-
-        if (grants.isEmpty()) {
-            item(key = "res_empty") {
-                BotDetailEmptyStage(
-                    icon = KettuIcon.Shield,
-                    title = KettuStrings.t("No resources granted yet"),
-                    subtitle = KettuStrings.tf(
-                        "Grant %@ access to projects, folders, computers, or Managed SSH servers.",
-                        bot.name,
-                    ),
+        item(key = "access_add_cta") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.subtle,
+                    border = BorderStroke(0.5.dp, colors.lineSubtle),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Shield, size = 16.dp, tint = colors.ink2)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = KettuStrings.t("Two-layer permission boundary"),
+                                style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = KettuStrings.t("Outside channels and webhooks never exceed Commands even if a resource has Full access."),
+                                style = KettuType.tag.copy(lineHeight = 16.sp),
+                                color = colors.ink3,
+                            )
+                        }
+                    }
+                }
+                KettuButton(
+                    text = KettuStrings.t("Add resource"),
+                    icon = KettuIcon.Plus,
+                    style = KettuButtonStyle.Primary,
+                    enabled = isOnline,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { addOpen = true },
                 )
             }
-        } else {
-            item(key = "res_list") {
+        }
+
+        // Pending access requests (grantAsks)
+        if (grantAsks.isNotEmpty()) {
+            item(key = "access_grant_asks") {
                 BotFormSectionCard(
-                    title = KettuStrings.tf("Granted resources (%lld)", grants.size.toLong()),
-                    footer = KettuStrings.t("Outside channels and webhooks never exceed Commands even if a resource has Full access."),
+                    title = KettuStrings.tf("Pending access requests (%lld)", grantAsks.size.toLong()),
                 ) {
-                    grants.forEachIndexed { idx, grant ->
+                    grantAsks.forEachIndexed { idx, ask ->
+                        val matchingChat = bot.allChats.firstOrNull { it.sessionId == ask.sessionId }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (matchingChat != null) {
+                                        onNavigate(AppRoute.BotChat(host.id, bot.id, matchingChat.id))
+                                    } else {
+                                        onNavigate(AppRoute.Session(SessionRef(host.id, ask.sessionId)))
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            KettuIconView(
+                                icon = when {
+                                    ask.registerProjectOnly -> KettuIcon.FolderAdd
+                                    ask.ssh != null -> KettuIcon.Server
+                                    else -> KettuIcon.Shield
+                                },
+                                size = 17.dp,
+                                tint = colors.att,
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = ask.ssh?.alias
+                                        ?: ask.projectName?.takeIf { it.isNotBlank() }
+                                        ?: ask.hostName.ifBlank { KettuStrings.t("Resource access") },
+                                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub = when {
+                                    ask.registerProjectOnly -> KettuStrings.t("Register folder as project")
+                                    ask.hostName.isNotBlank() -> ask.hostName
+                                    else -> KettuStrings.t("Waiting for your approval")
+                                }
+                                Text(
+                                    text = sub,
+                                    style = KettuType.tag,
+                                    color = colors.att,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            ask.ssh?.let { ssh ->
+                                BotSshLevelPill(ssh.level)
+                            } ?: if (!ask.registerProjectOnly) {
+                                BotGrantLevelPill(ask.level)
+                            } else {
+                                BotMiniTag(
+                                    text = KettuStrings.t("Project"),
+                                    fg = colors.control,
+                                    bg = colors.controlTint,
+                                )
+                            }
+                            KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                        }
+                        if (idx < grantAsks.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Projects, folders & computers
+        item(key = "access_places") {
+            BotFormSectionCard(
+                title = KettuStrings.t("Projects & Computers"),
+            ) {
+                if (placeGrants.isEmpty()) {
+                    Text(
+                        text = KettuStrings.tf(
+                            "No projects or computers granted yet. %@ will ask you in chat before touching anything.",
+                            bot.name,
+                        ),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                } else {
+                    placeGrants.forEachIndexed { idx, grant ->
                         var levelMenuOpen by remember(grant.id) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier
@@ -756,10 +1103,10 @@ private fun BotSettingsResourcesTab(
                                     modifier = Modifier.clickable(enabled = isOnline) { levelMenuOpen = true },
                                 ) {
                                     when (grant) {
-                                        is BotGrant.Ssh -> BotSshLevelPill(grant.level)
                                         is BotGrant.Project -> BotGrantLevelPill(grant.level)
                                         is BotGrant.Folder -> BotGrantLevelPill(grant.level)
                                         is BotGrant.Computer -> BotGrantLevelPill(grant.level)
+                                        else -> Unit
                                     }
                                 }
                                 DropdownMenu(
@@ -767,35 +1114,20 @@ private fun BotSettingsResourcesTab(
                                     onDismissRequest = { levelMenuOpen = false },
                                     containerColor = colors.raised,
                                 ) {
-                                    if (grant is BotGrant.Ssh) {
-                                        BotSshGrantLevel.entries.forEach { lvl ->
-                                            DropdownMenuItem(
-                                                text = { Text(BotV2Labels.sshLevelLabel(lvl), style = KettuType.facts, color = colors.ink) },
-                                                trailingIcon = if (grant.level == lvl) {
-                                                    { KettuIconView(icon = KettuIcon.Check, size = 14.dp, tint = colors.control) }
-                                                } else null,
-                                                onClick = {
-                                                    levelMenuOpen = false
-                                                    applySshLevel(grant, lvl)
-                                                },
-                                            )
-                                        }
-                                    } else {
-                                        BotGrantLevel.entries.forEach { lvl ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = BotV2Labels.grantLevelLabel(lvl),
-                                                        style = KettuType.facts,
-                                                        color = if (lvl == BotGrantLevel.FULL) colors.dangerStrong else colors.ink,
-                                                    )
-                                                },
-                                                onClick = {
-                                                    levelMenuOpen = false
-                                                    applyLevel(grant, lvl)
-                                                },
-                                            )
-                                        }
+                                    BotGrantLevel.entries.forEach { lvl ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = BotV2Labels.grantLevelLabel(lvl),
+                                                    style = KettuType.facts,
+                                                    color = if (lvl == BotGrantLevel.FULL) colors.dangerStrong else colors.ink,
+                                                )
+                                            },
+                                            onClick = {
+                                                levelMenuOpen = false
+                                                applyLevel(grant, lvl)
+                                            },
+                                        )
                                     }
                                     HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                                     DropdownMenuItem(
@@ -803,16 +1135,211 @@ private fun BotSettingsResourcesTab(
                                         leadingIcon = { KettuIconView(icon = KettuIcon.Trash, size = 14.dp, tint = colors.dangerStrong) },
                                         onClick = {
                                             levelMenuOpen = false
-                                            onUpdateGrants(grants.filterNot { it.id == grant.id })
+                                            onUpdateGrants(BotGrant.removing(grants, grant.id), null)
                                         },
                                     )
                                 }
                             }
                         }
-                        if (idx < grants.lastIndex) {
+                        if (idx < placeGrants.lastIndex) {
                             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         }
                     }
+                }
+            }
+        }
+
+        // Managed SSH servers
+        item(key = "access_ssh") {
+            BotFormSectionCard(title = KettuStrings.t("SSH Servers")) {
+                if (sshGrants.isEmpty()) {
+                    Text(
+                        text = KettuStrings.t("No SSH servers granted."),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                } else {
+                    sshGrants.forEachIndexed { idx, grant ->
+                        var levelMenuOpen by remember(grant.id) { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            KettuIconView(icon = KettuIcon.Server, size = 17.dp, tint = colors.ink2)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = BotV2Labels.grantTitle(grant),
+                                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = BotV2Labels.grantSubtitle(grant, hostState.name),
+                                    style = KettuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box {
+                                Box(modifier = Modifier.clickable(enabled = isOnline) { levelMenuOpen = true }) {
+                                    BotSshLevelPill(grant.level)
+                                }
+                                DropdownMenu(
+                                    expanded = levelMenuOpen,
+                                    onDismissRequest = { levelMenuOpen = false },
+                                    containerColor = colors.raised,
+                                ) {
+                                    BotSshGrantLevel.entries.forEach { lvl ->
+                                        DropdownMenuItem(
+                                            text = { Text(BotV2Labels.sshLevelLabel(lvl), style = KettuType.facts, color = colors.ink) },
+                                            trailingIcon = if (grant.level == lvl) {
+                                                { KettuIconView(icon = KettuIcon.Check, size = 14.dp, tint = colors.control) }
+                                            } else null,
+                                            onClick = {
+                                                levelMenuOpen = false
+                                                applySshLevel(grant, lvl)
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                                    DropdownMenuItem(
+                                        text = { Text(KettuStrings.t("Remove"), style = KettuType.facts, color = colors.dangerStrong) },
+                                        leadingIcon = { KettuIconView(icon = KettuIcon.Trash, size = 14.dp, tint = colors.dangerStrong) },
+                                        onClick = {
+                                            levelMenuOpen = false
+                                            onUpdateGrants(BotGrant.removing(grants, grant.id), null)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (idx < sshGrants.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bot-scoped MCP tool grants (Kettu#4605 parity)
+        item(key = "access_mcp_tools") {
+            val title = if (mcpToolGrants.isNotEmpty()) {
+                KettuStrings.tf("MCP tool grants (%lld)", mcpToolGrants.size.toLong())
+            } else {
+                KettuStrings.t("MCP tool grants")
+            }
+            BotFormSectionCard(
+                title = title,
+                footer = KettuStrings.t("MCP tools allowed for this Bot run without asking again. Revoke any tool to require confirmation again."),
+            ) {
+                if (mcpToolGrants.isEmpty()) {
+                    Text(
+                        text = KettuStrings.t("No MCP tools permanently allowed yet."),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                } else {
+                    mcpToolGrants.forEachIndexed { idx, grant ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            KettuIconView(icon = KettuIcon.Wrench, size = 16.dp, tint = colors.control)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = grant.displayName,
+                                    style = KettuType.rowTitle.copy(fontSize = 14.sp),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub = grant.grantedAt?.let { ts ->
+                                    val rel = BotV2Labels.formatRelativeTime(ts.toDouble())
+                                    if (rel.isNotBlank()) KettuStrings.tf("Allowed %@", rel) else null
+                                } ?: KettuStrings.t("Always allowed for this Bot")
+                                Text(
+                                    text = sub,
+                                    style = KettuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = KettuStrings.t("Revoke (MCP grant)"),
+                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isOnline) colors.dangerStrong else colors.disabled,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isOnline) colors.dangerTint else colors.subtle)
+                                    .clickable(enabled = isOnline) {
+                                        onUpdateGrants(
+                                            BotGrant.removing(grants, grant.id),
+                                            KettuStrings.t("MCP tool grant revoked"),
+                                        )
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (idx < mcpToolGrants.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Workspace quick entry
+        item(key = "access_workspace") {
+            BotFormSectionCard(
+                title = KettuStrings.t("Workspace"),
+                footer = KettuStrings.t("Chats run inside this folder without extra project grants."),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onNavigate(AppRoute.BotPanel(host.id, bot.id, BotPanelSection.Space)) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    KettuIconView(icon = KettuIcon.Folder, size = 18.dp, tint = colors.folder)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = KettuStrings.tf("%@’s workspace", bot.name),
+                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val sub = if (spaceSummary != null && spaceSummary.totalFileCount > 0) {
+                            KettuStrings.tf(
+                                "%lld items · %@",
+                                spaceSummary.totalFileCount.toLong(),
+                                BotV2Labels.formatBytes(spaceSummary.totalBytes),
+                            )
+                        } else {
+                            KettuStrings.t("Notes, files you send, and temporary files")
+                        }
+                        Text(
+                            text = sub,
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
                 }
             }
         }
@@ -827,7 +1354,7 @@ private fun BotSettingsResourcesTab(
                 if (added.isFullAccess) {
                     pendingFullConfirm = added
                 } else {
-                    onUpdateGrants(BotGrant.merging(grants, listOf(added)))
+                    onUpdateGrants(BotGrant.merging(grants, listOf(added)), null)
                 }
             },
             onDismiss = { addOpen = false },
@@ -860,7 +1387,7 @@ private fun BotSettingsResourcesTab(
                     onClick = {
                         val g = target.withLevel(BotGrantLevel.FULL)
                         pendingFullConfirm = null
-                        onUpdateGrants(BotGrant.merging(grants, listOf(g)))
+                        onUpdateGrants(BotGrant.merging(grants, listOf(g)), null)
                     },
                 ) {
                     Text(KettuStrings.t("Grant Full access"), color = colors.dangerStrong)
@@ -871,190 +1398,32 @@ private fun BotSettingsResourcesTab(
 }
 
 // ============================================================================
-// Tab 3: Collab (Handoffs, Private Bot, Exceptions, Recent Handoffs)
+// Tab 3: Triggers (Private linkage, You, Chat Channels, Webhooks, Routines, Privacy & Collab)
 // ============================================================================
 
 @Composable
-private fun BotSettingsCollabTab(
-    hostState: HostUiState,
-    bot: BotView,
-    isOnline: Boolean,
-    onUpdateCollab: (BotCollab) -> Unit,
-) {
-    val colors = Palette.colors
-    val collab = bot.collab ?: BotCollab.STANDARD
-    val otherBots = remember(hostState.bots, bot.id) { hostState.bots.filter { it.id != bot.id } }
-    val recentHandoffs = bot.handoffs.orEmpty()
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item(key = "collab_toggles") {
-            BotFormSectionCard(
-                title = KettuStrings.t("Collaboration"),
-                footer = KettuStrings.t("Private Bots are hidden from other Bots and only work in direct chats."),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(text = KettuStrings.t("Accept handoffs"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
-                        Text(text = KettuStrings.t("Allow other Bots on this computer to delegate work here."), style = KettuType.tag, color = colors.ink3)
-                    }
-                    KettuSwitch(
-                        checked = collab.acceptHandoffs,
-                        enabled = isOnline && !collab.isPrivate,
-                        onCheckedChange = { onUpdateCollab(collab.copy(acceptHandoffs = it)) },
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(text = KettuStrings.t("Private Bot"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
-                        Text(text = KettuStrings.t("Hidden from other Bots and outside group chats."), style = KettuType.tag, color = colors.ink3)
-                    }
-                    KettuSwitch(
-                        checked = collab.isPrivate,
-                        enabled = isOnline,
-                        onCheckedChange = { priv ->
-                            onUpdateCollab(
-                                collab.copy(
-                                    isPrivate = priv,
-                                    acceptHandoffs = if (priv) false else collab.acceptHandoffs,
-                                ),
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
-        if (otherBots.isNotEmpty() && !collab.isPrivate) {
-            item(key = "collab_exceptions") {
-                val title = if (collab.acceptHandoffs) {
-                    KettuStrings.t("Blocked Bots")
-                } else {
-                    KettuStrings.t("Allowed exceptions")
-                }
-                BotFormSectionCard(title = title) {
-                    otherBots.forEachIndexed { idx, other ->
-                        val isException = other.id in collab.exceptions
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = isOnline) {
-                                    val next = if (isException) {
-                                        collab.exceptions - other.id
-                                    } else {
-                                        collab.exceptions + other.id
-                                    }
-                                    onUpdateCollab(collab.copy(exceptions = next))
-                                }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            BotAvatarView(avatar = other.avatar, name = other.name, size = 28.dp)
-                            Text(
-                                text = other.name,
-                                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                                color = colors.ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (isException) {
-                                KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control)
-                            }
-                        }
-                        if (idx < otherBots.lastIndex) {
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                        }
-                    }
-                }
-            }
-        }
-
-        if (recentHandoffs.isNotEmpty()) {
-            item(key = "collab_recent") {
-                BotFormSectionCard(title = KettuStrings.t("Recent handoffs")) {
-                    recentHandoffs.take(10).forEachIndexed { idx, ho ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = ho.title.ifBlank { KettuStrings.t("Handoff") },
-                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = BotV2Labels.formatRelativeTime(ho.createdAt),
-                                    style = KettuType.tag,
-                                    color = colors.ink3,
-                                )
-                            }
-                            BotMiniTag(
-                                text = when (ho.status) {
-                                    BotHandoffStatus.RUNNING -> KettuStrings.t("Running")
-                                    BotHandoffStatus.COMPLETED -> KettuStrings.t("Done")
-                                    BotHandoffStatus.FAILED -> KettuStrings.t("Failed")
-                                },
-                                fg = when (ho.status) {
-                                    BotHandoffStatus.RUNNING -> colors.fox
-                                    BotHandoffStatus.COMPLETED -> colors.success
-                                    BotHandoffStatus.FAILED -> colors.dangerStrong
-                                },
-                                bg = when (ho.status) {
-                                    BotHandoffStatus.RUNNING -> colors.controlTint
-                                    BotHandoffStatus.COMPLETED -> colors.successTint
-                                    BotHandoffStatus.FAILED -> colors.dangerTint
-                                },
-                            )
-                        }
-                        if (idx < minOf(recentHandoffs.lastIndex, 9)) {
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ============================================================================
-// Tab 4: Entries (Installed Chat Channels + Webhooks)
-// ============================================================================
-
-@Composable
-private fun BotSettingsEntriesTab(
+private fun BotSettingsTriggersTab(
     app: AppModel,
     host: HostModel,
     hostState: HostUiState,
     bot: BotView,
+    botRoutines: List<Routine>,
     isOnline: Boolean,
+    onUpdateCollab: (BotCollab) -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
-    val locale = if (KettuStrings.isChinese()) "zh-CN" else "en"
+    val isZh = KettuStrings.isChinese()
+    val locale = if (isZh) "zh-CN" else "en"
+    val scheduleLocale = if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
+
+    val collab = bot.collab ?: BotCollab.STANDARD
+    val isPrivate = collab.isPrivate
+    val otherBots = remember(hostState.bots, bot.id) { hostState.bots.filter { it.id != bot.id } }
+    val recentHandoffs = bot.handoffs.orEmpty()
     val channels = hostState.botChannels
     val webhooks = bot.webhooks.orEmpty()
+
     var newWebhookOpen by remember { mutableStateOf(false) }
     var secretResult by remember { mutableStateOf<BotWebhookSecretResult?>(null) }
 
@@ -1063,9 +1432,85 @@ private fun BotSettingsEntriesTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // Private mode live banner
+        if (isPrivate) {
+            item(key = "triggers_private_banner") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.attTint,
+                    border = BorderStroke(0.5.dp, colors.attRing),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        KettuIconView(icon = KettuIcon.Lock, size = 16.dp, tint = colors.att)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = KettuStrings.t("Private mode is on"),
+                                style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = KettuStrings.t("External chat channels, webhooks, and handoffs from other Bots are paused."),
+                                style = KettuType.tag.copy(lineHeight = 16.sp),
+                                color = colors.ink2,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // You (direct chats)
+        item(key = "triggers_you") {
+            BotFormSectionCard(title = KettuStrings.t("You")) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    KettuIconView(icon = KettuIcon.Chat, size = 17.dp, tint = colors.control)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = KettuStrings.t("Bot page & mobile"),
+                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                            color = colors.ink,
+                        )
+                        Text(
+                            text = KettuStrings.t("Default chat and any extra chats you open"),
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                        )
+                    }
+                    BotMiniTag(
+                        text = KettuStrings.t("Always on"),
+                        fg = colors.success,
+                        bg = colors.successTint,
+                    )
+                }
+            }
+        }
+
         // Installed chat channels
-        item(key = "entries_channels") {
-            BotFormSectionCard(title = KettuStrings.t("Chat channels")) {
+        item(key = "triggers_channels") {
+            BotFormSectionCard(
+                title = KettuStrings.t("Chat channels"),
+                headerTrailing = if (isPrivate) {
+                    {
+                        BotMiniTag(
+                            text = KettuStrings.t("Paused by Private"),
+                            fg = colors.att,
+                            bg = colors.attTint,
+                        )
+                    }
+                } else null,
+                modifier = Modifier.alpha(if (isPrivate) 0.6f else 1f),
+            ) {
                 if (channels.isEmpty()) {
                     Text(
                         text = KettuStrings.t("No channel plugins installed on this computer. Install Telegram, Discord, Slack, or Feishu from Marketplace."),
@@ -1133,36 +1578,52 @@ private fun BotSettingsEntriesTab(
             }
         }
 
-        // Webhooks
-        item(key = "entries_webhooks") {
+        // Webhooks (with auth mode badge parity for Kettu#4808)
+        item(key = "triggers_webhooks") {
             BotFormSectionCard(
-                title = KettuStrings.t("Webhooks"),
-                headerTrailing = if (isOnline) {
-                    {
-                        Text(
-                            text = KettuStrings.t("+ New"),
-                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.control,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { newWebhookOpen = true }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+                title = KettuStrings.tf("Webhooks (%lld)", webhooks.size.toLong()),
+                footer = if (isPrivate) {
+                    KettuStrings.t("Turn off Private Bot below to accept webhooks again.")
                 } else null,
+                headerTrailing = when {
+                    isPrivate -> {
+                        {
+                            BotMiniTag(
+                                text = KettuStrings.t("Paused by Private"),
+                                fg = colors.att,
+                                bg = colors.attTint,
+                            )
+                        }
+                    }
+                    isOnline -> {
+                        {
+                            Text(
+                                text = KettuStrings.t("+ New"),
+                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.control,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { newWebhookOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    else -> null
+                },
+                modifier = Modifier.alpha(if (isPrivate) 0.6f else 1f),
             ) {
                 if (webhooks.isEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = isOnline) { newWebhookOpen = true }
+                            .clickable(enabled = isOnline && !isPrivate) { newWebhookOpen = true }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         KettuIconView(icon = KettuIcon.PlusCircle, size = 17.dp, tint = colors.control)
                         Text(
-                            text = KettuStrings.t("Create a signed webhook trigger (CI, GitHub, alerts)"),
+                            text = KettuStrings.t("Create a webhook trigger (CI, GitHub, alerts)"),
                             style = KettuType.facts,
                             color = colors.ink2,
                         )
@@ -1177,7 +1638,7 @@ private fun BotSettingsEntriesTab(
                                 }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             KettuIconView(
                                 icon = KettuIcon.Bolt,
@@ -1198,10 +1659,223 @@ private fun BotSettingsEntriesTab(
                                     color = if (wh.enabled) colors.success else colors.ink3,
                                 )
                             }
+                            BotWebhookAuthModePill(wh.authMode)
                             BotGrantLevelPill(wh.maxLevel)
                             KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
                         }
                         if (idx < webhooks.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Scheduled Routines bound to this Bot
+        item(key = "triggers_routines") {
+            BotFormSectionCard(
+                title = if (botRoutines.isNotEmpty()) {
+                    KettuStrings.tf("Routines (%lld)", botRoutines.size.toLong())
+                } else {
+                    KettuStrings.t("Routines")
+                },
+            ) {
+                botRoutines.forEach { routine ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onNavigate(AppRoute.RoutineDetail(host.id, routine.id)) }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        KettuIconView(
+                            icon = KettuIcon.Routines,
+                            size = 16.dp,
+                            tint = if (routine.enabled) colors.control else colors.ink3,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = routine.name.ifBlank { routine.id },
+                                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = routine.schedule.describe(scheduleLocale),
+                                style = KettuType.tag,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!routine.enabled) {
+                            BotMiniTag(
+                                text = KettuStrings.t("Paused"),
+                                fg = colors.ink3,
+                                bg = colors.subtle,
+                            )
+                        }
+                        KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onNavigate(AppRoute.Routines(host.id)) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    KettuIconView(icon = KettuIcon.Routines, size = 16.dp, tint = colors.control)
+                    Text(
+                        text = KettuStrings.t("Manage Routines"),
+                        style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.control,
+                        modifier = Modifier.weight(1f),
+                    )
+                    KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
+                }
+            }
+        }
+
+        // Privacy & Bot collaboration
+        item(key = "triggers_collab") {
+            BotFormSectionCard(
+                title = KettuStrings.t("Privacy & Bot collaboration"),
+                footer = KettuStrings.t("Private Bots stay hidden from other Bots and only accept private owner chats (no groups or webhooks)."),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(text = KettuStrings.t("Private Bot"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
+                        Text(text = KettuStrings.t("Hidden from other Bots and outside group chats."), style = KettuType.tag, color = colors.ink3)
+                    }
+                    KettuSwitch(
+                        checked = collab.isPrivate,
+                        enabled = isOnline,
+                        onCheckedChange = { priv -> onUpdateCollab(collab.copy(isPrivate = priv)) },
+                    )
+                }
+                if (!collab.isPrivate) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(text = KettuStrings.t("Accept handoffs"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
+                            Text(text = KettuStrings.t("Allow other Bots on this computer to delegate work here."), style = KettuType.tag, color = colors.ink3)
+                        }
+                        KettuSwitch(
+                            checked = collab.acceptHandoffs,
+                            enabled = isOnline,
+                            onCheckedChange = { onUpdateCollab(collab.copy(acceptHandoffs = it)) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Handoff exceptions (shown when Private Bot is enabled, matching iOS & Desktop)
+        if (collab.isPrivate && otherBots.isNotEmpty()) {
+            item(key = "triggers_collab_exceptions") {
+                BotFormSectionCard(
+                    title = KettuStrings.t("Handoff exceptions"),
+                    footer = KettuStrings.tf("Bots selected here may still hand work to %@ when you ask them directly.", bot.name),
+                ) {
+                    otherBots.forEachIndexed { idx, other ->
+                        val isException = other.id in collab.exceptions
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = isOnline) {
+                                    val next = if (isException) {
+                                        collab.exceptions - other.id
+                                    } else {
+                                        collab.exceptions + other.id
+                                    }
+                                    onUpdateCollab(collab.copy(exceptions = next))
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            BotAvatarView(avatar = other.avatar, name = other.name, size = 28.dp, botId = other.id, host = host)
+                            Text(
+                                text = other.name,
+                                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                color = colors.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isException) {
+                                KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control)
+                            }
+                        }
+                        if (idx < otherBots.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recent handoffs
+        if (recentHandoffs.isNotEmpty()) {
+            item(key = "triggers_collab_recent") {
+                BotFormSectionCard(title = KettuStrings.t("Recent handoffs")) {
+                    recentHandoffs.take(10).forEachIndexed { idx, ho ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = ho.title.ifBlank { KettuStrings.t("Handoff") },
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = BotV2Labels.formatRelativeTime(ho.createdAt),
+                                    style = KettuType.tag,
+                                    color = colors.ink3,
+                                )
+                            }
+                            BotMiniTag(
+                                text = when (ho.status) {
+                                    BotHandoffStatus.RUNNING -> KettuStrings.t("Running")
+                                    BotHandoffStatus.COMPLETED -> KettuStrings.t("Done")
+                                    BotHandoffStatus.FAILED -> KettuStrings.t("Failed")
+                                },
+                                fg = when (ho.status) {
+                                    BotHandoffStatus.RUNNING -> colors.fox
+                                    BotHandoffStatus.COMPLETED -> colors.success
+                                    BotHandoffStatus.FAILED -> colors.dangerStrong
+                                },
+                                bg = when (ho.status) {
+                                    BotHandoffStatus.RUNNING -> colors.controlTint
+                                    BotHandoffStatus.COMPLETED -> colors.successTint
+                                    BotHandoffStatus.FAILED -> colors.dangerTint
+                                },
+                            )
+                        }
+                        if (idx < minOf(recentHandoffs.lastIndex, 9)) {
                             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         }
                     }
@@ -1232,11 +1906,11 @@ private fun BotSettingsEntriesTab(
 }
 
 // ============================================================================
-// Tab 5: Advanced (Notify, Limits, Move Home, Reset Main, Pause, Export, Delete)
+// Tab 4: System (Notify, Limits, Move Home, Reset Main, Pause, Export, Delete)
 // ============================================================================
 
 @Composable
-private fun BotSettingsAdvancedTab(
+private fun BotSettingsSystemTab(
     app: AppModel,
     host: HostModel,
     hostState: HostUiState,

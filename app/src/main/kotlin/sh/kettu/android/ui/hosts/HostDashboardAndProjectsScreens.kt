@@ -681,11 +681,25 @@ fun HostDashboardScreen(
                     padding = PaddingValues(0.dp),
                 ) {
                     HostNavRow(
-                        title = KettuStrings.t("Remote access"),
+                        title = if (KettuStrings.isChinese()) "远程与中继" else "Remote & Relay",
                         icon = KettuIcon.Devices,
                         value = remote?.let { KettuStrings.tf("%lld devices", it.devices.size) },
                         enabled = online,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.RemoteAccess)) },
+                    )
+                    HostCardDivider()
+                    HostNavRow(
+                        title = if (KettuStrings.isChinese()) "云与同步" else "Cloud & Sync",
+                        icon = KettuIcon.Cloud,
+                        enabled = online,
+                        onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.CloudSync)) },
+                    )
+                    HostCardDivider()
+                    HostNavRow(
+                        title = if (KettuStrings.isChinese()) "主机文件" else "Host files",
+                        icon = KettuIcon.FolderOpen,
+                        enabled = online,
+                        onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.HostFiles)) },
                     )
                     HostCardDivider()
                     HostNavRow(

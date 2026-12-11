@@ -33,7 +33,9 @@ import sh.kettu.kit.client.sideStop
 import sh.kettu.kit.client.undoMcpChange
 import sh.kettu.kit.client.workflowSuggestions
 import sh.kettu.kit.core.HostRpcException
+import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.ContentRef
@@ -58,6 +60,7 @@ import sh.kettu.kit.model.SessionBrowserTab
 import sh.kettu.kit.model.extractContentDraftPayload
 import sh.kettu.kit.model.extractDraftPayload
 import sh.kettu.kit.model.SessionDraft
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.SessionView
@@ -71,7 +74,47 @@ import sh.kettu.kit.model.UnsentMessage
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.WorkflowSuggestion
 import sh.kettu.kit.model.applyConfigOptionPick
+import sh.kettu.kit.model.formatBotHandoffResources
+import sh.kettu.kit.model.matchLeadingBotHandoff
 import sh.kettu.kit.model.showing
+
+/**
+ * Seeds sensible initial option values (remembered/default model, effort, model_config, and speed)
+ * for a staged agent handoff so the first turn uses the target agent's displayed settings.
+ */
+internal fun seedPendingSwitchOptions(
+    agentId: String,
+    agentOptions: List<AgentOptions>,
+): Map<String, ConfigValue> {
+    val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return emptyMap()
+    val resolved = entry.startConfig()
+    val seeded = LinkedHashMap<String, ConfigValue>()
+    for (opt in resolved) {
+        val shouldSeed = opt.category == ConfigOption.Category.MODEL ||
+            opt.category == ConfigOption.Category.THOUGHT_LEVEL ||
+            opt.category == ConfigOption.Category.MODEL_CONFIG ||
+            opt.isSpeedOption
+        if (!shouldSeed) continue
+        val value = opt.value
+        if (value is ConfigValue.Text && value.value.isBlank()) continue
+        if (!opt.takes(value)) continue
+        seeded[opt.id] = value
+    }
+    return seeded
+}
+
+/**
+ * Resolves the config options displayed while staging a switch to [targetAgentId], overlaying
+ * [pendingPicks] on top of the host's cached defaults/remembered options for that target agent.
+ */
+internal fun resolvePendingSwitchOptions(
+    targetAgentId: String,
+    pendingPicks: Map<String, ConfigValue>,
+    agentOptions: List<AgentOptions>,
+): List<ConfigOption> {
+    val entry = agentOptions.firstOrNull { it.agentId == targetAgentId } ?: return emptyList()
+    return entry.startConfig(pendingPicks)
+}
 
 /** 单个会话页完整可观察状态快照。 */
 data class SessionUiState(
@@ -117,6 +160,8 @@ data class SessionUiState(
     val findQuery: String = "",
     val findOpen: Boolean = false,
     val pendingSwitchAgentId: String? = null,
+    /** Staged target agent config picks (model, effort, speed, mode) sent with `sessions.switchAgent`. */
+    val pendingSwitchOptions: Map<String, ConfigValue> = emptyMap(),
     val summarizeBeforeSwitch: Boolean = true,
     val openedElsewhere: List<String> = emptyList(),
     /** Optimistic config-option picks applied immediately while `sessions.setConfigOption` settles. */
@@ -132,9 +177,16 @@ data class SessionUiState(
     val rewinding: Boolean = false,
     /** True while `sessions.putBack` is in flight, disabling the Put back button. */
     val puttingBack: Boolean = false,
+    /** True while `sessions.retry` is in flight, preventing duplicate retry requests. */
+    val retryingTurn: Boolean = false,
+    /** True while a notice Resume action (`sessions.queue("Continue")`) is in flight. */
+    val resumingTurn: Boolean = false,
     /** Increments whenever an MCP check, tool-change, or connection event arrives from the host. */
     val mcpEventRevision: Long = 0L,
 ) {
+    /** True while a notice card recovery action (Retry / Resume) is currently in flight. */
+    val noticeActionBusy: Boolean
+        get() = retryingTurn || resumingTurn
     /** The composer holds something to send. */
     val hasDraftPayload: Boolean
         get() = draft.isNotBlank() || pasted.isNotEmpty() || attachments.isNotEmpty() ||
@@ -792,6 +844,7 @@ class SessionModel(
                 pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
                 unsent = now.unsent,
                 switchAgentId = now.pendingSwitchAgentId,
+                switchOptions = now.pendingSwitchOptions,
                 summarize = now.summarizeBeforeSwitch,
             ),
         )
@@ -1175,6 +1228,26 @@ class SessionModel(
     fun send(steerNow: Boolean = false) {
         val cur = _state.value
         if (!cur.hasDraftPayload || cur.uploading > 0) return
+
+        // Regular sessions: route messages starting with `@<handle>` directly to the matching Bot.
+        val isBotSession = cur.sessionView?.origin == SessionOrigin.BOT_MAIN ||
+            cur.summary?.isBotMain == true ||
+            cur.sessionView?.bot?.role == BotSessionRef.Role.MAIN ||
+            cur.summary?.isBotWork == true
+        val leadingBotHandoff = if (!isBotSession) {
+            matchLeadingBotHandoff(
+                text = cur.draft,
+                bots = host.state.value.bots,
+                requireDelimiter = false,
+            )
+        } else {
+            null
+        }
+        if (leadingBotHandoff != null) {
+            sendLeadingBotHandoff(cur, leadingBotHandoff.bot, leadingBotHandoff.body)
+            return
+        }
+
         val savedDraft = cur.draft
         val savedPasted = cur.pasted
         val savedAttachments = cur.attachments
@@ -1202,6 +1275,7 @@ class SessionModel(
             content = content,
             createdAt = sentAt,
             switchAgentId = cur.pendingSwitchAgentId,
+            switchOptions = cur.pendingSwitchOptions,
             summarize = cur.summarizeBeforeSwitch,
         )
         val online = host.isOnline
@@ -1221,6 +1295,7 @@ class SessionModel(
                     pendingPages = emptyList(),
                     replyInsteadMode = false,
                     pendingSwitchAgentId = null,
+                    pendingSwitchOptions = emptyMap(),
                     sentHistory = if (text.isEmpty()) it.sentHistory else (listOf(text) + it.sentHistory).distinct().take(40),
                     unsent = if (online) it.unsent else it.unsent + message,
                 ),
@@ -1254,6 +1329,7 @@ class SessionModel(
                         sessionId = ref.sessionId,
                         agentId = switchTo,
                         content = content,
+                        options = message.switchOptions,
                         summarize = message.summarize,
                     )
                 } else if (shouldQueue) {
@@ -1305,6 +1381,95 @@ class SessionModel(
                     promptSuggestion.endSend(suggestionHold, succeeded = succeeded)
                     _state.update { syncSuggestion(it) }
                 }
+            }
+        }
+    }
+
+    /**
+     * Hands off a regular session message starting with `@<handle>` directly to [bot] via
+     * `bots.handoff`, stripping the leading `@<handle>` prefix and restoring the draft on failure.
+     */
+    private fun sendLeadingBotHandoff(
+        cur: SessionUiState,
+        bot: sh.kettu.kit.model.BotView,
+        strippedBody: String,
+    ) {
+        val bodyParts = (listOf(strippedBody.trim()) + cur.pasted.map { it.text })
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+        val withAnnotations = buildPromptText(bodyParts, cur.annotations)
+        val handoffText = formatBotHandoffResources(withAnnotations, cur.pendingFiles)
+        if (handoffText.isBlank()) return
+        if (!host.isOnline) {
+            host.reportActionError(KettuStrings.t("Computer is offline"))
+            return
+        }
+
+        val savedDraft = cur.draft
+        val savedPasted = cur.pasted
+        val savedAttachments = cur.attachments
+        val savedAnnotations = cur.annotations
+        val savedPendingFiles = cur.pendingFiles
+        val savedPluginMentions = cur.pendingPluginMentions
+        val savedPages = cur.pendingPages
+        val contextSummary = cur.sessionView?.title?.takeIf { it.isNotBlank() }
+            ?: cur.summary?.title?.takeIf { it.isNotBlank() }
+        val suggestionHold = promptSuggestion.beginSend()
+
+        editDraft {
+            syncSuggestion(
+                it.copy(
+                    draft = "",
+                    pasted = emptyList(),
+                    attachments = emptyList(),
+                    attachmentErrors = emptyList(),
+                    annotations = emptyList(),
+                    pendingFiles = emptyList(),
+                    pendingPluginMentions = emptyList(),
+                    pendingPages = emptyList(),
+                    replyInsteadMode = false,
+                    sentHistory = if (savedDraft.isBlank()) {
+                        it.sentHistory
+                    } else {
+                        (listOf(savedDraft.trim()) + it.sentHistory).distinct().take(40)
+                    },
+                ),
+            )
+        }
+
+        sending += 1
+        scope.launch {
+            var succeeded = false
+            try {
+                host.handoffToBot(
+                    botId = bot.id,
+                    sessionId = ref.sessionId,
+                    text = handoffText,
+                    contextSummary = contextSummary,
+                ).getOrThrow()
+                succeeded = true
+                host.app?.showToast(KettuStrings.tf("Handed off to %@ (@%@)", bot.name, bot.handle))
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!_state.value.hasDraftPayload) {
+                    editDraft {
+                        it.copy(
+                            draft = savedDraft,
+                            pasted = savedPasted,
+                            attachments = savedAttachments,
+                            annotations = savedAnnotations,
+                            pendingFiles = savedPendingFiles,
+                            pendingPluginMentions = savedPluginMentions,
+                            pendingPages = savedPages,
+                        )
+                    }
+                }
+                val errText = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to hand off to Bot")
+                host.reportActionError(errText)
+            } finally {
+                sending -= 1
+                promptSuggestion.endSend(suggestionHold, succeeded = succeeded)
+                _state.update { syncSuggestion(it) }
             }
         }
     }
@@ -1375,6 +1540,7 @@ class SessionModel(
                 },
                 pendingPages = (pages + cur.pendingPages).distinctBy { it.tabId },
                 pendingSwitchAgentId = if (restoresSwitch) message.switchAgentId else cur.pendingSwitchAgentId,
+                pendingSwitchOptions = if (restoresSwitch) message.switchOptions else cur.pendingSwitchOptions,
                 summarizeBeforeSwitch = if (restoresSwitch) message.summarize else cur.summarizeBeforeSwitch,
             )
         }
@@ -1404,6 +1570,7 @@ class SessionModel(
                     sessionId = ref.sessionId,
                     agentId = switchTo,
                     content = message.content,
+                    options = message.switchOptions,
                     summarize = message.summarize,
                 )
             } else {
@@ -1435,9 +1602,49 @@ class SessionModel(
     }
 
     fun retryTurn() {
+        if (!host.isOnline) {
+            host.reportActionError(KettuStrings.t("Host is offline"))
+            return
+        }
+        val cur = _state.value
+        if (cur.retryingTurn || cur.resumingTurn) return
+        _state.update { it.copy(retryingTurn = true) }
         scope.launch {
-            runCatching { host.client.retry(ref.sessionId) }
-                .onFailure { host.reportActionError(it.message) }
+            try {
+                host.client.retry(ref.sessionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                host.reportActionError(e.message)
+            } finally {
+                _state.update { it.copy(retryingTurn = false) }
+            }
+        }
+    }
+
+    /**
+     * Continues a turn cut short by agent exit or post-update restart block by queuing
+     * the localized Continue prompt, matching Desktop (`CutTurnEnd` / `UpdateResumeBlockedNotice`)
+     * and iOS (`SessionModel.resume`).
+     */
+    fun resumeTurn() {
+        if (!host.isOnline) {
+            host.reportActionError(KettuStrings.t("Host is offline"))
+            return
+        }
+        val cur = _state.value
+        if (cur.retryingTurn || cur.resumingTurn) return
+        _state.update { it.copy(resumingTurn = true) }
+        scope.launch {
+            try {
+                host.client.queue(ref.sessionId, listOf(UserContent.Text(KettuStrings.t("Continue"))))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                host.reportActionError(e.message)
+            } finally {
+                _state.update { it.copy(resumingTurn = false) }
+            }
         }
     }
 
@@ -1616,11 +1823,69 @@ class SessionModel(
     }
 
     fun stageAgentSwitch(agentId: String) {
-        editDraft { it.copy(pendingSwitchAgentId = agentId) }
+        val cleaned = agentId.trim()
+        if (cleaned.isEmpty()) return
+        val currentSessionAgentId = _state.value.sessionView?.agentId ?: _state.value.summary?.agentId
+        if (cleaned == currentSessionAgentId) {
+            cancelAgentSwitch()
+            return
+        }
+        val cachedOptions = host.state.value.agentOptions
+        val seeded = seedPendingSwitchOptions(cleaned, cachedOptions)
+        editDraft { cur ->
+            if (cur.pendingSwitchAgentId == cleaned) {
+                cur
+            } else {
+                cur.copy(
+                    pendingSwitchAgentId = cleaned,
+                    pendingSwitchOptions = seeded,
+                )
+            }
+        }
+        if (cachedOptions.none { it.agentId == cleaned } && host.isOnline) {
+            scope.launch {
+                host.refreshAgentOptions().onSuccess { loaded ->
+                    val latestSeeded = seedPendingSwitchOptions(cleaned, loaded)
+                    if (latestSeeded.isEmpty()) return@onSuccess
+                    editDraft { cur ->
+                        if (cur.pendingSwitchAgentId == cleaned && cur.pendingSwitchOptions.isEmpty()) {
+                            cur.copy(pendingSwitchOptions = latestSeeded)
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Stages a model, effort, speed, or mode override for the pending target agent without mutating
+     * the active session's current agent configuration.
+     */
+    fun setPendingSwitchOption(optionId: String, value: ConfigValue) {
+        val targetId = _state.value.pendingSwitchAgentId?.takeIf { it.isNotBlank() } ?: return
+        val entry = host.state.value.agentOptions.firstOrNull { it.agentId == targetId }
+        editDraft { cur ->
+            if (cur.pendingSwitchAgentId != targetId) return@editDraft cur
+            val next = if (entry != null) {
+                applyConfigOptionPick(
+                    picks = cur.pendingSwitchOptions,
+                    options = entry.startConfig(cur.pendingSwitchOptions),
+                    levels = entry.levels.orEmpty(),
+                    optionId = optionId,
+                    value = value,
+                    noLevels = entry.noLevels.orEmpty(),
+                )
+            } else {
+                LinkedHashMap(cur.pendingSwitchOptions).apply { put(optionId, value) }
+            }
+            cur.copy(pendingSwitchOptions = next)
+        }
     }
 
     fun cancelAgentSwitch() {
-        editDraft { it.copy(pendingSwitchAgentId = null) }
+        editDraft { it.copy(pendingSwitchAgentId = null, pendingSwitchOptions = emptyMap()) }
     }
 
     fun setSummarizeBeforeSwitch(on: Boolean) {
@@ -1709,9 +1974,18 @@ class SessionModel(
         request: ThreadRequest,
         decision: String,
         payload: Map<String, Any?> = emptyMap(),
+        fallbackOnRestricted: (suspend () -> Any?)? = null,
+        onRestrictedFailure: (() -> Unit)? = null,
         onAnswered: () -> Unit = {},
     ) {
-        host.answers.answer(ref.sessionId, request, decision, payload) { result ->
+        host.answers.answer(
+            sessionId = ref.sessionId,
+            request = request,
+            decision = decision,
+            payload = payload,
+            fallbackOnRestricted = fallbackOnRestricted,
+            onRestrictedFailure = onRestrictedFailure,
+        ) { result ->
             if (result is WorkflowSuggestion) {
                 _state.update { cur ->
                     cur.copy(suggestions = cur.suggestions.filterNot { it.id == result.id } + result)
@@ -1820,6 +2094,7 @@ private fun SessionUiState.restoring(saved: SessionDraft?): SessionUiState {
         pendingFiles = saved.files,
         pendingPages = saved.pages.map { it.toContentRef() },
         pendingSwitchAgentId = saved.switchAgentId,
+        pendingSwitchOptions = saved.switchOptions,
         summarizeBeforeSwitch = saved.summarize,
         unsent = saved.unsent.map { if (it.failure == null) it.copy(failure = KettuStrings.t("Not sent yet")) else it },
     )
