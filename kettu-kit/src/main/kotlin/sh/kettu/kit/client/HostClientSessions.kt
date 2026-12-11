@@ -271,6 +271,7 @@ suspend fun HostClient.answerBotTargetAccess(
     projectMode: BotHostProjectMode? = null,
     projectPaths: List<String>? = null,
     level: BotGrantLevel? = null,
+    registerProject: Boolean? = null,
 ) {
     send(
         "sessions.answerBotTargetAccess",
@@ -283,6 +284,7 @@ suspend fun HostClient.answerBotTargetAccess(
                 put("projectPaths", JsonArray(projectPaths.map { JsonPrimitive(it) }))
             }
             if (level != null) put("level", level.rawValue)
+            if (registerProject == true) put("registerProject", true)
         },
     )
 }

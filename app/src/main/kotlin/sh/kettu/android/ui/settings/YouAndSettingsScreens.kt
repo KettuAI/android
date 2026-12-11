@@ -209,17 +209,31 @@ internal fun formatByteSize(bytes: Long): String {
     return "${df.format(gb)} GB"
 }
 
-/** 将套餐云存储配额按套餐单位格式化为 "0.2 / 1 GB"（中文）或 "0.2 of 1 GB"（英文）。 */
+/**
+ * 将套餐云存储配额按易读单位格式化（修复 android#89）：
+ * - 已用 0 字节展示 `"0 / 1 GB"`（中文）或 `"0 of 1 GB"`（英文）；
+ * - 非零但在套餐单位下会四舍五入为 0 时，保留自身较小单位（如 `"15.2 MB / 1 GB"`）；
+ * - 其余展示 `"0.2 / 1 GB"` / `"0.2 of 1 GB"`。
+ */
 internal fun formatPlanStorage(usedBytes: Long, limitBytes: Long): String {
+    val safeUsed = usedBytes.coerceAtLeast(0L)
+    val safeLimit = limitBytes.coerceAtLeast(1L)
     val (unit, scale) = when {
-        limitBytes >= (1L shl 40) -> "TB" to (1L shl 40).toDouble()
-        limitBytes >= (1L shl 30) -> "GB" to (1L shl 30).toDouble()
+        safeLimit >= (1L shl 40) -> "TB" to (1L shl 40).toDouble()
+        safeLimit >= (1L shl 30) -> "GB" to (1L shl 30).toDouble()
         else -> "MB" to (1L shl 20).toDouble()
     }
     val df = DecimalFormat("0.#")
-    val usedStr = df.format(usedBytes.coerceAtLeast(0L) / scale)
-    val limitStr = df.format(limitBytes.coerceAtLeast(1L) / scale)
-    return if (KettuStrings.isChinese()) "$usedStr / $limitStr $unit" else "$usedStr of $limitStr $unit"
+    val limitStr = df.format(safeLimit / scale)
+    val sep = if (KettuStrings.isChinese()) " / " else " of "
+    if (safeUsed == 0L) {
+        return "0$sep$limitStr $unit"
+    }
+    val usedStr = df.format(safeUsed / scale)
+    if (usedStr == "0") {
+        return "${formatByteSize(safeUsed)}$sep$limitStr $unit"
+    }
+    return "$usedStr$sep$limitStr $unit"
 }
 
 /** 将账号设备最后活跃时间戳格式化为 Now / 当天时间 / Yesterday / 月日。 */

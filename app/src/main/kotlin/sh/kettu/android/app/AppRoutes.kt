@@ -63,6 +63,8 @@ enum class HostManagePage {
     Agents,
     Harnesses,
     RemoteAccess,
+    HostFiles,
+    CloudSync,
     Updates,
     Memory,
     Sharing,
@@ -202,7 +204,7 @@ sealed interface AppRoute {
     @Serializable data class BotSettings(
         val hostId: String,
         val botId: String,
-        val tab: BotSettingsTab = BotSettingsTab.Role,
+        val tab: BotSettingsTab = BotSettingsTab.Brain,
     ) : AppRoute
     @Serializable data class BotChannelEntry(
         val hostId: String,

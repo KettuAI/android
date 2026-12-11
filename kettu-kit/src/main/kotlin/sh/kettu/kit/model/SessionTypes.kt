@@ -1999,6 +1999,12 @@ data class ModelInfo(
     }
 }
 
+/** Kettu-synthesized option id for session-scoped "Always allow in this session". */
+const val KETTU_ALLOW_SESSION_OPTION_ID: String = "__kettu_allow_session__"
+
+/** Kettu-synthesized option id for Bot-scoped persistent MCP tool authorization ("Always allow for this Bot"). */
+const val KETTU_ALLOW_BOT_MCP_OPTION_ID: String = "__kettu_allow_bot_mcp__"
+
 /** 权限选项类型。 */
 @Serializable(with = PermissionKindSerializer::class)
 enum class PermissionKind(val rawValue: String) {

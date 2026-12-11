@@ -642,7 +642,11 @@ private fun BotGrantAskRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             KettuIconView(
-                icon = if (ask.ssh != null) KettuIcon.Server else KettuIcon.FolderOpen,
+                icon = when {
+                    ask.ssh != null -> KettuIcon.Server
+                    ask.registerProjectOnly -> KettuIcon.FolderAdd
+                    else -> KettuIcon.FolderOpen
+                },
                 size = 17.dp,
                 tint = colors.att,
             )
@@ -655,7 +659,11 @@ private fun BotGrantAskRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = KettuStrings.t("Asking for access · tap to review in chat"),
+                    text = if (ask.registerProjectOnly) {
+                        KettuStrings.t("Register folder as project · tap to review in chat")
+                    } else {
+                        KettuStrings.t("Asking for access · tap to review in chat")
+                    },
                     style = KettuType.tag,
                     color = colors.ink3,
                 )

@@ -86,6 +86,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
+import sh.kettu.android.ui.common.deliverableFileDisplayName
+import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
@@ -137,6 +139,8 @@ import sh.kettu.kit.model.GitEntry
 import sh.kettu.kit.model.GitHubIssue
 import sh.kettu.kit.model.GitHubReference
 import sh.kettu.kit.model.HostRequestEntry
+import sh.kettu.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
+import sh.kettu.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import sh.kettu.kit.model.IssueLookup
 import sh.kettu.kit.model.LineDiff
 import sh.kettu.kit.model.MarketPublishEntry
@@ -2908,16 +2912,50 @@ internal fun CompactionCard(entry: CompactionEntry) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NoticeCard(
     entry: NoticeEntry,
-    onRetry: () -> Unit,
+    actions: NoticeCardActions = NoticeCardActions(),
+    actionBusy: Boolean = false,
+    onRetry: () -> Unit = {},
+    onResume: () -> Unit = {},
+    onOpenUsage: (() -> Unit)? = null,
+    onLinkClick: ((String) -> Unit)? = null,
 ) {
     val colors = Palette.colors
-    val (bg, border, fg, icon) = when (entry.severity) {
-        NoticeEntry.Severity.ERROR -> Quad(colors.dangerTint, colors.dangerBorder, colors.dangerStrong, KettuIcon.Alert)
-        NoticeEntry.Severity.WARNING -> Quad(colors.warningTint, colors.line, colors.warning, KettuIcon.Alert)
-        NoticeEntry.Severity.INFO -> Quad(colors.infoTint, colors.line, colors.info, KettuIcon.Info)
+    val clipboard = LocalClipboardManager.current
+    val presentation = remember(entry.severity, entry.cause) { resolveNoticePresentation(entry) }
+    val (bg, border, fg) = when (presentation.tone) {
+        NoticeVisualTone.ERROR -> Triple(colors.dangerTint, colors.dangerBorder, colors.dangerStrong)
+        NoticeVisualTone.WARNING -> Triple(colors.warningTint, colors.line, colors.warning)
+        NoticeVisualTone.INFO -> Triple(colors.infoTint, colors.line, colors.info)
+    }
+    val icon = when (presentation.icon) {
+        NoticeIconKind.ERROR -> KettuIcon.AlertCircle
+        NoticeIconKind.WARNING -> KettuIcon.Alert
+        NoticeIconKind.WALLET -> KettuIcon.Wallet
+        NoticeIconKind.PAUSE -> KettuIcon.Pause
+        NoticeIconKind.INFO -> KettuIcon.Info
+    }
+    val description = entry.description?.takeIf { it.isNotBlank() }
+    val linkedDescription = remember(description, colors.control, onLinkClick) {
+        description?.let {
+            buildUserBubbleText(
+                text = it,
+                query = "",
+                markColor = Color.Transparent,
+                linkColor = colors.control,
+                onLinkClick = onLinkClick,
+            )
+        }
+    }
+    var copied by remember(entry.id) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
     }
 
     KettuCard(
@@ -2942,23 +2980,68 @@ internal fun NoticeCard(
                             style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
                             color = fg,
                         )
-                        if (!entry.description.isNullOrBlank()) {
-                            Text(text = entry.description!!, style = KettuType.facts, color = colors.ink2)
-                        }
-                        if (!entry.cause.isNullOrBlank()) {
-                            Text(text = entry.cause!!, style = KettuType.code.copy(fontSize = 11.5.sp), color = colors.ink3)
+                        if (linkedDescription != null) {
+                            Text(
+                                text = linkedDescription,
+                                style = KettuType.facts,
+                                color = colors.ink2,
+                            )
                         }
                     }
                 }
-                if (entry.severity == NoticeEntry.Severity.ERROR) {
+                if (actions.hasAnyAction) {
                     Spacer(Modifier.height(4.dp))
-                    KettuButton(
-                        text = KettuStrings.t("Retry"),
-                        onClick = onRetry,
-                        style = KettuButtonStyle.Subtle,
-                        icon = KettuIcon.Refresh,
-                        compact = true,
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        when (actions.primaryAction) {
+                            NoticePrimaryAction.RETRY -> {
+                                KettuButton(
+                                    text = if (actionBusy) KettuStrings.t("Retrying…") else KettuStrings.t("Retry"),
+                                    onClick = onRetry,
+                                    style = KettuButtonStyle.Subtle,
+                                    icon = KettuIcon.Refresh,
+                                    compact = true,
+                                    loading = actionBusy,
+                                    enabled = !actionBusy,
+                                )
+                            }
+                            NoticePrimaryAction.RESUME -> {
+                                KettuButton(
+                                    text = KettuStrings.t("Resume"),
+                                    onClick = onResume,
+                                    style = KettuButtonStyle.Subtle,
+                                    icon = KettuIcon.Play,
+                                    compact = true,
+                                    loading = actionBusy,
+                                    enabled = !actionBusy,
+                                )
+                            }
+                            null -> Unit
+                        }
+                        if (actions.showUsageAction && onOpenUsage != null) {
+                            KettuButton(
+                                text = KettuStrings.t("View usage"),
+                                onClick = onOpenUsage,
+                                style = KettuButtonStyle.Subtle,
+                                icon = KettuIcon.Chart,
+                                compact = true,
+                            )
+                        }
+                        if (actions.showCopyDetails) {
+                            KettuButton(
+                                text = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy details"),
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(formatNoticeCopyText(entry)))
+                                    copied = true
+                                },
+                                style = KettuButtonStyle.Ghost,
+                                icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
+                                compact = true,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3230,6 +3313,7 @@ internal fun TaskDeliveryCard(
     projectFolder: String,
     onNavigate: (AppRoute) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onToast: (String) -> Unit = {},
 ) {
     val colors = Palette.colors
     val statusColor = when (entry.status) {
@@ -3284,8 +3368,17 @@ internal fun TaskDeliveryCard(
                         is TaskDeliveryEntry.Deliverable.Document -> Triple(KettuIcon.Artifacts, d.title) {
                             onNavigate(AppRoute.Artifact(host.id, d.artifactId))
                         }
-                        is TaskDeliveryEntry.Deliverable.File -> Triple(KettuIcon.File, d.title.ifBlank { d.path }) {
-                            onNavigate(AppRoute.FileViewer(host.id, projectFolder, d.path))
+                        is TaskDeliveryEntry.Deliverable.File -> Triple(
+                            KettuIcon.File,
+                            d.title.ifBlank { deliverableFileDisplayName(d.path) },
+                        ) {
+                            openDeliverableFile(
+                                hostId = host.id,
+                                projectPath = projectFolder,
+                                rawPath = d.path,
+                                onNavigate = onNavigate,
+                                onError = onToast,
+                            )
                         }
                         is TaskDeliveryEntry.Deliverable.Link -> Triple(KettuIcon.Link, d.title.ifBlank { d.url }) {
                             onOpenUrl(d.url)
@@ -3424,7 +3517,11 @@ internal fun ThreadRequestTimelineCard(
             val (statusLabel, tone, device, subtitle) = when (val res = t.permissionResult) {
                 is PermissionResult.Answered -> {
                     val allowed = res.kind.allows
-                    val label = res.details?.name ?: if (allowed) KettuStrings.t("Allowed") else KettuStrings.t("Denied")
+                    val label = when (res.optionId) {
+                        KETTU_ALLOW_BOT_MCP_OPTION_ID -> KettuStrings.t("Always allowed for this Bot")
+                        KETTU_ALLOW_SESSION_OPTION_ID -> KettuStrings.t("Allowed in this session")
+                        else -> res.details?.name ?: if (allowed) KettuStrings.t("Allowed") else KettuStrings.t("Denied")
+                    }
                     val extra = buildList {
                         res.details?.note?.takeIf { it.isNotBlank() }?.let { add(it) }
                         res.details?.questions?.forEach { q ->

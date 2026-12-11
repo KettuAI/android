@@ -3,8 +3,6 @@ package sh.kettu.android.ui.session
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -139,8 +137,13 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotChangeTimelineCard
 import sh.kettu.android.ui.bots.BotDispatchCard
 import sh.kettu.android.ui.bots.BotHandoffRow
+import sh.kettu.android.ui.bots.BotWorkApprovalRoute
 import sh.kettu.android.ui.bots.BotWorkAttributionChip
+import sh.kettu.android.ui.bots.findBotWorkRequest
+import sh.kettu.android.ui.bots.isBotWorkHostRestricted
 import sh.kettu.android.ui.bots.resolveBotSessionSourceLabel
+import sh.kettu.android.ui.bots.resolveBotWorkApprovalRoute
+import sh.kettu.android.ui.bots.resolveBotWorkExecutionLevel
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionCountBadge
 import sh.kettu.android.ui.common.AttentionDot
@@ -178,19 +181,10 @@ import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.composer.ComposerTray
 import sh.kettu.android.ui.composer.SessionInfoSheet
 import sh.kettu.android.ui.genui.GenUiTimelineCard
-import sh.kettu.android.ui.requests.EditProblemReportSheet
 import sh.kettu.android.ui.requests.RequestDock
-import sh.kettu.android.ui.requests.createProblemReportDraft
-import sh.kettu.android.ui.requests.formatProblemReportFailure
-import sh.kettu.android.ui.requests.isReportSignedOutError
-import sh.kettu.android.ui.requests.launchSaveOrShareReport
-import sh.kettu.android.ui.requests.problemReportDraftDescription
-import sh.kettu.android.ui.requests.problemReportSaveOnly
-import sh.kettu.android.ui.requests.sendDraftedProblemReport
-import sh.kettu.android.ui.requests.writeReportZipToUri
+import sh.kettu.android.ui.requests.rememberProblemReportCardController
+import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.routines.RoutineChangeTimelineCard
-import sh.kettu.kit.client.buildReport
-import sh.kettu.kit.client.cloudEnabled
 import sh.kettu.kit.client.find
 import sh.kettu.kit.client.inspectWorktree
 import sh.kettu.kit.client.outline
@@ -210,8 +204,6 @@ import sh.kettu.kit.model.ThreadScrollSettlePlan
 import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
-import sh.kettu.kit.model.ReportContext
-import sh.kettu.kit.model.ReportRange
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
 import sh.kettu.kit.model.SideChatAgent
@@ -326,6 +318,25 @@ fun SessionScreen(
             session = view,
             agent = currentAgent,
             archived = isArchived,
+        )
+    }
+    val sessionStatus = view?.status ?: summary?.status
+    val sessionOrigin = view?.origin ?: summary?.origin
+    val noticeActionsById = remember(
+        sessionState.entries,
+        sessionState.hasOlder,
+        sessionStatus,
+        sessionOrigin,
+        isOnline,
+        isArchived,
+    ) {
+        resolveNoticeCardActionsMap(
+            entries = sessionState.entries,
+            hasOlder = sessionState.hasOlder,
+            status = sessionStatus,
+            origin = sessionOrigin,
+            isOnline = isOnline,
+            isArchived = isArchived,
         )
     }
     val lastTurnUserId = remember(sessionState.entries) { lastUserEntryId(sessionState.entries) }
@@ -672,147 +683,19 @@ fun SessionScreen(
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
 
-    // Drafted problem report state: host cloud availability, edit sheet, and local ZIP export.
-    var hostCloudEnabled by remember(host.id) { mutableStateOf(true) }
-    var hostReportSignedOut by remember(host.id, hostState.accountId) { mutableStateOf(false) }
-    var editingReportRequest by remember(sessionRef) { mutableStateOf<ThreadRequest.ProblemReport?>(null) }
-    var problemReportBusy by remember(sessionRef) { mutableStateOf<String?>(null) }
-    val problemReportFailures = remember(sessionRef) { mutableStateMapOf<String, String>() }
-    var pendingReportSave by remember(sessionRef) {
-        mutableStateOf<Triple<ThreadRequest.ProblemReport, ByteArray, () -> Unit>?>(null)
-    }
-
-    val hasPendingProblemReport = pendingRequests.any { it is ThreadRequest.ProblemReport }
-    LaunchedEffect(host.id, isOnline, hasPendingProblemReport, editingReportRequest != null) {
-        if (!isOnline || (!hasPendingProblemReport && editingReportRequest == null)) return@LaunchedEffect
-        runCatching { host.client.cloudEnabled() }.onSuccess { enabled ->
-            hostCloudEnabled = enabled
-        }
-    }
-    val reportSaveOnly = problemReportSaveOnly(
+    // 复用共用问题报告卡片控制器（云端可用性、编辑弹窗、发送与本地导出）
+    val problemReportController = rememberProblemReportCardController(
+        app = app,
+        host = host,
+        hostState = hostState,
+        sessionId = sessionRef.sessionId,
+        sessionModel = sessionModel,
+        agentId = agentId,
+        isOnline = isOnline,
         localMode = localMode,
-        hostCloudEnabled = hostCloudEnabled,
-        hostAccountId = hostState.accountId,
-    ) || hostReportSignedOut
-
-    val saveReportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip"),
-    ) { uri ->
-        val pending = pendingReportSave
-        pendingReportSave = null
-        if (pending == null || uri == null) {
-            problemReportBusy = null
-            return@rememberLauncherForActivityResult
-        }
-        val (reportRequest, zipBytes, onSaved) = pending
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { writeReportZipToUri(context, uri, zipBytes) }
-                problemReportFailures.remove(reportRequest.entry.id)
-                sessionModel.answerRequest(reportRequest, "saved", emptyMap()) {
-                    haptics.confirm()
-                }
-                app.showToast(KettuStrings.t("Saved locally"))
-                onSaved()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                val message = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Couldn't save it")
-                problemReportFailures[reportRequest.entry.id] = message
-                app.showToast(message)
-            } finally {
-                problemReportBusy = null
-            }
-        }
-    }
-
-    fun startSaveReportZip(
-        reportRequest: ThreadRequest.ProblemReport,
-        zipBytes: ByteArray,
-        onSaved: () -> Unit = {},
-    ) {
-        pendingReportSave = Triple(reportRequest, zipBytes, onSaved)
-        launchSaveOrShareReport(
-            context = context,
-            zip = zipBytes,
-            launchDocumentSaver = { filename -> saveReportLauncher.launch(filename) },
-            onSharedFallback = {
-                pendingReportSave = null
-                problemReportBusy = null
-                problemReportFailures.remove(reportRequest.entry.id)
-                sessionModel.answerRequest(reportRequest, "saved", emptyMap()) {
-                    haptics.confirm()
-                }
-                onSaved()
-            },
-            onError = { err ->
-                pendingReportSave = null
-                problemReportBusy = null
-                val message = err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Couldn't save it")
-                problemReportFailures[reportRequest.entry.id] = message
-                app.showToast(message)
-            },
-        )
-    }
-
-    fun sendProblemReportCard(reportRequest: ThreadRequest.ProblemReport) {
-        if (problemReportBusy != null || reportSaveOnly) return
-        val entry = reportRequest.entry
-        problemReportBusy = "send"
-        problemReportFailures.remove(entry.id)
-        scope.launch {
-            try {
-                val submitted = sendDraftedProblemReport(
-                    client = host.client,
-                    sessionId = sessionRef.sessionId,
-                    entryId = entry.id,
-                    description = problemReportDraftDescription(entry),
-                    range = ReportRange.HOUR,
-                    extras = emptyList(),
-                    context = ReportContext(sessionId = sessionRef.sessionId, agentId = agentId, error = entry.error),
-                    recordOutcome = false,
-                )
-                sessionModel.answerRequest(
-                    reportRequest,
-                    "sent",
-                    mapOf("reportId" to submitted.id),
-                ) {
-                    haptics.confirm()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (isReportSignedOutError(e)) hostReportSignedOut = true
-                problemReportFailures[entry.id] = formatProblemReportFailure(e, hostState.name)
-            } finally {
-                problemReportBusy = null
-            }
-        }
-    }
-
-    fun saveProblemReportCard(reportRequest: ThreadRequest.ProblemReport) {
-        if (problemReportBusy != null) return
-        val entry = reportRequest.entry
-        problemReportBusy = "save"
-        problemReportFailures.remove(entry.id)
-        scope.launch {
-            try {
-                val built = host.client.buildReport(
-                    description = problemReportDraftDescription(entry),
-                    range = ReportRange.HOUR,
-                    extras = emptyList(),
-                    context = ReportContext(sessionId = sessionRef.sessionId, agentId = agentId, error = entry.error),
-                )
-                startSaveReportZip(reportRequest, built.zip)
-            } catch (e: CancellationException) {
-                problemReportBusy = null
-                throw e
-            } catch (e: Throwable) {
-                problemReportBusy = null
-                problemReportFailures[entry.id] = formatProblemReportFailure(e, hostState.name)
-            }
-        }
-    }
+        pendingRequests = pendingRequests,
+        onOpenUrl = { url -> pendingExternalUrl = url },
+    )
 
     // Opens a picture (including sent image attachments) with the conversation's other pictures to swipe through.
     val openImage: (ConversationImage, ByteArray?) -> Unit = { picked, preloadedBytes ->
@@ -946,12 +829,45 @@ fun SessionScreen(
         val isBotWorkSession = summary?.isBotWork == true ||
             view?.origin == sh.kettu.kit.model.SessionOrigin.BOT_WORK
         val botHomeHostId = botSessionRef?.homeHostId ?: host.id
-        val botHomeHost = remember(botHomeHostId, host.id) {
-            app.hostById(botHomeHostId) ?: host
+        val pairedBotHomeHost = remember(botHomeHostId, host.id) {
+            app.hostById(botHomeHostId)
         }
+        val botHomeHost = pairedBotHomeHost ?: host
         val botHomeState by botHomeHost.state.collectAsState()
         val owningBot = remember(botHomeState.bots, botSessionRef?.botId) {
             botSessionRef?.botId?.let { bid -> botHomeState.bot(bid) }
+        }
+        val matchingBotWorkRequest = remember(
+            botHomeState.botRequests,
+            sessionRef.sessionId,
+            botSessionRef?.requestId,
+        ) {
+            if (isBotWorkSession) {
+                findBotWorkRequest(
+                    requests = botHomeState.botRequests,
+                    workSessionId = sessionRef.sessionId,
+                    explicitRequestId = botSessionRef?.requestId,
+                )
+            } else {
+                null
+            }
+        }
+        val botWorkExecutionLevel = remember(agentId, matchingBotWorkRequest, view?.config) {
+            if (isBotWorkSession) {
+                resolveBotWorkExecutionLevel(
+                    agentId = agentId,
+                    request = matchingBotWorkRequest,
+                    config = view?.config,
+                )
+            } else {
+                null
+            }
+        }
+        // Older hosts predating #4795 reject direct permissions.respond on bot_work with `restricted`.
+        // Track per-session fallback state only if direct submit fails with `restricted` and no auto-fallback succeeds.
+        var botWorkDirectRestricted by remember(sessionRef.sessionId) { mutableStateOf(false) }
+        LaunchedEffect(pendingRequests.isEmpty()) {
+            if (pendingRequests.isEmpty()) botWorkDirectRestricted = false
         }
         if (isBotWorkSession && botSessionRef != null) {
             Row(
@@ -1300,7 +1216,12 @@ fun SessionScreen(
 
                                     is ThreadEntry.Notice -> NoticeCard(
                                         entry = entry.entry,
+                                        actions = noticeActionsById[entry.entry.id] ?: NoticeCardActions(),
+                                        actionBusy = sessionState.noticeActionBusy,
                                         onRetry = { sessionModel.retryTurn() },
+                                        onResume = { sessionModel.resumeTurn() },
+                                        onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                                        onLinkClick = { url -> handleMarkdownLink(url) },
                                     )
 
                                     is ThreadEntry.ControlNote -> ControlNoteRow(entry.entry)
@@ -1319,9 +1240,12 @@ fun SessionScreen(
                                     is ThreadEntry.TaskDelivery -> TaskDeliveryCard(
                                         entry = entry.entry,
                                         host = host,
-                                        projectFolder = projectFolder,
+                                        projectFolder = projectFolder.ifBlank {
+                                            hostState.tasks.firstOrNull { it.id == entry.entry.taskId }?.projectPath.orEmpty()
+                                        },
                                         onNavigate = onNavigate,
                                         onOpenUrl = { url -> pendingExternalUrl = url },
+                                        onToast = { app.showToast(it) },
                                     )
 
                                     is ThreadEntry.PluginDenial -> PluginDenialCard(entry.entry)
@@ -1445,8 +1369,27 @@ fun SessionScreen(
                                         entry = entry.entry,
                                         app = app,
                                         host = host,
+                                        sessionId = sessionRef.sessionId,
                                         onOpenWorkSession = { thid, sid ->
                                             onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                        },
+                                        onAnswer = { decision, payload ->
+                                            sessionModel.answerRequest(
+                                                ThreadRequest.BotWorkRequest(entry.entry),
+                                                decision,
+                                                payload,
+                                            )
+                                        },
+                                        onFocusPending = if (entry.entry.waits) {
+                                            {
+                                                val idx = pendingRequests.indexOfFirst { it.id == entry.id }
+                                                if (idx >= 0) {
+                                                    sessionModel.setActiveRequestIndex(idx)
+                                                    sessionModel.setReplyInstead(false)
+                                                }
+                                            }
+                                        } else {
+                                            null
                                         },
                                     )
 
@@ -1706,40 +1649,94 @@ fun SessionScreen(
                     }
                 }
 
-                // Bottom interactive tray: RequestDock vs Archived vs BotWork vs ComposerTray
+                // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs BotWork watch-only bar vs ComposerTray
                 if (openFailure == null) {
+                    val botHomeOnline = botHomeState.effectiveLinkVisual() == HostLinkVisual.Online
+                    val botWorkFallbackRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+                        pendingRequests.filter { it.isBotWorkHostRestricted }
+                    } else {
+                        emptyList()
+                    }
+                    val directPendingRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+                        pendingRequests.filterNot { it.isBotWorkHostRestricted }
+                    } else {
+                        pendingRequests
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onSizeChanged { bottomTrayHeightPx = it.height },
                     ) {
-                        if (pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode) {
+                        if (directPendingRequests.isNotEmpty() && (isBotWorkSession || !sessionState.replyInsteadMode)) {
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
                                 surfaceColor = colors.app,
                                 applyBottomInsets = true,
                             ) {
                                 RequestDock(
-                                    requests = pendingRequests,
-                                    activeIndex = activeRequestIndex,
+                                    requests = directPendingRequests,
+                                    activeIndex = activeRequestIndex.coerceIn(0, directPendingRequests.lastIndex),
                                     onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
-                                    replyInstead = sessionState.replyInsteadMode,
-                                    onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
+                                    replyInstead = if (isBotWorkSession) false else sessionState.replyInsteadMode,
+                                    allowReplyInstead = !isBotWorkSession,
+                                    onToggleReplyInstead = {
+                                        if (!isBotWorkSession) sessionModel.setReplyInstead(it)
+                                    },
                                     onAnswer = { req, decision, payload ->
-                                        sessionModel.answerRequest(req, decision, payload)
+                                        if (isBotWorkSession && req.isBotWorkHostRestricted) {
+                                            val route = resolveBotWorkApprovalRoute(
+                                                isBotWorkSession = true,
+                                                request = req,
+                                                workHostId = host.id,
+                                                workSessionId = sessionRef.sessionId,
+                                                workRequest = matchingBotWorkRequest,
+                                                botHomeHostId = botHomeHostId,
+                                                botHomeHostOnline = botHomeOnline,
+                                                botMainSessionId = owningBot?.mainSessionId,
+                                                directRestrictedByHost = botWorkDirectRestricted,
+                                            )
+                                            when (route) {
+                                                is BotWorkApprovalRoute.Direct -> {
+                                                    val targetHost = if (route.targetHostId == botHomeHost.id) botHomeHost else host
+                                                    val fallbackHost = route.fallbackHostId?.let { fhid ->
+                                                        if (fhid == botHomeHost.id) botHomeHost else app.hostById(fhid)
+                                                    }
+                                                    host.answers.answerWithFallback(
+                                                        trackingSessionId = sessionRef.sessionId,
+                                                        targetSessionId = route.targetSessionId,
+                                                        targetClient = targetHost.client,
+                                                        request = req,
+                                                        decision = decision,
+                                                        payload = payload,
+                                                        fallbackClient = fallbackHost?.client,
+                                                        fallbackSessionId = route.fallbackSessionId,
+                                                        onRestrictedFailure = {
+                                                            botWorkDirectRestricted = true
+                                                        },
+                                                        onAnswered = {
+                                                            if (botHomeHost.id != host.id || route.fallbackSessionId != null) {
+                                                                botHomeHost.scheduleRefresh()
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                                BotWorkApprovalRoute.FallbackBanner -> {
+                                                    botWorkDirectRestricted = true
+                                                }
+                                            }
+                                        } else {
+                                            sessionModel.answerRequest(req, decision, payload)
+                                        }
                                     },
                                     failure = { req ->
                                         sessionState.answers.failure(req)
-                                            ?: (req as? ThreadRequest.ProblemReport)?.let { problemReportFailures[it.entry.id] }
+                                            ?: problemReportController.failureFor(req)
                                     },
-                                    problemReportSaveOnly = reportSaveOnly,
-                                    problemReportBusy = problemReportBusy,
-                                    onProblemReportSend = { sendProblemReportCard(it) },
-                                    onProblemReportSave = { saveProblemReportCard(it) },
-                                    onProblemReportEdit = { req ->
-                                        problemReportFailures.remove(req.entry.id)
-                                        editingReportRequest = req
-                                    },
+                                    problemReportSaveOnly = problemReportController.saveOnly,
+                                    problemReportBusy = problemReportController.busy,
+                                    onProblemReportSend = { problemReportController.send(it) },
+                                    onProblemReportSave = { problemReportController.save(it) },
+                                    onProblemReportEdit = { problemReportController.openEdit(it) },
                                     onJumpToEntry = { entryId ->
                                         val target = findTimelineIndexForEntry(entryId)
                                         if (target >= 0) {
@@ -1754,6 +1751,31 @@ fun SessionScreen(
                                         onNavigate(AppRoute.NewBot(host.id, prefill))
                                     },
                                     sessionId = sessionRef.sessionId,
+                                )
+                            }
+                        } else if (isBotWorkSession && botSessionRef != null && botWorkFallbackRequests.isNotEmpty()) {
+                            val firstRestricted = botWorkFallbackRequests.first()
+                            ComposerBottomBackdrop(
+                                fadeHeight = 14.dp,
+                                surfaceColor = colors.app,
+                                applyBottomInsets = true,
+                            ) {
+                                sh.kettu.android.ui.bots.BotWorkEscalatedApprovalBar(
+                                    sessionId = sessionRef.sessionId,
+                                    botRef = botSessionRef,
+                                    bot = owningBot,
+                                    homeHostId = botHomeHostId,
+                                    homeHost = botHomeHost,
+                                    canOpenBotMainChat = pairedBotHomeHost != null,
+                                    host = host,
+                                    pendingTitle = requestHeadline(firstRestricted, hostState.name),
+                                    pendingCount = botWorkFallbackRequests.size,
+                                    isRunning = sessionState.isRunning,
+                                    isOnline = isOnline,
+                                    onStop = { sessionModel.stopTurn() },
+                                    onNavigate = onNavigate,
+                                    onToast = { app.showToast(it) },
+                                    applyBottomInsets = false,
                                 )
                             }
                         } else if (isArchived) {
@@ -1784,6 +1806,7 @@ fun SessionScreen(
                                     host = host,
                                     isRunning = sessionState.isRunning,
                                     isOnline = isOnline,
+                                    executionLevel = botWorkExecutionLevel,
                                     onStop = { sessionModel.stopTurn() },
                                     onNavigate = onNavigate,
                                     onToast = { app.showToast(it) },
@@ -2045,39 +2068,7 @@ fun SessionScreen(
         )
     }
 
-    val editingReport = editingReportRequest
-    if (editingReport != null) {
-        val draft = remember(editingReport.entry.id, sessionRef.sessionId, agentId) {
-            createProblemReportDraft(sessionRef.sessionId, agentId, editingReport.entry)
-        }
-        EditProblemReportSheet(
-            draft = draft,
-            host = host,
-            hostName = hostState.name,
-            isOnline = isOnline,
-            saveOnly = reportSaveOnly,
-            onHostSignedOut = { hostReportSignedOut = true },
-            onRequestSaveZip = { zipBytes, onSaved ->
-                startSaveReportZip(editingReport, zipBytes, onSaved)
-            },
-            onReportSent = { submitted ->
-                problemReportFailures.remove(editingReport.entry.id)
-                sessionModel.answerRequest(
-                    editingReport,
-                    "sent",
-                    mapOf("reportId" to submitted.id),
-                ) {
-                    haptics.confirm()
-                }
-            },
-            onCopyId = { id ->
-                clipboard.setText(AnnotatedString(id))
-                app.showToast(KettuStrings.t("Copied"))
-            },
-            onOpenUrl = { url -> pendingExternalUrl = url },
-            onDismiss = { editingReportRequest = null },
-        )
-    }
+    problemReportController.EditSheetHost()
 
     val extUrl = pendingExternalUrl
     if (extUrl != null) {

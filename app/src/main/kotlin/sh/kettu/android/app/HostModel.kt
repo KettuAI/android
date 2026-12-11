@@ -31,6 +31,7 @@ import sh.kettu.kit.client.TerminalClient
 import sh.kettu.kit.client.answerBotChannelGroup
 import sh.kettu.kit.client.answerBotChannelReply
 import sh.kettu.kit.client.answerBotMemoryProposal
+import sh.kettu.kit.client.answerBotTargetAccess
 import sh.kettu.kit.client.archiveBotChat
 import sh.kettu.kit.client.archiveBotRequests
 import sh.kettu.kit.client.archiveDoneBotRequests
@@ -66,6 +67,7 @@ import sh.kettu.kit.client.dismissUpdate
 import sh.kettu.kit.client.dispatchBot
 import sh.kettu.kit.client.downloadUpdate
 import sh.kettu.kit.client.exportBot
+import sh.kettu.kit.client.handoffToBot
 import sh.kettu.kit.client.moveBotHome
 import sh.kettu.kit.client.moveBotRequest
 import sh.kettu.kit.client.moveBotRequestToFront
@@ -134,6 +136,8 @@ import sh.kettu.kit.model.BotDispatchParams
 import sh.kettu.kit.model.BotDraft
 import sh.kettu.kit.model.BotExportResult
 import sh.kettu.kit.model.BotGrantLevel
+import sh.kettu.kit.model.BotHandoffResult
+import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.BotHostTarget
 import sh.kettu.kit.model.BotList
 import sh.kettu.kit.model.BotMemoryProposal
@@ -142,6 +146,7 @@ import sh.kettu.kit.model.BotPairingCode
 import sh.kettu.kit.model.BotRequest
 import sh.kettu.kit.model.BotSendMainResult
 import sh.kettu.kit.model.BotSpaceList
+import sh.kettu.kit.model.BotTargetAccessDecision
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWebhookInput
 import sh.kettu.kit.model.BotWebhookSecretResult
@@ -2376,18 +2381,37 @@ class HostModel(
             targets
         }
 
-    /** Sends a prompt (and optional attachment content blocks) to a Bot's isolated main conversation. */
+    /** Sends a prompt (and optional attachment content blocks / start overrides) to a Bot's isolated main conversation. */
     suspend fun sendBotMain(
         botId: String,
         text: String,
         content: List<UserContent>? = null,
+        start: BotChatStart? = null,
     ): Result<BotSendMainResult> =
         runCatching {
-            val result = client.sendBotMain(botId = botId, text = text, content = content)
+            val result = client.sendBotMain(botId = botId, text = text, content = content, start = start)
             hostCache.apply(HostEventMessage.BotChanged(result.bot))
             publishCache()
             persistLists()
             result
+        }
+
+    /** Hands off a prompt from a regular session to a Bot (`bots.handoff`). */
+    suspend fun handoffToBot(
+        botId: String,
+        sessionId: String,
+        text: String,
+        contextSummary: String? = null,
+    ): Result<BotHandoffResult> =
+        runCatching {
+            client.handoffToBot(
+                botId = botId,
+                sessionId = sessionId,
+                text = text,
+                contextSummary = contextSummary,
+            )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
         }
 
     /** Pauses or resumes a Bot on this host and updates cached state immediately. */
@@ -2956,6 +2980,27 @@ class HostModel(
         publishCache()
         persistLists()
         updated
+    }
+
+    /** Answers an in-session Bot target access card (`sessions.answerBotTargetAccess`). */
+    suspend fun answerBotTargetAccess(
+        sessionId: String,
+        entryId: String,
+        decision: BotTargetAccessDecision,
+        projectMode: BotHostProjectMode? = null,
+        projectPaths: List<String>? = null,
+        level: BotGrantLevel? = null,
+        registerProject: Boolean? = null,
+    ): Result<Unit> = runCatching {
+        client.answerBotTargetAccess(
+            sessionId = sessionId,
+            entryId = entryId,
+            decision = decision,
+            projectMode = projectMode,
+            projectPaths = projectPaths,
+            level = level,
+            registerProject = registerProject,
+        )
     }
 
     /** Creates a Bot webhook and returns its one-time signing secret (`bots.webhookCreate`). */
