@@ -242,6 +242,21 @@ object FilePath {
 
     fun name(path: String): String = path.substringAfterLast('/')
 
+    /** Joins a host folder path with a relative path, preserving POSIX or Windows separators. */
+    fun joinHostPath(baseDir: String, relativePath: String): String {
+        val rel = relativePath.trim()
+        val trimmedBase = baseDir.trim()
+        if (rel.isEmpty()) return trimmedBase
+        val isAbsolute = rel.startsWith("/") || rel.startsWith("\\") ||
+            (rel.length >= 2 && rel[1] == ':' && rel[0].isLetter())
+        if (isAbsolute || trimmedBase.isEmpty()) return rel
+        val useBackslash = trimmedBase.contains('\\') && !trimmedBase.contains('/')
+        val sep = if (useBackslash) "\\" else "/"
+        val cleanBase = trimmedBase.trimEnd('/', '\\')
+        val cleanRel = rel.trimStart('/', '\\').let { if (useBackslash) it.replace('/', '\\') else it }
+        return "$cleanBase$sep$cleanRel"
+    }
+
     /** 根目录文件返回空串 `""`。 */
     fun folder(path: String): String {
         val idx = path.lastIndexOf('/')
