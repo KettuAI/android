@@ -48,6 +48,14 @@ enum class ArtifactKind(val rawValue: String) {
     SLIDES("slides"),
 }
 
+/** Office file linked to an artifact when opened from a project document or deck. */
+@Serializable
+data class ArtifactOfficeFile(
+    val path: String,
+    val sync: Boolean = false,
+    val stopped: String? = null,
+)
+
 /** 主机返回的 Artifact 列表摘要项。 */
 @Serializable
 data class ArtifactSummary(
@@ -65,6 +73,10 @@ data class ArtifactSummary(
     val canvas: Boolean = false,
     /** 类型名，如 `"document"` 或 `"slides"`；普通网页为 null。 */
     val type: String? = null,
+    /** Relative file path in the project when a document is synced with a project file. */
+    val projectFile: String? = null,
+    /** Office file path in the project when the artifact was opened from one. */
+    val officeFile: ArtifactOfficeFile? = null,
 ) {
     val isCanvas: Boolean get() = canvas || pages >= 2
     val isImported: Boolean get() = sessionId == Artifacts.NO_SESSION
@@ -75,6 +87,34 @@ data class ArtifactSummary(
             "slides" -> ArtifactKind.SLIDES
             else -> if (isCanvas) ArtifactKind.CANVAS else ArtifactKind.WEB
         }
+
+    /**
+     * Resolves the real filesystem path on the host for "Copy path" (never the artifact title).
+     * Prefers linked project/Office file paths when present, falling back to the host folder path.
+     */
+    fun copyablePath(): String? {
+        val base = project.trim()
+        val linkedRelative = officeFile?.path?.trim()?.takeIf { it.isNotEmpty() }
+            ?: projectFile?.trim()?.takeIf { it.isNotEmpty() }
+        if (linkedRelative != null) {
+            return joinArtifactHostPath(base, linkedRelative)
+        }
+        return base.takeIf { it.isNotEmpty() }
+    }
+}
+
+/** Joins a host folder path with a relative path, preserving POSIX or Windows separators. */
+fun joinArtifactHostPath(baseDir: String, relativePath: String): String {
+    val rel = relativePath.trim()
+    if (rel.isEmpty()) return baseDir.trim()
+    val isAbsolute = rel.startsWith("/") || rel.startsWith("\\") ||
+        (rel.length >= 2 && rel[1] == ':' && rel[0].isLetter())
+    if (isAbsolute || baseDir.isBlank()) return rel
+    val useBackslash = baseDir.contains('\\') && !baseDir.contains('/')
+    val sep = if (useBackslash) "\\" else "/"
+    val cleanBase = baseDir.trim().trimEnd('/', '\\')
+    val cleanRel = rel.trimStart('/', '\\').let { if (useBackslash) it.replace('/', '\\') else it }
+    return "$cleanBase$sep$cleanRel"
 }
 
 /** 当前正在读取或编辑某个 Artifact 的会话活跃信息。 */
