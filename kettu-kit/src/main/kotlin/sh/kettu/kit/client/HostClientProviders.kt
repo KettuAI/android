@@ -1,8 +1,10 @@
 package sh.kettu.kit.client
 
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import sh.kettu.kit.core.HostRpcException
+import sh.kettu.kit.model.AgentDefaultProviderChoice
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.DiscoveredConfigProvider
 import sh.kettu.kit.model.HostModelProvider
@@ -16,6 +18,8 @@ import sh.kettu.kit.model.ProviderSyncModelsResult
 import sh.kettu.kit.model.ProviderTestInput
 import sh.kettu.kit.model.ProviderTestResult
 import sh.kettu.kit.model.ProviderUpdatePatch
+import sh.kettu.kit.model.SessionProviderSwitchResult
+import sh.kettu.kit.model.SessionProviderView
 
 // Model provider management RPCs (`providers.*` & `agentProviders.*`).
 
@@ -84,3 +88,31 @@ suspend fun HostClient.listAllAgentProviders(): Map<String, AgentProvidersConfig
 } catch (e: HostRpcException) {
     if (e.isMethodUnavailable) emptyMap() else throw e
 }
+
+suspend fun HostClient.setAgentDefaultProvider(
+    agentId: String,
+    choice: AgentDefaultProviderChoice?,
+): AgentProvidersConfig? = try {
+    call(
+        "agentProviders.setDefault",
+        buildJsonObject {
+            put("agentId", agentId)
+            put("choice", choice?.toJson() ?: JsonNull)
+        },
+    )
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) null else throw e
+}
+
+suspend fun HostClient.setSessionProvider(
+    sessionId: String,
+    provider: SessionProviderView?,
+    sameProtocol: Boolean = false,
+): SessionProviderSwitchResult = call(
+    "sessions.setProvider",
+    buildJsonObject {
+        put("sessionId", sessionId)
+        put("provider", provider?.toJson() ?: JsonNull)
+        if (sameProtocol) put("sameProtocol", true)
+    },
+)

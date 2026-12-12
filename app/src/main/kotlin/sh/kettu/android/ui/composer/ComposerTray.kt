@@ -119,6 +119,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
+import sh.kettu.android.app.SessionProviderNotice
 import sh.kettu.android.app.resolvePendingSwitchOptions
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
@@ -151,6 +152,7 @@ import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.client.searchMentions
 import sh.kettu.kit.model.ActiveSpeed
+import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.CardWindow
@@ -402,7 +404,9 @@ fun ComposerTray(
     val summary = sessionState.summary
     val agentId = view?.agentId ?: summary?.agentId ?: "claude-code"
     val projectFolder = summary?.folder ?: view?.projectPath ?: ""
-    val options = sessionState.configOptions
+    val options = remember(sessionState, hostState.providers, hostState.agentOptions) {
+        sessionState.resolvedConfigOptions(hostState.providers, hostState.agentOptions)
+    }
     val isRunning = sessionState.isRunning
     val isOnline = host.isOnline
     val isArchived = summary?.archivedAt != null || hostState.isSessionArchived(sessionState.ref.sessionId)
@@ -412,8 +416,22 @@ fun ComposerTray(
         summary?.isBotWork == true
 
     // Pending agent switch binds model, effort, speed, and mode controls to the target agent.
-    val switchTargetId = sessionState.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+    val rawSwitchTargetId = sessionState.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+    val switchTargetId = rawSwitchTargetId?.takeIf { it != agentId }
     val effectiveAgentId = switchTargetId ?: agentId
+    val activeProvider = sessionState.effectiveProvider
+    val activeProviderRecord = remember(activeProvider, hostState.providers) {
+        activeProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
+    }
+    val activeProviderName = remember(activeProvider, activeProviderRecord) {
+        activeProvider?.let { activeProviderRecord?.name ?: it.providerId }
+    }
+    val activeProviderModelName = remember(activeProvider, activeProviderRecord) {
+        activeProvider?.let { ap ->
+            val entry = activeProviderRecord?.models?.firstOrNull { it.id == ap.model }
+            AgentProviderRouting.displayModelName(ap.model, entry?.name)
+        }
+    }
     var loadingSwitchOptions by remember(switchTargetId) { mutableStateOf(false) }
     val pendingSwitchConfig = remember(
         switchTargetId,
@@ -887,6 +905,22 @@ fun ComposerTray(
                 onEditPrompt = { sessionModel.editQueuedPrompt(it) },
                 onRemovePrompt = { sessionModel.removeQueuedPrompt(it) },
             )
+        }
+
+        // 3.9 Pending next-turn or handoff provider switch banner
+        val providerNotice = sessionState.providerSwitchNotice
+        AnimatedVisibility(
+            visible = providerNotice != null && switchTargetId == null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            if (providerNotice != null) {
+                ProviderSwitchBanner(
+                    agentId = effectiveAgentId,
+                    notice = providerNotice,
+                    onUndo = { sessionModel.undoProviderSwitch() },
+                )
+            }
         }
 
         // 4. 换 Agent 确认横幅（含目标模型与推理强度摘要、Summarize context 开关与取消按钮）
@@ -1417,8 +1451,8 @@ fun ComposerTray(
                     )
                 }
 
-                // Right-aligned bare model chip (follows target agent while staging an agent switch)
-                val currentModelName = modelOption?.let { opt ->
+                // Right-aligned bare model chip (follows target agent and active custom provider)
+                val currentModelName = activeProviderModelName ?: modelOption?.let { opt ->
                     val curVal = (opt.value as? ConfigValue.Text)?.value
                     val choice = opt.choices?.firstOrNull { it.value == curVal }
                     if (choice != null) splitModelChoice(choice).first else opt.valueName
@@ -1428,6 +1462,7 @@ fun ComposerTray(
                 } else {
                     effortOption?.let(::shownEffortLabel)
                 }
+                val chipSpeed = if (activeProviderName != null) null else activeSpeed
 
                 BoxWithConstraints(
                     modifier = Modifier.weight(1f),
@@ -1438,7 +1473,8 @@ fun ComposerTray(
                         ModelComposerPill(
                             agentId = effectiveAgentId,
                             modelName = currentModelName,
-                            activeSpeed = activeSpeed,
+                            providerName = activeProviderName,
+                            activeSpeed = chipSpeed,
                             effortLabel = effortSuffix,
                             ultracodeOn = ultracodeOn,
                             compactSpeed = compactSpeed,
@@ -1447,7 +1483,7 @@ fun ComposerTray(
                             onClick = { showModelPicker = true },
                         )
                     }
-                    if (activeSpeed?.isSelect == true) {
+                    if (chipSpeed?.isSelect == true) {
                         HorizontalFitOrCompact(
                             availableWidth = availableWidth,
                             full = { modelChip(false) },
@@ -1500,6 +1536,10 @@ fun ComposerTray(
             isOnline = isOnline,
             loading = switchTargetId != null && loadingSwitchOptions,
             activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
+            activeProvider = activeProvider,
+            baseProvider = sessionState.baseProvider,
+            hasTurns = if (switchTargetId != null) false else sessionState.hasTurns,
+            onPickProvider = { selection -> sessionModel.selectProvider(selection) },
             onSetOption = { optId, value ->
                 if (switchTargetId != null) {
                     sessionModel.setPendingSwitchOption(optId, value)
@@ -3042,9 +3082,11 @@ internal fun formatModelAccessibilityLabel(
     modelName: String,
     activeSpeed: ActiveSpeed? = null,
     effortLabel: String? = null,
+    providerName: String? = null,
 ): String {
     val detail = buildList {
         add(modelName)
+        providerName?.takeIf { it.isNotBlank() }?.let { add(it) }
         activeSpeed?.label?.takeIf { it.isNotBlank() }?.let { add(it) }
         effortLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
     }.joinToString(", ")
@@ -3053,8 +3095,8 @@ internal fun formatModelAccessibilityLabel(
 
 /**
  * Bare composer model trigger (transparent at rest, subtle `colors.hover` fill only when pressed
- * or open): online agent mark, medium ink model name, optional speed indicator, muted effort or
- * Ultracode suffix, and always-visible trailing chevron.
+ * or open): online agent mark, medium ink model name, optional provider label, speed indicator,
+ * muted effort or Ultracode suffix, and always-visible trailing chevron.
  */
 @Composable
 internal fun ModelComposerPill(
@@ -3066,6 +3108,7 @@ internal fun ModelComposerPill(
     compactSpeed: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    providerName: String? = null,
     online: Boolean = true,
     open: Boolean = false,
     enabled: Boolean = true,
@@ -3077,6 +3120,7 @@ internal fun ModelComposerPill(
         modelName = modelName,
         activeSpeed = activeSpeed,
         effortLabel = if (ultracodeOn) "Ultracode" else effortLabel,
+        providerName = providerName,
     )
     val displayEffort = effortLabel?.takeIf { it.isNotBlank() }?.let(::compactComposerEffortLabel)
     val modelTextStyle = KettuType.facts.copy(
@@ -3124,6 +3168,15 @@ internal fun ModelComposerPill(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
+            if (!providerName.isNullOrBlank()) {
+                Text(
+                    text = "\u00B7 $providerName",
+                    style = effortTextStyle,
+                    color = colors.threadMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
             if (activeSpeed != null) {
                 SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
             }
@@ -3146,6 +3199,51 @@ internal fun ModelComposerPill(
             }
         }
         KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.threadFaint)
+    }
+}
+
+@Composable
+private fun ProviderSwitchBanner(
+    agentId: String,
+    notice: SessionProviderNotice,
+    onUndo: () -> Unit,
+) {
+    val colors = Palette.colors
+    val targetLabel = "${notice.targetProviderName} \u00B7 ${notice.targetModelName}"
+    val message = if (notice.mode == SessionProviderNotice.Mode.HANDOFF) {
+        KettuStrings.tf("Next message hands off to %@.", targetLabel)
+    } else {
+        KettuStrings.tf("Switches to %@ on next turn.", targetLabel)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.card)
+            .border(0.5.dp, colors.line, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AgentMark(agentId = agentId, size = 16.dp)
+        Text(
+            text = message,
+            style = KettuType.facts,
+            color = colors.ink2,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = KettuStrings.t("Undo"),
+            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+            color = colors.control,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onUndo)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+        )
     }
 }
 

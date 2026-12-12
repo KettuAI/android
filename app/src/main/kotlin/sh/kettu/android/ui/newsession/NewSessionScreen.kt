@@ -167,14 +167,19 @@ import sh.kettu.kit.client.gitStatus
 import sh.kettu.kit.client.kettuRoles
 import sh.kettu.kit.client.removeAttachment
 import sh.kettu.kit.client.searchMentions
+import sh.kettu.kit.client.setSessionProvider
 import sh.kettu.kit.client.star
 import sh.kettu.kit.client.starOpened
 import sh.kettu.kit.client.starState
 import sh.kettu.kit.client.startTask
 import sh.kettu.kit.client.workflows
 import sh.kettu.kit.client.worktreeSettings
+import sh.kettu.kit.model.AgentDefaultProviderChoice
+import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.SessionProviderArg
+import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.BranchList
 import sh.kettu.kit.model.BranchName
 import sh.kettu.kit.model.ConfigOption
@@ -246,6 +251,7 @@ private class NewSessionFormState(
     var agentNeedsChoice by mutableStateOf(false)
     var agentSwitchNote by mutableStateOf<String?>(null)
     var selectedAgentId by mutableStateOf(initialAgentId)
+    var draftProvider by mutableStateOf<SessionProviderArg?>(null)
 
     var hostRoles by mutableStateOf<List<KettuRole>>(emptyList())
     var activeRole by mutableStateOf<KettuRole?>(null)
@@ -310,6 +316,7 @@ private class NewSessionFormState(
     fun selectAgent(status: AgentStatus) {
         if (status.id != selectedAgentId || agentNeedsChoice) {
             selectedAgentId = status.id
+            draftProvider = null
             activeRole = null
             pendingRoleModel = null
             pendingRoleEffort = null
@@ -927,6 +934,8 @@ fun NewSessionScreen(
 
                 NewSessionComposerBar(
                     form = form,
+                    selectedHost = selectedHost,
+                    selectedHostState = selectedHostState,
                     onlineHosts = onlineHosts,
                     isOnline = isOnline,
                     returnToSend = ui.returnToSend,
@@ -1113,6 +1122,8 @@ private fun submitNewSession(
                     uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
                     pluginRefsSnapshot.forEach { add(UserContent.Ref(ContentRef.Plugin(it))) }
                 }
+                val providerArg = form.draftProvider
+                    ?: h.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
                 h.client.createSession(
                     agentId = agentId,
                     projectPath = effectiveProjectPath,
@@ -1121,6 +1132,7 @@ private fun submitNewSession(
                     preparedId = preparedId,
                     worktree = wt,
                     role = roleRef,
+                    provider = providerArg,
                 )
             }.onSuccess { created ->
                 if (preparedId != null && created.id == preparedId) {
@@ -1372,6 +1384,8 @@ private fun NewSessionBodyList(
 @Composable
 private fun NewSessionComposerBar(
     form: NewSessionFormState,
+    selectedHost: HostModel?,
+    selectedHostState: HostUiState?,
     onlineHosts: List<HostModel>,
     isOnline: Boolean,
     returnToSend: Boolean,
@@ -1676,6 +1690,19 @@ private fun NewSessionComposerBar(
                         }
                         pillsState.model != null && effectiveAgentId != null -> {
                             val modelPill = pillsState.model
+                            val activeNewProv = form.draftProvider?.viewOrNull
+                                ?: if (form.draftProvider == null) selectedHost?.defaultProviderView(effectiveAgentId) else null
+                            val activeNewProvRecord = activeNewProv?.let { ap ->
+                                selectedHostState?.providers?.firstOrNull { it.id == ap.providerId }
+                            }
+                            val activeNewProvName = activeNewProv?.let { activeNewProvRecord?.name ?: it.providerId }
+                            val activeNewProvModel = activeNewProv?.let { ap ->
+                                AgentProviderRouting.displayModelName(
+                                    ap.model,
+                                    activeNewProvRecord?.models?.firstOrNull { it.id == ap.model }?.name,
+                                )
+                            }
+                            val effectiveNewSpeed = if (activeNewProvName != null) null else modelPill.activeSpeed
                             BoxWithConstraints(
                                 modifier = Modifier.weight(1f),
                                 contentAlignment = Alignment.CenterEnd,
@@ -1684,8 +1711,9 @@ private fun NewSessionComposerBar(
                                 val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
                                     ModelComposerPill(
                                         agentId = effectiveAgentId,
-                                        modelName = modelPill.modelName,
-                                        activeSpeed = modelPill.activeSpeed,
+                                        modelName = activeNewProvModel ?: modelPill.modelName,
+                                        providerName = activeNewProvName,
+                                        activeSpeed = effectiveNewSpeed,
                                         effortLabel = modelPill.effortLabel,
                                         ultracodeOn = modelPill.ultracodeOn,
                                         compactSpeed = compactSpeed,
@@ -1694,7 +1722,7 @@ private fun NewSessionComposerBar(
                                         onClick = { form.activeSheet = NewSessionSheetKind.Model },
                                     )
                                 }
-                                if (modelPill.activeSpeed?.isSelect == true) {
+                                if (effectiveNewSpeed?.isSelect == true) {
                                     HorizontalFitOrCompact(
                                         availableWidth = availableWidth,
                                         full = { modelChip(false) },
@@ -1980,7 +2008,11 @@ private fun NewSessionModalSheets(
         }
         NewSessionSheetKind.Model -> {
             val aid = form.effectiveAgentId
-            if (selectedHost != null && aid != null && pillsState.modelSheetOptions.isNotEmpty()) {
+            if (selectedHost != null && aid != null &&
+                (pillsState.modelSheetOptions.isNotEmpty() || selectedHost.boundProviders(aid).isNotEmpty())
+            ) {
+                val activeNewProv = form.draftProvider?.viewOrNull
+                    ?: if (form.draftProvider == null) selectedHost.defaultProviderView(aid) else null
                 ModelPickerSheet(
                     agentId = aid,
                     host = selectedHost,
@@ -1988,6 +2020,61 @@ private fun NewSessionModalSheets(
                     running = false,
                     isOnline = isOnline,
                     loading = preparedState.isRefreshingOptions,
+                    activeProvider = activeNewProv,
+                    baseProvider = activeNewProv,
+                    hasTurns = false,
+                    onPickProvider = { selection ->
+                        val nextArg = if (selection.provider != null) {
+                            SessionProviderArg.Provider(
+                                SessionProviderView(
+                                    providerId = selection.provider.id,
+                                    model = selection.modelId,
+                                    protocol = selection.protocol,
+                                ),
+                            )
+                        } else {
+                            SessionProviderArg.Official
+                        }
+                        form.draftProvider = nextArg
+                        val agentCfg = selectedHost.agentProviderConfig(aid)
+                        if (selection.provider != null) {
+                            if (agentCfg.bindings.any { it.providerId == selection.provider.id }) {
+                                selectedHost.rememberAgentModelSelection(
+                                    aid,
+                                    AgentDefaultProviderChoice.provider(selection.provider.id, selection.modelId),
+                                )
+                            }
+                        } else {
+                            val modelOpt = pillsState.modelSheetOptions
+                                .firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+                            if (modelOpt != null) {
+                                preparedController.pickOption(
+                                    selectedHost,
+                                    aid,
+                                    modelOpt.id,
+                                    ConfigValue.Text(selection.modelId),
+                                )
+                            }
+                            if (agentCfg.defaultSelection?.isProvider == true || agentCfg.bindings.isNotEmpty()) {
+                                selectedHost.rememberAgentModelSelection(
+                                    aid,
+                                    AgentDefaultProviderChoice.official(selection.modelId),
+                                )
+                            }
+                        }
+                        val prepId = preparedState.preparedSessionId
+                        if (prepId != null) {
+                            scope.launch {
+                                runCatching {
+                                    selectedHost.client.setSessionProvider(
+                                        sessionId = prepId,
+                                        provider = nextArg.viewOrNull,
+                                        sameProtocol = false,
+                                    )
+                                }
+                            }
+                        }
+                    },
                     onSetOption = { optId, value ->
                         val opt = pillsState.modelSheetOptions.firstOrNull { it.id == optId }
                         val choice = opt?.choices?.firstOrNull { it.value == (value as? ConfigValue.Text)?.value }

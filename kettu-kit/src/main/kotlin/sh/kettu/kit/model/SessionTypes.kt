@@ -996,6 +996,7 @@ data class SessionSummary(
     /** 底层 Harness 自己的会话 ID，用于 CLI 恢复。 */
     val acpSessionId: String? = null,
     val model: String? = null,
+    val provider: SessionProviderView? = null,
     val pinnedAt: Double? = null,
     val archivedAt: Double? = null,
     /** 预热会话信息（首条消息发送前不展示在普通列表中）。 */
@@ -2719,6 +2720,10 @@ data class SessionView(
     val suggestion: String? = null,
     /** Library MCP servers added or changed since the agent attached, by display name. */
     val mcpChanged: List<String>? = null,
+    /** Active custom model provider for this session; null when using official account. */
+    val provider: SessionProviderView? = null,
+    /** Queued provider switch scheduled while a turn is running; null when idle or none queued. */
+    val pendingProvider: PendingSessionProvider? = null,
 ) {
     /** Waiting only on a background task rather than actively generating. */
     val isWaitingBackground: Boolean
@@ -2802,6 +2807,8 @@ private object SessionViewSerializer : KSerializer<SessionView> {
         value.waitingBackground?.let { map["waitingBackground"] = JsonPrimitive(it) }
         value.suggestion?.let { map["suggestion"] = JsonPrimitive(it) }
         value.mcpChanged?.let { map["mcpChanged"] = JsonArray(it.map { name -> JsonPrimitive(name) }) }
+        value.provider?.let { map["provider"] = ModelJson.encodeToJsonElement(it) }
+        value.pendingProvider?.let { map["pendingProvider"] = ModelJson.encodeToJsonElement(it) }
         jsonEncoder.encodeJsonElement(JsonObject(map))
     }
 
@@ -2847,6 +2854,8 @@ private object SessionViewSerializer : KSerializer<SessionView> {
             waitingBackground = obj.bool("waitingBackground"),
             suggestion = obj.str("suggestion"),
             mcpChanged = decodeNullableListLenient(obj, "mcpChanged"),
+            provider = decodeOptional(obj, "provider"),
+            pendingProvider = decodeOptional(obj, "pendingProvider"),
         )
     }
 }
@@ -3651,6 +3660,10 @@ sealed class HostEventMessage {
     data class McpToolsChanged(val serverId: String, val changes: SessionMcpToolChanges?) : HostEventMessage()
     /** An MCP server's OAuth connection state changed (`market.connectionChanged`). */
     data class MarketConnectionChanged(val change: MarketConnectionChange) : HostEventMessage()
+    /** Model provider definitions changed (`providers.changed`). */
+    data object ProvidersChanged : HostEventMessage()
+    /** One agent's model provider bindings or default selection changed (`agentProviders.changed`). */
+    data class AgentProvidersChanged(val agentId: String) : HostEventMessage()
     data class Other(val type: String, val json: JsonElement?) : HostEventMessage()
 
     companion object {
@@ -3755,6 +3768,8 @@ sealed class HostEventMessage {
                         Other(type, json)
                     }
                 }
+                "providers.changed" -> ProvidersChanged
+                "agentProviders.changed" -> AgentProvidersChanged(agentId = obj.str("agentId") ?: "")
                 else -> Other(type, json)
             }
         }
