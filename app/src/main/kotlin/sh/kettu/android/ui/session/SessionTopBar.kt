@@ -110,6 +110,7 @@ internal sealed interface SessionTitleSubtitle {
     @Immutable
     data class SubSession(
         val label: String,
+        val isSubagent: Boolean = false,
     ) : SessionTitleSubtitle
 
     @Immutable
@@ -176,7 +177,7 @@ internal fun resolveSessionTitleSubtitle(
             cleanParent != null -> KettuStrings.tf("Sub-session of %@", cleanParent)
             else -> KettuStrings.t("Sub-session")
         }
-        return SessionTitleSubtitle.SubSession(label = label)
+        return SessionTitleSubtitle.SubSession(label = label, isSubagent = isSubagent)
     }
 
     // Tier 3: Git branch + PR badge
@@ -309,10 +310,10 @@ private fun SessionTopBarFrame(
                 modifier = Modifier.weight(1f),
             )
 
-            // Symmetric trailing 48dp slot: 42dp circular glass More (...) button
+            // Symmetric trailing 48dp slot: 42dp circular glass Workbench panel button
             KettuGlassIconButton(
-                icon = KettuIcon.More,
-                contentDescription = KettuStrings.t("Panels"),
+                icon = KettuIcon.Panel,
+                contentDescription = KettuStrings.t("Workbench"),
                 onClick = onPanelsClick,
                 visualSize = 42.dp,
                 tint = colors.ink,
@@ -442,7 +443,11 @@ private fun SessionTitleLabel(
                 }
 
                 is SessionTitleSubtitle.SubSession -> {
-                    KettuIconView(icon = KettuIcon.Subsession, size = 11.dp, tint = colors.ink3)
+                    KettuIconView(
+                        icon = if (subtitle.isSubagent) KettuIcon.SideChat else KettuIcon.Subsession,
+                        size = 11.dp,
+                        tint = colors.ink3,
+                    )
                     Text(
                         text = subtitle.label,
                         style = KettuType.tag.copy(fontSize = 11.5.sp),
