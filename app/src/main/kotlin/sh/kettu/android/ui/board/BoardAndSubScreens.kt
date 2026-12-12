@@ -1566,9 +1566,9 @@ private fun RequestsOverviewCard(overview: ModelRequestsOverview?, fallbackCount
     val tokens = overview?.tokens
     val cells = listOf(
         KettuStrings.t("Requests") to (overview?.requests ?: fallbackCount).toString(),
-        KettuStrings.t("Input") to (tokens?.inputTotal?.let(::formatCompactInt) ?: "—"),
-        KettuStrings.t("Cached") to (tokens?.cacheRead?.let(::formatCompactInt) ?: "—"),
-        KettuStrings.t("Output") to (tokens?.output?.let(::formatCompactInt) ?: "—"),
+        KettuStrings.t("Input") to (tokens?.inputTotal?.let(::formatCompactCount) ?: "—"),
+        KettuStrings.t("Cached") to (tokens?.cacheRead?.let(::formatCompactCount) ?: "—"),
+        KettuStrings.t("Output") to (tokens?.output?.let(::formatCompactCount) ?: "—"),
         KettuStrings.t("Cost") to (overview?.costUsd?.let { String.format(Locale.US, "$%.3f", it) } ?: "—"),
     )
     KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)) {
@@ -1748,9 +1748,9 @@ private fun ModelRequestRowCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val tokenSummary = buildList {
-                    request.tokens.inputTotal?.let { add("In ${formatCompactInt(it)}") }
-                    request.tokens.cacheRead?.takeIf { it > 0 }?.let { add("Cache ${formatCompactInt(it)}") }
-                    request.tokens.output?.let { add("Out ${formatCompactInt(it)}") }
+                    request.tokens.inputTotal?.let { add("In ${formatCompactCount(it)}") }
+                    request.tokens.cacheRead?.takeIf { it > 0L }?.let { add("Cache ${formatCompactCount(it)}") }
+                    request.tokens.output?.let { add("Out ${formatCompactCount(it)}") }
                     add(durationText)
                 }.joinToString(" · ")
                 Text(
@@ -1861,8 +1861,16 @@ private fun formatShortClock(epochMs: Double): String {
     return fmt.format(Date(epochMs.toLong()))
 }
 
-private fun formatCompactInt(value: Int): String = when {
-    value >= 1_000_000 -> String.format(Locale.US, "%.1fM", value / 1_000_000.0)
-    value >= 1_000 -> String.format(Locale.US, "%.1fk", value / 1_000.0)
-    else -> value.toString()
+private fun formatCompactInt(value: Int): String = formatCompactCount(value.toLong())
+
+private fun formatCompactCount(value: Long): String {
+    val sign = if (value < 0L) "-" else ""
+    val absVal = kotlin.math.abs(value.toDouble())
+    return when {
+        absVal >= 1_000_000_000_000.0 -> String.format(Locale.US, "%s%.2fT", sign, absVal / 1_000_000_000_000.0)
+        absVal >= 1_000_000_000.0 -> String.format(Locale.US, "%s%.2fB", sign, absVal / 1_000_000_000.0)
+        absVal >= 1_000_000.0 -> String.format(Locale.US, "%s%.1fM", sign, absVal / 1_000_000.0)
+        absVal >= 1_000.0 -> String.format(Locale.US, "%s%.1fk", sign, absVal / 1_000.0)
+        else -> value.toString()
+    }
 }

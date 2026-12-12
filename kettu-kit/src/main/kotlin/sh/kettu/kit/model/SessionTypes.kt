@@ -81,8 +81,38 @@ internal fun parseFlexibleInt(primitive: JsonPrimitive?): Int? {
     }
 }
 
+internal object FlexibleLongSerializer : KSerializer<Long> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("FlexibleLong", PrimitiveKind.LONG)
+
+    override fun serialize(encoder: Encoder, value: Long) {
+        encoder.encodeLong(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Long {
+        val jsonDecoder = decoder as? JsonDecoder ?: return decoder.decodeLong()
+        val primitive = jsonDecoder.decodeJsonElement() as? JsonPrimitive
+            ?: throw SerializationException("Expected JSON number for FlexibleLong")
+        return parseFlexibleLong(primitive)
+            ?: throw SerializationException("Expected JSON number for FlexibleLong, got: ${primitive.content}")
+    }
+}
+
+internal fun parseFlexibleLong(primitive: JsonPrimitive?): Long? {
+    if (primitive == null || primitive is JsonNull || primitive.isString) return null
+    primitive.longOrNull?.let { return it }
+    val dbl = primitive.doubleOrNull?.takeIf { it.isFinite() } ?: return null
+    return when {
+        dbl >= Long.MAX_VALUE.toDouble() -> Long.MAX_VALUE
+        dbl <= Long.MIN_VALUE.toDouble() -> Long.MIN_VALUE
+        else -> dbl.roundToLong()
+    }
+}
+
 internal fun JsonElement?.flexInt(key: String): Int? =
     parseFlexibleInt((this as? JsonObject)?.get(key) as? JsonPrimitive)
+
+internal fun JsonElement?.flexLong(key: String): Long? =
+    parseFlexibleLong((this as? JsonObject)?.get(key) as? JsonPrimitive)
 
 // ============================================================================
 // 主机信息与系统负载（对照 HostInfo.swift / HostLoad.swift）
@@ -2501,14 +2531,14 @@ data class PromptCacheDrop(
     val at: Double,
     val baselineShare: Double,
     val currentShare: Double,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val baselineCacheRead: Int,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val currentCacheRead: Int,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val currentTotalInput: Int,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val missedTokens: Int,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val baselineCacheRead: Long,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val currentCacheRead: Long,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val currentTotalInput: Long,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val missedTokens: Long,
     val reason: Reason? = null,
     val extraCostUsd: Double? = null,
 ) {
@@ -2533,21 +2563,21 @@ private object PromptCacheDropReasonSerializer : KSerializer<PromptCacheDrop.Rea
         PromptCacheDrop.Reason.fromRaw(decoder.decodeString())
 }
 
-/** Cumulative token totals reported for a session. */
+/** Cumulative token totals reported for a session (64-bit to avoid overflow on long sessions). */
 @Serializable
 data class TokenTotals(
-    @Serializable(with = FlexibleIntSerializer::class)
-    val total: Int = 0,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val input: Int = 0,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val output: Int = 0,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val thought: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val cacheRead: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val cacheWrite: Int? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val total: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val input: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val output: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val thought: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheRead: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite: Long? = null,
 )
 
 /** Context window usage and cost totals for a session. */
@@ -2836,8 +2866,8 @@ data class OutputSpeed(
 ) {
     @Serializable
     data class Sample(
-        @Serializable(with = FlexibleIntSerializer::class)
-        val tokens: Int,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val tokens: Long,
         val ms: Double,
         val approx: Boolean = false,
         val firstTokenMs: Double? = null,
@@ -2852,13 +2882,13 @@ data class OutputSpeed(
 
     @Serializable
     data class Totals(
-        @Serializable(with = FlexibleIntSerializer::class)
-        val tokens: Int,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val tokens: Long,
         val ms: Double,
-        @Serializable(with = FlexibleIntSerializer::class)
-        val requests: Int,
-        @Serializable(with = FlexibleIntSerializer::class)
-        val approx: Int = 0,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val requests: Long,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val approx: Long = 0L,
         val since: Double? = null,
     ) {
         val rate: Double get() = if (ms > 0.0) tokens.toDouble() * 1000.0 / ms else 0.0
@@ -2869,37 +2899,37 @@ data class OutputSpeed(
 @Serializable
 data class LastRequest(
     val at: Double,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val input: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val cacheRead: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val cacheWrite: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val output: Int? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val input: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheRead: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val output: Long? = null,
     val ms: Double? = null,
 )
 
 /** Per-request token breakdown. */
 @Serializable
 data class RequestTokens(
-    @Serializable(with = FlexibleIntSerializer::class)
-    val input: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val cacheRead: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val cacheWrite: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val cacheWrite1h: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val output: Int? = null,
-    @Serializable(with = FlexibleIntSerializer::class)
-    val reasoning: Int? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val input: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheRead: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite1h: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val output: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val reasoning: Long? = null,
 ) {
-    /** 全部输入 Token（含缓存读/写）；均未知时为 null。 */
-    val inputTotal: Int?
+    /** Total input tokens including cache reads and writes, or null when none are reported. */
+    val inputTotal: Long?
         get() = if (input == null && cacheRead == null && cacheWrite == null) null
-        else (input ?: 0) + (cacheRead ?: 0) + (cacheWrite ?: 0)
+        else (input ?: 0L) + (cacheRead ?: 0L) + (cacheWrite ?: 0L)
 }
 
 /** 会话发往模型的一次请求记录。 */
