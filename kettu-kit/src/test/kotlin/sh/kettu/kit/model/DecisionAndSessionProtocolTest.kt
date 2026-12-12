@@ -462,4 +462,37 @@ class DecisionAndSessionProtocolTest {
         )
         assertEquals("e-del-1", entryId)
     }
+
+    @Test
+    fun `resolves inherited boolean defaultValue for ConfigOption`() {
+        val inheritedOn = KettuJson.decodeFromString<ConfigOption>(
+            """{"id":"__ultracode","name":"Ultracode","category":"other","type":"boolean","value":"default","defaultValue":true}""",
+        )
+        val inheritedOff = KettuJson.decodeFromString<ConfigOption>(
+            """{"id":"__ultracode","name":"Ultracode","category":"other","type":"boolean","value":"default","defaultValue":false}""",
+        )
+        val inheritedUnknown = KettuJson.decodeFromString<ConfigOption>(
+            """{"id":"__ultracode","name":"Ultracode","category":"other","type":"boolean","value":"default","defaultValue":null}""",
+        )
+        val explicitOffOverDefaultOn = KettuJson.decodeFromString<ConfigOption>(
+            """{"id":"__ultracode","name":"Ultracode","category":"other","type":"boolean","value":false,"defaultValue":true}""",
+        )
+
+        assertEquals(true, inheritedOn.defaultValue)
+        assertEquals(true, inheritedOn.booleanValue)
+        assertTrue(inheritedOn.isBooleanOn)
+        assertEquals("On", inheritedOn.valueName)
+
+        assertEquals(false, inheritedOff.defaultValue)
+        assertEquals(false, inheritedOff.booleanValue)
+        assertFalse(inheritedOff.isBooleanOn)
+        assertEquals("Off", inheritedOff.valueName)
+
+        assertNull(inheritedUnknown.defaultValue)
+        assertNull(inheritedUnknown.booleanValue)
+        assertFalse(inheritedUnknown.isBooleanOn)
+
+        assertEquals(false, explicitOffOverDefaultOn.booleanValue)
+        assertFalse(explicitOffOverDefaultOn.isBooleanOn)
+    }
 }

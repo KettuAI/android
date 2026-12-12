@@ -447,7 +447,7 @@ fun ComposerTray(
     val activeSpeed = remember(effectiveOptions) { effectiveOptions.activeSpeed() }
     val ultracodeOn = remember(effectiveOptions) {
         effectiveOptions.switches().any {
-            it.id.contains("ultra", ignoreCase = true) && (it.value as? ConfigValue.Bool)?.value == true
+            it.id.contains("ultra", ignoreCase = true) && it.isBooleanOn
         }
     }
 
@@ -1819,7 +1819,7 @@ internal fun formatPendingSwitchConfigSummary(options: List<ConfigOption>): Stri
         if (choice != null) splitModelChoice(choice).first else opt.valueName
     }?.takeIf { it.isNotBlank() }
     val ultracodeOn = options.switches().any {
-        it.id.contains("ultra", ignoreCase = true) && (it.value as? ConfigValue.Bool)?.value == true
+        it.id.contains("ultra", ignoreCase = true) && it.isBooleanOn
     }
     val effortOpt = options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
     val effortLabel = if (ultracodeOn) {

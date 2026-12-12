@@ -346,7 +346,7 @@ fun ModelPickerSheet(
     val switchOptions = remember(options) { options.switches() }
     val ultracodeOn = remember(switchOptions) {
         switchOptions.any {
-            it.id.contains("ultra", ignoreCase = true) && (it.value as? ConfigValue.Bool)?.value == true
+            it.id.contains("ultra", ignoreCase = true) && it.isBooleanOn
         }
     }
 
@@ -762,7 +762,7 @@ fun ModelPickerSheet(
 
                             // Boolean switches such as Fast mode / Ultracode
                             switchOptions.forEach { opt ->
-                                val checked = (opt.value as? ConfigValue.Bool)?.value == true
+                                val checked = opt.isBooleanOn
                                 val isUltra = opt.id.contains("ultra", ignoreCase = true)
                                 val locked = !isOnline || (opt.idleOnly == true && running)
                                 val icon = when {

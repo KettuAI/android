@@ -1434,6 +1434,8 @@ data class ConfigOption(
     val value: ConfigValue,
     val choices: List<Choice>? = null,
     val idleOnly: Boolean? = null,
+    /** Inherited value of a boolean switch when `value` is `"default"`; null until resolved. */
+    val defaultValue: Boolean? = null,
 ) {
     @Serializable(with = ConfigCategorySerializer::class)
     enum class Category(val rawValue: String) {
@@ -1470,6 +1472,16 @@ data class ConfigOption(
 
     /** True when this option is a boolean switch. */
     val isBoolean: Boolean get() = type == "boolean"
+
+    /** Effective value of a boolean switch, resolving `"default"` through [defaultValue]. */
+    val booleanValue: Boolean?
+        get() = when (value) {
+            is ConfigValue.Bool -> value.value
+            is ConfigValue.Text -> if (value.value == "default") defaultValue else null
+        }
+
+    /** True when a boolean switch is effectively on. */
+    val isBooleanOn: Boolean get() = booleanValue == true
 
     /** True when this option is a select with at least one available choice. */
     val isSelect: Boolean get() = type == "select" && !choices.isNullOrEmpty()
@@ -1518,7 +1530,7 @@ data class ConfigOption(
                     isSelect = true,
                 )
             }
-            if (isFast && (value as? ConfigValue.Bool)?.value == true) {
+            if (isFast && isBooleanOn) {
                 return ActiveSpeed(
                     tier = ActiveSpeed.Tier.FAST,
                     label = name,
@@ -1536,9 +1548,14 @@ data class ConfigOption(
 
     /** Human-readable display name for the active value. */
     val valueName: String
-        get() = when (value) {
-            is ConfigValue.Bool -> if (value.value) "On" else "Off"
-            is ConfigValue.Text -> choices?.firstOrNull { it.value == value.value }?.name ?: value.value
+        get() {
+            if (isBoolean) {
+                booleanValue?.let { return if (it) "On" else "Off" }
+            }
+            return when (value) {
+                is ConfigValue.Bool -> if (value.value) "On" else "Off"
+                is ConfigValue.Text -> choices?.firstOrNull { it.value == value.value }?.name ?: value.value
+            }
         }
 
     companion object {

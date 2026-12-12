@@ -622,7 +622,7 @@ fun BotChatScreen(
     }
     val ultracodeOn = remember(resolvedModelOptions) {
         resolvedModelOptions.switches().any {
-            it.id.contains("ultra", ignoreCase = true) && (it.value as? ConfigValue.Bool)?.value == true
+            it.id.contains("ultra", ignoreCase = true) && it.isBooleanOn
         }
     }
     val resolvedModeOption = remember(
