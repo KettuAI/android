@@ -175,6 +175,7 @@ import sh.kettu.kit.model.PluginMentionRef
 import sh.kettu.kit.model.PluginMentionResult
 import sh.kettu.kit.model.PluginRefSource
 import sh.kettu.kit.model.PluginText
+import sh.kettu.kit.model.PromptCachePhase
 import sh.kettu.kit.model.PromptSuggestion
 import sh.kettu.kit.model.PullRequest
 import sh.kettu.kit.model.ReturnKeyAction
@@ -505,6 +506,24 @@ fun ComposerTray(
         onFilesPicked = { uris -> uploadPickedUris(uris, AttachmentPickMode.FILE) },
         onLauncherUnavailable = { msg -> host.reportActionError(msg) },
     )
+    val cameraPicker = rememberCameraAttachmentPicker(
+        onPhotoCaptured = { uri, cleanup ->
+            val appContext = context.applicationContext
+            sessionModel.attachBatch(
+                loads = listOf(
+                    suspend {
+                        try {
+                            withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, AttachmentPickMode.IMAGE) }
+                        } finally {
+                            cleanup()
+                        }
+                    },
+                ),
+                onAdded = { haptics.contextClick() },
+            )
+        },
+        onError = { msg -> host.reportActionError(msg) },
+    )
 
     // 显式维护 TextFieldValue（含选区与 IME composing），并在外部草稿变化时当帧同步，避免 1 帧滞后与光标停留在旧前缀
     val rawDraft = sessionState.draft
@@ -673,6 +692,36 @@ fun ComposerTray(
         (sessionState.sentHistory + fromThread).distinct().take(40)
     }
 
+    // 当前会话原智能体（上下文、流式插话与 Prompt 缓存归属始终保持原智能体）
+    val currentAgent = remember(agentId, hostState.agents) {
+        hostState.agents.firstOrNull { it.id == agentId }
+    }
+    val composerAgent = remember(effectiveAgentId, hostState.agents) {
+        hostState.agents.firstOrNull { it.id == effectiveAgentId }
+    }
+
+    val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
+        resolvePromptCacheSnapshot(
+            session = view,
+            summary = summary,
+            account = currentAgent?.account,
+        )
+    }
+    var cacheNowMs by remember(promptCacheSnapshot.expiry) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(promptCacheSnapshot.expiry) {
+        val expiry = promptCacheSnapshot.expiry ?: return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis()
+            cacheNowMs = now
+            val waitMs = nextPromptCacheTickDelayMs(expiry, now) ?: break
+            delay(waitMs)
+        }
+    }
+    var dismissedExpiredCacheAtMs by remember(sessionState.ref.sessionId) { mutableStateOf<Long?>(null) }
+    var summarizeBeforeExpiredSend by remember(sessionState.ref.sessionId) { mutableStateOf(false) }
+
     // 计算当前是否可发送
     val hasPayload = if (leadingBotHandoff != null) hasBotHandoffBody else sessionState.hasDraftPayload
     val uploading = sessionState.uploading > 0
@@ -682,9 +731,48 @@ fun ComposerTray(
     val effectiveRunningMode = runningSendMode.effectiveMode(supportsSteering = supportsSteering)
     val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
 
+    val expiredCacheExpiry = promptCacheSnapshot.expiry?.takeIf {
+        it.phaseAt(cacheNowMs) == PromptCachePhase.EXPIRED
+    }
+    val cachePopShown = expiredCacheExpiry != null &&
+        dismissedExpiredCacheAtMs != expiredCacheExpiry.expiresAtMs &&
+        hasPayload &&
+        switchTargetId == null &&
+        !isRunning &&
+        !isArchived &&
+        isOnline &&
+        promptCacheSnapshot.cachedContextTokens > 0
+
+    fun maybeSummarizeAndSend(runningMode: RunningSendMode?, steerNow: Boolean) {
+        val shouldSummarize = summarizeBeforeExpiredSend && cachePopShown && switchTargetId == null && !isRunning
+        summarizeBeforeExpiredSend = false
+        if (shouldSummarize) {
+            expiredCacheExpiry?.let { dismissedExpiredCacheAtMs = it.expiresAtMs }
+            val hasCompact = availableCommands.any { it.name == "compact" }
+            if (hasCompact) {
+                scope.launch {
+                    runCatching {
+                        host.client.queue(sessionState.ref.sessionId, listOf(UserContent.Text("/compact")))
+                    }
+                    sessionModel.send(runningMode = RunningSendMode.QUEUE)
+                }
+                return
+            }
+            val trimmed = draft.trim()
+            if (trimmed.isNotEmpty()) {
+                applyProgrammaticDraft("First summarize the earlier conversation concisely, then handle this request:\n\n$trimmed")
+            }
+        }
+        if (runningMode != null) {
+            sessionModel.send(runningMode = runningMode)
+        } else {
+            sessionModel.send(steerNow = steerNow)
+        }
+    }
+
     fun dispatchSend(steerNow: Boolean = false) {
         if (!hasPayload || isArchived || uploading) return
-        sessionModel.send(steerNow = steerNow)
+        maybeSummarizeAndSend(runningMode = null, steerNow = steerNow)
     }
 
     fun dispatchDefaultSend() {
@@ -692,16 +780,8 @@ fun ComposerTray(
         if (isRunning) {
             sessionModel.send(runningMode = runningSendMode)
         } else {
-            sessionModel.send(steerNow = false)
+            maybeSummarizeAndSend(runningMode = null, steerNow = false)
         }
-    }
-
-    // 当前会话原智能体（上下文、流式插话与 Prompt 缓存归属始终保持原智能体）
-    val currentAgent = remember(agentId, hostState.agents) {
-        hostState.agents.firstOrNull { it.id == agentId }
-    }
-    val composerAgent = remember(effectiveAgentId, hostState.agents) {
-        hostState.agents.firstOrNull { it.id == effectiveAgentId }
     }
     // 待切换智能体时若本地尚未缓存目标智能体的启动配置，在线拉取一次以供模型/推理强度选择与限额池匹配
     LaunchedEffect(switchTargetId, isOnline, hostState.agentOptions) {
@@ -939,6 +1019,27 @@ fun ComposerTray(
             )
         }
 
+        // 6.5 Prompt cache expired notice with optional "Summarize first" toggle (matches iOS CacheExpiredPop)
+        AnimatedVisibility(
+            visible = cachePopShown,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            val exp = expiredCacheExpiry
+            if (exp != null) {
+                CacheExpiredNoticeCard(
+                    tokens = promptCacheSnapshot.cachedContextTokens,
+                    estimate = exp.estimate,
+                    summarizeFirst = summarizeBeforeExpiredSend,
+                    onSummarizeFirstChange = { summarizeBeforeExpiredSend = it },
+                    onDismiss = {
+                        dismissedExpiredCacheAtMs = exp.expiresAtMs
+                        summarizeBeforeExpiredSend = false
+                    },
+                )
+            }
+        }
+
         // 7. Concentric 30dp / 25dp Liquid Glass composer tray with nested footer info row
         val projectPath = summary?.projectPath ?: view?.projectPath ?: ""
         val isScratch = summary?.scratch == true
@@ -948,25 +1049,6 @@ fun ComposerTray(
         val resolvedProjectName = resolvedProject?.name
         val resolvedProjectIcon = resolvedProject?.icon
         val resolvedProjectIsRepo = resolvedProject?.isRepository == true
-        val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
-            resolvePromptCacheSnapshot(
-                session = view,
-                summary = summary,
-                account = currentAgent?.account,
-            )
-        }
-        var cacheNowMs by remember(promptCacheSnapshot.expiry) {
-            mutableLongStateOf(System.currentTimeMillis())
-        }
-        LaunchedEffect(promptCacheSnapshot.expiry) {
-            val expiry = promptCacheSnapshot.expiry ?: return@LaunchedEffect
-            while (true) {
-                val now = System.currentTimeMillis()
-                cacheNowMs = now
-                val waitMs = nextPromptCacheTickDelayMs(expiry, now) ?: break
-                delay(waitMs)
-            }
-        }
         // 底栏限额胶囊：待切换智能体时跟随目标智能体及其模型池，避免与旧智能体限额错配
         val pendingModelOption = if (switchTargetId != null) modelOption else null
         val tightestLimitWindow = remember(
@@ -1327,6 +1409,7 @@ fun ComposerTray(
                         modeName = modeName,
                         open = showModePicker,
                         enabled = !isArchived,
+                        showShortLabel = true,
                         onClick = {
                             haptics.contextClick()
                             showModePicker = true
@@ -1466,6 +1549,11 @@ fun ComposerTray(
             hasCommands = availableCommands.isNotEmpty(),
             hasHistory = combinedHistory.isNotEmpty(),
             hasProjectFolder = projectFolder.isNotBlank(),
+            canCapturePhoto = cameraPicker.isAvailable,
+            onTakePhoto = {
+                showPlusSheet = false
+                cameraPicker.capturePhoto()
+            },
             onPickImage = {
                 showPlusSheet = false
                 attachmentPickers.pickImages()
@@ -2574,14 +2662,75 @@ internal fun ComposerModeIconButton(
     modeName: String,
     open: Boolean = false,
     enabled: Boolean = true,
+    showShortLabel: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val dangerous = isFullAccessMode(modeValue, modeName)
     val a11yLabel = KettuStrings.tf("Mode, %@", modeName)
+    val shortLabel = remember(modeValue, modeName, KettuStrings.currentLocale) {
+        compactModeLabel(modeName.ifBlank { modeValue })
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+
+    if (showShortLabel && shortLabel.isNotBlank()) {
+        val tint = if (dangerous) colors.dangerStrong else colors.ink2
+        val bg = when {
+            isPressed || open -> colors.hover
+            dangerous -> colors.dangerTint
+            else -> Color.Transparent
+        }
+        Box(
+            modifier = modifier
+                .height(40.dp)
+                .alpha(if (enabled) 1f else 0.45f)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = a11yLabel
+                    role = Role.Button
+                }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(34.dp)
+                    .kettuPressScale(
+                        pressedScale = 0.94f,
+                        enabled = enabled,
+                        interactionSource = interactionSource,
+                    )
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(bg)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                KettuIconView(
+                    icon = permissionModeIcon(modeValue, modeName),
+                    size = 16.dp,
+                    tint = tint,
+                )
+                Text(
+                    text = shortLabel,
+                    style = KettuType.facts.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = tint,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        return
+    }
 
     Box(
         modifier = modifier
@@ -3870,6 +4019,8 @@ private fun ComposerPlusSheet(
     hasCommands: Boolean,
     hasHistory: Boolean,
     hasProjectFolder: Boolean,
+    canCapturePhoto: Boolean = false,
+    onTakePhoto: (() -> Unit)? = null,
     onPickImage: () -> Unit,
     onPickFile: () -> Unit,
     onMentionProjectFile: () -> Unit,
@@ -3900,6 +4051,14 @@ private fun ComposerPlusSheet(
                 color = colors.ink3,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             )
+            if (canCapturePhoto && onTakePhoto != null) {
+                PlusSheetActionRow(
+                    icon = KettuIcon.Camera,
+                    title = KettuStrings.t("Take photo"),
+                    subtitle = KettuStrings.t("Take a photo with the camera"),
+                    onClick = onTakePhoto,
+                )
+            }
             PlusSheetActionRow(
                 icon = KettuIcon.Image,
                 title = KettuStrings.t("Photo library"),
@@ -4302,8 +4461,123 @@ internal fun compactModeLabel(raw: String): String {
         "bypass" in lower || "full" in lower || "danger" in lower -> KettuStrings.t("Bypass")
         "accept" in lower && "edit" in lower -> KettuStrings.t("Auto-edit")
         "plan" in lower -> KettuStrings.t("Plan")
-        "default" in lower || "ask" in lower -> KettuStrings.t("Ask (permission)")
+        "default" in lower || "ask" in lower -> KettuStrings.t("Ask")
         else -> raw
+    }
+}
+
+/**
+ * Floating notice shown above the composer when the session prompt cache has expired and the user
+ * has drafted a message, with an optional "Summarize first" switch matching iOS `CacheExpiredPop`.
+ */
+@Composable
+private fun CacheExpiredNoticeCard(
+    tokens: Int,
+    estimate: Boolean,
+    summarizeFirst: Boolean,
+    onSummarizeFirstChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Palette.colors
+    val tokenLabel = remember(tokens) {
+        when {
+            tokens >= 1_000_000 -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
+            tokens >= 1_000 -> "${(tokens / 1000.0).roundToInt()}k"
+            else -> tokens.toString()
+        }
+    }
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 6.dp)
+            .kettuRaised(
+                raise = KettuRaise.Popover,
+                shape = shape,
+                fill = colors.raised,
+                borderColor = colors.line,
+            )
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            KettuIconView(
+                icon = KettuIcon.Timer,
+                size = 17.dp,
+                tint = colors.warning,
+                modifier = Modifier.padding(top = 1.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = if (estimate) {
+                        KettuStrings.t("Prompt cache probably expired")
+                    } else {
+                        KettuStrings.t("Prompt cache expired")
+                    },
+                    style = KettuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                )
+                Text(
+                    text = if (estimate) {
+                        KettuStrings.tf(
+                            "If it has expired, the next message reads about %@ tokens again at full price.",
+                            tokenLabel,
+                        )
+                    } else {
+                        KettuStrings.tf(
+                            "The next message reads about %@ tokens again at full price.",
+                            tokenLabel,
+                        )
+                    },
+                    style = KettuType.facts.copy(fontSize = 13.5.sp),
+                    color = colors.ink2,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(icon = KettuIcon.Close, size = 14.dp, tint = colors.ink3)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 27.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = KettuStrings.t("Summarize first"),
+                    style = KettuType.facts.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                )
+                Text(
+                    text = KettuStrings.t("Compacts the conversation before sending"),
+                    style = KettuType.tag.copy(fontSize = 12.sp),
+                    color = colors.ink3,
+                )
+            }
+            KettuSwitch(
+                checked = summarizeFirst,
+                onCheckedChange = onSummarizeFirstChange,
+            )
+        }
     }
 }
 
