@@ -177,6 +177,7 @@ import sh.kettu.kit.model.PluginMentionDecl
 import sh.kettu.kit.model.PluginRefSource
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
+import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionDraft
 import sh.kettu.kit.model.SessionSummary
@@ -806,6 +807,7 @@ class HostModel(
             scheduleRefresh()
             scheduleUpdateAdminRefresh()
             app?.onHostConnectedForPairing(this)
+            app?.onHostConnectedForThemes(this)
         }
     }
 
@@ -1012,6 +1014,7 @@ class HostModel(
             maybeBackfillDaemonAccount()
             preloadNotificationChoicesIfNeeded()
             app?.onHostConnectedForPairing(this)
+            app?.onHostConnectedForThemes(this)
         } else {
             botScreens.disconnected()
             daemonBackfillJob?.cancel()
@@ -1313,6 +1316,7 @@ class HostModel(
                         is HostAdminEvent.UpdatesChanged -> applyUpdateStatus(adminEvent.status)
                         is HostAdminEvent.SettingsChanged -> applyCloudEnabled(adminEvent.settings.cloudEnabled)
                         is HostAdminEvent.DiagnosticsChanged -> applyDiagnosticsStatus(adminEvent.status)
+                        is HostAdminEvent.ThemesChanged -> app?.onHostThemesChanged(this@HostModel, adminEvent.themes)
                         is HostAdminEvent.Discovery,
                         is HostAdminEvent.DeviceJoined,
                         -> app?.onHostAdminPairingEvent(this@HostModel, adminEvent)
@@ -1590,6 +1594,24 @@ class HostModel(
      * with the notification; Deny reads the request's own options first, since agents name them
      * differently. An answer that does not get through is said in a notification of its own.
      */
+    /** Sends an inline notification question reply or concise option choice to this computer. */
+    fun answerQuestionFromNotification(sessionId: String, requestId: String, answer: QuestionAnswer) {
+        val computerName = _state.value.name
+        answers.send(
+            sessionId = sessionId,
+            requestId = requestId,
+            allows = false,
+            call = { it.respondToQuestions(sessionId, requestId, listOf(answer)) },
+            onFailed = {
+                app?.notifications?.showAnswerNotSent(
+                    hostId = id,
+                    sessionId = sessionId,
+                    text = KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName),
+                )
+            },
+        )
+    }
+
     fun answerFromNotification(sessionId: String, requestId: String, allowOptionId: String?, allow: Boolean) {
         val notSent = { words: String -> app?.notifications?.showAnswerNotSent(id, sessionId, words) }
         // A notification posted before verification was turned on may still offer Allow.

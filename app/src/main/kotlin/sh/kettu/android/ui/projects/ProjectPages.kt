@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.projects
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -398,8 +398,13 @@ fun ProjectPageScreen(
                 worktreesCount = worktreesByPath.size,
                 onBack = onBack,
                 onOpenPanel = { kind ->
-                    val sid = currentItem.panelSession?.id ?: return@ProjectTopBar
-                    onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), kind))
+                    val sid = currentItem.panelSession?.id
+                    val path = activePath
+                    if (sid != null) {
+                        onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), kind))
+                    } else if (path != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
+                        onNavigate(AppRoute.ProjectPanel(host.id, path, kind))
+                    }
                 },
                 onImportSessions = { importingOpen = true },
                 onOpenTerminal = {
@@ -899,7 +904,7 @@ private fun ProjectTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.app)
-            .statusBarsPadding(),
+            .topSafeInsetPadding(),
     ) {
         Row(
             modifier = Modifier
@@ -1170,25 +1175,25 @@ private fun ProjectTopBar(
                             )
                             if (project != null) {
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                                DropdownMenuItem(
+                                    text = { Text(KettuStrings.t("Files"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                    leadingIcon = { KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.ink) },
+                                    enabled = online,
+                                    onClick = {
+                                        onMoreMenuChange(false)
+                                        onOpenPanel(SessionPanelKind.Files)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(KettuStrings.t("Changes"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                    leadingIcon = { KettuIconView(icon = KettuIcon.Branch, size = 16.dp, tint = colors.ink) },
+                                    enabled = online,
+                                    onClick = {
+                                        onMoreMenuChange(false)
+                                        onOpenPanel(SessionPanelKind.Changes)
+                                    },
+                                )
                                 if (hasPanelSession) {
-                                    DropdownMenuItem(
-                                        text = { Text(KettuStrings.t("Files"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.ink) },
-                                        enabled = online,
-                                        onClick = {
-                                            onMoreMenuChange(false)
-                                            onOpenPanel(SessionPanelKind.Files)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(KettuStrings.t("Changes"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.Branch, size = 16.dp, tint = colors.ink) },
-                                        enabled = online,
-                                        onClick = {
-                                            onMoreMenuChange(false)
-                                            onOpenPanel(SessionPanelKind.Changes)
-                                        },
-                                    )
                                     DropdownMenuItem(
                                         text = { Text(KettuStrings.t("Artifacts"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                                         leadingIcon = { KettuIconView(icon = KettuIcon.Artifacts, size = 16.dp, tint = colors.ink) },
@@ -1198,8 +1203,8 @@ private fun ProjectTopBar(
                                             onOpenPanel(SessionPanelKind.Artifacts)
                                         },
                                     )
-                                    HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                                 }
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                                 DropdownMenuItem(
                                     text = { Text(KettuStrings.t("Import sessions…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                                     leadingIcon = { KettuIconView(icon = KettuIcon.Download, size = 16.dp, tint = colors.ink) },
@@ -2122,7 +2127,7 @@ fun ProjectWorktreeSettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
-            .statusBarsPadding()
+            .topSafeInsetPadding()
             .navigationBarsPadding(),
     ) {
         // Top bar
@@ -2388,7 +2393,7 @@ fun ProjectWorktreesScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
-            .statusBarsPadding()
+            .topSafeInsetPadding()
             .navigationBarsPadding(),
     ) {
         Row(

@@ -314,7 +314,7 @@ fun SessionWorkbenchContent(
                     } else if (effectiveSummary.changedFilesCount > 0) {
                         KettuStrings.tf("%lld files", effectiveSummary.changedFilesCount)
                     } else {
-                        KettuStrings.t("Clean")
+                        KettuStrings.t("Clean (git)")
                     },
                     dimmed = !hasProject,
                 ),

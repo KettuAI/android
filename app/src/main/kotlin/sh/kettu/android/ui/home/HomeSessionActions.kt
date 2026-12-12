@@ -688,7 +688,7 @@ internal fun HomeProjectContextMenu(
             )
         }
 
-        if (item.project != null && item.panelSession != null) {
+        if (item.project != null) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
             DropdownMenuItem(
                 text = { Text(KettuStrings.t("Files"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
@@ -708,25 +708,27 @@ internal fun HomeProjectContextMenu(
                     onOpenPanel(SessionPanelKind.Changes)
                 },
             )
-            DropdownMenuItem(
-                text = { Text(KettuStrings.t("Artifacts"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Artifacts, size = 16.dp, tint = colors.ink) },
-                enabled = online,
-                onClick = {
-                    onDismiss()
-                    onOpenPanel(SessionPanelKind.Artifacts)
-                },
-            )
-            if (item.hostState.terminalAllowed && !item.project.missing) {
+            if (item.panelSession != null) {
                 DropdownMenuItem(
-                    text = { Text(KettuStrings.t("Open in terminal"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                    leadingIcon = { KettuIconView(icon = KettuIcon.Terminal, size = 16.dp, tint = colors.ink) },
+                    text = { Text(KettuStrings.t("Artifacts"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                    leadingIcon = { KettuIconView(icon = KettuIcon.Artifacts, size = 16.dp, tint = colors.ink) },
                     enabled = online,
                     onClick = {
                         onDismiss()
-                        onOpenTerminal()
+                        onOpenPanel(SessionPanelKind.Artifacts)
                     },
                 )
+                if (item.hostState.terminalAllowed && !item.project.missing) {
+                    DropdownMenuItem(
+                        text = { Text(KettuStrings.t("Open in terminal"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                        leadingIcon = { KettuIconView(icon = KettuIcon.Terminal, size = 16.dp, tint = colors.ink) },
+                        enabled = online,
+                        onClick = {
+                            onDismiss()
+                            onOpenTerminal()
+                        },
+                    )
+                }
             }
         }
 

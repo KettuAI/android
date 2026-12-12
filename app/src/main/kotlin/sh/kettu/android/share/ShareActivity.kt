@@ -1,4 +1,5 @@
 package sh.kettu.android.share
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.app.Application
 import android.content.Intent
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,7 +67,6 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
-import sh.kettu.android.system.RecentsPrivacyBlurOverlay
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -114,30 +113,28 @@ class ShareActivity : AppCompatActivity() {
                 textSizeStep = ui.textSizeStep,
                 languageVersion = ui.languageVersion,
                 appIcon = ui.appIcon,
+                themeStore = app.themeStore,
             ) {
                 SystemBarsFollowTheme(this@ShareActivity)
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AppLockGate(lock = app.lock, activity = this@ShareActivity) {
-                        ShareSheetScreen(
-                            app = app,
-                            sharedSubject = sharedSubject,
-                            initialText = sharedText,
-                            sharesFiles = sharedUris.isNotEmpty(),
-                            copies = shared,
-                            onCancel = { finish() },
-                            onAddToDraft = { route ->
-                                copies.handedOff = true
-                                app.navigateTo(route)
-                                startActivity(
-                                    Intent(this@ShareActivity, MainActivity::class.java).apply {
-                                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                    },
-                                )
-                                finish()
-                            },
-                        )
-                    }
-                    RecentsPrivacyBlurOverlay(lock = app.lock)
+                AppLockGate(lock = app.lock, activity = this@ShareActivity) {
+                    ShareSheetScreen(
+                        app = app,
+                        sharedSubject = sharedSubject,
+                        initialText = sharedText,
+                        sharesFiles = sharedUris.isNotEmpty(),
+                        copies = shared,
+                        onCancel = { finish() },
+                        onAddToDraft = { route ->
+                            copies.handedOff = true
+                            app.navigateTo(route)
+                            startActivity(
+                                Intent(this@ShareActivity, MainActivity::class.java).apply {
+                                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                },
+                            )
+                            finish()
+                        },
+                    )
                 }
             }
         }
@@ -381,7 +378,7 @@ private fun ShareSheetScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.desk)
-            .statusBarsPadding()
+            .topSafeInsetPadding()
             .navigationBarsPadding()
             .imePadding(),
     ) {

@@ -69,6 +69,7 @@ fun SessionWorkbenchPane(
     onNavigate: (AppRoute) -> Unit,
     onOpenPluginSettings: ((pluginId: String) -> Unit)? = null,
     onClosePane: (() -> Unit)? = null,
+    showGridHeader: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -89,7 +90,7 @@ fun SessionWorkbenchPane(
                 sessionRef = sessionRef,
                 title = title,
                 summary = summary,
-                showHeader = true,
+                showHeader = showGridHeader,
                 onSelectPanel = { activePanel = it },
                 onSelectAction = onSelectAction,
                 onOpenMarketplace = { onNavigate(AppRoute.Marketplace(host.id)) },

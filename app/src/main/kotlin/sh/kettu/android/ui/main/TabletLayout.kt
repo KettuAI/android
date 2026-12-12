@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.main
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -533,7 +533,7 @@ fun TabletAdaptiveShell(
                                 exit = slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut(),
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .statusBarsPadding()
+                                    .topSafeInsetPadding()
                                     .padding(top = 56.dp, bottom = 108.dp, end = 10.dp),
                             ) {
                                 TabletWorkbenchColumn(
@@ -685,7 +685,7 @@ private fun TabletNavigationRail(
             .width(TABLET_RAIL_WIDTH)
             .fillMaxHeight()
             .background(colors.desk)
-            .statusBarsPadding()
+            .topSafeInsetPadding()
             .navigationBarsPadding()
             .padding(top = 10.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1079,7 +1079,7 @@ private fun TabletWorkbenchHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
-            .then(if (floating) Modifier else Modifier.statusBarsPadding())
+            .then(if (floating) Modifier else Modifier.topSafeInsetPadding())
             .height(52.dp)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1285,8 +1285,9 @@ fun DefaultTabletWorkbenchGrid(
         WorkbenchTileSpec("files", KettuStrings.t("Files"), KettuIcon.Folder, SessionPanelKind.Files),
         WorkbenchTileSpec("changes", KettuStrings.t("Changes"), KettuIcon.GitCompare, SessionPanelKind.Changes),
         WorkbenchTileSpec("terminal", KettuStrings.t("Terminal"), KettuIcon.Terminal, SessionPanelKind.Terminal),
-        WorkbenchTileSpec("browser", KettuStrings.t("Browser"), KettuIcon.Browser, SessionPanelKind.Devices),
+        WorkbenchTileSpec("browser", KettuStrings.t("Browser"), KettuIcon.Browser, SessionPanelKind.Browser),
         WorkbenchTileSpec("devices", KettuStrings.t("Devices"), KettuIcon.Devices, SessionPanelKind.Devices),
+        WorkbenchTileSpec("computer", KettuStrings.t("Computer"), KettuIcon.Laptop, SessionPanelKind.Computer),
         WorkbenchTileSpec("board", KettuStrings.t("Board"), KettuIcon.Board, SessionPanelKind.Board),
         WorkbenchTileSpec("subsessions", KettuStrings.t("Sub-sessions"), KettuIcon.Subsession, SessionPanelKind.SubSessions),
         WorkbenchTileSpec(
@@ -1474,22 +1475,28 @@ private fun SessionPanelKind.workbenchTitle(): String = when (this) {
     SessionPanelKind.Files -> KettuStrings.t("Files")
     SessionPanelKind.Changes -> KettuStrings.t("Changes")
     SessionPanelKind.Terminal -> KettuStrings.t("Terminal")
+    SessionPanelKind.Browser -> KettuStrings.t("Browser")
     SessionPanelKind.Devices -> KettuStrings.t("Devices")
+    SessionPanelKind.Computer -> KettuStrings.t("Computer")
     SessionPanelKind.Board -> KettuStrings.t("Board")
     SessionPanelKind.SubSessions -> KettuStrings.t("Sub-sessions")
     SessionPanelKind.Requests -> KettuStrings.t("Requests")
     SessionPanelKind.Artifacts -> KettuStrings.t("Artifacts")
+    SessionPanelKind.Swarm -> KettuStrings.t("Swarm")
 }
 
 private fun SessionPanelKind.workbenchIcon(): KettuIcon = when (this) {
     SessionPanelKind.Files -> KettuIcon.Folder
     SessionPanelKind.Changes -> KettuIcon.GitCompare
     SessionPanelKind.Terminal -> KettuIcon.Terminal
+    SessionPanelKind.Browser -> KettuIcon.Browser
     SessionPanelKind.Devices -> KettuIcon.Devices
+    SessionPanelKind.Computer -> KettuIcon.Laptop
     SessionPanelKind.Board -> KettuIcon.Board
     SessionPanelKind.SubSessions -> KettuIcon.Subsession
     SessionPanelKind.Requests -> KettuIcon.Inbox
     SessionPanelKind.Artifacts -> KettuIcon.Artifacts
+    SessionPanelKind.Swarm -> KettuIcon.Share
 }
 
 // ============================================================================
