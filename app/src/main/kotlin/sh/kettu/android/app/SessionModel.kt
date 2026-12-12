@@ -335,6 +335,8 @@ class SessionModel(
     private var openOnScreen = false
     /** True once the current thread state came from a live host snapshot (not stale disk cache). */
     private var hasLiveThread = false
+    /** True once the held thread originated from a live host snapshot, even across close/reopen. */
+    private var threadFromHost = false
     /** True while a snapshot load (`watchAndOpen` or `snapshot`) is in flight; incoming patches buffer in [earlyPatches]. */
     private var awaitingSnapshot = false
     /** Monotonic generation counter to discard superseded snapshot, cache, or older-page completions. */
@@ -419,6 +421,7 @@ class SessionModel(
         cacheJob?.cancel()
         cacheJob = null
         hasLiveThread = false
+        threadFromHost = false
         clearEarlyPatches()
         discardPendingPatches()
         _state.update { it.withThread(null).copy(contextBreakdown = null) }
@@ -670,11 +673,14 @@ class SessionModel(
         pendingPatches.clear()
     }
 
-    fun reloadSnapshot() {
-        reloadSnapshot(invalidateLiveOnFailure = false)
+    fun reloadSnapshot(preserveHistory: Boolean = true) {
+        reloadSnapshot(invalidateLiveOnFailure = false, preserveHistory = preserveHistory)
     }
 
-    private fun reloadSnapshot(invalidateLiveOnFailure: Boolean) {
+    private fun reloadSnapshot(
+        invalidateLiveOnFailure: Boolean,
+        preserveHistory: Boolean = true,
+    ) {
         startSnapshotLoad(
             watchAndOpen = !watching && openOnScreen,
             loadCacheIfMissing = false,
@@ -682,6 +688,7 @@ class SessionModel(
             runPostOpenTasks = false,
             invalidateLiveOnFailure = invalidateLiveOnFailure,
             traceOpen = false,
+            preserveHistory = preserveHistory,
         )
     }
 
@@ -692,6 +699,7 @@ class SessionModel(
         runPostOpenTasks: Boolean,
         invalidateLiveOnFailure: Boolean,
         traceOpen: Boolean,
+        preserveHistory: Boolean = true,
     ) {
         snapshotGeneration += 1L
         val generation = snapshotGeneration
@@ -765,12 +773,21 @@ class SessionModel(
                 cacheJob = null
                 discardPendingPatches()
 
+                val previousThread = _state.value.thread
+                if (preserveHistory && threadFromHost && previousThread != null) {
+                    thread.preserveOlderPrefixFrom(previousThread)
+                }
+
                 // Replay any live patches buffered while the snapshot was transferring or decoding.
                 var needsResync = earlyPatchesOverflowed
                 if (!needsResync && earlyPatches.isNotEmpty()) {
                     val buffered = earlyPatches.sortedWith(compareBy<PatchBatch>({ it.first }, { it.seq }))
                     val replay = runCatching {
-                        thread.apply(buffered, after = snapshot.seq, partial = snapshot.older != null)
+                        thread.apply(
+                            buffered,
+                            after = snapshot.seq,
+                            partial = snapshot.older != null || thread.older != null,
+                        )
                     }
                     if (replay.isFailure) {
                         needsResync = true
@@ -779,6 +796,7 @@ class SessionModel(
                 clearEarlyPatches()
                 awaitingSnapshot = false
                 hasLiveThread = true
+                threadFromHost = true
 
                 optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
                 toolTimes.observe(thread, nowMs())
@@ -1775,6 +1793,9 @@ class SessionModel(
                     if (!canAdoptSnapshot) {
                         _state.update { cur -> cur.copy(pendingConfigPicks = prunePending(cur.pendingConfigPicks)) }
                     } else {
+                        if (threadFromHost && curThread != null) {
+                            next.preserveOlderPrefixFrom(curThread)
+                        }
                         val queued = pendingPatches.toList()
                         discardPendingPatches()
                         var needsResync = false
@@ -1783,7 +1804,7 @@ class SessionModel(
                                 next.apply(
                                     queued.sortedWith(compareBy<PatchBatch>({ it.first }, { it.seq })),
                                     after = snap.seq,
-                                    partial = snap.older != null,
+                                    partial = snap.older != null || next.older != null,
                                 )
                             }
                             if (replay.isFailure) {
@@ -1792,6 +1813,7 @@ class SessionModel(
                         }
                         snapshotGeneration += 1L
                         hasLiveThread = true
+                        threadFromHost = true
                         optimistic.onSnapshotLoaded(next, host.ownDeviceId)
                         toolTimes.observe(next, nowMs())
                         _state.update { cur ->

@@ -4,9 +4,12 @@ import sh.kettu.android.ui.common.topSafeInsetPadding
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -33,8 +36,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -65,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -82,6 +87,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
@@ -102,6 +108,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -213,7 +220,18 @@ import sh.kettu.android.ui.session.McpChangeTimelineItem
 import sh.kettu.android.ui.session.NoticeCard
 import sh.kettu.android.ui.session.NoticeCardActions
 import sh.kettu.android.ui.session.PluginDenialCard
+import sh.kettu.android.ui.session.ReaderScroll
+import sh.kettu.android.ui.session.SessionJumpButton
+import sh.kettu.android.ui.session.VisibleTranscriptRow
+import sh.kettu.android.ui.session.distanceToEnd
+import sh.kettu.android.ui.session.findTranscriptIndexForEntry
+import sh.kettu.android.ui.session.resolveHistoryScrollAnchor
+import sh.kettu.android.ui.session.resolveJumpButtonState
 import sh.kettu.android.ui.session.resolveNoticeCardActionsMap
+import sh.kettu.android.ui.session.resolveTranscriptFollowAction
+import sh.kettu.android.ui.session.scrollToEnd
+import sh.kettu.android.ui.session.settleToBottom
+import sh.kettu.android.ui.session.shouldAutoLoadOlder
 import sh.kettu.android.ui.session.SessionTimelineItem
 import sh.kettu.android.ui.session.SshAccessTimelineItem
 import sh.kettu.android.ui.session.SshAlertCard
@@ -701,13 +719,160 @@ fun BotChatScreen(
         }
     }
 
-    val listState = rememberLazyListState()
-    LaunchedEffect(timelineItems.size) {
-        if (timelineItems.isNotEmpty()) {
-            val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-            listState.animateScrollToItem(target)
+    val density = LocalDensity.current
+    val scrollStateKey = "${host.id}:${bot.id}:${mainSessionId ?: activeChatId}"
+    val listState = rememberSaveable(scrollStateKey, saver = LazyListState.Saver) { LazyListState() }
+    var initialScrollDone by rememberSaveable(scrollStateKey) { mutableStateOf(false) }
+    var followBottom by rememberSaveable(scrollStateKey) { mutableStateOf(true) }
+    var hasNewBelow by remember(scrollStateKey) { mutableStateOf(false) }
+    var scrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
+    var pageAsked by remember(scrollStateKey) { mutableStateOf<Int?>(null) }
+
+    val followSlop = with(density) { 24.dp.toPx() }
+    val readerScroll = remember(scrollStateKey) { ReaderScroll() }
+
+    val isNearBottom by remember(listState, followSlop) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) return@derivedStateOf true
+            info.distanceToEnd() <= followSlop * 2f
         }
     }
+
+    fun detachFromBottom() {
+        scrollJob?.cancel()
+        scrollJob = null
+        readerScroll.clear()
+        followBottom = false
+    }
+
+    fun jumpToTimelineIndex(index: Int, animated: Boolean = true) {
+        if (index < 0) return
+        detachFromBottom()
+        scrollJob = scope.launch {
+            if (animated) {
+                listState.animateScrollToItem(index)
+            } else {
+                listState.scrollToItem(index)
+            }
+        }
+    }
+
+    fun jumpToBottom(animated: Boolean = true) {
+        scrollJob?.cancel()
+        readerScroll.clear()
+        followBottom = true
+        hasNewBelow = false
+        scrollJob = scope.launch {
+            listState.settleToBottom(
+                readerScroll = readerScroll,
+                animated = animated,
+                onCancelled = { followBottom = false },
+            )
+        }
+    }
+
+    // Scroll to the tail once on initial entry; preserved via rememberSaveable when returning from
+    // pushed routes (work sessions, panels, artifacts).
+    LaunchedEffect(scrollStateKey, timelineItems.isNotEmpty()) {
+        if (timelineItems.isEmpty() || initialScrollDone) return@LaunchedEffect
+        val targetIndex = listState.layoutInfo.totalItemsCount.let { if (it > 0) it - 1 else timelineItems.lastIndex }
+        listState.scrollToItem(targetIndex.coerceAtLeast(0))
+        listState.scrollToEnd()
+        initialScrollDone = true
+        followBottom = true
+    }
+
+    LaunchedEffect(sessionState?.threadRevision) {
+        if (initialScrollDone && !followBottom && !isNearBottom && pageAsked == null && timelineItems.isNotEmpty()) {
+            hasNewBelow = true
+        }
+    }
+
+    // Follow new messages only while latched to bottom; never snap back after top history paging.
+    LaunchedEffect(listState, scrollStateKey) {
+        snapshotFlow { listState.layoutInfo to listState.isScrollInProgress }.collect { (info, scrolling) ->
+            val update = resolveTranscriptFollowAction(
+                followBottom = followBottom,
+                userScroll = readerScroll.take(),
+                isScrollInProgress = scrolling,
+                isLoadingOlderAnchorPending = pageAsked != null,
+                distanceToEndPx = info.distanceToEnd(),
+                followSlopPx = followSlop,
+            )
+            if (update.cancelActiveScroll) {
+                scrollJob?.cancel()
+                scrollJob = null
+            }
+            followBottom = update.nextFollowBottom
+            if (update.clearHasNewBelow) hasNewBelow = false
+            if (update.scrollToEndNow) {
+                launch { listState.scrollToEnd() }
+            }
+        }
+    }
+
+    fun loadOlder() {
+        val model = sessionModel ?: return
+        val before = model.state.value.olderCursor ?: return
+        detachFromBottom()
+        pageAsked = before
+        val loading = model.loadOlderPage()
+        if (loading == null) {
+            pageAsked = null
+            return
+        }
+        scope.launch {
+            loading.join()
+            if (model.state.value.olderCursor == before) pageAsked = null
+        }
+    }
+
+    val nearTopForAutoLoad by remember(listState, scrollStateKey) {
+        derivedStateOf {
+            shouldAutoLoadOlder(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                canScrollBackward = listState.canScrollBackward,
+                followBottom = followBottom,
+                initialScrollDone = initialScrollDone,
+                hasOlder = true,
+            )
+        }
+    }
+    LaunchedEffect(scrollStateKey, nearTopForAutoLoad, sessionState?.olderCursor) {
+        if (nearTopForAutoLoad && sessionState?.hasOlder == true) loadOlder()
+    }
+
+    // Keep the reader's visible row anchored in place when older messages prepend above it.
+    val asked = pageAsked
+    if (asked != null && sessionState != null && sessionState.olderCursor != asked) {
+        val items = timelineItems
+        val headerCount = if (sessionState.hasOlder) 1 else 0
+        SideEffect {
+            val visibleRows = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                val key = info.key as? String ?: return@mapNotNull null
+                VisibleTranscriptRow(key = key, offsetPx = info.offset)
+            }
+            val anchor = resolveHistoryScrollAnchor(
+                visibleRows = visibleRows,
+                newItems = items,
+                headerCount = headerCount,
+            )
+            if (anchor != null) {
+                listState.requestScrollToItem(anchor.lazyListIndex, anchor.scrollOffsetPx)
+            }
+            pageAsked = null
+        }
+    }
+
+    val botHeaderCount = if (sessionState?.hasOlder == true) 1 else 0
+    fun findTimelineIndexForEntry(entryId: String): Int =
+        findTranscriptIndexForEntry(
+            items = timelineItems,
+            entryId = entryId,
+            headerCount = botHeaderCount,
+        )
 
     fun openWorkSession(targetHostId: String?, workSessionId: String?) {
         if (workSessionId.isNullOrBlank()) return
@@ -724,6 +889,7 @@ fun BotChatScreen(
         if (sessionModel != null) {
             haptics.confirm()
             sessionModel.send(steerNow = steerNow)
+            jumpToBottom(animated = true)
         } else {
             botComposer.sendFirstChatMessage(
                 bot = bot,
@@ -783,7 +949,6 @@ fun BotChatScreen(
         },
     )
     val hazeState = rememberKettuHazeState()
-    val density = LocalDensity.current
     var bottomTrayHeightPx by remember(bot.id, activeChatId) { mutableIntStateOf(0) }
     val threadBottomPadding = with(density) { bottomTrayHeightPx.toDp() } + 10.dp
 
@@ -1090,7 +1255,7 @@ fun BotChatScreen(
                         }
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().nestedScroll(readerScroll),
                             contentPadding = PaddingValues(top = 8.dp, bottom = threadBottomPadding),
                         ) {
                         if (sessionState.hasOlder) {
@@ -1106,18 +1271,27 @@ fun BotChatScreen(
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(colors.subtle)
                                             .clickable(enabled = !sessionState.loadingOlder) {
-                                                sessionModel?.loadOlderPage()
+                                                loadOlder()
                                             }
                                             .padding(horizontal = 14.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        KettuIconView(icon = KettuIcon.ArrowUp, size = 12.dp, tint = colors.ink2)
-                                        Text(
-                                            text = KettuStrings.t("Load earlier messages"),
-                                            style = KettuType.tag,
-                                            color = colors.ink2,
-                                        )
+                                        if (sessionState.loadingOlder) {
+                                            DotMatrix(size = 10.dp, color = colors.fox, animated = true)
+                                            Text(
+                                                text = KettuStrings.t("Loading earlier\u2026"),
+                                                style = KettuType.tag,
+                                                color = colors.ink3,
+                                            )
+                                        } else {
+                                            KettuIconView(icon = KettuIcon.ArrowUp, size = 12.dp, tint = colors.ink2)
+                                            Text(
+                                                text = KettuStrings.t("Load earlier messages"),
+                                                style = KettuType.tag,
+                                                color = colors.ink2,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1573,14 +1747,38 @@ fun BotChatScreen(
                 }
             }
 
-            // Floating bottom overlay: work approval dock + RequestDock or concentric glass BotComposerBar
+            // Floating bottom overlay: JumpButton + measured work approval dock & composer tray
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .imePadding()
-                    .onSizeChanged { bottomTrayHeightPx = it.height },
+                    .imePadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                val jumpVisible = !isNearBottom && timelineItems.isNotEmpty()
+                val botJumpState = resolveJumpButtonState(
+                    hasPendingRequests = mainPendingRequests.isNotEmpty(),
+                    lastTurnFailed = false,
+                    isRunning = isMainRunning,
+                    hasNewBelow = hasNewBelow,
+                )
+                AnimatedVisibility(
+                    visible = jumpVisible,
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)),
+                    exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)),
+                    modifier = Modifier.padding(bottom = 12.dp),
+                ) {
+                    SessionJumpButton(
+                        state = botJumpState,
+                        onClick = { jumpToBottom(animated = true) },
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { bottomTrayHeightPx = it.height },
+                ) {
                 // 3. 底部工作审批停靠区：仅展示尚未被主对话 RequestDock 覆盖的待审批项，且直接在主对话协议通道完成审批
                 AnimatedVisibility(
                     visible = dockWorkApprovals.isNotEmpty(),
@@ -1677,6 +1875,15 @@ fun BotChatScreen(
                             onProblemReportSend = { problemReportController.send(it) },
                             onProblemReportSave = { problemReportController.save(it) },
                             onProblemReportEdit = { problemReportController.openEdit(it) },
+                            onJumpToEntry = { entryId ->
+                                val target = findTimelineIndexForEntry(entryId)
+                                if (target >= 0) {
+                                    jumpToTimelineIndex(target)
+                                } else if (sessionState.hasOlder) {
+                                    loadOlder()
+                                    app.showToast(KettuStrings.t("Loading earlier messages\u2026"))
+                                }
+                            },
                             hostState = hostState,
                             onOpenRoutine = { routineId ->
                                 onNavigate(AppRoute.RoutineDetail(host.id, routineId))
@@ -1738,6 +1945,7 @@ fun BotChatScreen(
                         hasBlockingPendingRequests = mainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode != true,
                         onSendSuggestion = { raw ->
                             sessionModel?.sendSuggestion(raw, runningMode = appState.runningSendMode)
+                            jumpToBottom(animated = true)
                         },
                         onDismissSuggestion = { sessionModel?.dismissSuggestion() },
                         pendingSwitchAgentId = switchTargetId,
@@ -1812,6 +2020,7 @@ fun BotChatScreen(
                         },
                         applyBottomInsets = true,
                     )
+                }
                 }
             }
         }
