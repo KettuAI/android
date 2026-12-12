@@ -235,12 +235,23 @@ internal fun HostUiState.compactHeaderConnection(
     }
     return when (effectiveLinkVisual(nowMs)) {
         HostLinkVisual.Online -> when (val r = reach) {
-            is HostReach.Direct -> KettuStrings.t("Same network")
+            is HostReach.Direct -> KettuStrings.t("Local network")
             is HostReach.Relay -> {
                 if (RelayDisplay.isOwnRelayRoute(r, this, regionSnapshot, main)) {
                     KettuStrings.t("Your relay")
                 } else {
-                    KettuStrings.t("Relay")
+                    val region = RelayDisplay.resolveOfficialRegionNameOrNull(
+                        origin = r.origin,
+                        snapshot = regionSnapshot,
+                        main = main,
+                        regionHint = r.region,
+                        regionNames = r.regionNames,
+                    )
+                    if (region != null) {
+                        KettuStrings.tf("Official relay · %@", region)
+                    } else {
+                        KettuStrings.t("Official relay")
+                    }
                 }
             }
             else -> KettuStrings.t("Online")
