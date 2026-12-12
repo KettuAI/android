@@ -2075,7 +2075,7 @@ fun SessionInfoSheet(
                 // 4. This session 会话 Token 汇总与元信息
                 if (usage?.tokens != null) {
                     val t = usage.tokens!!
-                    val totalIn = t.input + (t.cacheRead ?: 0) + (t.cacheWrite ?: 0)
+                    val totalIn = t.input + (t.cacheRead ?: 0L) + (t.cacheWrite ?: 0L)
                     val costLabel = when {
                         usage.cost != null && agent?.account?.planTier == null ->
                             String.format(Locale.US, "$%.3f", usage.cost!!.amount)
@@ -2090,7 +2090,7 @@ fun SessionInfoSheet(
                     ) {
                         val parts = buildList {
                             add(KettuStrings.tf("%@ in", formatCompactTokenCount(totalIn)))
-                            if ((t.cacheRead ?: 0) > 0) {
+                            if ((t.cacheRead ?: 0L) > 0L) {
                                 add(KettuStrings.tf("%@ cached", formatCompactTokenCount(t.cacheRead!!)))
                             }
                             add(KettuStrings.tf("%@ out", formatCompactTokenCount(t.output)))
@@ -2730,11 +2730,19 @@ internal fun permissionModeIcon(value: String, name: String): KettuIcon {
     }
 }
 
-internal fun formatCompactTokenCount(count: Int): String = when {
-    count >= 1_000_000 -> String.format(Locale.US, "%.2fM", count / 1_000_000.0)
-    count >= 10_000 -> String.format(Locale.US, "%.1fk", count / 1_000.0)
-    count >= 1_000 -> String.format(Locale.US, "%.1fk", count / 1_000.0)
-    else -> count.toString()
+internal fun formatCompactTokenCount(count: Int): String =
+    formatCompactTokenCount(count.toLong())
+
+internal fun formatCompactTokenCount(count: Long): String {
+    val sign = if (count < 0L) "-" else ""
+    val absVal = kotlin.math.abs(count.toDouble())
+    return when {
+        absVal >= 1_000_000_000_000.0 -> String.format(Locale.US, "%s%.2fT", sign, absVal / 1_000_000_000_000.0)
+        absVal >= 1_000_000_000.0 -> String.format(Locale.US, "%s%.2fB", sign, absVal / 1_000_000_000.0)
+        absVal >= 1_000_000.0 -> String.format(Locale.US, "%s%.2fM", sign, absVal / 1_000_000.0)
+        absVal >= 1_000.0 -> String.format(Locale.US, "%s%.1fk", sign, absVal / 1_000.0)
+        else -> count.toString()
+    }
 }
 
 internal fun formatCountdownMs(remainMs: Double): String {

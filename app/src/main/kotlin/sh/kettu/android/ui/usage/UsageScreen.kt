@@ -168,11 +168,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 // ============================================================================
 // 跨主机套餐限额卡片聚合模型（1:1 对照 UsageLimits.swift）
@@ -662,7 +664,7 @@ fun UsageTabScreen(
         }
     }
     val todayTokenSum = remember(onlineTodayTotals) {
-        onlineTodayTotals.sumOf { it.total.toLong() }
+        onlineTodayTotals.sumOf { it.total }
     }
 
     fun triggerManualSync() {
@@ -2148,7 +2150,10 @@ private fun OverviewMetricsCard(
     val totalTokens = figures.tokens
     val turnsCount = parts.turns
     val reqsCount = parts.requests
-    val cachePct = figures.cacheShare?.let { "${(it * 100.0).roundToInt()}%" } ?: "—"
+    val cachePct = figures.cacheShare
+        ?.takeIf { it.isFinite() }
+        ?.let { "${(it.coerceIn(0.0, 1.0) * 100.0).roundToInt()}%" }
+        ?: "—"
 
     KettuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2229,16 +2234,16 @@ private fun OverviewMetricsCard(
             }
 
             // Five-color token composition bar and legend
-            val totalForBar = parts.total
+            val segments = listOf(
+                TokenSegment(KettuStrings.t("Cache read"), parts.cacheRead, colors.tokenParts[0]),
+                TokenSegment(KettuStrings.t("Cache write"), parts.cacheWrite, colors.tokenParts[1]),
+                TokenSegment(KettuStrings.t("Input"), parts.input, colors.tokenParts[2]),
+                TokenSegment(KettuStrings.t("Output"), parts.output, colors.tokenParts[3]),
+                TokenSegment(KettuStrings.t("Reasoning"), parts.reasoning, colors.tokenParts[4]),
+            ).filter { it.tokens > 0L }
+            val totalForBar = segments.sumOf { it.tokens }
             if (totalForBar > 0L) {
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                val segments = listOf(
-                    TokenSegment(KettuStrings.t("Cache read"), parts.cacheRead, colors.tokenParts[0]),
-                    TokenSegment(KettuStrings.t("Cache write"), parts.cacheWrite, colors.tokenParts[1]),
-                    TokenSegment(KettuStrings.t("Input"), parts.input, colors.tokenParts[2]),
-                    TokenSegment(KettuStrings.t("Output"), parts.output, colors.tokenParts[3]),
-                    TokenSegment(KettuStrings.t("Reasoning"), parts.reasoning, colors.tokenParts[4]),
-                ).filter { it.tokens > 0L }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -2255,7 +2260,10 @@ private fun OverviewMetricsCard(
                         horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                     ) {
                         segments.forEach { seg ->
-                            val weight = (seg.tokens.toDouble() / totalForBar.toDouble()).toFloat().coerceAtLeast(0.015f)
+                            val weight = (seg.tokens.toDouble() / totalForBar.toDouble())
+                                .coerceIn(0.0, 1.0)
+                                .toFloat()
+                                .coerceAtLeast(0.015f)
                             Box(
                                 modifier = Modifier
                                     .weight(weight)
@@ -2270,7 +2278,7 @@ private fun OverviewMetricsCard(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             pair.forEach { seg ->
-                                val pct = (seg.tokens.toDouble() * 100.0 / totalForBar.toDouble()).roundToInt()
+                                val pct = ((seg.tokens.toDouble() / totalForBar.toDouble()).coerceIn(0.0, 1.0) * 100.0).roundToInt()
                                 Row(
                                     modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -4837,12 +4845,18 @@ private fun formatCurrency(amount: Double, currency: String): String {
     }
 }
 
-internal fun formatCompactNumber(n: Double): String = when {
-    n >= 1_000_000_000.0 -> "%.2fB".format(Locale.US, n / 1_000_000_000.0)
-    n >= 1_000_000.0 -> "%.1fM".format(Locale.US, n / 1_000_000.0)
-    n >= 10_000.0 -> "%.1fK".format(Locale.US, n / 1_000.0)
-    n >= 1_000.0 -> "%.2fK".format(Locale.US, n / 1_000.0)
-    else -> n.roundToInt().toString()
+internal fun formatCompactNumber(n: Double): String {
+    if (!n.isFinite()) return "0"
+    val sign = if (n < 0.0) "-" else ""
+    val absVal = abs(n)
+    return when {
+        absVal >= 1_000_000_000_000.0 -> "$sign%.2fT".format(Locale.US, absVal / 1_000_000_000_000.0)
+        absVal >= 1_000_000_000.0 -> "$sign%.2fB".format(Locale.US, absVal / 1_000_000_000.0)
+        absVal >= 1_000_000.0 -> "$sign%.1fM".format(Locale.US, absVal / 1_000_000.0)
+        absVal >= 10_000.0 -> "$sign%.1fK".format(Locale.US, absVal / 1_000.0)
+        absVal >= 1_000.0 -> "$sign%.2fK".format(Locale.US, absVal / 1_000.0)
+        else -> "$sign${absVal.roundToLong()}"
+    }
 }
 
 internal fun formatInteger(n: Int): String = "%,d".format(Locale.US, n)
@@ -4853,7 +4867,7 @@ internal fun formatMetricValue(value: Double, metric: UsageMetric, scope: UsageS
     when (metric.kind(scope)) {
         UsageMetric.Kind.COST -> formatUsd(value)
         UsageMetric.Kind.TOKENS -> formatCompactNumber(value)
-        UsageMetric.Kind.REQUESTS, UsageMetric.Kind.TURNS -> formatInteger(value.roundToInt())
+        UsageMetric.Kind.REQUESTS, UsageMetric.Kind.TURNS -> formatLongInteger(value.roundToLong())
     }
 
 internal fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when {
