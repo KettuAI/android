@@ -12,6 +12,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -36,7 +37,8 @@ import kotlin.math.roundToInt
 enum class ProviderProtocol(val rawValue: String) {
     ANTHROPIC("anthropic"),
     CHAT("chat"),
-    RESPONSES("responses");
+    RESPONSES("responses"),
+    GEMINI("gemini");
 
     companion object {
         fun fromRaw(raw: String?): ProviderProtocol =
@@ -209,12 +211,14 @@ data class ProviderEndpoints(
     val anthropic: String? = null,
     val chat: String? = null,
     val responses: String? = null,
+    val gemini: String? = null,
 ) {
     val availableProtocols: List<ProviderProtocol>
         get() = buildList {
             if (!anthropic.isNullOrBlank()) add(ProviderProtocol.ANTHROPIC)
             if (!chat.isNullOrBlank()) add(ProviderProtocol.CHAT)
             if (!responses.isNullOrBlank()) add(ProviderProtocol.RESPONSES)
+            if (!gemini.isNullOrBlank()) add(ProviderProtocol.GEMINI)
         }
 
     fun url(proto: ProviderProtocol): String? {
@@ -222,6 +226,7 @@ data class ProviderEndpoints(
             ProviderProtocol.ANTHROPIC -> anthropic
             ProviderProtocol.CHAT -> chat
             ProviderProtocol.RESPONSES -> responses
+            ProviderProtocol.GEMINI -> gemini
         }
         return raw?.trim()?.takeIf { it.isNotEmpty() }
     }
@@ -240,6 +245,7 @@ data class ProviderEndpoints(
         url(ProviderProtocol.ANTHROPIC)?.let { put("anthropic", it) }
         url(ProviderProtocol.CHAT)?.let { put("chat", it) }
         url(ProviderProtocol.RESPONSES)?.let { put("responses", it) }
+        url(ProviderProtocol.GEMINI)?.let { put("gemini", it) }
     }
 }
 
@@ -715,12 +721,84 @@ data class AgentProviderBinding(
     val fastModel: String? = null,
     val subagentModel: String? = null,
     val contextWindow: Int? = null,
+    val convert: Boolean? = null,
 )
+
+/** Default model/provider selection remembered for new sessions of an agent. */
+@Serializable
+data class AgentDefaultProviderChoice(
+    val kind: String,
+    val providerId: String? = null,
+    val model: String? = null,
+) {
+    val isProvider: Boolean get() = kind == "provider"
+
+    fun toJson(): JsonObject = buildJsonObject {
+        put("kind", kind)
+        providerId?.let { put("providerId", it) }
+        model?.let { put("model", it) }
+    }
+
+    companion object {
+        fun official(model: String? = null): AgentDefaultProviderChoice =
+            AgentDefaultProviderChoice(kind = "official", providerId = null, model = model)
+
+        fun provider(providerId: String, model: String? = null): AgentDefaultProviderChoice =
+            AgentDefaultProviderChoice(kind = "provider", providerId = providerId, model = model)
+    }
+}
 
 @Serializable
 data class AgentProvidersConfig(
     val bindings: List<AgentProviderBinding> = emptyList(),
+    val defaultSelection: AgentDefaultProviderChoice? = null,
 )
+
+/** Active custom model provider bound to a session (`session.provider` / `summary.provider`). */
+@Serializable
+data class SessionProviderView(
+    val providerId: String,
+    val model: String,
+    val protocol: ProviderProtocol? = null,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("providerId", providerId)
+        put("model", model)
+        protocol?.let { put("protocol", it.rawValue) }
+    }
+}
+
+/** Queued provider switch while a turn is running (`session.pendingProvider`). */
+@Serializable
+data class PendingSessionProvider(
+    val provider: SessionProviderView? = null,
+    val sameProtocol: Boolean = false,
+)
+
+/** Result returned by `sessions.setProvider`. */
+@Serializable
+data class SessionProviderSwitchResult(
+    val applied: String,
+    val provider: SessionProviderView? = null,
+    val pending: Boolean? = null,
+)
+
+/** Explicit provider parameter for session create/prepare/switch RPCs (`null` for official vs provider object). */
+sealed class SessionProviderArg {
+    data object Official : SessionProviderArg()
+    data class Provider(val view: SessionProviderView) : SessionProviderArg()
+
+    fun toJsonElement(): JsonElement = when (this) {
+        Official -> JsonNull
+        is Provider -> view.toJson()
+    }
+
+    val viewOrNull: SessionProviderView?
+        get() = when (this) {
+            Official -> null
+            is Provider -> view
+        }
+}
 
 /** Formatting helpers aligned with desktop `src/shared/agent-providers.ts`. */
 object ProviderFormat {

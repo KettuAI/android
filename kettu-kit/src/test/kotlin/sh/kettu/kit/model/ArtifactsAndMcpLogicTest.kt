@@ -51,6 +51,30 @@ class ArtifactsAndMcpLogicTest {
     }
 
     @Test
+    fun filePathJoinHostPathJoinsRootAndNestedFilesForPosixAndWindows() {
+        assertEquals(
+            """E:\worktrees\kettu-v15\app-build.exe""",
+            FilePath.joinHostPath("""E:\worktrees\kettu-v15""", "app-build.exe"),
+        )
+        assertEquals(
+            """E:\worktrees\kettu-v15\dist\app-build.exe""",
+            FilePath.joinHostPath("""E:\worktrees\kettu-v15\""", "dist/app-build.exe"),
+        )
+        assertEquals(
+            "/Users/dev/project/README.md",
+            FilePath.joinHostPath("/Users/dev/project/", "README.md"),
+        )
+        assertEquals(
+            "/Users/dev/project",
+            FilePath.joinHostPath("/Users/dev/project", ""),
+        )
+        assertEquals(
+            "standalone.exe",
+            FilePath.joinHostPath("", "standalone.exe"),
+        )
+    }
+
+    @Test
     fun mcpToolChangeReviewPreselectsOnlySafeNonRiskTools() {
         assertFalse(hasRiskToolTags(emptyList()))
         assertFalse(hasRiskToolTags(listOf("read-only")))

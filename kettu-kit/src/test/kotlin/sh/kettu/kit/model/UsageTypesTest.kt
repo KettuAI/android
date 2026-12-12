@@ -178,4 +178,203 @@ class UsageTypesTest {
         assertEquals(1000L, totals.last().total)
         assertEquals(rangeA.from, merged.summary.first)
     }
+
+    @Test
+    fun multiBillionUsageSummaryComputesTotalsCacheShareAndBreakdownsWithoutOverflow() {
+        val today = LocalDate.of(2026, 12, 12)
+        val todayMs = today.atStartOfDay(utcZone).toInstant().toEpochMilli().toDouble()
+        val range = calendar.range(UsageRange.Days(90), todayMs, null)
+        val starts = calendar.dayStarts(range)
+
+        // Cumulative cacheRead across days exceeds Int.MAX_VALUE (~2.15B) and single rows exceed 5B.
+        val rawSummary = """
+            {
+              "days": [
+                {
+                  "day": 10,
+                  "agentId": "claude-code",
+                  "input": 639700000,
+                  "output": 63400000,
+                  "cacheRead": 2700000000,
+                  "cacheWrite": 13900,
+                  "requests": 35128,
+                  "turns": 1200,
+                  "cost": 1800.5,
+                  "cacheSaved": 14926.0
+                },
+                {
+                  "day": 25,
+                  "agentId": "codex",
+                  "input": 2400000000,
+                  "output": 400000000,
+                  "reasoning": 100000000,
+                  "cacheRead": 5200000000,
+                  "cacheWrite": 50000000,
+                  "requests": 40000,
+                  "turns": 1800,
+                  "cost": 2577.5,
+                  "cacheSaved": 20000.0
+                }
+              ],
+              "models": [
+                {
+                  "agentId": "claude-code",
+                  "model": "claude-opus-4-6",
+                  "input": 639700000,
+                  "output": 63400000,
+                  "cacheRead": 2700000000,
+                  "cacheWrite": 13900,
+                  "requests": 35128,
+                  "turns": 1200,
+                  "cost": 1800.5
+                },
+                {
+                  "agentId": "codex",
+                  "model": "gpt-5.3-codex",
+                  "input": 2400000000,
+                  "output": 400000000,
+                  "reasoning": 100000000,
+                  "cacheRead": 5200000000,
+                  "cacheWrite": 50000000,
+                  "requests": 40000,
+                  "turns": 1800,
+                  "cost": 2577.5
+                }
+              ],
+              "projects": [
+                {
+                  "agentId": "claude-code",
+                  "project": "/work/alpha",
+                  "input": 639700000,
+                  "output": 63400000,
+                  "cacheRead": 2700000000,
+                  "cacheWrite": 13900
+                },
+                {
+                  "agentId": "codex",
+                  "project": "/work/beta",
+                  "input": 2400000000,
+                  "output": 400000000,
+                  "reasoning": 100000000,
+                  "cacheRead": 5200000000,
+                  "cacheWrite": 50000000
+                }
+              ],
+              "agents": ["claude-code", "codex"]
+            }
+        """.trimIndent()
+
+        val summary = Json.decodeFromString(UsageSummary.serializer(), rawSummary)
+        val dayTotals = calendar.dayTotals(summary, starts, agent = null)
+        val figures = calendar.figures(dayTotals, range, UsageMetric.TOKENS, UsageScope.COMPUTER)
+
+        val expectedTotal = 3_403_113_900L + 8_150_000_000L
+        assertEquals(expectedTotal, figures.tokens)
+        assertEquals(expectedTotal, figures.parts.total)
+        assertEquals(7_900_000_000L, figures.parts.cacheRead)
+        assertEquals(3_039_700_000L, figures.parts.input)
+        assertEquals(75_128L, figures.parts.requests)
+
+        val expectedInputSide = 3_039_700_000L + 7_900_000_000L + 50_013_900L
+        val expectedCacheShare = 7_900_000_000.0 / expectedInputSide.toDouble()
+        assertNotNull(figures.cacheShare)
+        assertEquals(expectedCacheShare, figures.cacheShare!!, 1e-9)
+        assertTrue(figures.cacheShare!! in 0.0..1.0)
+
+        // Breakdown rows preserve 64-bit totals and compute shares summing to 1.0.
+        val agents = UsageCalendar.agentRows(summary, agent = null, UsageMetric.TOKENS, UsageScope.COMPUTER)
+        assertEquals(2, agents.size)
+        assertEquals(8_150_000_000L, agents[0].total)
+        assertEquals(3_403_113_900L, agents[1].total)
+        val shareSum = agents.sumOf { it.total.toDouble() / figures.tokens.toDouble() }
+        assertEquals(1.0, shareSum, 1e-9)
+
+        val models = UsageCalendar.modelRows(summary, agent = null, UsageMetric.TOKENS, UsageScope.COMPUTER)
+        assertEquals(2, models.size)
+        assertEquals(8_150_000_000L, models[0].total)
+
+        val projects = UsageCalendar.projectRows(summary, agent = null, UsageMetric.TOKENS, UsageScope.COMPUTER)
+        assertEquals(2, projects.size)
+        assertEquals(expectedTotal, projects.sumOf { it.total })
+    }
+
+    @Test
+    fun usageTotalAndPromptCacheDecodeMultiBillionLongCounters() {
+        val rawUsageTotal = """
+            {
+              "total": 6400000000,
+              "byAgent": {
+                "claude-code": 4200000000,
+                "codex": 2200000000.0
+              },
+              "requests": 120000,
+              "turns": 45000,
+              "cost": 4378.25,
+              "unpricedTokens": 3100000000,
+              "cacheSaved": 34926.5
+            }
+        """.trimIndent()
+        val usageTotal = Json.decodeFromString(UsageTotal.serializer(), rawUsageTotal)
+        assertEquals(6_400_000_000L, usageTotal.total)
+        assertEquals(4_200_000_000L, usageTotal.byAgent["claude-code"])
+        assertEquals(2_200_000_000L, usageTotal.byAgent["codex"])
+        assertEquals(3_100_000_000L, usageTotal.unpricedTokens)
+        assertEquals(120_000L, usageTotal.requests)
+        assertEquals(45_000L, usageTotal.turns)
+
+        val rawTokenTotals = """
+            {
+              "total": 6000000000,
+              "input": 800000000,
+              "output": 200000000,
+              "cacheRead": 5000000000,
+              "cacheWrite": 100000000
+            }
+        """.trimIndent()
+        val tokenTotals = Json.decodeFromString(TokenTotals.serializer(), rawTokenTotals)
+        assertEquals(6_000_000_000L, tokenTotals.total)
+        assertEquals(5_000_000_000L, tokenTotals.cacheRead)
+
+        val hit = promptCacheHitOf(tokenTotals)
+        assertNotNull(hit)
+        assertEquals(5_000_000_000L, hit!!.cacheRead)
+        assertEquals(5_900_000_000L, hit.totalInput)
+        assertEquals(5_000_000_000.0 / 5_900_000_000.0, hit.share, 1e-9)
+        assertEquals(85, hit.percent)
+
+        val rawRequestTokens = """
+            {
+              "input": 600000000,
+              "cacheRead": 2600000000,
+              "cacheWrite": 100000000,
+              "output": 50000000
+            }
+        """.trimIndent()
+        val reqTokens = Json.decodeFromString(RequestTokens.serializer(), rawRequestTokens)
+        assertEquals(3_300_000_000L, reqTokens.inputTotal)
+    }
+
+    @Test
+    fun figuresClampsCacheShareSafelyAgainstMalformedNegativeInputs() {
+        val todayMs = LocalDate.of(2026, 12, 12).atStartOfDay(utcZone).toInstant().toEpochMilli().toDouble()
+        val range = DayRange(from = todayMs, to = calendar.addDays(1, todayMs))
+
+        val negativeInputDay = DayTotal(
+            day = todayMs,
+            total = 200L,
+            parts = TokenParts(input = -500L, cacheRead = 600L, output = 100L),
+        )
+        val figures = calendar.figures(listOf(negativeInputDay), range, UsageMetric.TOKENS, UsageScope.COMPUTER)
+        assertNotNull(figures.cacheShare)
+        assertEquals(1.0, figures.cacheShare!!, 1e-9)
+
+        val negativeCacheReadDay = DayTotal(
+            day = todayMs,
+            total = 500L,
+            parts = TokenParts(input = 800L, cacheRead = -300L),
+        )
+        val figuresNegCache = calendar.figures(listOf(negativeCacheReadDay), range, UsageMetric.TOKENS, UsageScope.COMPUTER)
+        assertNotNull(figuresNegCache.cacheShare)
+        assertEquals(0.0, figuresNegCache.cacheShare!!, 1e-9)
+    }
 }

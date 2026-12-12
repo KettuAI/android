@@ -1777,6 +1777,7 @@ private fun protocolLabel(proto: ProviderProtocol): String = when (proto) {
     ProviderProtocol.ANTHROPIC -> "Anthropic"
     ProviderProtocol.CHAT -> "OpenAI Chat"
     ProviderProtocol.RESPONSES -> "Responses"
+    ProviderProtocol.GEMINI -> "Gemini"
 }
 
 private fun presetCategoryLabel(cat: ProviderPresetCategory): String = when (cat) {

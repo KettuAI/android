@@ -15,8 +15,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.double
@@ -78,18 +76,26 @@ private object UsageSourceSerializer : KSerializer<UsageSource> {
 /** Token counts and attached request/turn/cost/cache-savings metrics (64-bit to avoid 90d/1y/All overflow). */
 @Serializable
 data class TokenParts(
+    @Serializable(with = FlexibleLongSerializer::class)
     val input: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
     val output: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
     val reasoning: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
     val cacheRead: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
     val cacheWrite: Long = 0L,
     /** Accumulated rows: request count in computer-log mode, turn rows in Kettu mode. */
+    @Serializable(with = FlexibleLongSerializer::class)
     val requests: Long = 0L,
     /** Kettu conversation turns; 0 for imported external logs. */
+    @Serializable(with = FlexibleLongSerializer::class)
     val turns: Long = 0L,
     /** Estimated cost in USD for priced models; null when no model is priced. */
     val cost: Double? = null,
     /** Total tokens from models without pricing metadata. */
+    @Serializable(with = FlexibleLongSerializer::class)
     val unpricedTokens: Long = 0L,
     /** Estimated USD saved by prompt cache reads. */
     val cacheSaved: Double = 0.0,
@@ -116,10 +122,8 @@ data class TokenParts(
     )
 
     internal companion object {
-        private fun JsonObject.longValue(key: String): Long {
-            val prim = this[key] as? JsonPrimitive ?: return 0L
-            return prim.longOrNull ?: prim.doubleOrNull?.takeIf { it.isFinite() }?.toLong() ?: 0L
-        }
+        private fun JsonObject.longValue(key: String): Long =
+            parseFlexibleLong(this[key] as? JsonPrimitive) ?: 0L
 
         fun decodeFromObject(obj: JsonObject): TokenParts = TokenParts(
             input = obj.longValue("input"),
@@ -305,34 +309,41 @@ data class UsageSummary(
     val pricesAsOf: String = "",
 )
 
-/** `usage.total` 响应：某时间段内的总 Token 与按 Agent 分布。 */
+/** Response for `usage.total`: cumulative 64-bit token counts and per-agent breakdown. */
 @Serializable
 data class UsageTotal(
-    val total: Int = 0,
-    val byAgent: Map<String, Int> = emptyMap(),
-    val requests: Int = 0,
-    val turns: Int = 0,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val total: Long = 0L,
+    val byAgent: Map<String, @Serializable(with = FlexibleLongSerializer::class) Long> = emptyMap(),
+    @Serializable(with = FlexibleLongSerializer::class)
+    val requests: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val turns: Long = 0L,
     val cost: Double? = null,
-    val unpricedTokens: Int = 0,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val unpricedTokens: Long = 0L,
     val cacheSaved: Double = 0.0,
 )
 
-/** 日志扫描进度。 */
+/** Log scanning progress counters. */
 @Serializable
 data class ScanProgress(
     val files: Int,
-    val bytes: Int,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val bytes: Long,
     val doneFiles: Int,
-    val doneBytes: Int,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val doneBytes: Long,
 )
 
-/** 单个 Agent 的本地日志扫描状态。 */
+/** Per-agent local log scanning status. */
 @Serializable
 data class UsageLogStatus(
     val agentId: String,
     val locations: List<String> = emptyList(),
     val found: Boolean? = null,
-    val rows: Int = 0,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val rows: Long = 0L,
     val first: Double? = null,
     val last: Double? = null,
     val syncedAt: Double? = null,
@@ -1512,7 +1523,7 @@ class UsageCalendar(
                     bestSum = sum
                 }
             }
-            return bestFrom to (bestSum / total)
+            return bestFrom to (bestSum / total).coerceIn(0.0, 1.0)
         }
 
         /** 按主机顺序返回趋势图中实际有数据的 Agent 系列列表。 */
@@ -1782,7 +1793,10 @@ class UsageCalendar(
                 peak = UsageFigures.Peak(day = day.day, total = v)
             }
         }
-        val inputSide = parts.input + parts.cacheRead + parts.cacheWrite
+        val safeInput = parts.input.coerceAtLeast(0L)
+        val safeCacheRead = parts.cacheRead.coerceAtLeast(0L)
+        val safeCacheWrite = parts.cacheWrite.coerceAtLeast(0L)
+        val inputSide = safeInput + safeCacheRead + safeCacheWrite
         return UsageFigures(
             total = total,
             tokens = tokens,
@@ -1791,7 +1805,7 @@ class UsageCalendar(
             activeDays = activeDays,
             average = if (activeDays > 0) total / activeDays else null,
             peak = peak,
-            cacheShare = if (inputSide > 0L) parts.cacheRead.toDouble() / inputSide.toDouble() else null,
+            cacheShare = if (inputSide > 0L) (safeCacheRead.toDouble() / inputSide.toDouble()).coerceIn(0.0, 1.0) else null,
             priced = priced,
         )
     }
@@ -1937,7 +1951,7 @@ class UsageCalendar(
             val weekday = (firstWeekday + i) % 7
             if (sums[weekday] > sums[best]) best = weekday
         }
-        return best to (sums[best] / total)
+        return best to (sums[best] / total).coerceIn(0.0, 1.0)
     }
 
     /** 生成日历选择器预设项列表。 */

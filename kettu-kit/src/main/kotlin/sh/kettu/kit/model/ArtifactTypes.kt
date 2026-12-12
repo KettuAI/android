@@ -104,18 +104,8 @@ data class ArtifactSummary(
 }
 
 /** Joins a host folder path with a relative path, preserving POSIX or Windows separators. */
-fun joinArtifactHostPath(baseDir: String, relativePath: String): String {
-    val rel = relativePath.trim()
-    if (rel.isEmpty()) return baseDir.trim()
-    val isAbsolute = rel.startsWith("/") || rel.startsWith("\\") ||
-        (rel.length >= 2 && rel[1] == ':' && rel[0].isLetter())
-    if (isAbsolute || baseDir.isBlank()) return rel
-    val useBackslash = baseDir.contains('\\') && !baseDir.contains('/')
-    val sep = if (useBackslash) "\\" else "/"
-    val cleanBase = baseDir.trim().trimEnd('/', '\\')
-    val cleanRel = rel.trimStart('/', '\\').let { if (useBackslash) it.replace('/', '\\') else it }
-    return "$cleanBase$sep$cleanRel"
-}
+fun joinArtifactHostPath(baseDir: String, relativePath: String): String =
+    FilePath.joinHostPath(baseDir, relativePath)
 
 /** 当前正在读取或编辑某个 Artifact 的会话活跃信息。 */
 @Serializable

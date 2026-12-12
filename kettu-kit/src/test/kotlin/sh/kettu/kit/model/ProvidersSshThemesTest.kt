@@ -123,6 +123,172 @@ class ProvidersSshThemesTest {
         assertEquals("https://api.example.com", discovered.effectiveHostLabel)
     }
 
+    @Test
+    fun `SessionSummary, SessionView, AgentProvidersConfig, and HostEventMessage decode provider fields`() {
+        val summary = ModelJson.decodeFromJsonElement<SessionSummary>(
+            KettuJson.parseToJsonElement(
+                """
+                {
+                  "id": "s1",
+                  "agentId": "codex",
+                  "projectPath": "/tmp/p",
+                  "status": "ready",
+                  "model": "gpt-6.3-astra",
+                  "provider": {"providerId": "prov_magpie", "model": "gpt-6.3-astra", "protocol": "responses"}
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals("prov_magpie", summary.provider?.providerId)
+        assertEquals("gpt-6.3-astra", summary.provider?.model)
+        assertEquals(ProviderProtocol.RESPONSES, summary.provider?.protocol)
+
+        val view = ModelJson.decodeFromJsonElement<SessionView>(
+            KettuJson.parseToJsonElement(
+                """
+                {
+                  "id": "s1",
+                  "agentId": "codex",
+                  "projectPath": "/tmp/p",
+                  "status": "running",
+                  "provider": {"providerId": "prov_magpie", "model": "gpt-6.3-astra", "protocol": "responses"},
+                  "pendingProvider": {
+                    "provider": {"providerId": "prov_deepseek", "model": "deepseek-chat", "protocol": "chat"},
+                    "sameProtocol": true
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals("prov_magpie", view.provider?.providerId)
+        assertEquals("prov_deepseek", view.pendingProvider?.provider?.providerId)
+        assertEquals(true, view.pendingProvider?.sameProtocol)
+
+        val cfg = ModelJson.decodeFromJsonElement<AgentProvidersConfig>(
+            KettuJson.parseToJsonElement(
+                """
+                {
+                  "bindings": [{"providerId": "prov_magpie", "convert": true}],
+                  "defaultSelection": {"kind": "provider", "providerId": "prov_magpie", "model": "gpt-6.3-astra"}
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(1, cfg.bindings.size)
+        assertEquals("", cfg.bindings[0].mainModel)
+        assertEquals(true, cfg.bindings[0].convert)
+        assertTrue(cfg.defaultSelection?.isProvider == true)
+        assertEquals("gpt-6.3-astra", cfg.defaultSelection?.model)
+
+        assertEquals(
+            HostEventMessage.ProvidersChanged,
+            HostEventMessage.fromJson(KettuJson.parseToJsonElement("""{"type":"providers.changed"}""")),
+        )
+        assertEquals(
+            HostEventMessage.AgentProvidersChanged("codex"),
+            HostEventMessage.fromJson(
+                KettuJson.parseToJsonElement("""{"type":"agentProviders.changed","agentId":"codex"}"""),
+            ),
+        )
+        assertEquals(JsonNull, SessionProviderArg.Official.toJsonElement())
+    }
+
+    @Test
+    fun `AgentProviderRouting resolves routes, switch classification, decision policy, and effort`() {
+        val magpie = HostModelProvider(
+            id = "prov_magpie",
+            name = "Magpie",
+            endpoints = ProviderEndpoints(responses = "http://127.0.0.1:8317/v1"),
+            models = listOf(
+                ProviderModel(id = "gpt-6.3-astra", contextWindow = 200_000, enabled = true, source = ProviderModelSource.SYNCED),
+                ProviderModel(id = "fast-no-think", reasoning = false, enabled = true, source = ProviderModelSource.CUSTOM),
+                ProviderModel(id = "custom-tiers", reasoning = true, reasoningLevels = listOf("low", "high"), enabled = true),
+            ),
+        )
+        val chatOnly = HostModelProvider(
+            id = "prov_chat",
+            name = "ChatOnly",
+            endpoints = ProviderEndpoints(chat = "https://api.example.com/v1"),
+        )
+
+        assertEquals(
+            ProviderRoute.Direct(ProviderProtocol.RESPONSES),
+            AgentProviderRouting.resolveRoute("codex", magpie),
+        )
+        assertEquals(
+            ProviderRoute.Convert(ProviderProtocol.RESPONSES, ProviderProtocol.CHAT),
+            AgentProviderRouting.resolveRoute("codex", chatOnly),
+        )
+        assertEquals(
+            ProviderRoute.Unavailable(ProviderRoute.UnavailableReason.CONVERSION_DISABLED),
+            AgentProviderRouting.resolveRoute(
+                "codex",
+                chatOnly,
+                binding = AgentProviderBinding(providerId = "prov_chat", convert = false),
+            ),
+        )
+
+        val provTarget = SessionProviderTarget.Provider("prov_magpie", ProviderProtocol.RESPONSES, "gpt-6.3-astra")
+        val otherProv = SessionProviderTarget.Provider("prov_chat", ProviderProtocol.CHAT, "deepseek-chat")
+        assertEquals(
+            ProviderSwitchMode.InPlace,
+            AgentProviderRouting.classifySwitch("codex", hasTurns = false, current = provTarget, next = SessionProviderTarget.Official),
+        )
+        assertEquals(
+            ProviderSwitchMode.Handoff(ProviderHandoffReason.OFFICIAL_BOUNDARY),
+            AgentProviderRouting.classifySwitch("codex", hasTurns = true, current = provTarget, next = SessionProviderTarget.Official),
+        )
+        assertEquals(
+            ProviderSwitchMode.SameProtocol,
+            AgentProviderRouting.classifySwitch("opencode", hasTurns = true, current = provTarget, next = SessionProviderTarget.Official),
+        )
+        assertEquals(
+            ProviderSwitchMode.SameProtocol,
+            AgentProviderRouting.classifySwitch("codex", hasTurns = true, current = SessionProviderTarget.Official, next = provTarget),
+        )
+        assertEquals(
+            ProviderSwitchMode.SameProtocol,
+            AgentProviderRouting.classifySwitch("codex", hasTurns = true, current = provTarget, next = otherProv),
+        )
+        assertEquals(
+            ProviderSelectionDecision.BlockHandoff(ProviderHandoffReason.OFFICIAL_BOUNDARY),
+            AgentProviderRouting.decideSelection(
+                turnBusy = true,
+                sessionProvider = SessionProviderView("prov_magpie", "gpt-6.3-astra", ProviderProtocol.RESPONSES),
+                nextProvider = null,
+                mode = ProviderSwitchMode.Handoff(ProviderHandoffReason.OFFICIAL_BOUNDARY),
+            ),
+        )
+
+        val codexEffort = AgentProviderRouting.resolveEffortOption(
+            agentId = "codex",
+            providerView = SessionProviderView("prov_magpie", "gpt-6.3-astra", ProviderProtocol.RESPONSES),
+            providerRecord = magpie,
+        )
+        assertEquals("reasoning_effort", codexEffort?.id)
+        assertEquals(listOf("low", "medium", "high", "xhigh"), codexEffort?.choices?.map { it.value })
+
+        val customEffort = AgentProviderRouting.resolveEffortOption(
+            agentId = "codex",
+            providerView = SessionProviderView("prov_magpie", "custom-tiers", ProviderProtocol.RESPONSES),
+            providerRecord = magpie,
+            pickedValue = "xhigh",
+        )
+        assertEquals(listOf("low", "high"), customEffort?.choices?.map { it.value })
+        assertEquals("high", customEffort?.stringValue)
+
+        val noThinkEffort = AgentProviderRouting.resolveEffortOption(
+            agentId = "codex",
+            providerView = SessionProviderView("prov_magpie", "fast-no-think", ProviderProtocol.RESPONSES),
+            providerRecord = magpie,
+        )
+        assertNull(noThinkEffort)
+
+        val encoded = AgentProviderRouting.encodeProviderModelChoice("prov/a", "gpt-6.3-astra")
+        val decoded = AgentProviderRouting.decodeProviderModelChoice(encoded)
+        assertEquals("prov/a" to "gpt-6.3-astra", decoded)
+    }
+
     // ------------------------------------------------------------------------
     // Managed SSH Vault (`sshVault.*` & `ssh.*`)
     // ------------------------------------------------------------------------

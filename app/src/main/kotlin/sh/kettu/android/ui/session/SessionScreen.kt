@@ -21,10 +21,8 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,10 +45,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +74,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -85,12 +82,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -213,7 +207,6 @@ import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SwarmReceiptAnchor
 import sh.kettu.kit.model.ThreadSwarmStatus
 import sh.kettu.kit.model.StopReason
-import sh.kettu.kit.model.ThreadScrollSettlePlan
 import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
@@ -532,17 +525,20 @@ fun SessionScreen(
         }
     }
 
-    // Conversation scroll state with deterministic follow-bottom and settling jump-to-bottom.
-    val listState = rememberLazyListState()
-    var initialScrollDone by remember(sessionRef) { mutableStateOf(false) }
-    var followBottom by remember(sessionRef) { mutableStateOf(true) }
-    var hasNewBelow by remember(sessionRef) { mutableStateOf(false) }
-    var jumpJob by remember(sessionRef) { mutableStateOf<Job?>(null) }
+    // Conversation scroll state with deterministic follow-bottom, history anchoring, and
+    // saveable state across secondary navigation pushes (e.g. FileViewer / panels).
+    val scrollStateKey = "${sessionRef.hostId}:${sessionRef.sessionId}"
+    val listState = rememberSaveable(scrollStateKey, saver = LazyListState.Saver) { LazyListState() }
+    var initialScrollDone by rememberSaveable(scrollStateKey) { mutableStateOf(false) }
+    var followBottom by rememberSaveable(scrollStateKey) { mutableStateOf(true) }
+    var hasNewBelow by remember(scrollStateKey) { mutableStateOf(false) }
+    var scrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
+    var pageAsked by remember(scrollStateKey) { mutableStateOf<Int?>(null) }
 
     val followSlop = with(LocalDensity.current) { 24.dp.toPx() }
-    val readerScroll = remember { ReaderScroll() }
+    val readerScroll = remember(scrollStateKey) { ReaderScroll() }
 
-    val isNearBottom by remember {
+    val isNearBottom by remember(listState, followSlop) {
         derivedStateOf {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
@@ -551,57 +547,44 @@ fun SessionScreen(
         }
     }
 
-    fun tailMetrics(): ThreadScrollSettlePlan.TailMetrics {
-        val info = listState.layoutInfo
-        val last = info.visibleItemsInfo.lastOrNull()
-        return ThreadScrollSettlePlan.TailMetrics(
-            totalItemCount = info.totalItemsCount,
-            lastVisibleIndex = last?.index ?: -1,
-            lastVisibleEndPx = if (last != null) last.offset + last.size else 0,
-            viewportEndPx = info.viewportEndOffset - info.afterContentPadding,
-        )
+    fun detachFromBottom() {
+        scrollJob?.cancel()
+        scrollJob = null
+        readerScroll.clear()
+        followBottom = false
+    }
+
+    fun jumpToTimelineIndex(index: Int, animated: Boolean = true) {
+        if (index < 0) return
+        detachFromBottom()
+        scrollJob = scope.launch {
+            if (animated) {
+                listState.animateScrollToItem(index)
+            } else {
+                listState.scrollToItem(index)
+            }
+        }
     }
 
     // Deterministic multi-pass jump-to-bottom: re-latches followBottom, settles across async
     // markdown/diagram re-measurement passes, and cancels immediately on user drag.
     fun jumpToBottom(animated: Boolean = true) {
-        jumpJob?.cancel()
+        scrollJob?.cancel()
         readerScroll.clear()
         followBottom = true
         hasNewBelow = false
-        jumpJob = scope.launch {
-            listState.scrollToEnd(animated = animated)
-            var stablePasses = 0
-            for (pass in 0 until ThreadScrollSettlePlan.MAX_SETTLE_PASSES) {
-                delay(ThreadScrollSettlePlan.SETTLE_FRAME_DELAY_MS)
-                val dragging = readerScroll.peekMoved()
-                when (
-                    ThreadScrollSettlePlan.nextAction(
-                        metrics = tailMetrics(),
-                        userDragging = dragging,
-                        pass = pass,
-                        consecutiveStablePasses = stablePasses,
-                    )
-                ) {
-                    ThreadScrollSettlePlan.Action.DONE -> break
-                    ThreadScrollSettlePlan.Action.CANCELLED -> {
-                        followBottom = false
-                        break
-                    }
-                    ThreadScrollSettlePlan.Action.VERIFY_STABLE -> {
-                        stablePasses += 1
-                    }
-                    ThreadScrollSettlePlan.Action.SCROLL_TO_TAIL -> {
-                        stablePasses = 0
-                        listState.scrollToEnd(animated = false)
-                    }
-                }
-            }
+        scrollJob = scope.launch {
+            listState.settleToBottom(
+                readerScroll = readerScroll,
+                animated = animated,
+                onCancelled = { followBottom = false },
+            )
         }
     }
 
-    // 首帧进入滚到底部
-    LaunchedEffect(timelineItems.isNotEmpty()) {
+    // Scroll to tail on first non-empty frame; skipped when returning from pushed routes because
+    // initialScrollDone and listState are restored via rememberSaveable.
+    LaunchedEffect(scrollStateKey, timelineItems.isNotEmpty()) {
         if (timelineItems.isEmpty() || initialScrollDone) return@LaunchedEffect
         val targetIndex = listState.layoutInfo.totalItemsCount.let { if (it > 0) it - 1 else timelineItems.lastIndex }
         listState.scrollToItem(targetIndex.coerceAtLeast(0))
@@ -612,66 +595,85 @@ fun SessionScreen(
 
     // Mark new unseen tail activity whenever new entries arrive while the reader scrolled up.
     LaunchedEffect(sessionState.threadRevision) {
-        if (initialScrollDone && !followBottom && !isNearBottom && timelineItems.isNotEmpty()) {
+        if (initialScrollDone && !followBottom && !isNearBottom && pageAsked == null && timelineItems.isNotEmpty()) {
             hasNewBelow = true
         }
     }
 
-    // Follows the end while the reader is at it, as rows come in and as a reply grows; scrolling
-    // away from it stops that until the reader comes back or taps Jump to bottom.
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo }.collect {
-            val readerMoved = readerScroll.take()
-            if (readerMoved) {
-                jumpJob?.cancel()
-                val atBottomNow = listState.layoutInfo.distanceToEnd() <= followSlop
-                followBottom = atBottomNow
-                if (atBottomNow) hasNewBelow = false
-            } else if (followBottom && !listState.isScrollInProgress) {
-                if (listState.layoutInfo.distanceToEnd() > ThreadScrollSettlePlan.BOTTOM_TOLERANCE_PX) {
-                    launch { listState.scrollToEnd() }
-                }
-            } else {
-                val atBottomNow = listState.layoutInfo.distanceToEnd() <= followSlop
-                if (atBottomNow) {
-                    followBottom = true
-                    hasNewBelow = false
-                }
+    // Follows the end while the reader is latched to bottom, without snapping back after
+    // programmatic jumps, short-screen upward drags, or top history pagination.
+    LaunchedEffect(listState, scrollStateKey) {
+        snapshotFlow { listState.layoutInfo to listState.isScrollInProgress }.collect { (info, scrolling) ->
+            val update = resolveTranscriptFollowAction(
+                followBottom = followBottom,
+                userScroll = readerScroll.take(),
+                isScrollInProgress = scrolling,
+                isLoadingOlderAnchorPending = pageAsked != null,
+                distanceToEndPx = info.distanceToEnd(),
+                followSlopPx = followSlop,
+            )
+            if (update.cancelActiveScroll) {
+                scrollJob?.cancel()
+                scrollJob = null
+            }
+            followBottom = update.nextFollowBottom
+            if (update.clearHasNewBelow) hasNewBelow = false
+            if (update.scrollToEndNow) {
+                launch { listState.scrollToEnd() }
             }
         }
     }
 
-    // 上滑到顶部自动加载更早一页历史
-    // The cursor of the page asked for, until it lands or fails.
-    var pageAsked by remember(sessionRef) { mutableStateOf<Int?>(null) }
+    // Top history pagination: detaches from bottom explicitly and anchors the visible row once
+    // the older page lands above it.
     fun loadOlder() {
-        val before = sessionState.olderCursor ?: return
-        val loading = sessionModel.loadOlderPage() ?: return
+        val before = sessionModel.state.value.olderCursor ?: return
+        detachFromBottom()
         pageAsked = before
+        val loading = sessionModel.loadOlderPage()
+        if (loading == null) {
+            pageAsked = null
+            return
+        }
         scope.launch {
             loading.join()
             // A page that did not land leaves nothing to keep in place.
             if (sessionModel.state.value.olderCursor == before) pageAsked = null
         }
     }
-    val nearTop by remember { derivedStateOf { listState.firstVisibleItemIndex <= 1 } }
-    // Keyed on the page's cursor, so a page that failed is asked again only on coming back to the top.
-    LaunchedEffect(nearTop, initialScrollDone, sessionState.olderCursor) {
-        if (nearTop && initialScrollDone) loadOlder()
+    val nearTopForAutoLoad by remember(listState, scrollStateKey) {
+        derivedStateOf {
+            shouldAutoLoadOlder(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                canScrollBackward = listState.canScrollBackward,
+                followBottom = followBottom,
+                initialScrollDone = initialScrollDone,
+                hasOlder = true,
+            )
+        }
     }
-    // The entry on top keeps its place once the older page lands above it.
+    // Keyed on the page's cursor, so a page that failed is asked again only on coming back to the top.
+    LaunchedEffect(scrollStateKey, nearTopForAutoLoad, sessionState.olderCursor) {
+        if (nearTopForAutoLoad && sessionState.hasOlder) loadOlder()
+    }
+    // Preserve the reader's exact visual anchor once the older page lands above the viewport.
     val asked = pageAsked
     if (asked != null && sessionState.olderCursor != asked) {
         val items = timelineItems
         val headerCount = if (sessionState.hasOlder) 1 else 0
         SideEffect {
-            // The layout is still the one from before the page landed: where the reader is now, not
-            // when they asked. A work group can take in the page's last steps and change its key, so
-            // an entry holds the place.
-            val top = listState.layoutInfo.visibleItemsInfo
-                .firstOrNull { (it.key as? String)?.startsWith("entry:") == true }
-            val index = top?.let { t -> items.indexOfFirst { it.stableKey == t.key } } ?: -1
-            if (top != null && index >= 0) listState.requestScrollToItem(index + headerCount, -top.offset)
+            val visibleRows = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                val key = info.key as? String ?: return@mapNotNull null
+                VisibleTranscriptRow(key = key, offsetPx = info.offset)
+            }
+            val anchor = resolveHistoryScrollAnchor(
+                visibleRows = visibleRows,
+                newItems = items,
+                headerCount = headerCount,
+            )
+            if (anchor != null) {
+                listState.requestScrollToItem(anchor.lazyListIndex, anchor.scrollOffsetPx)
+            }
             pageAsked = null
         }
     }
@@ -688,31 +690,32 @@ fun SessionScreen(
         remoteOutline.ifEmpty { localOutline }
     }
 
-    // 按 entryId 查找其在 LazyColumn 中的索引（含顶部 loadOlder 占位偏移）
+    // Resolve LazyColumn index for an entry id, including top load-older header offset.
     val topHeaderCount = if (sessionState.hasOlder) 1 else 0
-    fun findTimelineIndexForEntry(entryId: String): Int {
-        val idx = timelineItems.indexOfFirst { item ->
-            when (item) {
-                is SessionTimelineItem.Entry -> item.entry.id == entryId
-                is SessionTimelineItem.WorkGroup -> item.steps.any { it.id == entryId }
-                is SessionTimelineItem.WorkflowCard -> item.suggestion.id == entryId
-                is SessionTimelineItem.Changes -> item.id == entryId
-                is SessionTimelineItem.TurnFooter -> item.id == entryId || item.reply.id == entryId
-            }
-        }
-        return if (idx >= 0) idx + topHeaderCount else -1
-    }
+    fun findTimelineIndexForEntry(entryId: String): Int =
+        findTranscriptIndexForEntry(
+            items = timelineItems,
+            entryId = entryId,
+            headerCount = topHeaderCount,
+        )
 
-    // 会话内搜索状态（支持主机 sessions.find + 本地匹配兜底）
-    var findMatchIds by remember(sessionRef) { mutableStateOf<List<String>>(emptyList()) }
-    var findMatchIndex by remember(sessionRef) { mutableIntStateOf(0) }
-    var findingRemote by remember(sessionRef) { mutableStateOf(false) }
+    // In-session find state (host sessions.find with offline local fallback).
+    var findMatchIds by remember(scrollStateKey) { mutableStateOf<List<String>>(emptyList()) }
+    var findMatchIndex by rememberSaveable(scrollStateKey) { mutableIntStateOf(0) }
+    var lastAutoJumpedFindQuery by rememberSaveable(scrollStateKey) { mutableStateOf<String?>(null) }
+    var findingRemote by remember(scrollStateKey) { mutableStateOf(false) }
+    var findUsingLocalFallback by remember(scrollStateKey) { mutableStateOf(false) }
 
-    LaunchedEffect(sessionState.findOpen, sessionState.findQuery, sessionState.entries.size) {
+    // Only auto-jump to the first match when the search bar opens or query changes; never jump
+    // when older history pages grow entries.size while the user is browsing history.
+    LaunchedEffect(scrollStateKey, sessionState.findOpen, sessionState.findQuery, isOnline) {
         val q = sessionState.findQuery.trim()
         if (!sessionState.findOpen || q.isEmpty()) {
             findMatchIds = emptyList()
             findMatchIndex = 0
+            lastAutoJumpedFindQuery = null
+            findingRemote = false
+            findUsingLocalFallback = false
             return@LaunchedEffect
         }
         delay(220)
@@ -723,19 +726,38 @@ fun SessionScreen(
         } else {
             emptyList()
         }
-        val ids = if (remoteIds.isNotEmpty()) {
+        val usingLocal = remoteIds.isEmpty()
+        val ids = if (!usingLocal) {
             remoteIds
         } else {
-            // 本地兜底全文检索
-            sessionState.entries.filter { entryMatchesQuery(it, q) }.map { it.id }
+            sessionModel.state.value.entries.filter { entryMatchesQuery(it, q) }.map { it.id }
         }
+        findUsingLocalFallback = usingLocal
         findMatchIds = ids
-        findMatchIndex = 0
         findingRemote = false
-        ids.firstOrNull()?.let { firstId ->
-            val target = findTimelineIndexForEntry(firstId)
-            if (target >= 0) listState.animateScrollToItem(target)
+        if (lastAutoJumpedFindQuery != q) {
+            lastAutoJumpedFindQuery = q
+            findMatchIndex = 0
+            ids.firstOrNull()?.let { firstId ->
+                val target = findTimelineIndexForEntry(firstId)
+                if (target >= 0) jumpToTimelineIndex(target)
+            }
+        } else {
+            findMatchIndex = if (ids.isEmpty()) 0 else findMatchIndex.coerceIn(0, ids.lastIndex)
         }
+    }
+
+    // Refresh local fallback match counts when older pages load offline, without scrolling.
+    LaunchedEffect(scrollStateKey, sessionState.findOpen, sessionState.findQuery, sessionState.entries.size, findUsingLocalFallback) {
+        val q = sessionState.findQuery.trim()
+        if (!findUsingLocalFallback || !sessionState.findOpen || q.isEmpty()) return@LaunchedEffect
+        val localIds = sessionState.entries.filter { entryMatchesQuery(it, q) }.map { it.id }
+        findMatchIndex = resolveLocalFindRefreshIndex(
+            previousMatchIds = findMatchIds,
+            previousMatchIndex = findMatchIndex,
+            nextMatchIds = localIds,
+        )
+        findMatchIds = localIds
     }
 
     fun jumpToFindMatch(nextIndex: Int) {
@@ -744,13 +766,11 @@ fun SessionScreen(
         findMatchIndex = wrapped
         val entryId = findMatchIds[wrapped]
         val idx = findTimelineIndexForEntry(entryId)
-        scope.launch {
-            if (idx >= 0) {
-                listState.animateScrollToItem(idx)
-            } else if (sessionState.hasOlder) {
-                loadOlder()
-                app.showToast(KettuStrings.t("Loading earlier messages…"))
-            }
+        if (idx >= 0) {
+            jumpToTimelineIndex(idx)
+        } else if (sessionState.hasOlder) {
+            loadOlder()
+            app.showToast(KettuStrings.t("Loading earlier messages\u2026"))
         }
     }
 
@@ -1841,13 +1861,11 @@ fun SessionScreen(
                     pinned = sessionState.findOpen,
                     onJumpToEntry = { outline ->
                         val target = findTimelineIndexForEntry(outline.entryId)
-                        scope.launch {
-                            if (target >= 0) {
-                                listState.animateScrollToItem(target)
-                            } else if (sessionState.hasOlder) {
-                                loadOlder()
-                                app.showToast(KettuStrings.t("Loading earlier messages…"))
-                            }
+                        if (target >= 0) {
+                            jumpToTimelineIndex(target)
+                        } else if (sessionState.hasOlder) {
+                            loadOlder()
+                            app.showToast(KettuStrings.t("Loading earlier messages\u2026"))
                         }
                     },
                     modifier = Modifier
@@ -2048,7 +2066,10 @@ fun SessionScreen(
                                     onJumpToEntry = { entryId ->
                                         val target = findTimelineIndexForEntry(entryId)
                                         if (target >= 0) {
-                                            scope.launch { listState.animateScrollToItem(target) }
+                                            jumpToTimelineIndex(target)
+                                        } else if (sessionState.hasOlder) {
+                                            loadOlder()
+                                            app.showToast(KettuStrings.t("Loading earlier messages\u2026"))
                                         }
                                     },
                                     hostState = hostState,
@@ -2304,8 +2325,7 @@ fun SessionScreen(
             onSelect = { target ->
                 val idx = findTimelineIndexForEntry(target.entryId)
                 if (idx >= 0) {
-                    followBottom = false
-                    scope.launch { listState.animateScrollToItem(idx) }
+                    jumpToTimelineIndex(idx)
                 } else if (sessionState.hasOlder) {
                     loadOlder()
                     app.showToast(KettuStrings.t("Loading earlier messages…"))
@@ -2324,7 +2344,7 @@ fun SessionScreen(
             isOnline = isOnline,
             initialResult = branchesResult,
             onSwitched = {
-                sessionModel.reloadSnapshot()
+                sessionModel.reloadSnapshot(preserveHistory = false)
                 app.showToast(KettuStrings.t("Switched branch"))
             },
             onDismiss = { showBranchesSheet = false },
@@ -2766,44 +2786,6 @@ private fun SessionOpenFailure(message: String, onRetry: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             KettuButton(text = KettuStrings.t("Try again"), onClick = onRetry)
         }
-    }
-}
-
-/** Notes a drag or fling of the reader's own, which scrolls made in code never pass through, until [take] reads it. */
-private class ReaderScroll : NestedScrollConnection {
-    private var moved = false
-
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (consumed.y != 0f) moved = true
-        return Offset.Zero
-    }
-
-    fun peekMoved(): Boolean = moved
-
-    fun clear() {
-        moved = false
-    }
-
-    fun take(): Boolean = moved.also { moved = false }
-}
-
-/** How far the end of the list lies below its viewport, in pixels; far when its last row isn't laid out. */
-private fun LazyListLayoutInfo.distanceToEnd(): Int {
-    val last = visibleItemsInfo.lastOrNull() ?: return 0
-    if (last.index < totalItemsCount - 1) return Int.MAX_VALUE
-    return last.offset + last.size - (viewportEndOffset - afterContentPadding)
-}
-
-/** Scrolls to the very end, below the top of a last row taller than the list. */
-private suspend fun LazyListState.scrollToEnd(animated: Boolean = false) {
-    val last = layoutInfo.totalItemsCount - 1
-    if (last < 0) return
-    if (layoutInfo.visibleItemsInfo.lastOrNull()?.index != last) {
-        if (animated) animateScrollToItem(last) else scrollToItem(last)
-    }
-    val gap = layoutInfo.distanceToEnd()
-    if (gap in 1 until Int.MAX_VALUE) {
-        if (animated) animateScrollBy(gap.toFloat()) else scrollBy(gap.toFloat())
     }
 }
 
@@ -4013,7 +3995,7 @@ internal fun resolveJumpButtonState(
  * status rings and tactile press scale.
  */
 @Composable
-private fun SessionJumpButton(
+internal fun SessionJumpButton(
     state: JumpButtonState,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,

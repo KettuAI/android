@@ -10726,5 +10726,12 @@ object KettuStrings {
         m["Zoom"] = "缩放"
         m["Zoom in"] = "放大"
         m["Zoom out"] = "缩小"
+        m["%@ is not running"] = "%@ 未运行"
+        m["Check API key for %@"] = "请检查 %@ 的 API Key"
+        m["Next message hands off to %@."] = "下一条消息将交接切换至 %@。"
+        m["Next turn"] = "下一轮生效"
+        m["Next turn · %@"] = "下一轮生效 · %@"
+        m["Switches to %@ on next turn."] = "下一轮将切换至 %@。"
+        m["Wait for the current turn to finish before switching to official login."] = "请等待当前回合结束后再切回官方登录。"
     }
 }

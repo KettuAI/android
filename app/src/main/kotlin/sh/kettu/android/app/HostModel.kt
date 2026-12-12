@@ -81,7 +81,10 @@ import sh.kettu.kit.client.rotateBotWebhook
 import sh.kettu.kit.client.sendBotChat
 import sh.kettu.kit.client.setBotChatLevel
 import sh.kettu.kit.client.setBotDefaultChat
+import sh.kettu.kit.client.listAllAgentProviders
+import sh.kettu.kit.client.listProviders
 import sh.kettu.kit.client.listSshLeases
+import sh.kettu.kit.client.setAgentDefaultProvider
 import sh.kettu.kit.client.revokeSshLease
 import sh.kettu.kit.client.sshVault
 import sh.kettu.kit.client.unarchiveBotRequests
@@ -119,8 +122,14 @@ import sh.kettu.kit.client.updateStatus
 import sh.kettu.kit.client.watchLoad
 import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostRpcException
+import sh.kettu.kit.model.AgentDefaultProviderChoice
 import sh.kettu.kit.model.AgentOptions
+import sh.kettu.kit.model.AgentProviderRouting
+import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.AgentStatus
+import sh.kettu.kit.model.HostModelProvider
+import sh.kettu.kit.model.ProviderProtocol
+import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.BotAvatar
 import sh.kettu.kit.model.BotChanges
 import sh.kettu.kit.model.BotChannelBinding
@@ -282,6 +291,10 @@ data class HostUiState(
     val noProject: NoProject? = null,
     val agents: List<AgentStatus> = emptyList(),
     val agentOptions: List<AgentOptions> = emptyList(),
+    /** Host model providers (`providers.list`), refreshed on connect and `providers.changed`. */
+    val providers: List<HostModelProvider> = emptyList(),
+    /** Per-agent model provider bindings and defaults (`agentProviders.listAll`). */
+    val agentProviders: Map<String, AgentProvidersConfig> = emptyMap(),
     /** Connection-scoped prepared session used by New Session to discover live model options. */
     val prepared: SessionSummary? = null,
     /** Increments on each fresh online connection so screens can re-open prepared sessions. */
@@ -1238,8 +1251,16 @@ class HostModel(
                     is HostEventMessage.McpCheckChanged,
                     is HostEventMessage.McpToolsChanged,
                     is HostEventMessage.MarketConnectionChanged,
+                    is HostEventMessage.ProvidersChanged,
+                    is HostEventMessage.AgentProvidersChanged,
                     is HostEventMessage.Other,
                     -> false
+                }
+                if (parsed is HostEventMessage.ProvidersChanged) {
+                    scope.launch { refreshProviders() }
+                }
+                if (parsed is HostEventMessage.AgentProvidersChanged) {
+                    scope.launch { refreshAgentProviders() }
                 }
                 if (parsed is HostEventMessage.BrowserTabs) {
                     browserTabsTracker.applyEvent(parsed.sessionId, parsed.tabs)
@@ -1384,6 +1405,8 @@ class HostModel(
             val optionsDeferred = async { runCatching { client.agentOptions() } }
             val tasksDeferred = async { runCatching { client.tasks() } }
             val botsDeferred = async { runCatching { client.bots() } }
+            val providersDeferred = async { runCatching { client.listProviders() } }
+            val agentProvidersDeferred = async { runCatching { client.listAllAgentProviders() } }
             FetchedLists(
                 sessions = sessionsDeferred.await(),
                 projects = projectsDeferred.await(),
@@ -1392,6 +1415,8 @@ class HostModel(
                 options = optionsDeferred.await(),
                 tasks = tasksDeferred.await(),
                 bots = botsDeferred.await(),
+                providers = providersDeferred.await(),
+                agentProviders = agentProvidersDeferred.await(),
             )
         }
 
@@ -1461,6 +1486,16 @@ class HostModel(
                 }
             }
         }
+        val loadedProviders = fetched.providers.getOrNull()
+        val loadedAgentProviders = fetched.agentProviders.getOrNull()
+        if (loadedProviders != null || loadedAgentProviders != null) {
+            _state.update { cur ->
+                cur.copy(
+                    providers = loadedProviders ?: cur.providers,
+                    agentProviders = loadedAgentProviders ?: cur.agentProviders,
+                )
+            }
+        }
 
         hasLiveLists = true
         val syncedAt = nowMs()
@@ -1485,7 +1520,76 @@ class HostModel(
         val options: Result<List<AgentOptions>>,
         val tasks: Result<List<TaskSummary>>,
         val bots: Result<BotList>,
+        val providers: Result<List<HostModelProvider>>,
+        val agentProviders: Result<Map<String, AgentProvidersConfig>>,
     )
+
+    /** Bound provider resolved for an agent with its upstream protocol and optional legacy main model. */
+    data class BoundProvider(
+        val provider: HostModelProvider,
+        val protocol: ProviderProtocol,
+        val mainModel: String,
+    )
+
+    /** Refreshes cached model providers from `providers.list`. */
+    suspend fun refreshProviders() {
+        if (!isOnline) return
+        runCatching { client.listProviders() }.onSuccess { loaded ->
+            _state.update { it.copy(providers = loaded) }
+        }
+    }
+
+    /** Refreshes cached agent-provider bindings from `agentProviders.listAll`. */
+    suspend fun refreshAgentProviders() {
+        if (!isOnline) return
+        runCatching { client.listAllAgentProviders() }.onSuccess { loaded ->
+            _state.update { it.copy(agentProviders = loaded) }
+        }
+    }
+
+    fun providerById(providerId: String): HostModelProvider? =
+        _state.value.providers.firstOrNull { it.id == providerId }
+
+    fun agentProviderConfig(agentId: String): AgentProvidersConfig =
+        _state.value.agentProviders[agentId] ?: AgentProvidersConfig()
+
+    fun boundProviders(agentId: String): List<BoundProvider> {
+        if (!AgentProviderRouting.supportsModelProviders(agentId)) return emptyList()
+        val byId = _state.value.providers.associateBy { it.id }
+        val config = agentProviderConfig(agentId)
+        val out = mutableListOf<BoundProvider>()
+        for (binding in config.bindings) {
+            val provider = byId[binding.providerId] ?: continue
+            val proto = AgentProviderRouting.resolveRoute(agentId, provider, binding).upstreamProtocolOrNull ?: continue
+            out.add(BoundProvider(provider = provider, protocol = proto, mainModel = binding.mainModel))
+        }
+        return out
+    }
+
+    fun defaultProviderView(agentId: String): SessionProviderView? {
+        val selection = agentProviderConfig(agentId).defaultSelection ?: return null
+        if (!selection.isProvider) return null
+        val providerId = selection.providerId ?: return null
+        val bound = boundProviders(agentId).firstOrNull { it.provider.id == providerId } ?: return null
+        val model = selection.model?.takeIf { it.isNotBlank() }
+            ?: bound.mainModel.takeIf { it.isNotBlank() }
+            ?: bound.provider.models.firstOrNull { it.enabled }?.id
+            ?: bound.provider.models.firstOrNull()?.id
+            ?: return null
+        return SessionProviderView(providerId = providerId, model = model, protocol = bound.protocol)
+    }
+
+    fun rememberAgentModelSelection(agentId: String, choice: AgentDefaultProviderChoice) {
+        scope.launch {
+            runCatching { client.setAgentDefaultProvider(agentId, choice) }.onSuccess { updated ->
+                if (updated != null) {
+                    _state.update { cur ->
+                        cur.copy(agentProviders = cur.agentProviders + (agentId to updated))
+                    }
+                }
+            }
+        }
+    }
 
     private fun publishCache() {
         val visibleAgents = hostCache.agents.filter { it.disabled != true && it.hidden != true }

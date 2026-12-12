@@ -1108,10 +1108,16 @@ internal fun BatteryStatusBar(
     }
 }
 
-private fun formatCompactTokens(tokens: Int): String = when {
-    tokens >= 1_000_000 -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
-    tokens >= 1_000 -> String.format(Locale.US, "%.1fK", tokens / 1_000.0)
-    else -> tokens.toString()
+private fun formatCompactTokens(tokens: Long): String {
+    val sign = if (tokens < 0L) "-" else ""
+    val absVal = kotlin.math.abs(tokens.toDouble())
+    return when {
+        absVal >= 1_000_000_000_000.0 -> String.format(Locale.US, "%s%.2fT", sign, absVal / 1_000_000_000_000.0)
+        absVal >= 1_000_000_000.0 -> String.format(Locale.US, "%s%.2fB", sign, absVal / 1_000_000_000.0)
+        absVal >= 1_000_000.0 -> String.format(Locale.US, "%s%.1fM", sign, absVal / 1_000_000.0)
+        absVal >= 1_000.0 -> String.format(Locale.US, "%s%.1fK", sign, absVal / 1_000.0)
+        else -> tokens.toString()
+    }
 }
 
 // ============================================================================

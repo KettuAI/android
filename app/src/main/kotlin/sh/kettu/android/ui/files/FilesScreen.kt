@@ -306,8 +306,7 @@ fun FilesPanelScreen(
     }
 
     fun copyAbsolutePath(relativePath: String) {
-        val base = projectPath.trimEnd('/', '\\')
-        val full = if (base.isEmpty()) relativePath else "$base/$relativePath"
+        val full = FilePath.joinHostPath(projectPath, relativePath)
         clipboard.setText(AnnotatedString(full))
         app.showToast(KettuStrings.t("Path copied"))
     }
@@ -1654,7 +1653,8 @@ fun FileViewerScreen(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable {
-                        clipboard.setText(AnnotatedString(filePath))
+                        val fullPath = FilePath.joinHostPath(projectPath, filePath)
+                        clipboard.setText(AnnotatedString(fullPath))
                         app.showToast(KettuStrings.t("Path copied"))
                     }
                     .padding(horizontal = 6.dp, vertical = 3.dp),
