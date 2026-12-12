@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.routines
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -98,8 +98,10 @@ import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.TypingDotsCapsule
+import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.quantizedPingPongPhase
 import sh.kettu.android.ui.common.remember30FpsTimeMsState
+import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.cancelRun
 import sh.kettu.kit.client.createRoutine
@@ -467,7 +469,7 @@ fun RoutinesTabScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(headerBg)
-                    .then(if (onBack != null) Modifier.statusBarsPadding() else Modifier)
+                    .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier)
                     .padding(
                         start = if (onBack != null) 8.dp else 16.dp,
                         end = 16.dp,
@@ -523,29 +525,34 @@ fun RoutinesTabScreen(
                     }
                 }
 
-                // Create button
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (anyOnline) colors.primaryBg else colors.subtle)
-                        .clickable(enabled = allHosts.isNotEmpty()) {
-                            onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId))
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(
-                        KettuIcon.Plus,
-                        size = 18.dp,
-                        tint = if (anyOnline) colors.primaryInk else colors.disabled,
-                    )
+                // Create button: only show inline when pushed as a secondary screen;
+                // when embedded as a primary tab, PhoneUnifiedTopBar already hosts the '+' action.
+                if (onBack != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (anyOnline) colors.primaryBg else colors.subtle)
+                            .clickable(enabled = allHosts.isNotEmpty()) {
+                                onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId))
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(
+                            KettuIcon.Plus,
+                            size = 18.dp,
+                            tint = if (anyOnline) colors.primaryInk else colors.disabled,
+                        )
+                    }
                 }
             }
             if (onBack != null) {
                 HorizontalDivider(thickness = 0.5.dp, color = colors.line)
             }
 
-            if (hostIdFilter == null && allHosts.size > 1) {
+            // Host filter chips: only shown on standalone pushed routes; on the primary tab
+            // PhoneUnifiedTopBar's Computer Scope capsule already controls the active host filter.
+            if (onBack != null && hostIdFilter == null && allHosts.size > 1) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -571,9 +578,7 @@ fun RoutinesTabScreen(
                         )
                     }
                 }
-                if (onBack != null) {
-                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
             }
         }
     }
@@ -684,12 +689,19 @@ fun RoutinesTabScreen(
             }
 
             else -> {
+                val requestBarHeightDp by app.requests.state.collectSliceAsState { it.barHeightDp }
+                val closedBottomSafe = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
+                val bottomClearance = if (onBack == null) {
+                    86.dp + closedBottomSafe + requestBarHeightDp.dp + 12.dp
+                } else {
+                    28.dp + closedBottomSafe
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         top = if (onBack == null) topBarOverlayPad else 12.dp,
-                        bottom = 112.dp,
+                        bottom = bottomClearance,
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -1750,7 +1762,7 @@ fun RoutineDetailScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.app)
-                .statusBarsPadding(),
+                .topSafeInsetPadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -2741,7 +2753,7 @@ fun NewRoutineScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.app)
-                .statusBarsPadding(),
+                .topSafeInsetPadding(),
         ) {
             Row(
                 modifier = Modifier

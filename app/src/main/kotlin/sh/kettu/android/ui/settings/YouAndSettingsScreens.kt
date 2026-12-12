@@ -1,4 +1,6 @@
 package sh.kettu.android.ui.settings
+import sh.kettu.android.ui.common.rememberTopSafeInsetDp
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.Manifest
 import android.content.Context
@@ -44,8 +46,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -438,7 +438,7 @@ internal fun SettingsTopBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding(),
+                .topSafeInsetPadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -517,7 +517,7 @@ internal fun SettingsLazyPage(
     val hazeState = rememberKettuHazeState()
     val listState = rememberLazyListState()
     val scrolled by rememberLazyListScrolledState(listState)
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTop = rememberTopSafeInsetDp()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
@@ -3902,7 +3902,7 @@ private fun AppearanceSettingsSubScreen(
                                         }
                                         ThemeGridEntry.MoreThemes -> {
                                             MoreThemesTile(
-                                                onClick = { showLibrary = true },
+                                                onClick = { onNavigate(AppRoute.ThemeLibrary) },
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }

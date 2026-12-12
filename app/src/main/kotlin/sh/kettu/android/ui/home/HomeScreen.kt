@@ -132,6 +132,7 @@ import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
 import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
@@ -462,7 +463,8 @@ fun HomeScreen(
     LaunchedEffect(topBarScrolled, reportTopBarScrolled) {
         reportTopBarScrolled?.invoke(topBarScrolled)
     }
-    val bottomPad = 110.dp + requestBarHeightDp.dp
+    val closedBottomSafe = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
+    val bottomPad = 86.dp + closedBottomSafe + requestBarHeightDp.dp + 12.dp
     val idleBots = remember(visibleBots, routinesByHost, nowMs) {
         visibleBots.filter { item ->
             if (item.hostState.effectiveLinkVisual(nowMs) != HostLinkVisual.Online) return@filter false
@@ -516,6 +518,8 @@ fun HomeScreen(
             val sid = item.panelSession?.id
             if (sid != null) {
                 onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
+            } else if (item.project != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
+                onNavigate(AppRoute.ProjectPanel(item.host.id, item.project.path, kind))
             } else if (item.project != null) {
                 onNavigate(AppRoute.Project(item.host.id, item.project.path))
             }

@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.requests
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
 import android.webkit.WebView
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -780,10 +780,10 @@ internal fun DecisionOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (selected) colors.primaryBg.copy(alpha = 0.55f) else colors.card)
+            .background(if (selected) colors.primaryBg else colors.card)
             .border(
-                width = if (selected) 1.dp else 0.5.dp,
-                color = if (selected) colors.control.copy(alpha = 0.65f) else colors.lineSubtle,
+                width = if (selected) 1.5.dp else 0.5.dp,
+                color = if (selected) colors.control else colors.lineSubtle,
                 shape = shape,
             )
             .clickable(onClick = onClick)
@@ -931,7 +931,7 @@ internal fun DecisionCompareSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.app)
-                .statusBarsPadding()
+                .topSafeInsetPadding()
                 .navigationBarsPadding(),
         ) {
             // Header

@@ -67,6 +67,7 @@ import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.topSafeInsetPadding
 import sh.kettu.kit.client.isFileConflict
 import sh.kettu.kit.client.readFile
 import sh.kettu.kit.client.writeFile
@@ -305,6 +306,7 @@ fun FileEditorScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.card)
+                .topSafeInsetPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -560,10 +562,10 @@ fun FileEditorScreen(
                     .padding(vertical = 10.dp),
                 verticalAlignment = Alignment.Top,
             ) {
-                // Line numbers + Git diff gutter column
+                // Line numbers + Git diff gutter column (fixed width so inner fillMaxWidth never starves editor)
                 Column(
                     modifier = Modifier
-                        .widthIn(min = (gutterDigits * 9 + 24).dp)
+                        .width((gutterDigits * 9 + 30).dp)
                         .padding(start = 6.dp, end = 8.dp),
                 ) {
                     lines.indices.forEach { idx ->

@@ -895,8 +895,8 @@ private fun HostHarnessesManagePage(
                                 uninstallRemoveProgram = false
                                 uninstallTarget = agent
                             },
-                            onOpenDetail = { activeHarnessDetailId = agent.id },
-                            onOpenLog = { activeHarnessLogId = agent.id },
+                            onOpenDetail = { onNavigate(AppRoute.HarnessDetail(host.id, agent.id)) },
+                            onOpenLog = { onNavigate(AppRoute.HarnessLog(host.id, agent.id)) },
                         )
                     }
                 }
@@ -925,8 +925,8 @@ private fun HostHarnessesManagePage(
                                 uninstallRemoveProgram = false
                                 uninstallTarget = agent
                             },
-                            onOpenDetail = { activeHarnessDetailId = agent.id },
-                            onOpenLog = { activeHarnessLogId = agent.id },
+                            onOpenDetail = { onNavigate(AppRoute.HarnessDetail(host.id, agent.id)) },
+                            onOpenLog = { onNavigate(AppRoute.HarnessLog(host.id, agent.id)) },
                         )
                     }
                 }
@@ -958,12 +958,12 @@ private fun HostHarnessesManagePage(
                             onUninstall = {},
                             onOpenDetail = {
                                 if (agent.task != null || agent.state == "installing") {
-                                    activeHarnessLogId = agent.id
+                                    onNavigate(AppRoute.HarnessLog(host.id, agent.id))
                                 } else {
-                                    activeHarnessDetailId = agent.id
+                                    onNavigate(AppRoute.HarnessDetail(host.id, agent.id))
                                 }
                             },
-                            onOpenLog = { activeHarnessLogId = agent.id },
+                            onOpenLog = { onNavigate(AppRoute.HarnessLog(host.id, agent.id)) },
                         )
                     }
                 }

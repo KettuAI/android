@@ -44,7 +44,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -69,6 +68,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -80,6 +80,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -238,6 +239,22 @@ import kotlin.math.roundToInt
 // ============================================================================
 // Kettu 原生会话主屏幕（1:1 复刻 iOS SessionScreen / SessionBar / PlanStrip / SideChatSheet）
 // ============================================================================
+
+/**
+ * Bridge connecting the active [SessionScreen] to shell-level Workbench actions (Phone
+ * `SessionWorkbenchSheet`, Tablet Column 3 `SessionWorkbenchPane`) and Tablet keyboard shortcuts.
+ */
+@Stable
+class SessionActionBridge {
+    var openSideChat: (() -> Unit)? = null
+    var openOutline: (() -> Unit)? = null
+    var openFind: (() -> Unit)? = null
+    var openSessionInfo: (() -> Unit)? = null
+    var stopTurn: (() -> Unit)? = null
+}
+
+/** Optional shell-scoped [SessionActionBridge] observed by [SessionScreen]. */
+val LocalSessionActionBridge = staticCompositionLocalOf<SessionActionBridge?> { null }
 
 /**
  * 核心会话详情页顶层入口。
@@ -760,6 +777,30 @@ fun SessionScreen(
     var sideChatInitialQuote by remember { mutableStateOf<String?>(null) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+
+    val sessionActionBridge = LocalSessionActionBridge.current
+    DisposableEffect(sessionActionBridge, sessionModel) {
+        if (sessionActionBridge != null) {
+            sessionActionBridge.openSideChat = { showSideChat = true }
+            sessionActionBridge.openOutline = { showOutlineSheet = true }
+            sessionActionBridge.openFind = { sessionModel.toggleFind(true) }
+            sessionActionBridge.openSessionInfo = { showSessionInfo = true }
+            sessionActionBridge.stopTurn = {
+                if (sessionModel.state.value.isRunning) {
+                    sessionModel.stopTurn()
+                }
+            }
+        }
+        onDispose {
+            if (sessionActionBridge != null) {
+                sessionActionBridge.openSideChat = null
+                sessionActionBridge.openOutline = null
+                sessionActionBridge.openFind = null
+                sessionActionBridge.openSessionInfo = null
+                sessionActionBridge.stopTurn = null
+            }
+        }
+    }
 
     LaunchedEffect(sessionRef, isOnline, sessionState.threadRevision) {
         if (isOnline && sessionState.entries.isNotEmpty()) {
@@ -1750,7 +1791,7 @@ fun SessionScreen(
                                         computerName = hostState.name,
                                     )
                                 }
-                                if (sessionSwarmReceipt != null && !hasExplicitSwarmEntry && swarmAnchorEntryId == item.entry.id) {
+                                if (sessionSwarmReceipt != null && !hasExplicitSwarmEntry && swarmDockSlot == null && swarmAnchorEntryId == item.entry.id) {
                                     SwarmReceiptCard(
                                         swarm = sessionSwarmReceipt,
                                         onOpenSwarm = onOpenSwarm,
@@ -1760,7 +1801,7 @@ fun SessionScreen(
                         }
                     }
 
-                    if (sessionSwarmReceipt != null && !hasExplicitSwarmEntry && swarmAnchorEntryId == null) {
+                    if (sessionSwarmReceipt != null && !hasExplicitSwarmEntry && swarmDockSlot == null && swarmAnchorEntryId == null) {
                         item(key = "session_swarm_receipt_tail", contentType = "swarm_receipt") {
                             SwarmReceiptCard(
                                 swarm = sessionSwarmReceipt,
@@ -1862,72 +1903,78 @@ fun SessionScreen(
                     }
                 }
 
-                // Optional Swarm live dock injected by Integration (W3 SwarmLiveDock), with built-in active fallback
-                if (swarmDockSlot != null) {
-                    swarmDockSlot()
-                } else if (sessionSwarmReceipt?.status == ThreadSwarmStatus.ACTIVE && onOpenSwarm != null) {
-                    SwarmLiveDockFallback(
-                        swarm = sessionSwarmReceipt,
-                        onOpenSwarm = onOpenSwarm,
-                    )
-                }
-
-                // Rate limit reached notice card above bottom tray when tightest window is exhausted
-                val limitReached = reachedLimitWindow
-                if (limitReached != null && isOnline && !isSubagent && !isBotWorkSession && pendingRequests.isEmpty()) {
-                    RateLimitThreadCard(
-                        window = limitReached,
-                        accountName = currentAgent?.account?.label,
-                        continuesAtMs = continuesAtMs,
-                        onCancelContinue = if (continuesAtMs != null) {
-                            {
-                                scope.launch {
-                                    runCatching { host.client.cancelContinue(sessionRef.sessionId) }
-                                        .onSuccess {
-                                            continuesAtMs = null
-                                            app.showToast(KettuStrings.t("Auto-continue cancelled"))
-                                        }
-                                        .onFailure { err ->
-                                            app.showToast(err.message ?: KettuStrings.t("Failed to cancel"))
-                                        }
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        onSwitchAgent = {
-                            val altAgent = hostState.agents.firstOrNull {
-                                it.id != agentId && it.disabled != true && it.uninstalled != true && it.registered != false
-                            }
-                            if (altAgent != null) {
-                                sessionModel.stageAgentSwitch(altAgent.id)
-                            } else {
-                                showSessionInfo = true
-                            }
-                        },
-                        onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
-                    )
-                }
-
-                // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs Subagent read-only vs BotWork watch-only bar vs ComposerTray
-                if (openFailure == null) {
-                    val botHomeOnline = botHomeState.effectiveLinkVisual() == HostLinkVisual.Online
-                    val botWorkFallbackRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
-                        pendingRequests.filter { it.isBotWorkHostRestricted }
-                    } else {
-                        emptyList()
+                // Measured bottom stack (Swarm live dock + rate-limit notice + RequestDock / Composer)
+                // so the thread LazyColumn bottom contentPadding clears every pinned tray with zero overlap.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { bottomTrayHeightPx = it.height },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // Optional Swarm live dock injected by Integration (W3 SwarmLiveDock), with built-in active fallback
+                    if (swarmDockSlot != null) {
+                        swarmDockSlot()
+                    } else if (sessionSwarmReceipt?.status == ThreadSwarmStatus.ACTIVE && onOpenSwarm != null) {
+                        SwarmLiveDockFallback(
+                            swarm = sessionSwarmReceipt,
+                            onOpenSwarm = onOpenSwarm,
+                        )
                     }
-                    // Questions are answered inline inside the thread card (g5-requests); keep them out of the bottom dock.
-                    val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
-                        pendingRequests.filterNot { it.isBotWorkHostRestricted }
-                    } else {
-                        pendingRequests
-                    }).filterNot { it is ThreadRequest.Questions }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { bottomTrayHeightPx = it.height },
-                    ) {
+
+                    // Rate limit reached notice card above bottom tray when tightest window is exhausted
+                    val limitReached = reachedLimitWindow
+                    if (limitReached != null && isOnline && !isSubagent && !isBotWorkSession && pendingRequests.isEmpty()) {
+                        RateLimitThreadCard(
+                            window = limitReached,
+                            accountName = currentAgent?.account?.label,
+                            continuesAtMs = continuesAtMs,
+                            onCancelContinue = if (continuesAtMs != null) {
+                                {
+                                    scope.launch {
+                                        runCatching { host.client.cancelContinue(sessionRef.sessionId) }
+                                            .onSuccess {
+                                                continuesAtMs = null
+                                                app.showToast(KettuStrings.t("Auto-continue cancelled"))
+                                            }
+                                            .onFailure { err ->
+                                                app.showToast(err.message ?: KettuStrings.t("Failed to cancel"))
+                                            }
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            onSwitchAgent = {
+                                val altAgent = hostState.agents.firstOrNull {
+                                    it.id != agentId && it.disabled != true && it.uninstalled != true && it.registered != false
+                                }
+                                if (altAgent != null) {
+                                    sessionModel.stageAgentSwitch(altAgent.id)
+                                } else {
+                                    showSessionInfo = true
+                                }
+                            },
+                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                        )
+                    }
+
+                    // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs Subagent read-only vs BotWork watch-only bar vs ComposerTray
+                    if (openFailure == null) {
+                        val botHomeOnline = botHomeState.effectiveLinkVisual() == HostLinkVisual.Online
+                        val botWorkFallbackRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+                            pendingRequests.filter { it.isBotWorkHostRestricted }
+                        } else {
+                            emptyList()
+                        }
+                        // Questions are answered inline inside the thread card (g5-requests); keep them out of the bottom dock.
+                        val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+                            pendingRequests.filterNot { it.isBotWorkHostRestricted }
+                        } else {
+                            pendingRequests
+                        }).filterNot { it is ThreadRequest.Questions }
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                         if (directPendingRequests.isNotEmpty() && (isBotWorkSession || !sessionState.replyInsteadMode)) {
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
@@ -2108,6 +2155,7 @@ fun SessionScreen(
                                 applyBottomInsets = true,
                             )
                         }
+                    }
                     }
                 }
             }

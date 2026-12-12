@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.artifacts
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Intent
 import android.net.Uri
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -100,8 +100,10 @@ import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.quantizedCyclePhase
 import sh.kettu.android.ui.common.remember30FpsTimeMsState
+import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.artifactComments
 import sh.kettu.kit.client.artifacts
@@ -624,12 +626,15 @@ fun ArtifactsTabScreen(
             },
             modifier = Modifier.fillMaxSize(),
         ) {
+            val requestBarHeightDp by app.requests.state.collectSliceAsState { it.barHeightDp }
+            val closedBottomSafe = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
+            val bottomClearance = (if (selecting) 152.dp else 86.dp) + closedBottomSafe + requestBarHeightDp.dp + 12.dp
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     top = topBarOverlayPad + 8.dp,
-                    bottom = if (selecting) 168.dp else 108.dp,
+                    bottom = bottomClearance,
                 ),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
@@ -824,7 +829,7 @@ fun ArtifactsTabScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .horizontalScroll(rememberScrollState())
-                                        .padding(start = 16.dp, end = 8.dp),
+                                        .padding(start = 16.dp, end = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     val chips = listOf(
@@ -842,6 +847,7 @@ fun ArtifactsTabScreen(
                                         )
                                     }
                                 }
+                                Spacer(Modifier.width(8.dp))
                                 Row(
                                     modifier = Modifier.padding(end = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1864,7 +1870,7 @@ fun SessionArtifactsPanelScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.app)
-                .statusBarsPadding(),
+                .topSafeInsetPadding(),
         ) {
             Row(
                 modifier = Modifier

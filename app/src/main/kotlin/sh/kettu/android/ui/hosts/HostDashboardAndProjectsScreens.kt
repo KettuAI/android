@@ -2189,7 +2189,13 @@ fun ProjectDetailScreen(
                                         ),
                                     )
                                 } else {
-                                    app.showToast(KettuStrings.t("Start a session first to browse project files"))
+                                    onNavigate(
+                                        AppRoute.ProjectPanel(
+                                            hostId = host.id,
+                                            projectPath = projectPath,
+                                            kind = SessionPanelKind.Files,
+                                        ),
+                                    )
                                 }
                             },
                         )
@@ -2209,7 +2215,13 @@ fun ProjectDetailScreen(
                                         ),
                                     )
                                 } else {
-                                    app.showToast(KettuStrings.t("Start a session first to inspect changes"))
+                                    onNavigate(
+                                        AppRoute.ProjectPanel(
+                                            hostId = host.id,
+                                            projectPath = projectPath,
+                                            kind = SessionPanelKind.Changes,
+                                        ),
+                                    )
                                 }
                             },
                         )

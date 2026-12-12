@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.session
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
 import android.content.Intent
@@ -30,7 +31,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -727,7 +727,7 @@ private fun FullscreenVideoDialog(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.56f))
-                    .statusBarsPadding()
+                    .topSafeInsetPadding()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -778,7 +778,7 @@ private fun FullscreenVideoDialog(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .statusBarsPadding()
+                        .topSafeInsetPadding()
                         .padding(top = 64.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.78f))

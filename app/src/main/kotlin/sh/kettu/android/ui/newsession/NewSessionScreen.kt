@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.newsession
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -851,7 +851,7 @@ fun NewSessionScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.app)
-                .statusBarsPadding(),
+                .topSafeInsetPadding(),
         ) {
             // Top bar: circular glass Close + centered Session | Workflow segmented control
             Box(

@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.usage
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -101,6 +101,8 @@ import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.LocalUsageTopBarRefreshState
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.refreshLimits
@@ -806,7 +808,7 @@ fun UsageTabScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
-            .then(if (onBack != null) Modifier.statusBarsPadding() else Modifier),
+            .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier),
     ) {
         if (!isPrimaryPhoneTab) {
             standaloneHeaderBlock()
@@ -854,12 +856,19 @@ fun UsageTabScreen(
                 }
             }
         } else {
+            val requestBarHeightDp by app.requests.state.collectSliceAsState { it.barHeightDp }
+            val closedBottomSafe = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
+            val bottomClearance = if (isPrimaryPhoneTab) {
+                86.dp + closedBottomSafe + requestBarHeightDp.dp + 12.dp
+            } else {
+                28.dp + closedBottomSafe
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     top = if (isPrimaryPhoneTab) topBarOverlayPad + 8.dp else 12.dp,
-                    bottom = 112.dp,
+                    bottom = bottomClearance,
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -1297,9 +1306,9 @@ private fun UsageHelloHeader(
             }
             val periodLabel = shortWindowLabel(window.limit, isZh)
             val suffix = if (displayMode == PlanLimitDisplayMode.LEFT) {
-                trU(isZh, "$shownPct% left ($periodLabel)", "$shownPct% 剩余（$periodLabel）")
+                trU(isZh, "$shownPct% left ($periodLabel)", "$periodLabel $shownPct%")
             } else {
-                trU(isZh, "$shownPct% of $periodLabel", "$periodLabel 已用 $shownPct%")
+                trU(isZh, "$shownPct% of $periodLabel", "$periodLabel $shownPct%")
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -3599,7 +3608,7 @@ fun PlanLimitsDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
-            .statusBarsPadding(),
+            .topSafeInsetPadding(),
     ) {
         // Top bar
         Row(

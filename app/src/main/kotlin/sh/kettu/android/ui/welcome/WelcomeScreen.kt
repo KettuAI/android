@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.welcome
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.Manifest
 import android.content.ClipData
@@ -38,7 +39,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -607,7 +607,7 @@ fun WelcomeScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .statusBarsPadding()
+                    .topSafeInsetPadding()
                     .padding(start = 16.dp, top = 8.dp)
                     .size(38.dp)
                     .clip(CircleShape)
@@ -627,7 +627,7 @@ fun WelcomeScreen(
                 onSelect = { app.setLanguage(it) },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .statusBarsPadding()
+                    .topSafeInsetPadding()
                     .padding(end = 16.dp, top = 8.dp),
             )
         }
@@ -838,7 +838,7 @@ private fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = 6.dp)
-            .statusBarsPadding()
+            .topSafeInsetPadding()
             .width(216.dp)
             .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
     ) {
@@ -1026,7 +1026,7 @@ private fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .statusBarsPadding(),
+                .topSafeInsetPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -1048,7 +1048,7 @@ private fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
             shadowElevation = 10.dp,
             modifier = Modifier
                 .align(Alignment.Center)
-                .statusBarsPadding()
+                .topSafeInsetPadding()
                 .rotate(-3f)
                 .width(220.dp)
                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
@@ -1278,7 +1278,7 @@ private fun BoxScope.PairStageArt(paired: Boolean) {
             shadowElevation = 10.dp,
             modifier = Modifier
                 .align(Alignment.Center)
-                .statusBarsPadding()
+                .topSafeInsetPadding()
                 .rotate(-2.5f)
                 .width(248.dp)
                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
