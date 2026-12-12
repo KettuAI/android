@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -624,7 +623,7 @@ private fun BackgroundTaskBoardItem(
                 }
                 when {
                     loadingOutput -> {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.control)
+                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
                     }
                     output == null || output.output.isBlank() -> {
                         Text(
@@ -1313,7 +1312,7 @@ fun ModelRequestsPanelScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = colors.control)
+                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
                 }
             }
             unavailable -> {
@@ -1523,7 +1522,7 @@ fun ModelRequestsPanelScreen(
                 when {
                     loadingRaw -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = colors.control)
+                            DotMatrix(size = 20.dp, color = colors.fox, animated = true)
                         }
                     }
                     rawError != null -> {

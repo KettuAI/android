@@ -846,6 +846,8 @@ data class LastTurn(
     /** `failed` 或 `limit` 时的首行错误信息。 */
     val error: String? = null,
     val limit: Limit? = null,
+    /** Scheduled auto-continue timestamp (epoch ms) after a rate-limit reset; null when not scheduled. */
+    val continuesAt: Double? = null,
 ) {
     @Serializable(with = LastTurnReasonSerializer::class)
     enum class Reason(val rawValue: String) {
@@ -2169,8 +2171,8 @@ data class Attachment(
 @Serializable(with = ContentRefSerializer::class)
 sealed class ContentRef {
     data class Image(val mimeType: String, val data: String? = null, val blob: String? = null) : ContentRef()
-    data class Audio(val mimeType: String, val data: String, val size: Int, val name: String? = null) : ContentRef()
-    data class Video(val mimeType: String, val data: String, val size: Int, val name: String? = null) : ContentRef()
+    data class Audio(val mimeType: String, val data: String = "", val size: Int = 0, val name: String? = null, val blob: String? = null) : ContentRef()
+    data class Video(val mimeType: String, val data: String = "", val size: Int = 0, val name: String? = null, val blob: String? = null) : ContentRef()
     data class Link(val uri: String, val name: String) : ContentRef()
     data class AttachmentRef(val attachment: Attachment) : ContentRef()
     data class Terminal(val id: String, val name: String) : ContentRef()
@@ -2195,14 +2197,16 @@ private object ContentRefSerializer : KSerializer<ContentRef> {
             is ContentRef.Audio -> buildJsonObject {
                 put("kind", "audio")
                 put("mimeType", value.mimeType)
-                put("data", value.data)
+                if (value.data.isNotEmpty()) put("data", value.data)
+                value.blob?.let { put("blob", it) }
                 put("size", value.size)
                 value.name?.let { put("name", it) }
             }
             is ContentRef.Video -> buildJsonObject {
                 put("kind", "video")
                 put("mimeType", value.mimeType)
-                put("data", value.data)
+                if (value.data.isNotEmpty()) put("data", value.data)
+                value.blob?.let { put("blob", it) }
                 put("size", value.size)
                 value.name?.let { put("name", it) }
             }
@@ -2262,12 +2266,14 @@ private object ContentRefSerializer : KSerializer<ContentRef> {
                 data = obj.str("data") ?: "",
                 size = obj["size"]?.let { (it as? JsonPrimitive)?.intOrNull } ?: 0,
                 name = obj.str("name"),
+                blob = obj.str("blob"),
             )
             "video" -> ContentRef.Video(
                 mimeType = obj.str("mimeType") ?: "video/mp4",
                 data = obj.str("data") ?: "",
                 size = obj["size"]?.let { (it as? JsonPrimitive)?.intOrNull } ?: 0,
                 name = obj.str("name"),
+                blob = obj.str("blob"),
             )
             "link" -> ContentRef.Link(
                 uri = obj.str("uri") ?: "",
@@ -3229,7 +3235,112 @@ data class OutlineEntry(
     val entryId: String,
     val text: String,
     val title: String? = null,
+    /** Full text indexed for outline filtering; omitted by older hosts. */
+    val body: String? = null,
+    /** Send timestamp (epoch ms); omitted when unavailable or on older hosts. */
+    val at: Double? = null,
 )
+
+/** One compressed segment of an agent's native conversation tree inside a single session (e.g. Pi). */
+@Serializable
+data class SessionBranchNode(
+    val id: String,
+    val parentId: String? = null,
+    val label: String? = null,
+    val preview: String = "",
+    val previewRole: String = "user",
+    val timestamp: Double? = null,
+    val turnCount: Int = 0,
+    val depth: Int = 0,
+    val isLeaf: Boolean = false,
+    val isCurrent: Boolean = false,
+    val onActivePath: Boolean = false,
+)
+
+/** Native branches inside a single session, returned by `sessions.branches` and `sessions.switchBranch`. */
+@Serializable
+data class SessionBranchesResult(
+    val activeLeafId: String? = null,
+    val branchCount: Int = 0,
+    val hasBranches: Boolean = false,
+    val nodes: List<SessionBranchNode> = emptyList(),
+)
+
+/** Permission mode available for a delegated child session. */
+@Serializable
+data class DelegateModeOption(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+)
+
+/** Agent on the session's host eligible for manual task delegation (`sessions.delegateAgents`). */
+@Serializable
+data class DelegateTargetAgent(
+    val id: String,
+    val name: String = id,
+    val harnessId: String = "",
+    val harnessName: String = "",
+    val isCurrent: Boolean = false,
+    val status: String = "ready",
+    val modes: List<DelegateModeOption> = emptyList(),
+    val inheritedMode: InheritedMode? = null,
+) {
+    @Serializable
+    data class InheritedMode(
+        val id: String,
+        val name: String,
+    )
+}
+
+/** Available delegation targets and eligibility returned by `sessions.delegateAgents`. */
+@Serializable
+data class DelegateAgentsResult(
+    val canDelegate: Boolean = false,
+    val reason: String? = null,
+    val agents: List<DelegateTargetAgent> = emptyList(),
+)
+
+/** Worktree mode for `sessions.fork`. */
+enum class ForkWorktreeMode(val rawValue: String) {
+    NEW("new"),
+    SAME("same"),
+}
+
+/** Parameters for `sessions.recordRemoteDelegation`. */
+data class RemoteDelegationRecord(
+    val sessionId: String,
+    val delegationId: String,
+    val phase: String = "started",
+    val targetHostId: String?,
+    val targetHostName: String,
+    val targetHostPlatform: String? = null,
+    val targetSessionId: String,
+    val targetProjectPath: String?,
+    val targetProjectName: String?,
+    val targetAgentId: String,
+    val targetAgentName: String,
+    val targetTitle: String,
+    val promptPreview: String? = null,
+    val at: Double? = null,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("sessionId", sessionId)
+        put("delegationId", delegationId)
+        put("phase", phase)
+        if (targetHostId != null) put("targetHostId", targetHostId) else put("targetHostId", JsonNull)
+        put("targetHostName", targetHostName)
+        targetHostPlatform?.let { put("targetHostPlatform", it) }
+        put("targetSessionId", targetSessionId)
+        if (targetProjectPath != null) put("targetProjectPath", targetProjectPath) else put("targetProjectPath", JsonNull)
+        if (targetProjectName != null) put("targetProjectName", targetProjectName) else put("targetProjectName", JsonNull)
+        put("targetAgentId", targetAgentId)
+        put("targetAgentName", targetAgentName)
+        put("targetTitle", targetTitle)
+        promptPreview?.let { put("promptPreview", it) }
+        at?.let { put("at", it) }
+    }
+}
 
 /** 模型为大纲消息生成的标题。 */
 @Serializable
