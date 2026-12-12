@@ -1592,15 +1592,19 @@ private fun YouSignedInAccountCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                val maxDevicesLabel = plan.maxDevices?.toString() ?: "∞"
                 val devicesValue = if (KettuStrings.isChinese()) {
-                    "${usage.devices} / ${plan.maxDevices}"
+                    "${usage.devices} / $maxDevicesLabel"
                 } else {
-                    "${usage.devices} of ${plan.maxDevices}"
+                    "${usage.devices} of $maxDevicesLabel"
                 }
+                val devicesFraction = plan.maxDevices?.let {
+                    usage.devices.toFloat() / it.coerceAtLeast(1).toFloat()
+                } ?: if (usage.devices > 0) 0.12f else 0f
                 AccountLimitBarView(
                     title = KettuStrings.t("Devices"),
                     value = devicesValue,
-                    fraction = usage.devices.toFloat() / plan.maxDevices.coerceAtLeast(1).toFloat(),
+                    fraction = devicesFraction,
                     modifier = Modifier.weight(1f),
                 )
                 AccountLimitBarView(
@@ -2231,15 +2235,19 @@ private fun AccountSettingsSubScreen(
                             contentPadding = PaddingValues(14.dp),
                         ) {
                             if (usage != null) {
+                                val maxDevicesLabel = plan.maxDevices?.toString() ?: "∞"
                                 val devicesValue = if (KettuStrings.isChinese()) {
-                                    "${usage.devices} / ${plan.maxDevices}"
+                                    "${usage.devices} / $maxDevicesLabel"
                                 } else {
-                                    "${usage.devices} of ${plan.maxDevices}"
+                                    "${usage.devices} of $maxDevicesLabel"
                                 }
+                                val devicesFraction = plan.maxDevices?.let {
+                                    usage.devices.toFloat() / it.coerceAtLeast(1).toFloat()
+                                } ?: if (usage.devices > 0) 0.12f else 0f
                                 AccountLimitBarView(
                                     title = KettuStrings.t("Devices"),
                                     value = devicesValue,
-                                    fraction = usage.devices.toFloat() / plan.maxDevices.coerceAtLeast(1).toFloat(),
+                                    fraction = devicesFraction,
                                     large = true,
                                 )
                                 Spacer(Modifier.height(14.dp))
