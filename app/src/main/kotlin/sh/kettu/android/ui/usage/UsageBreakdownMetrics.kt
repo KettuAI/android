@@ -167,12 +167,12 @@ internal fun computeHeatLevels(
  */
 internal fun resolveOverviewCost(
     partsCost: Double?,
-    figuresTokens: Int,
+    figuresTokens: Long,
     rangeTotalCost: Double?,
     hasAgentFilter: Boolean,
     scope: UsageScope,
 ): Double? {
-    val canFallbackToRangeTotal = !hasAgentFilter && scope == UsageScope.COMPUTER && figuresTokens == 0
+    val canFallbackToRangeTotal = !hasAgentFilter && scope == UsageScope.COMPUTER && figuresTokens == 0L
     return if (canFallbackToRangeTotal) {
         partsCost ?: rangeTotalCost
     } else {
