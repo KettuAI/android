@@ -128,7 +128,9 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
+import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.android.ui.bots.BotChangeTimelineCard
 import sh.kettu.android.ui.bots.BotDispatchCard
 import sh.kettu.android.ui.bots.BotHandoffRow
@@ -1158,6 +1160,10 @@ fun SessionScreen(
                     .imePadding()
                     .kettuHazeSource(hazeState),
             ) {
+                ThemeBackgroundLayer(
+                    region = KettuThemeBackgroundRegion.THREAD,
+                    fallbackRegion = KettuThemeBackgroundRegion.WINDOW,
+                )
                 // Opening until its thread was read or failed, so it never shows as empty before that.
                 if (sessionState.thread == null && openFailure == null) {
                     Box(

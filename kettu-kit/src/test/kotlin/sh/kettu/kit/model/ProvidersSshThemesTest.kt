@@ -475,33 +475,81 @@ class ProvidersSshThemesTest {
     }
 
     @Test
-    fun `HostThemes, ThemeCatalogState and ThemeInstallResponse decode cleanly`() {
-        val catalog = ModelJson.decodeFromJsonElement<ThemeCatalogState>(
+    fun `HostThemes, MarketThemeSummary and ThemeInstallResponse decode cleanly`() {
+        val hostThemes = ModelJson.decodeFromJsonElement<HostThemes>(
             KettuJson.parseToJsonElement(
                 """
                 {
-                  "status": "ok",
-                  "themes": [
+                  "installed": [
                     {
                       "id": "catppuccin",
-                      "name": "Catppuccin",
-                      "author": "Catppuccin",
-                      "version": "1.2.0",
-                      "license": "MIT",
-                      "preview": {"light": {"bg-app": "#eff1f5"}, "dark": {"bg-app": "#1e1e2e"}},
-                      "action": "install"
+                      "theme": {
+                        "kettuTheme": 2,
+                        "name": "Catppuccin",
+                        "author": "Catppuccin",
+                        "version": "2.0.0",
+                        "dark": { "colors": { "bg-app": "#1e1e2e", "text-primary": "#cdd6f4" } }
+                      },
+                      "marketplace": { "listingId": "listing-catppuccin", "version": "2.0.0" },
+                      "hasCss": true,
+                      "assets": ["assets/bg.png"]
+                    }
+                  ],
+                  "failed": [
+                    { "id": "broken-theme", "failure": { "code": "invalid", "error": { "code": "not-json", "file": "broken.json", "line": 4 } } }
+                  ],
+                  "failedPlugins": [
+                    {
+                      "id": "plugin:acme-pack:neon",
+                      "plugin": { "id": "acme-pack", "title": "Acme Pack" },
+                      "failure": { "code": "invalid", "error": { "code": "missing-asset", "asset": "assets/bg.png" } }
                     }
                   ]
                 }
                 """.trimIndent(),
             ),
         )
-        assertTrue(catalog.isOk)
-        assertEquals("catppuccin", catalog.themes.first().id)
+        assertEquals(1, hostThemes.installed.size)
+        val installed = hostThemes.installed.first()
+        assertEquals("catppuccin", installed.id)
+        assertEquals("listing-catppuccin", installed.marketplace?.listingId)
+        assertEquals(true, installed.hasCss)
+        assertEquals(listOf("assets/bg.png"), installed.assets)
+        assertEquals(KettuThemeMode.DARK, installed.theme.pinnedMode)
+        assertEquals(1, hostThemes.failed.size)
+        assertEquals("broken-theme", hostThemes.failed.first().id)
+        assertEquals(1, hostThemes.failedPlugins.size)
+        assertEquals("acme-pack", hostThemes.failedPlugins.first().plugin.id)
+
+        val summary = ModelJson.decodeFromJsonElement<MarketThemeSummary>(
+            KettuJson.parseToJsonElement(
+                """
+                {
+                  "modes": ["dark"],
+                  "preview": { "dark": { "bg-app": "#1e1e2e", "text-primary": "#cdd6f4" } },
+                  "parts": ["colors", "fonts", "background", "sounds", "future-part"],
+                  "contrast": { "dark": 2 },
+                  "css": true
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(KettuThemeMode.DARK, summary.pinnedMode)
+        assertEquals(2, summary.totalContrastIssues)
+        assertTrue(summary.css)
+        assertEquals(
+            listOf(
+                MarketThemePart.COLORS,
+                MarketThemePart.FONTS,
+                MarketThemePart.BACKGROUND,
+                MarketThemePart.SOUNDS,
+            ),
+            summary.knownParts,
+        )
 
         val conflict = ModelJson.decodeFromJsonElement<ThemeInstallResponse>(
             KettuJson.parseToJsonElement(
-                """{"status":"conflict","token":"tok-1","name":"Catppuccin","installedName":"Catppuccin Old","file":"catppuccin.json"}""",
+                """{"status":"conflict","token":"tok-1","name":"Catppuccin","installedName":"Catppuccin Old","file":"catppuccin.zip"}""",
             ),
         )
         assertEquals("conflict", conflict.status)

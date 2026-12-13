@@ -27,6 +27,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
+import sh.kettu.android.theme.KettuProtectedSurface
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 
@@ -43,83 +44,86 @@ fun RecentsPrivacyBlurOverlay(
 ) {
     val locked by lock.locked.collectAsState()
     val obscured by lock.obscured.collectAsState()
-    val colors = Palette.colors
 
-    AnimatedVisibility(
-        visible = obscured && !locked,
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = modifier.fillMaxSize(),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.app.copy(alpha = 0.56f)),
-            contentAlignment = Alignment.Center,
+    KettuProtectedSurface {
+        val colors = Palette.colors
+        AnimatedVisibility(
+            visible = obscured && !locked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = modifier.fillMaxSize(),
         ) {
-            KettuBrandIcon(
-                size = 64.dp,
-                elevated = true,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.app.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuBrandIcon(
+                    size = 64.dp,
+                    elevated = true,
+                )
+            }
         }
     }
 }
 
 /**
- * Hi-fi Android App Lock cover matching `g13-system/applock.html`:
- * 64 dp active brand icon, centered "Kettu is locked" title, and a Kettu blue lock button.
+ * Hi-fi Android App Lock cover matching built-in Kettu trust styling (protected from themes).
  */
 @Composable
 fun KettuLockCoverScreen(
     onUnlock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = Palette.colors
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
-                }
-            }
-            .background(colors.app.copy(alpha = 0.96f))
-            .padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Spacer(Modifier.weight(1f))
-        KettuBrandIcon(size = 64.dp, elevated = true)
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = KettuStrings.t("Kettu is locked"),
-            style = KettuType.navTitle,
-            color = colors.ink,
-        )
-        Spacer(Modifier.weight(1f))
+    KettuProtectedSurface {
+        val colors = Palette.colors
         Column(
+            modifier = modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+                .background(colors.app.copy(alpha = 0.96f))
+                .padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(onClick = onUnlock)
-                .padding(16.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(colors.primaryBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(icon = KettuIcon.Lock, size = 28.dp, tint = colors.primaryInk)
-            }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.weight(1f))
+            KettuBrandIcon(size = 64.dp, elevated = true)
+            Spacer(Modifier.height(16.dp))
             Text(
-                text = KettuStrings.t("Tap to unlock"),
-                style = KettuType.facts,
-                color = colors.ink3,
+                text = KettuStrings.t("Kettu is locked"),
+                style = KettuType.navTitle,
+                color = colors.ink,
             )
+            Spacer(Modifier.weight(1f))
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onUnlock)
+                    .padding(16.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(colors.primaryBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(icon = KettuIcon.Lock, size = 28.dp, tint = colors.primaryInk)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = KettuStrings.t("Tap to unlock"),
+                    style = KettuType.facts,
+                    color = colors.ink3,
+                )
+            }
+            Spacer(Modifier.height(24.dp))
         }
-        Spacer(Modifier.height(24.dp))
     }
 }

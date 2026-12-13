@@ -33,6 +33,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
+import sh.kettu.android.theme.KettuProtectedSurface
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.artifacts.ArtifactViewerScreen
 import sh.kettu.android.ui.artifacts.ArtifactsTabScreen
@@ -378,19 +379,23 @@ fun SecondaryRouteHost(
             onNavigate = onNavigate,
         )
 
-        is AppRoute.AddComputer -> AddComputerScreen(
-            app = app,
-            onBack = onBack,
-            onNavigate = onNavigate,
-        )
+        is AppRoute.AddComputer -> KettuProtectedSurface {
+            AddComputerScreen(
+                app = app,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
+        }
 
-        is AppRoute.Pairing -> PairingScreen(
-            app = app,
-            activity = activity,
-            initialLink = route.initialLink,
-            onBack = onBack,
-            onNavigate = onNavigate,
-        )
+        is AppRoute.Pairing -> KettuProtectedSurface {
+            PairingScreen(
+                app = app,
+                activity = activity,
+                initialLink = route.initialLink,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
+        }
 
         is AppRoute.Host -> {
             val host = resolveHost(route.hostId)
@@ -851,9 +856,7 @@ fun SecondaryRouteHost(
             app = app,
             themeStore = app.themeStore,
             onBack = onBack,
-            onInstalled = { name ->
-                app.showToast(KettuStrings.tf("Installed \"%@\" and switched to it.", name))
-            },
+            onNavigate = onNavigate,
         )
 
         is AppRoute.Language -> LanguageScreen(

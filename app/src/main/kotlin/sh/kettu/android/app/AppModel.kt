@@ -299,7 +299,7 @@ class AppModel(val context: Context) {
     }
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
-    val notifications = KettuNotificationManager(context)
+    val notifications = KettuNotificationManager(context, soundManager = themeStore.soundManager)
     val liveUpdates = LiveUpdatesController(
         context = context,
         scope = scope,
@@ -1493,11 +1493,7 @@ class AppModel(val context: Context) {
 
     /** Applies live `themes.changed` push updates from a connected computer. */
     fun onHostThemesChanged(host: HostModel, themes: HostThemes) {
-        themeStore.applyHostThemesSnapshot(
-            themes = themes,
-            hostId = host.id,
-            hostName = host.state.value.name,
-        )
+        themeStore.receive(themes = themes, host = host)
     }
 
     /** Clears pending discovery requests when a host disconnects or is removed. */

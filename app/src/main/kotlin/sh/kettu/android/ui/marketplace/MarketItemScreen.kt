@@ -66,6 +66,8 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.ThemePreviewColors
+import sh.kettu.android.theme.ThemeStore
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuMarkdown
@@ -107,6 +109,8 @@ import sh.kettu.kit.model.MarketConnection
 import sh.kettu.kit.model.MarketConnectionChange
 import sh.kettu.kit.model.MarketServer
 import sh.kettu.kit.model.MarketSettings
+import sh.kettu.kit.model.MarketThemeSummary
+import sh.kettu.kit.model.MarketVersion
 import sh.kettu.kit.model.McpSpec
 import sh.kettu.kit.model.PluginPlan
 import sh.kettu.kit.model.PluginSource
@@ -226,6 +230,9 @@ fun MarketItemScreen(
     var pluginPlan by remember { mutableStateOf<PluginPlan?>(null) }
     var snackbarState by remember { mutableStateOf<Pair<String, (() -> Unit)?>?>(null) }
     var showSkillAgentsSheet by remember { mutableStateOf<String?>(null) }
+    var themeConflict by remember { mutableStateOf<ThemeConflictPrompt?>(null) }
+    val themeStore = app.themeStore
+    val themeState by themeStore.state.collectAsState()
 
     suspend fun reload() {
         loading = true
@@ -234,6 +241,7 @@ fun MarketItemScreen(
             settings = runCatching { activeHost.client.marketplace() }.getOrDefault(settings)
             installedPlugins = runCatching { activeHost.client.plugins() }.getOrDefault(emptyList())
             workflows = runCatching { activeHost.client.workflows() }.getOrDefault(emptyList())
+            runCatching { themeStore.refresh(activeHost) }
             when (itemKind) {
                 "server" -> {
                     if (server == null) {
@@ -287,6 +295,7 @@ fun MarketItemScreen(
             "skill" -> DiscoverKindFilter.Skills
             "mcp-server" -> DiscoverKindFilter.Mcp
             "workflow" -> DiscoverKindFilter.Workflows
+            "theme" -> DiscoverKindFilter.Themes
             else -> DiscoverKindFilter.Plugins
         }
     }
@@ -375,13 +384,74 @@ fun MarketItemScreen(
     } else {
         null
     }
-    val isInstalled = installedServer != null || installedSkill != null || installedPlugin != null || installedWorkflow != null
+    val themeSummary: MarketThemeSummary? = listed?.listing?.theme ?: communityItem?.theme
+    val themeImageUrl: String? = listed?.listing?.resolvedThemeImage ?: communityItem?.themeImage ?: themeSummary?.image?.url
+    val installedTheme = if (itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Themes) {
+        themeState.installedForListing(itemId)
+    } else {
+        null
+    }
+    val isThemeActive = installedTheme != null &&
+        themeState.selectedId == installedTheme.id &&
+        themeState.brokenActiveTheme == null
+    val hasThemeUpdate = installedTheme != null &&
+        !versionText.isNullOrBlank() &&
+        installedTheme.marketplace?.version?.let { cur -> MarketVersion.compare(versionText, cur) > 0 } == true
+    val isInstalled = installedServer != null || installedSkill != null || installedPlugin != null ||
+        installedWorkflow != null || installedTheme != null
 
     val agentIds = remember(hostUi.agents) {
         hostUi.agents.map { it.id }.ifEmpty { listOf("claude-code", "codex") }
     }
 
+    fun installThemeAction(update: Boolean, use: Boolean) {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching {
+                val res = themeStore.installMarketplace(
+                    listingId = itemId,
+                    host = activeHost,
+                    update = update,
+                    use = use,
+                )
+                when (res.status) {
+                    "installed" -> {
+                        app.showToast(
+                            when {
+                                update -> KettuStrings.tf("Updated \"%@\"", title)
+                                use -> KettuStrings.tf("Installed \"%@\" and switched to it.", title)
+                                else -> KettuStrings.tf("Installed \"%@\"", title)
+                            },
+                        )
+                    }
+                    "conflict" -> res.token?.let { tok ->
+                        themeConflict = ThemeConflictPrompt(
+                            token = tok,
+                            name = res.name ?: title,
+                            installedName = res.installedName ?: res.name ?: title,
+                        )
+                    }
+                    else -> error = res.error?.let { ThemeStore.describeThemeError(it) }
+                        ?: KettuStrings.t("Couldn't install theme")
+                }
+            }.onFailure { error = it.message ?: KettuStrings.t("Couldn't install theme") }
+            busy = false
+        }
+    }
+
     fun handleInstallPrimary() {
+        if (resolvedKindFilter == DiscoverKindFilter.Themes) {
+            when {
+                installedTheme != null && hasThemeUpdate -> installThemeAction(update = true, use = false)
+                installedTheme != null && !isThemeActive -> {
+                    themeStore.select(installedTheme.id, host = activeHost)
+                    app.showToast(KettuStrings.tf("Switched to \"%@\"", installedTheme.theme.name))
+                }
+                installedTheme == null -> installThemeAction(update = false, use = true)
+            }
+            return
+        }
         if (isInstalled) {
             when {
                 installedServer != null -> onNavigate(AppRoute.McpServerDetail(activeHost.id, installedServer.id))
@@ -518,6 +588,19 @@ fun MarketItemScreen(
                             onDismissRequest = { showMoreMenu = false },
                             containerColor = colors.raised,
                         ) {
+                            if (resolvedKindFilter == DiscoverKindFilter.Themes &&
+                                itemKind == "community" &&
+                                installedTheme == null
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(KettuStrings.t("Install without switching"), color = colors.ink) },
+                                    leadingIcon = { KettuIconView(KettuIcon.Download, size = 18.dp, tint = colors.ink2) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        installThemeAction(update = false, use = false)
+                                    },
+                                )
+                            }
                             if (resolvedKindFilter == DiscoverKindFilter.Workflows &&
                                 itemKind == "community" &&
                                 installedWorkflow == null
@@ -615,17 +698,28 @@ fun MarketItemScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            MarketIconTile(
-                                title = title,
-                                iconUrl = iconUrl,
-                                siteUrl = siteUrl,
-                                fallbackIcon = kindFallbackIcon(resolvedKindFilter),
-                                size = 72.dp,
-                                cornerRadius = 18.dp,
-                                accentBackground = if (quietTile) colors.subtle else colors.card,
-                                accentTint = if (quietTile) colors.ink2 else colors.ink,
-                                useInitialFallback = false,
-                            )
+                            if (resolvedKindFilter == DiscoverKindFilter.Themes) {
+                                ThemeCardSwatch(
+                                    light = ThemePreviewColors.from(themeSummary, dark = false),
+                                    dark = ThemePreviewColors.from(themeSummary, dark = true),
+                                    pinnedMode = themeSummary?.pinnedMode,
+                                    imageUrl = themeImageUrl,
+                                    size = 72.dp,
+                                    cornerRadius = 18.dp,
+                                )
+                            } else {
+                                MarketIconTile(
+                                    title = title,
+                                    iconUrl = iconUrl,
+                                    siteUrl = siteUrl,
+                                    fallbackIcon = kindFallbackIcon(resolvedKindFilter),
+                                    size = 72.dp,
+                                    cornerRadius = 18.dp,
+                                    accentBackground = if (quietTile) colors.subtle else colors.card,
+                                    accentTint = if (quietTile) colors.ink2 else colors.ink,
+                                    useInitialFallback = false,
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = title,
@@ -663,12 +757,38 @@ fun MarketItemScreen(
 
                         Spacer(Modifier.height(16.dp))
 
+                        val primaryLabel = when {
+                            resolvedKindFilter == DiscoverKindFilter.Themes && isThemeActive ->
+                                KettuStrings.t("Active on this device")
+                            resolvedKindFilter == DiscoverKindFilter.Themes && installedTheme != null && hasThemeUpdate ->
+                                KettuStrings.t("Update")
+                            resolvedKindFilter == DiscoverKindFilter.Themes && installedTheme != null ->
+                                KettuStrings.t("Use")
+                            resolvedKindFilter == DiscoverKindFilter.Themes ->
+                                KettuStrings.t("Install and use")
+                            isInstalled -> KettuStrings.t("Installed")
+                            else -> KettuStrings.t("Install")
+                        }
+                        val primaryVariant = when {
+                            resolvedKindFilter == DiscoverKindFilter.Themes && isThemeActive -> MarketPillButtonVariant.Tonal
+                            resolvedKindFilter == DiscoverKindFilter.Themes -> MarketPillButtonVariant.Primary
+                            isInstalled -> MarketPillButtonVariant.Tonal
+                            else -> MarketPillButtonVariant.Primary
+                        }
+                        val primaryIcon = when {
+                            resolvedKindFilter == DiscoverKindFilter.Themes && isThemeActive -> KettuIcon.Check
+                            resolvedKindFilter != DiscoverKindFilter.Themes && isInstalled -> KettuIcon.Check
+                            else -> null
+                        }
+                        val primaryEnabled = communityDetail !is CommunityListing.TakenDown &&
+                            communityDetail !is CommunityListing.Gone &&
+                            !(resolvedKindFilter == DiscoverKindFilter.Themes && isThemeActive)
                         MarketPillButton(
-                            text = if (isInstalled) KettuStrings.t("Installed") else KettuStrings.t("Install"),
-                            variant = if (isInstalled) MarketPillButtonVariant.Tonal else MarketPillButtonVariant.Primary,
-                            icon = if (isInstalled) KettuIcon.Check else null,
+                            text = primaryLabel,
+                            variant = primaryVariant,
+                            icon = primaryIcon,
                             loading = busy,
-                            enabled = communityDetail !is CommunityListing.TakenDown && communityDetail !is CommunityListing.Gone,
+                            enabled = primaryEnabled,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { handleInstallPrimary() },
                         )
@@ -705,6 +825,21 @@ fun MarketItemScreen(
                     }
                 }
 
+                // 1.5 Theme interactive Light/Dark preview and amber contrast warning
+                if (resolvedKindFilter == DiscoverKindFilter.Themes && themeSummary != null) {
+                    item(key = "item_theme_preview") {
+                        ThemeDetailPreviewCard(
+                            summary = themeSummary,
+                            imageUrl = themeImageUrl,
+                        )
+                    }
+                    if (themeSummary.totalContrastIssues > 0) {
+                        item(key = "item_theme_contrast_warn") {
+                            ThemeContrastWarningBanner(summary = themeSummary)
+                        }
+                    }
+                }
+
                 // 2. 3-column Facts strip
                 item(key = "item_facts") {
                     ItemFactsStrip(
@@ -716,6 +851,7 @@ fun MarketItemScreen(
                         fallbackSteps = communityItem?.steps.orEmpty(),
                         fallbackWaits = communityItem?.waits.orEmpty(),
                         adds = listed?.listing?.adds ?: communityItem?.adds,
+                        themeSummary = themeSummary,
                         version = versionText,
                         updatedShort = updatedShort,
                     )
@@ -732,6 +868,7 @@ fun MarketItemScreen(
                         workflowPreview = workflowPreview,
                         fallbackWaits = communityItem?.waits.orEmpty(),
                         adds = listed?.listing?.adds ?: communityItem?.adds,
+                        themeSummary = themeSummary,
                     )
                     if (beforeRows.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -775,6 +912,13 @@ fun MarketItemScreen(
                                     expanded = expandSkillMd,
                                     onToggleExpand = { expandSkillMd = !expandSkillMd },
                                 )
+                            }
+                        }
+                    }
+                    DiscoverKindFilter.Themes -> {
+                        if (themeSummary != null && themeSummary.knownParts.isNotEmpty()) {
+                            item(key = "item_theme_parts") {
+                                ThemeIncludedPartsSection(summary = themeSummary)
                             }
                         }
                     }
@@ -990,6 +1134,33 @@ fun MarketItemScreen(
         )
     }
 
+    themeConflict?.let { conflict ->
+        ThemeConflictDialog(
+            conflict = conflict,
+            onConfirmReplace = {
+                themeConflict = null
+                busy = true
+                scope.launch {
+                    runCatching {
+                        val res = themeStore.replaceConflict(
+                            token = conflict.token,
+                            host = activeHost,
+                            activate = true,
+                        )
+                        if (res.status == "installed") {
+                            app.showToast(KettuStrings.tf("Installed \"%@\" and switched to it.", conflict.name))
+                        } else {
+                            error = res.error?.let { ThemeStore.describeThemeError(it) }
+                                ?: KettuStrings.t("Couldn't replace this theme.")
+                        }
+                    }.onFailure { error = it.message }
+                    busy = false
+                }
+            },
+            onDismiss = { themeConflict = null },
+        )
+    }
+
     // Quick agent selector sheet triggered from the Skill install Snackbar "Change" action
     showSkillAgentsSheet?.let { skId ->
         val currentSkill = settings.skills.firstOrNull { it.id == skId }
@@ -1094,6 +1265,7 @@ private fun ItemFactsStrip(
     fallbackSteps: List<String>,
     fallbackWaits: List<String>,
     adds: List<sh.kettu.kit.model.MarketPublishEntry.Adds>?,
+    themeSummary: MarketThemeSummary? = null,
     version: String?,
     updatedShort: String?,
 ) {
@@ -1107,6 +1279,31 @@ private fun ItemFactsStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when (kindFilter) {
+                DiscoverKindFilter.Themes -> {
+                    val modesValue = themeSummary?.let { ThemePresentation.modesDescription(it.modes) }
+                        ?: KettuStrings.t("Light and Dark")
+                    val partsCount = themeSummary?.knownParts?.size ?: 0
+                    FactCell(
+                        label = KettuStrings.t("Modes"),
+                        value = modesValue,
+                        sub = if (themeSummary?.pinnedMode != null) KettuStrings.t("Single mode") else KettuStrings.t("Dual mode"),
+                        modifier = Modifier.weight(1f),
+                    )
+                    FactDivider()
+                    FactCell(
+                        label = KettuStrings.t("Includes"),
+                        value = if (partsCount > 0) partsCount.toString() else "-",
+                        sub = if (themeSummary?.css == true) KettuStrings.t("Includes desktop CSS") else KettuStrings.t("Theme parts"),
+                        modifier = Modifier.weight(1f),
+                    )
+                    FactDivider()
+                    FactCell(
+                        label = KettuStrings.t("Version"),
+                        value = version ?: "-",
+                        sub = updatedShort.orEmpty(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 DiscoverKindFilter.Workflows -> {
                     val stepsCount = workflowPreview?.workflow?.steps?.size ?: fallbackSteps.size
                     val waitsCount = workflowPreview?.workflow?.steps?.count { it.by == StepBy.YOU || it.youReview }
@@ -1289,6 +1486,7 @@ private fun buildBeforeYouInstallRows(
     workflowPreview: CommunityWorkflow?,
     fallbackWaits: List<String>,
     adds: List<sh.kettu.kit.model.MarketPublishEntry.Adds>?,
+    themeSummary: MarketThemeSummary? = null,
 ): List<BeforeInstallRow> = buildList {
     when (kindFilter) {
         DiscoverKindFilter.Mcp -> {
@@ -1415,6 +1613,38 @@ private fun buildBeforeYouInstallRows(
                         icon = KettuIcon.ShieldCheck,
                         title = KettuStrings.t("Content only"),
                         subtitle = KettuStrings.t("Adds commands, roles, skills, or workflows without running custom code."),
+                    ),
+                )
+            }
+        }
+        DiscoverKindFilter.Themes -> {
+            add(
+                BeforeInstallRow(
+                    icon = KettuIcon.Phone,
+                    title = KettuStrings.t("Applied only on this device"),
+                    subtitle = KettuStrings.tf(
+                        "Stored on %@ and cached locally for offline use. Other devices keep their own chosen theme.",
+                        hostName,
+                    ),
+                ),
+            )
+            add(
+                BeforeInstallRow(
+                    icon = KettuIcon.ShieldCheck,
+                    title = KettuStrings.t("Text size and trust sheets stay protected"),
+                    subtitle = KettuStrings.t(
+                        "Themes never override your Text size in Settings > Appearance, and trust sheets always stay in the built-in Kettu palette.",
+                    ),
+                ),
+            )
+            if (themeSummary?.css == true) {
+                add(
+                    BeforeInstallRow(
+                        icon = KettuIcon.Info,
+                        title = KettuStrings.t("Desktop custom CSS is ignored on Android"),
+                        subtitle = KettuStrings.t(
+                            "This theme package includes custom CSS for desktop Kettu. Android ignores custom CSS and applies all supported tokens and assets.",
+                        ),
                     ),
                 )
             }

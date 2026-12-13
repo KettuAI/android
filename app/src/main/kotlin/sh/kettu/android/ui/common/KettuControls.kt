@@ -808,7 +808,13 @@ fun KettuButton(
         KettuButtonStyle.Danger -> BorderStroke(0.5.dp, colors.dangerBorder)
         else -> null
     }
-    val shape = RoundedCornerShape(if (compact) 8.dp else 12.dp)
+    val radii = Palette.radii
+    val buttonRadius = if (radii.hasCustomRadius) {
+        if (compact) (radii.control * 0.8).coerceIn(0.0, 20.0).dp else radii.control.dp
+    } else {
+        if (compact) 8.dp else 12.dp
+    }
+    val shape = RoundedCornerShape(buttonRadius)
     val interactive = enabled && !loading
     val effectiveAlpha = if (enabled) 1f else 0.45f
     val allowMultiLine = maxLines > 1
@@ -1078,7 +1084,9 @@ fun KettuCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = Palette.colors
-    val shape = RoundedCornerShape(cornerRadius)
+    val radii = Palette.radii
+    val effectiveRadius = if (radii.hasCustomRadius && cornerRadius == 18.dp) radii.card.dp else cornerRadius
+    val shape = RoundedCornerShape(effectiveRadius)
     val resolvedBorder = if (borderColor == colors.line) Color.Unspecified else borderColor
     Column(
         modifier = modifier
