@@ -1,6 +1,7 @@
 package sh.kettu.android.app
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -139,6 +140,12 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(SECTION, appModel.state.value.section.name)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Re-evaluate portrait lock when unfolding/folding a foldable or resizing into tablet width.
+        AppOrientationLock.apply(this)
     }
 
     override fun onNewIntent(intent: Intent) {
