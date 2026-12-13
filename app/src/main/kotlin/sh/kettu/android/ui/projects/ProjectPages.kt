@@ -136,6 +136,11 @@ import sh.kettu.android.ui.home.isWaitingUser
 import sh.kettu.android.ui.home.isWorking
 import sh.kettu.android.ui.home.sessionSortLabel
 import sh.kettu.android.ui.home.toSegmentStates
+import sh.kettu.android.ui.main.LocalTabletDetailHasBack
+import sh.kettu.android.ui.main.LocalTabletSidebarDocked
+import sh.kettu.android.ui.main.LocalTabletSidebarOpen
+import sh.kettu.android.ui.main.LocalTabletSidebarToggle
+import sh.kettu.android.ui.main.TabletSidebarToggleButton
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.requestIcon
 import sh.kettu.android.ui.session.SessionBackButton
@@ -913,12 +918,36 @@ private fun ProjectTopBar(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ProjectWaitingElsewhereBackButton(
-                app = app,
-                currentHostId = hostId,
-                activePath = activePath,
-                onClick = onBack,
-            )
+            val tabletSidebarToggle = LocalTabletSidebarToggle.current
+            val tabletSidebarOpen = LocalTabletSidebarOpen.current
+            val tabletSidebarDocked = LocalTabletSidebarDocked.current
+            val tabletDetailHasBack = LocalTabletDetailHasBack.current
+            if (tabletSidebarToggle != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    TabletSidebarToggleButton(
+                        isOpen = tabletSidebarOpen,
+                        onClick = tabletSidebarToggle,
+                    )
+                    if (!tabletSidebarDocked || tabletDetailHasBack) {
+                        ProjectWaitingElsewhereBackButton(
+                            app = app,
+                            currentHostId = hostId,
+                            activePath = activePath,
+                            onClick = onBack,
+                        )
+                    }
+                }
+            } else {
+                ProjectWaitingElsewhereBackButton(
+                    app = app,
+                    currentHostId = hostId,
+                    activePath = activePath,
+                    onClick = onBack,
+                )
+            }
 
             // Centered dual-line title + in-place quick switcher DropdownMenu
             Box(

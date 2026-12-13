@@ -40,6 +40,12 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.main.LocalTabletDetailHasBack
+import sh.kettu.android.ui.main.LocalTabletSidebarDocked
+import sh.kettu.android.ui.main.LocalTabletSidebarOpen
+import sh.kettu.android.ui.main.LocalTabletSidebarToggle
+import sh.kettu.android.ui.main.LocalTabletWorkbenchState
+import sh.kettu.android.ui.main.TabletSidebarToggleButton
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.PullRequest
 import sh.kettu.kit.model.PullRequestRef
@@ -284,6 +290,12 @@ private fun SessionTopBarFrame(
     onPanelsClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val tabletSidebarToggle = LocalTabletSidebarToggle.current
+    val tabletSidebarOpen = LocalTabletSidebarOpen.current
+    val tabletSidebarDocked = LocalTabletSidebarDocked.current
+    val tabletDetailHasBack = LocalTabletDetailHasBack.current
+    val tabletWorkbench = LocalTabletWorkbenchState.current
+    val workbenchOpen = tabletWorkbench?.isOpen == true
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -298,8 +310,24 @@ private fun SessionTopBarFrame(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            // Leading 48dp slot: circular Back button with corner-anchored waiting-elsewhere badge
-            backButton()
+            // Leading slot: tablet sidebar toggle (paired with Back when sidebar is not docked or nested),
+            // or phone circular Back button with waiting-elsewhere badge.
+            if (tabletSidebarToggle != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    TabletSidebarToggleButton(
+                        isOpen = tabletSidebarOpen,
+                        onClick = tabletSidebarToggle,
+                    )
+                    if (!tabletSidebarDocked || tabletDetailHasBack) {
+                        backButton()
+                    }
+                }
+            } else {
+                backButton()
+            }
 
             // Centered stable dual-line title label
             SessionTitleLabel(
@@ -310,13 +338,13 @@ private fun SessionTopBarFrame(
                 modifier = Modifier.weight(1f),
             )
 
-            // Symmetric trailing 48dp slot: 42dp circular glass Workbench panel button
+            // Symmetric trailing slot: Workbench panel button (highlighted when tablet Column 3 is open)
             KettuGlassIconButton(
                 icon = KettuIcon.Panel,
-                contentDescription = KettuStrings.t("Workbench"),
+                contentDescription = if (workbenchOpen) KettuStrings.t("Close Workbench") else KettuStrings.t("Workbench"),
                 onClick = onPanelsClick,
                 visualSize = 42.dp,
-                tint = colors.ink,
+                tint = if (workbenchOpen) colors.control else colors.ink,
                 hazeState = null,
             )
         }

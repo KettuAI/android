@@ -1042,6 +1042,8 @@ internal fun SecondaryTopBar(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val tabletSidebarToggle = LocalTabletSidebarToggle.current
+    val tabletSidebarOpen = LocalTabletSidebarOpen.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1055,12 +1057,23 @@ internal fun SecondaryTopBar(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            KettuGlassIconButton(
-                icon = KettuIcon.Back,
-                contentDescription = KettuStrings.t("Back"),
-                onClick = onBack,
-                hazeState = null,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (tabletSidebarToggle != null) {
+                    TabletSidebarToggleButton(
+                        isOpen = tabletSidebarOpen,
+                        onClick = tabletSidebarToggle,
+                    )
+                }
+                KettuGlassIconButton(
+                    icon = KettuIcon.Back,
+                    contentDescription = KettuStrings.t("Back"),
+                    onClick = onBack,
+                    hazeState = null,
+                )
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
