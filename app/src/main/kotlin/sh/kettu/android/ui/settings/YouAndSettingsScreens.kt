@@ -158,6 +158,11 @@ import sh.kettu.android.ui.common.kettuHazeSource
 import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.HostBanner
+import sh.kettu.android.ui.main.LocalTabletDetailHasBack
+import sh.kettu.android.ui.main.LocalTabletSidebarDocked
+import sh.kettu.android.ui.main.LocalTabletSidebarOpen
+import sh.kettu.android.ui.main.LocalTabletSidebarToggle
+import sh.kettu.android.ui.main.TabletSidebarToggleButton
 import sh.kettu.android.ui.hosts.OwnRelayDiscoverySetupSheet
 import sh.kettu.android.ui.hosts.formatOwnRelayDiscoverySummary
 import sh.kettu.android.ui.hosts.routePillColors
@@ -453,12 +458,36 @@ internal fun SettingsTopBar(
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                KettuGlassIconButton(
-                    icon = KettuIcon.Back,
-                    contentDescription = KettuStrings.t("Back"),
-                    onClick = onBack,
-                    badgeCutoutColor = surfaceColor,
-                )
+                val tabletSidebarToggle = LocalTabletSidebarToggle.current
+                val tabletSidebarOpen = LocalTabletSidebarOpen.current
+                val tabletSidebarDocked = LocalTabletSidebarDocked.current
+                val tabletDetailHasBack = LocalTabletDetailHasBack.current
+                if (tabletSidebarToggle != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        TabletSidebarToggleButton(
+                            isOpen = tabletSidebarOpen,
+                            onClick = tabletSidebarToggle,
+                        )
+                        if (!tabletSidebarDocked || tabletDetailHasBack) {
+                            KettuGlassIconButton(
+                                icon = KettuIcon.Back,
+                                contentDescription = KettuStrings.t("Back"),
+                                onClick = onBack,
+                                badgeCutoutColor = surfaceColor,
+                            )
+                        }
+                    }
+                } else {
+                    KettuGlassIconButton(
+                        icon = KettuIcon.Back,
+                        contentDescription = KettuStrings.t("Back"),
+                        onClick = onBack,
+                        badgeCutoutColor = surfaceColor,
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .weight(1f)

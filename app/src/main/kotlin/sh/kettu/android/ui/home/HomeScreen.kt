@@ -260,6 +260,8 @@ private fun HomeGreetingHeaderSlot(
 fun HomeScreen(
     app: AppModel,
     onNavigate: (AppRoute) -> Unit,
+    hideGreeting: Boolean = false,
+    topHeaderContent: (@Composable () -> Unit)? = null,
 ) {
     @Suppress("UNUSED_VARIABLE")
     val langVersion = LocalLanguageVersion.current
@@ -622,24 +624,32 @@ fun HomeScreen(
             .background(colors.app),
         contentPadding = PaddingValues(top = topBarOverlayPad + 6.dp, bottom = bottomPad),
     ) {
+        if (topHeaderContent != null) {
+            item(key = "home_sidebar_sections", contentType = "home_sidebar_sections") {
+                topHeaderContent()
+            }
+        }
+
         item(key = "home_pairing_banner", contentType = "home_pairing_banner") {
             HomePairingBannerSlot(app = app)
         }
 
-        // 1. Greeting header + live status line
-        item(key = "home_greeting", contentType = "home_greeting") {
-            HomeGreetingHeaderSlot(
-                app = app,
-                chosenState = filteredState,
-                isEmpty = isEmpty,
-                reachingPairs = reachingPairs,
-                scopedHostIds = scopedHostIds,
-                runningCount = runningNodes.size,
-                runningAgents = runningAgents,
-                readyCount = readyCount,
-                regionSnapshot = regionSnapshot,
-                nowMs = nowMs,
-            )
+        // 1. Greeting header + live status line (hidden inside the docked/drawer tablet sidebar)
+        if (!hideGreeting) {
+            item(key = "home_greeting", contentType = "home_greeting") {
+                HomeGreetingHeaderSlot(
+                    app = app,
+                    chosenState = filteredState,
+                    isEmpty = isEmpty,
+                    reachingPairs = reachingPairs,
+                    scopedHostIds = scopedHostIds,
+                    runningCount = runningNodes.size,
+                    runningAgents = runningAgents,
+                    readyCount = readyCount,
+                    regionSnapshot = regionSnapshot,
+                    nowMs = nowMs,
+                )
+            }
         }
 
         // Scoped restarting / offline banner
