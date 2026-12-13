@@ -1168,6 +1168,7 @@ internal fun kindDisplayLabel(kind: DiscoverKindFilter): String = when (kind) {
     DiscoverKindFilter.Skills -> KettuStrings.t("Skill")
     DiscoverKindFilter.Mcp -> KettuStrings.t("MCP server")
     DiscoverKindFilter.Workflows -> KettuStrings.t("Workflow")
+    DiscoverKindFilter.Themes -> KettuStrings.t("Theme")
     DiscoverKindFilter.All -> ""
 }
 
@@ -1177,6 +1178,7 @@ internal fun kindFallbackIcon(kind: DiscoverKindFilter): KettuIcon = when (kind)
     DiscoverKindFilter.Skills -> KettuIcon.Sparkles
     DiscoverKindFilter.Mcp -> KettuIcon.Mcp
     DiscoverKindFilter.Workflows -> KettuIcon.Workflow
+    DiscoverKindFilter.Themes -> KettuIcon.Appearance
     DiscoverKindFilter.All -> KettuIcon.Marketplace
 }
 

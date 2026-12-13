@@ -113,8 +113,10 @@ import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.BiometricHelper
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.OemLiveUpdates
+import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.KettuBrandIcon
+import sh.kettu.android.theme.KettuProtectedSurface
 import sh.kettu.android.theme.previewDrawableRes
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -128,6 +130,10 @@ import sh.kettu.android.theme.ThemeFontPreference
 import sh.kettu.android.theme.ThemePreviewColors
 import sh.kettu.android.theme.rememberThemeStore
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.marketplace.BrokenThemeRecoveryCard
+import sh.kettu.android.ui.marketplace.ThemeCardSwatch
+import sh.kettu.android.ui.marketplace.ThemePresentation
+import sh.kettu.kit.model.KettuThemeMode
 import sh.kettu.android.ui.common.AccountAvatar
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.ConcentricLimitRings
@@ -1858,7 +1864,9 @@ fun YouSubPageScreen(
     val _recompose = langVersion
 
     when (page) {
-        YouSubPage.Account -> AccountSettingsSubScreen(app = app, activity = activity, onBack = onBack)
+        YouSubPage.Account -> KettuProtectedSurface {
+            AccountSettingsSubScreen(app = app, activity = activity, onBack = onBack)
+        }
         YouSubPage.Name -> DeviceNameSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Connection -> ConnectionSettingsSubScreen(app = app, onBack = onBack, onNavigate = onNavigate)
         YouSubPage.Input -> InputSettingsSubScreen(app = app, onBack = onBack)
@@ -1870,7 +1878,9 @@ fun YouSubPageScreen(
         )
         YouSubPage.Appearance -> AppearanceSettingsSubScreen(app = app, onBack = onBack, onNavigate = onNavigate)
         YouSubPage.AppIcon -> AppIconSettingsSubScreen(app = app, onBack = onBack)
-        YouSubPage.Security -> SecuritySettingsSubScreen(app = app, activity = activity, onBack = onBack)
+        YouSubPage.Security -> KettuProtectedSurface {
+            SecuritySettingsSubScreen(app = app, activity = activity, onBack = onBack)
+        }
         YouSubPage.Storage -> StorageSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Help -> HelpSettingsSubScreen(app = app, activity = activity, onBack = onBack, onNavigate = onNavigate)
         YouSubPage.WhatsNew -> WhatsNewSettingsSubScreen(app = app, activity = activity, onBack = onBack)
@@ -3765,7 +3775,6 @@ private fun NotificationsSettingsSubScreen(
 // 7-step text size slider, reading font preference, navigation & shortcuts)
 // ============================================================================
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AppearanceSettingsSubScreen(
     app: AppModel,
@@ -3780,34 +3789,21 @@ private fun AppearanceSettingsSubScreen(
     val themeState by themeStore.state.collectAsState()
 
     val targetHost = remember(ui.hosts, ui.hostFilter) { themeStore.targetHost(app) }
-    val targetHostName = targetHost?.state?.collectAsState()?.value?.name ?: themeState.sourceHostName
-
-    var showLibrary by remember { mutableStateOf(false) }
-    var removingTheme by remember { mutableStateOf<InstalledTheme?>(null) }
-    var themeError by remember { mutableStateOf<String?>(null) }
+    val themesHost = targetHost ?: ui.hosts.firstOrNull()
+    var reinstallingBroken by remember { mutableStateOf(false) }
 
     LaunchedEffect(targetHost?.id) {
         themeStore.refresh(targetHost)
     }
 
-    if (showLibrary) {
-        BackHandler { showLibrary = false }
-        ThemeLibraryScreen(
-            app = app,
-            themeStore = themeStore,
-            onBack = { showLibrary = false },
-            onInstalled = { name ->
-                app.showToast(KettuStrings.tf("Installed \"%@\" and switched to it.", name))
-            },
-        )
-        return
+    val pinnedMode = themeState.pinnedMode
+    val activeLightPreview = remember(themeState.activeInstalledTheme, pinnedMode) {
+        if (pinnedMode == KettuThemeMode.DARK) ThemePreviewColors.kettu(dark = false)
+        else ThemePreviewColors.from(themeState.activeInstalledTheme, dark = false)
     }
-
-    val activeLightPreview = remember(themeState.activeInstalledTheme) {
-        ThemePreviewColors.from(themeState.activeInstalledTheme, dark = false)
-    }
-    val activeDarkPreview = remember(themeState.activeInstalledTheme) {
-        ThemePreviewColors.from(themeState.activeInstalledTheme, dark = true)
+    val activeDarkPreview = remember(themeState.activeInstalledTheme, pinnedMode) {
+        if (pinnedMode == KettuThemeMode.LIGHT) ThemePreviewColors.kettu(dark = true)
+        else ThemePreviewColors.from(themeState.activeInstalledTheme, dark = true)
     }
 
     // 7-step text size slider index (defaults to standard Large = index 3 when following system).
@@ -3818,117 +3814,130 @@ private fun AppearanceSettingsSubScreen(
         title = KettuStrings.t("Appearance"),
         onBack = onBack,
     ) {
-            // 0. Dynamic Themes 3-column grid (built-in Kettu + computer's installed themes + More themes)
-            item(key = "app_theme_library") {
-                val themeFooter = when {
-                    targetHost != null && targetHostName != null -> KettuStrings.tf(
-                        "Themes are kept on %@. The one you pick here changes only this device. Hold an installed theme to remove it.",
-                        targetHostName,
-                    )
-                    targetHostName != null -> KettuStrings.tf(
-                        "Themes from %@ are cached on this device. Connect to browse or install more themes.",
-                        targetHostName,
-                    )
-                    else -> KettuStrings.t(
-                        "Themes are kept on your computer. Connect to a computer to browse and install more themes.",
-                    )
-                }
-                SettingsGroupSection(
-                    header = KettuStrings.t("Theme"),
-                    headerTrailing = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (themeState.loadingThemes) {
-                                DotMatrix(size = 12.dp, color = colors.control)
-                            }
-                            if (!themeState.isBuiltin) {
-                                Text(
-                                    text = KettuStrings.t("Reset"),
-                                    style = KettuType.buttonSmall.copy(fontSize = 13.sp),
-                                    color = colors.control,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { themeStore.resetToDefault() }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                                )
-                            } else {
-                                Text(
-                                    text = themeState.activeThemeName,
-                                    style = KettuType.facts,
-                                    color = colors.ink3,
-                                )
-                            }
-                        }
-                    },
-                    footer = themeFooter,
-                    contentPadding = PaddingValues(14.dp),
-                ) {
-                    val tiles: List<ThemeGridEntry> = buildList {
-                        add(ThemeGridEntry.Builtin)
-                        themeState.installed.forEach { add(ThemeGridEntry.Installed(it)) }
-                        add(ThemeGridEntry.MoreThemes)
-                    }
-                    val rows = tiles.chunked(3)
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        rows.forEach { rowEntries ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                rowEntries.forEach { entry ->
-                                    when (entry) {
-                                        ThemeGridEntry.Builtin -> {
-                                            ThemeGridTile(
-                                                name = "Kettu",
-                                                selected = themeState.selectedId == KettuThemeConstants.BUILTIN_ID,
-                                                lightPreview = ThemePreviewColors.kettu(dark = false),
-                                                darkPreview = ThemePreviewColors.kettu(dark = true),
-                                                onClick = { themeStore.resetToDefault() },
-                                                onLongClick = null,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                        is ThemeGridEntry.Installed -> {
-                                            val item = entry.theme
-                                            ThemeGridTile(
-                                                name = item.theme.name,
-                                                selected = themeState.selectedId == item.id,
-                                                lightPreview = ThemePreviewColors.from(item, dark = false),
-                                                darkPreview = ThemePreviewColors.from(item, dark = true),
-                                                onClick = { themeStore.select(item.id) },
-                                                onLongClick = {
-                                                    if (targetHost != null) {
-                                                        removingTheme = item
-                                                    } else {
-                                                        app.showToast(KettuStrings.t("Connect to your computer to remove themes"))
-                                                    }
-                                                },
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                        ThemeGridEntry.MoreThemes -> {
-                                            MoreThemesTile(
-                                                onClick = { onNavigate(AppRoute.ThemeLibrary) },
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                    }
+            // 0. Broken active theme recovery banner (always styled in built-in Kettu trust surface)
+            themeState.brokenActiveTheme?.let { broken ->
+                item(key = "app_theme_broken") {
+                    BrokenThemeRecoveryCard(
+                        broken = broken,
+                        canReinstall = targetHost != null && broken.marketplace != null,
+                        reinstalling = reinstallingBroken,
+                        onUseKettu = { themeStore.resetToDefault() },
+                        onReinstall = {
+                            val host = targetHost ?: return@BrokenThemeRecoveryCard
+                            val listingId = broken.marketplace?.listingId ?: return@BrokenThemeRecoveryCard
+                            reinstallingBroken = true
+                            scope.launch {
+                                runCatching {
+                                    themeStore.installMarketplace(
+                                        listingId = listingId,
+                                        host = host,
+                                        update = true,
+                                        use = true,
+                                    )
                                 }
-                                repeat(3 - rowEntries.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+                                reinstallingBroken = false
                             }
-                        }
-                    }
+                        },
+                    )
                 }
             }
 
-            // 1. 3 张可视化迷你手机外观预览卡片（实时反映当前主题色）
+            // 1. Single streamlined Theme row navigating directly to Marketplace > Installed > Themes
+            item(key = "app_theme_row") {
+                val themeFooter = if (pinnedMode != null) {
+                    val modeLabel = if (pinnedMode == KettuThemeMode.DARK) {
+                        KettuStrings.t("Dark")
+                    } else {
+                        KettuStrings.t("Light")
+                    }
+                    KettuStrings.tf(
+                        "%@ is a %@ theme. Browse, switch, or remove themes in Marketplace.",
+                        themeState.activeThemeName,
+                        modeLabel,
+                    )
+                } else {
+                    KettuStrings.t(
+                        "Browse, switch, or install theme packages in Marketplace. Your choice applies only to this device.",
+                    )
+                }
+                SettingsGroupSection(footer = themeFooter) {
+                    SettingsItemRow(
+                        title = KettuStrings.t("Theme"),
+                        icon = KettuIcon.Appearance,
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (themeState.brokenActiveTheme != null) {
+                                    KettuTag(
+                                        text = KettuStrings.t("Needs attention"),
+                                        color = colors.warning,
+                                        background = colors.warningTint,
+                                    )
+                                } else {
+                                    ThemeCardSwatch(
+                                        light = activeLightPreview,
+                                        dark = activeDarkPreview,
+                                        pinnedMode = pinnedMode,
+                                        size = 24.dp,
+                                        cornerRadius = 6.dp,
+                                    )
+                                }
+                                Text(
+                                    text = themeState.activeThemeName,
+                                    style = KettuType.facts.copy(fontSize = 14.sp),
+                                    color = colors.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        },
+                        showChevron = true,
+                        onClick = {
+                            if (themesHost != null) {
+                                onNavigate(
+                                    AppRoute.Marketplace(
+                                        hostId = themesHost.id,
+                                        tab = MarketTabKind.Installed,
+                                        initialFilter = "themes",
+                                    ),
+                                )
+                            } else {
+                                onNavigate(AppRoute.ThemeLibrary)
+                            }
+                        },
+                    )
+                }
+            }
+
+            // 2. Color mode cards (with single-mode pinning label & preserved underlying user preference)
             item(key = "app_color_mode") {
+                val colorModeFooter = pinnedMode?.let { pinned ->
+                    val pinnedLabel = if (pinned == KettuThemeMode.DARK) {
+                        KettuStrings.t("Dark")
+                    } else {
+                        KettuStrings.t("Light")
+                    }
+                    KettuStrings.tf(
+                        "Pinned to %@ by %@. Your %@ choice returns when you switch to a theme with both modes.",
+                        pinnedLabel,
+                        themeState.activeThemeName,
+                        ui.appearance.localizedName(),
+                    )
+                }
                 SettingsGroupSection(
                     header = KettuStrings.t("Color mode"),
+                    headerTrailing = pinnedMode?.let { pinned ->
+                        {
+                            Text(
+                                text = ThemePresentation.modeBadge(pinned),
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                            )
+                        }
+                    },
+                    footer = colorModeFooter,
                     contentPadding = PaddingValues(14.dp),
                 ) {
                     Row(
@@ -3936,11 +3945,18 @@ private fun AppearanceSettingsSubScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         AppearanceMode.entries.forEach { mode ->
+                            val isPinnedTarget = when (pinnedMode) {
+                                KettuThemeMode.LIGHT -> mode == AppearanceMode.Light
+                                KettuThemeMode.DARK -> mode == AppearanceMode.Dark
+                                null -> true
+                            }
                             AppearancePreviewCard(
                                 mode = mode,
                                 lightColors = activeLightPreview,
                                 darkColors = activeDarkPreview,
-                                selected = ui.appearance == mode,
+                                selected = if (pinnedMode != null) isPinnedTarget else ui.appearance == mode,
+                                dimmed = pinnedMode != null && !isPinnedTarget,
+                                enabled = pinnedMode == null,
                                 onClick = { app.setAppearance(mode) },
                                 modifier = Modifier.weight(1f),
                             )
@@ -4117,194 +4133,6 @@ private fun AppearanceSettingsSubScreen(
                 }
             }
     }
-
-    // Confirm removing an installed theme from the connected computer
-    removingTheme?.let { theme ->
-        val hostLabel = targetHostName ?: KettuStrings.t("your computer")
-        AlertDialog(
-            onDismissRequest = { removingTheme = null },
-            containerColor = colors.card,
-            title = {
-                Text(
-                    text = KettuStrings.tf("Remove the theme \"%@\"?", theme.theme.name),
-                    style = KettuType.navTitle,
-                    color = colors.ink,
-                )
-            },
-            text = {
-                Text(
-                    text = if (themeState.selectedId == theme.id) {
-                        KettuStrings.tf(
-                            "This removes \"%@\" from %@. This device will switch back to Kettu.",
-                            theme.theme.name,
-                            hostLabel,
-                        )
-                    } else {
-                        KettuStrings.tf(
-                            "This removes \"%@\" from %@. Any device using it switches back to Kettu.",
-                            theme.theme.name,
-                            hostLabel,
-                        )
-                    },
-                    style = KettuType.body,
-                    color = colors.ink2,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val h = targetHost
-                        removingTheme = null
-                        if (h != null) {
-                            scope.launch {
-                                runCatching { themeStore.remove(theme, h) }
-                                    .onSuccess {
-                                        app.showToast(KettuStrings.tf("Removed \"%@\".", theme.theme.name))
-                                    }
-                                    .onFailure { themeError = it.message }
-                            }
-                        }
-                    },
-                ) { Text(KettuStrings.t("Remove"), color = colors.dangerStrong) }
-            },
-            dismissButton = {
-                TextButton(onClick = { removingTheme = null }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-        )
-    }
-
-    themeError?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { themeError = null },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Couldn't change theme"), style = KettuType.navTitle, color = colors.ink) },
-            text = { Text(msg, style = KettuType.body, color = colors.ink2) },
-            confirmButton = {
-                TextButton(onClick = { themeError = null }) {
-                    Text(KettuStrings.t("OK"), color = colors.control)
-                }
-            },
-        )
-    }
-}
-
-private sealed interface ThemeGridEntry {
-    data object Builtin : ThemeGridEntry
-    data class Installed(val theme: InstalledTheme) : ThemeGridEntry
-    data object MoreThemes : ThemeGridEntry
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ThemeGridTile(
-    name: String,
-    selected: Boolean,
-    lightPreview: ThemePreviewColors,
-    darkPreview: ThemePreviewColors,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val cardShape = RoundedCornerShape(14.dp)
-
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(108.dp)
-                .then(
-                    if (selected) {
-                        Modifier
-                            .border(2.dp, colors.control, cardShape)
-                            .padding(3.dp)
-                    } else {
-                        Modifier
-                    },
-                )
-                .clip(RoundedCornerShape(if (selected) 11.dp else 14.dp))
-                .border(0.5.dp, colors.lineStrong, RoundedCornerShape(if (selected) 11.dp else 14.dp)),
-        ) {
-            ThemeMiniPhonePreview(preview = lightPreview)
-            Box(modifier = Modifier.fillMaxSize().clip(ThemeDiagonalBottomRightShape)) {
-                ThemeMiniPhonePreview(preview = darkPreview)
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.height(18.dp),
-        ) {
-            if (selected) {
-                KettuIconView(icon = KettuIcon.Check, size = 13.dp, tint = colors.control)
-            }
-            Text(
-                text = name,
-                style = KettuType.facts.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (selected) colors.ink else colors.ink2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun MoreThemesTile(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(108.dp)
-                .clip(shape)
-                .background(colors.subtle)
-                .border(1.dp, colors.lineStrong, shape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                KettuIconView(icon = KettuIcon.Plus, size = 20.dp, tint = colors.control)
-                Text(
-                    text = KettuStrings.t("Library"),
-                    style = KettuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-                    color = colors.ink3,
-                )
-            }
-        }
-        Text(
-            text = KettuStrings.t("More themes"),
-            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-            color = colors.control,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.height(18.dp),
-        )
-    }
 }
 
 /** Miniature Color Mode preview card reflecting the active theme's light & dark palettes. */
@@ -4314,6 +4142,8 @@ private fun AppearancePreviewCard(
     lightColors: ThemePreviewColors,
     darkColors: ThemePreviewColors,
     selected: Boolean,
+    dimmed: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -4322,8 +4152,9 @@ private fun AppearancePreviewCard(
 
     Column(
         modifier = modifier
+            .alpha(if (dimmed) 0.42f else 1f)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),

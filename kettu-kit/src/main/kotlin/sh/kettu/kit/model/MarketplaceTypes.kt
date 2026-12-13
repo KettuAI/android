@@ -980,7 +980,7 @@ data class CommunityItem(
     val handle: String,
     val slug: String,
     val name: String,
-    /** `skill`、`workflow`、`agent-plugin` 或 `mcp-server`。 */
+    /** `skill`, `workflow`, `agent-plugin`, `mcp-server`, or `theme`. */
     val kind: String,
     val harness: String? = null,
     val description: String = "",
@@ -992,7 +992,7 @@ data class CommunityItem(
     val steps: List<String>? = null,
     val waits: List<String>? = null,
     val adds: List<MarketPublishEntry.Adds>? = null,
-    /** 插件图标（宿主校验缓存后的 data URL 或云端图标地址）。 */
+    /** Host-verified icon data URL or remote icon URL. */
     @Serializable(with = FlexibleIconStringSerializer::class)
     val icon: String? = null,
     val category: String? = null,
@@ -1000,6 +1000,11 @@ data class CommunityItem(
     val locales: MarketLocales? = null,
     @Serializable(with = FlexibleRuntimeTierSerializer::class)
     val runtimeTier: String? = null,
+    /** Summary for `theme` listings so Discover cards render without downloading the package. */
+    val theme: MarketThemeSummary? = null,
+    /** Host-verified preview image data URL for `theme` listings. */
+    @Serializable(with = FlexibleIconStringSerializer::class)
+    val themeImage: String? = null,
 ) {
     fun shownName(locale: String): String = locales?.localizedName(locale) ?: name
     fun shownDescription(locale: String): String = locales?.localizedDescription(locale) ?: description
@@ -1043,9 +1048,15 @@ data class MarketListing(
     val locales: MarketLocales? = null,
     @Serializable(with = FlexibleRuntimeTierSerializer::class)
     val runtimeTier: String? = null,
+    /** Summary for `theme` listings. */
+    val theme: MarketThemeSummary? = null,
+    /** Host-verified preview image data URL merged from top-level `CommunityListing.themeImage`. */
+    val themeImageDataUrl: String? = null,
 ) {
-    /** 优先返回宿主预检缓存的 data URL，其次返回云端图标 URL。 */
+    /** Prefers host-verified icon data URL over raw icon metadata URL. */
     val resolvedIcon: String? get() = iconDataUrl ?: icon?.url
+    /** Prefers host-verified theme preview image data URL over summary image URL. */
+    val resolvedThemeImage: String? get() = themeImageDataUrl ?: theme?.image?.url
     fun shownName(locale: String): String = locales?.localizedName(locale) ?: name
     fun shownDescription(locale: String): String = locales?.localizedDescription(locale) ?: description
 }
@@ -1117,8 +1128,16 @@ private object CommunityListingSerializer : KSerializer<CommunityListing> {
                     is JsonObject -> raw.str("url")?.takeIf { it.isNotEmpty() }
                     else -> null
                 }
+                val topThemeImage = when (val raw = obj["themeImage"]) {
+                    is JsonPrimitive -> raw.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+                    is JsonObject -> raw.str("url")?.takeIf { it.isNotEmpty() }
+                    else -> null
+                }
                 CommunityListing.Listed(
-                    listing = if (topIcon != null) decoded.copy(iconDataUrl = topIcon) else decoded,
+                    listing = decoded.copy(
+                        iconDataUrl = topIcon ?: decoded.iconDataUrl,
+                        themeImageDataUrl = topThemeImage ?: decoded.themeImageDataUrl,
+                    ),
                     server = obj["server"]?.takeIf { it !is JsonNull }?.let { ModelJson.decodeFromJsonElement(it) },
                     bundle = obj["bundle"]?.takeIf { it !is JsonNull }?.let { ModelJson.decodeFromJsonElement(it) },
                 )

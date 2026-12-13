@@ -115,9 +115,12 @@ import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
+import sh.kettu.android.theme.KettuProtectedSurface
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.ThemeBackgroundLayer
+import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.android.ui.board.BoardPanelScreen
 import sh.kettu.android.ui.board.ModelRequestsPanelScreen
 import sh.kettu.android.ui.board.SubSessionsPanelScreen
@@ -412,8 +415,11 @@ fun KettuAppRoot(
             .background(colors.app),
     ) {
         if (ui.phase == AppPhase.Welcome) {
-            WelcomeScreen(app = app, activity = activity)
+            KettuProtectedSurface {
+                WelcomeScreen(app = app, activity = activity)
+            }
         } else {
+            ThemeBackgroundLayer(region = KettuThemeBackgroundRegion.WINDOW)
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isTablet = resolveTabletLayoutMode(maxWidth) != TabletLayoutMode.Compact
 

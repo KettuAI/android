@@ -127,6 +127,9 @@ internal fun TerminalCanvasView(
     onGridSizeChanged: (cols: Int, rows: Int) -> Unit,
     onCopyVisibleText: (String) -> Unit,
     modifier: Modifier = Modifier,
+    caretBg: Color? = null,
+    ansiRemap: Map<Int, Int> = emptyMap(),
+    customTypeface: Typeface? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -134,8 +137,9 @@ internal fun TerminalCanvasView(
     val padVerticalPx = with(density) { 6.dp.toPx() }
     val fontSizePx = with(density) { fontSizeSp.sp.toPx() }
 
-    val monoTypeface = remember(context) {
-        runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
+    val monoTypeface = remember(context, customTypeface) {
+        customTypeface
+            ?: runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
             ?: Typeface.MONOSPACE
     }
 
@@ -191,6 +195,7 @@ internal fun TerminalCanvasView(
 
     val defaultBgArgb = defaultBg.toArgb()
     val defaultFgArgb = defaultFg.toArgb()
+    val caretBgArgb = caretBg?.toArgb() ?: CARET_BG_ARGB
 
     Box(
         modifier = modifier
@@ -277,9 +282,9 @@ internal fun TerminalCanvasView(
                             r == snapshot.cursorRow &&
                             (c == snapshot.cursorCol || (c == snapshot.cursorCol + 1 && cell.isContinuation))
                         val resolvedBg = if (isCaretBlock) {
-                            CARET_BG_ARGB
+                            caretBgArgb
                         } else {
-                            resolveCellBg(cell, defaultFgArgb, defaultBgArgb)
+                            resolveCellBg(cell, defaultFgArgb, defaultBgArgb, ansiRemap)
                         }
                         if (resolvedBg != bgRunColor) {
                             if (bgRunStart >= 0 && bgRunColor != defaultBgArgb) {
@@ -323,7 +328,7 @@ internal fun TerminalCanvasView(
                         val resolvedFg = if (isCaretBlock) {
                             CARET_FG_ARGB
                         } else {
-                            resolveCellFg(cell, defaultFgArgb, defaultBgArgb)
+                            resolveCellFg(cell, defaultFgArgb, defaultBgArgb, ansiRemap)
                         }
                         val cellX = padHorizontalPx + c * drawCellW
                         val spanW = drawCellW * cell.width.coerceAtLeast(1)
@@ -381,7 +386,7 @@ internal fun TerminalCanvasView(
                                     c == snapshot.cursorCol
                                 if (curCaretBlock || !isFastAsciiCell(cur)) break
                                 if ((cur.flags and STYLE_TEXT_MASK) != runFlags) break
-                                if (resolveCellFg(cur, defaultFgArgb, defaultBgArgb) != runFg) break
+                                if (resolveCellFg(cur, defaultFgArgb, defaultBgArgb, ansiRemap) != runFg) break
                                 // 若中间单元格带下划线或删除线，在此先补画装饰线
                                 if (c > runStartCol) {
                                     val curX = padHorizontalPx + c * drawCellW
@@ -435,7 +440,7 @@ internal fun TerminalCanvasView(
                 if (showCaret && snapshot.cursorStyle != TerminalCursorStyle.BLOCK) {
                     val cx = padHorizontalPx + snapshot.cursorCol * drawCellW
                     val cy = padVerticalPx + snapshot.cursorRow * cellH
-                    bgPaint.color = CARET_BG_ARGB
+                    bgPaint.color = caretBgArgb
                     when (snapshot.cursorStyle) {
                         TerminalCursorStyle.UNDERLINE -> {
                             val barH = max(2f, density.density * 2f)
@@ -507,20 +512,33 @@ private fun isFastAsciiCell(cell: TerminalCell): Boolean {
     return code in 0x21..0x7E
 }
 
-private fun resolveCellFg(cell: TerminalCell, defaultFg: Int, defaultBg: Int): Int {
+private fun remapAnsi(argb: Int, ansiRemap: Map<Int, Int>): Int =
+    if (ansiRemap.isEmpty()) argb else ansiRemap[argb] ?: argb
+
+private fun resolveCellFg(
+    cell: TerminalCell,
+    defaultFg: Int,
+    defaultBg: Int,
+    ansiRemap: Map<Int, Int> = emptyMap(),
+): Int {
     val base = if (cell.inverse) {
-        if (cell.bg == TerminalCell.DEFAULT_COLOR) defaultBg else cell.bg
+        if (cell.bg == TerminalCell.DEFAULT_COLOR) defaultBg else remapAnsi(cell.bg, ansiRemap)
     } else {
-        if (cell.fg == TerminalCell.DEFAULT_COLOR) defaultFg else cell.fg
+        if (cell.fg == TerminalCell.DEFAULT_COLOR) defaultFg else remapAnsi(cell.fg, ansiRemap)
     }
     return if (cell.dim) multiplyAlpha(base, 0.58f) else base
 }
 
-private fun resolveCellBg(cell: TerminalCell, defaultFg: Int, defaultBg: Int): Int =
+private fun resolveCellBg(
+    cell: TerminalCell,
+    defaultFg: Int,
+    defaultBg: Int,
+    ansiRemap: Map<Int, Int> = emptyMap(),
+): Int =
     if (cell.inverse) {
-        if (cell.fg == TerminalCell.DEFAULT_COLOR) defaultFg else cell.fg
+        if (cell.fg == TerminalCell.DEFAULT_COLOR) defaultFg else remapAnsi(cell.fg, ansiRemap)
     } else {
-        if (cell.bg == TerminalCell.DEFAULT_COLOR) defaultBg else cell.bg
+        if (cell.bg == TerminalCell.DEFAULT_COLOR) defaultBg else remapAnsi(cell.bg, ansiRemap)
     }
 
 private fun multiplyAlpha(argb: Int, factor: Float): Int {

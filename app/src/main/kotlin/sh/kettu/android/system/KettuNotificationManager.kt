@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -19,6 +20,8 @@ import sh.kettu.android.R
 import sh.kettu.android.app.KettuApplication
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
+import sh.kettu.android.theme.ThemeSoundManager
+import sh.kettu.kit.model.KettuNotificationSoundScenario
 import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSummary
@@ -31,7 +34,10 @@ import java.util.concurrent.ConcurrentHashMap
  * - 授权请求通知带「允许一次」与「拒绝」锁屏快捷按钮
  * - 当存在待处理请求时展示持续性的 Live Updates 进度通知
  */
-class KettuNotificationManager(private val context: Context) {
+class KettuNotificationManager(
+    private val context: Context,
+    private val soundManager: ThemeSoundManager? = null,
+) {
 
     companion object {
         const val CHANNEL_ATTENTION = "kettu_attention"
@@ -190,6 +196,47 @@ class KettuNotificationManager(private val context: Context) {
         KettuKeepAliveService.ensureChannel(context)
     }
 
+    /**
+     * Resolves the notification channel ID for [scenario], creating a themed sound channel when
+     * the active theme supplies a custom audio cue and falling back to [defaultChannelId] otherwise.
+     */
+    private fun resolveChannelForScenario(
+        defaultChannelId: String,
+        channelTitle: String,
+        channelDescription: String,
+        importance: Int,
+        scenario: KettuNotificationSoundScenario,
+    ): String {
+        val soundInfo = soundManager?.notificationSoundFor(scenario) ?: return defaultChannelId
+        val (soundUri, tag) = soundInfo
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return defaultChannelId
+        val themedChannelId = "${defaultChannelId}_$tag"
+        if (nm.getNotificationChannel(themedChannelId) == null) {
+            // Prune outdated themed channels for this base channel so settings stay tidy.
+            val prefix = "${defaultChannelId}_kettu-theme-"
+            runCatching {
+                nm.notificationChannels
+                    .filter { it.id.startsWith(prefix) && it.id != themedChannelId }
+                    .forEach { nm.deleteNotificationChannel(it.id) }
+            }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val channel = NotificationChannel(themedChannelId, channelTitle, importance).apply {
+                description = channelDescription
+                setSound(soundUri, attrs)
+                if (importance >= NotificationManager.IMPORTANCE_HIGH) {
+                    enableVibration(true)
+                }
+            }
+            runCatching { nm.createNotificationChannel(channel) }.onFailure {
+                return defaultChannelId
+            }
+        }
+        return themedChannelId
+    }
+
     /** Returns true on Android 16 (API 36) and later where Promoted Live Updates are supported. */
     fun supportsPromotedLiveUpdates(): Boolean = LiveUpdatesController.supportsPromotedLiveUpdates()
 
@@ -266,7 +313,14 @@ class KettuNotificationManager(private val context: Context) {
         val body = if (showsDetails) summary else waiting
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+        val attentionChannelId = resolveChannelForScenario(
+            defaultChannelId = CHANNEL_ATTENTION,
+            channelTitle = KettuStrings.t("Needs your answer"),
+            channelDescription = KettuStrings.t("Permission approvals, questions, and plan reviews"),
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            scenario = KettuNotificationSoundScenario.APPROVAL,
+        )
+        val builder = NotificationCompat.Builder(context, attentionChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(title)
             .setContentText(body)
@@ -275,7 +329,7 @@ class KettuNotificationManager(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(contentPi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, hostName, waiting, contentPi))
+            .setPublicVersion(lockScreenVersion(attentionChannelId, hostName, waiting, contentPi))
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
         val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
@@ -472,7 +526,14 @@ class KettuNotificationManager(private val context: Context) {
         val finalTitle = if (showsDetails) title.ifBlank { hostName } else hostName
         val finalBody = if (showsDetails) body else activity
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
-        val notif = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+        val updatesChannelId = resolveChannelForScenario(
+            defaultChannelId = CHANNEL_UPDATES,
+            channelTitle = KettuStrings.t("Session updates"),
+            channelDescription = KettuStrings.t("Finished turns and errors"),
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            scenario = ThemeSoundManager.scenarioFor(kind),
+        )
+        val notif = NotificationCompat.Builder(context, updatesChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(finalTitle)
             .setContentText(finalBody)
@@ -480,7 +541,7 @@ class KettuNotificationManager(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(lockScreenVersion(CHANNEL_UPDATES, hostName, activity, pi))
+            .setPublicVersion(lockScreenVersion(updatesChannelId, hostName, activity, pi))
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
             .build()
         post(hostId, sessionId, kind, notif)

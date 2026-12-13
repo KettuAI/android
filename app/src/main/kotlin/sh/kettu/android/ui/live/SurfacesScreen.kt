@@ -101,6 +101,8 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
 import sh.kettu.android.theme.KettuType
+import androidx.compose.ui.graphics.toArgb
+import sh.kettu.android.theme.LocalActiveThemeFonts
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AllowLandscapeEffect
@@ -927,11 +929,28 @@ fun SurfacesPanelScreen(
                 }
 
                 // Terminal canvas viewport
+                val effectiveTermBg = if (colors.hasCustomTerminalColors) colors.terminalBg else LiveTermBg
+                val effectiveTermFg = if (colors.hasCustomTerminalColors) colors.terminalFg else LiveTermFg
+                val effectiveTermCursor = if (colors.hasCustomTerminalColors) colors.terminalCursor else null
+                val themeCodeTypeface = LocalActiveThemeFonts.current.codeTypeface
+                val ansiRemap = remember(colors.hasCustomTerminalColors, colors.terminalAnsi) {
+                    if (!colors.hasCustomTerminalColors || colors.terminalAnsi.size < 16) {
+                        emptyMap()
+                    } else {
+                        val defaults = TerminalEmulator.ANSI_STD_COLORS.toList() + TerminalEmulator.ANSI_BRIGHT_COLORS.toList()
+                        buildMap(16) {
+                            defaults.forEachIndexed { idx, defaultArgb ->
+                                val customArgb = colors.terminalAnsi[idx].toArgb()
+                                if (customArgb != defaultArgb) put(defaultArgb, customArgb)
+                            }
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(LiveTermBg)
+                        .background(effectiveTermBg)
                         .clickable(enabled = !terminalLocked) {
                             if (heldByAgent) {
                                 showTapGuard = true
@@ -948,8 +967,11 @@ fun SurfacesPanelScreen(
                     TerminalCanvasView(
                         snapshot = snapshot,
                         fontSizeSp = 12,
-                        defaultBg = LiveTermBg,
-                        defaultFg = LiveTermFg,
+                        defaultBg = effectiveTermBg,
+                        defaultFg = effectiveTermFg,
+                        caretBg = effectiveTermCursor,
+                        ansiRemap = ansiRemap,
+                        customTypeface = themeCodeTypeface,
                         scrollOffset = offset,
                         onScrollOffsetChange = { next -> scrollOffsets[term.id] = next },
                         onGridSizeChanged = { cols, rows ->

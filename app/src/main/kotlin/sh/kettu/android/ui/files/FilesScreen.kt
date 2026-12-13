@@ -2267,40 +2267,39 @@ internal fun highlightSingleLine(
 }
 
 private fun highlightSpanStyle(type: HighlightTokenType, colors: KettuColors): SpanStyle {
-    val isDark = colors.isDark
     return when (type) {
         HighlightTokenType.KEYWORD -> SpanStyle(
-            color = if (isDark) Color(0xFFFF7B72) else Color(0xFFCF222E),
+            color = colors.syntaxKeyword,
             fontWeight = FontWeight.Medium,
         )
         HighlightTokenType.TYPE -> SpanStyle(
-            color = if (isDark) Color(0xFFFFA657) else Color(0xFF953800),
+            color = colors.syntaxType,
         )
         HighlightTokenType.STRING -> SpanStyle(
-            color = if (isDark) Color(0xFFA5D6FF) else Color(0xFF0A3069),
+            color = colors.syntaxString,
         )
         HighlightTokenType.NUMBER -> SpanStyle(
-            color = if (isDark) Color(0xFF79C0FF) else Color(0xFF0550AE),
+            color = colors.syntaxNumber,
         )
         HighlightTokenType.COMMENT -> SpanStyle(
-            color = if (isDark) Color(0xFF8B949E) else Color(0xFF6E7781),
+            color = colors.syntaxComment,
             fontStyle = FontStyle.Italic,
         )
         HighlightTokenType.FUNCTION -> SpanStyle(
-            color = if (isDark) Color(0xFFD2A8FF) else Color(0xFF8250DF),
+            color = colors.syntaxFunction,
         )
         HighlightTokenType.PROPERTY -> SpanStyle(
-            color = if (isDark) Color(0xFF79C0FF) else Color(0xFF0550AE),
+            color = colors.syntaxNumber,
         )
         HighlightTokenType.OPERATOR -> SpanStyle(
-            color = if (isDark) Color(0xFFFF7B72) else Color(0xFFCF222E),
+            color = colors.syntaxKeyword,
         )
         HighlightTokenType.PUNCTUATION -> SpanStyle(color = colors.ink2)
         HighlightTokenType.TAG -> SpanStyle(
-            color = if (isDark) Color(0xFF7EE787) else Color(0xFF116329),
+            color = colors.added,
         )
         HighlightTokenType.ATTR -> SpanStyle(
-            color = if (isDark) Color(0xFFD2A8FF) else Color(0xFF8250DF),
+            color = colors.syntaxFunction,
         )
     }
 }
