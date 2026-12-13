@@ -1015,6 +1015,8 @@ data class SessionSummary(
     val bot: BotSessionRef? = null,
     /** Main thread's prompt cache snapshot as its last turn or request left it; null on older hosts. */
     val cache: PromptCache? = null,
+    /** Lightweight Swarm badge summary when this session coordinates a Swarm; null otherwise. */
+    val swarm: SwarmBadgeSummary? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
@@ -2681,6 +2683,8 @@ data class SubagentInfo(
     val canCancel: Boolean = false,
     val stateKnown: Boolean = false,
     val stopReason: String? = null,
+    /** Swarm member ownership metadata when this sub-agent belongs to a Swarm. */
+    val swarmMember: SwarmMemberInfo? = null,
 )
 
 /** 会话错误信息。 */
@@ -2791,6 +2795,8 @@ data class SessionView(
     val provider: SessionProviderView? = null,
     /** Queued provider switch scheduled while a turn is running; null when idle or none queued. */
     val pendingProvider: PendingSessionProvider? = null,
+    /** Full live Swarm snapshot when this session coordinates a Swarm. */
+    val swarm: SwarmSnapshot? = null,
 ) {
     /** Waiting only on a background task rather than actively generating. */
     val isWaitingBackground: Boolean
@@ -2876,6 +2882,7 @@ private object SessionViewSerializer : KSerializer<SessionView> {
         value.mcpChanged?.let { map["mcpChanged"] = JsonArray(it.map { name -> JsonPrimitive(name) }) }
         value.provider?.let { map["provider"] = ModelJson.encodeToJsonElement(it) }
         value.pendingProvider?.let { map["pendingProvider"] = ModelJson.encodeToJsonElement(it) }
+        value.swarm?.let { map["swarm"] = ModelJson.encodeToJsonElement(it) }
         jsonEncoder.encodeJsonElement(JsonObject(map))
     }
 
@@ -2923,6 +2930,7 @@ private object SessionViewSerializer : KSerializer<SessionView> {
             mcpChanged = decodeNullableListLenient(obj, "mcpChanged"),
             provider = decodeOptional(obj, "provider"),
             pendingProvider = decodeOptional(obj, "pendingProvider"),
+            swarm = decodeOptional(obj, "swarm"),
         )
     }
 }

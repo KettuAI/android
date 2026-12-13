@@ -59,7 +59,7 @@ import sh.kettu.android.ui.live.TurnDots
 import sh.kettu.android.ui.plugins.AddPanelSheetContent
 import sh.kettu.android.ui.plugins.OpenedPluginPanels
 import sh.kettu.android.ui.plugins.PluginPanelMark
-import sh.kettu.android.ui.swarm.rememberSwarmSessionState
+import sh.kettu.android.ui.swarm.rememberSwarmContext
 import sh.kettu.kit.client.installedPanelPlugins
 import sh.kettu.kit.model.InstalledKettuPlugin
 import sh.kettu.kit.model.PluginPanelEntry
@@ -214,8 +214,7 @@ fun SessionWorkbenchContent(
 
     val sessionModel = remember(host.id, sessionRef?.sessionId) { sessionRef?.let { host.sessionModel(it.sessionId) } }
     val sessionUi = sessionModel?.state?.collectAsState()?.value
-    val swarmHolder = sessionRef?.let { rememberSwarmSessionState(host = host, sessionId = it.sessionId) }
-    val swarm = swarmHolder?.swarm
+    val swarmCtx = sessionRef?.let { rememberSwarmContext(app = app, host = host, sessionId = it.sessionId) }
 
     var plugins by remember(host.id) { mutableStateOf<List<InstalledKettuPlugin>>(emptyList()) }
     var openedPanelIds by remember(host.id) { mutableStateOf(OpenedPluginPanels.load(context, host.id)) }
@@ -267,25 +266,33 @@ fun SessionWorkbenchContent(
         !folder.isNullOrBlank() || hostUi.projects.isNotEmpty()
     }
 
-    val tiles = remember(swarm, effectiveSummary, openedPlugins, locale, hasProject, sessionRef) {
+    val tiles = remember(swarmCtx, effectiveSummary, openedPlugins, locale, hasProject, sessionRef) {
         buildList<WorkbenchGridTile> {
-            // 1. Conditional Swarm tile (at slot 0 when active/present, matching g6-live/swarm-wb.html)
-            if (swarm != null) {
-                val active = swarm.activeCount
-                val total = swarm.aliveCount.coerceAtLeast(swarm.members.size)
-                val isLive = active > 0 && swarm.status == SwarmStatus.ACTIVE
+            // 1. Conditional Swarm tile (at slot 0 when active/present)
+            if (swarmCtx != null && swarmCtx.hasSwarm) {
+                val activity = swarmCtx.activity
+                val working = activity.workingCount
+                val needsYou = activity.needsYouCount
+                val needsText = if (needsYou == 1) {
+                    KettuStrings.tf("%d needs you (swarm)", needsYou)
+                } else {
+                    KettuStrings.tf("%d need you (swarm)", needsYou)
+                }
+                val subtitle = when {
+                    working > 0 && needsYou > 0 ->
+                        "${KettuStrings.tf("%d working", working)} · $needsText"
+                    working > 0 -> KettuStrings.tf("%d working", working)
+                    needsYou > 0 -> needsText
+                    else -> KettuStrings.t("Done")
+                }
                 add(
                     WorkbenchGridTile.BuiltIn(
                         panel = WorkbenchPanel.Swarm,
                         icon = KettuIcon.Share,
                         label = KettuStrings.t("Swarm"),
-                        subtitle = if (swarm.status == SwarmStatus.DONE) {
-                            KettuStrings.t("Done")
-                        } else {
-                            KettuStrings.tf("%lld/%lld active", active, total)
-                        },
+                        subtitle = subtitle,
                         accentTint = true,
-                        liveAgent = isLive,
+                        liveAgent = working > 0 || needsYou > 0,
                     ),
                 )
             }

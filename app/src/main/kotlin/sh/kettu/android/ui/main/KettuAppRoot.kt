@@ -175,7 +175,6 @@ import sh.kettu.android.ui.session.SessionActionBridge
 import sh.kettu.android.ui.session.SessionScreen
 import sh.kettu.android.ui.settings.YouScreen
 import sh.kettu.android.ui.settings.YouSubPageScreen
-import sh.kettu.android.ui.swarm.SessionSwarmLiveDock
 import sh.kettu.android.ui.swarm.SwarmPanelScreen
 import sh.kettu.android.ui.welcome.WelcomeScreen
 import sh.kettu.android.ui.workbench.SessionWorkbenchArtifactsPane
@@ -2452,14 +2451,6 @@ private fun SessionRouteWithWorkbenchHost(
             }
         },
         onOpenSwarm = openSwarm,
-        swarmDockSlot = {
-            SessionSwarmLiveDock(
-                host = host,
-                sessionId = sessionRef.sessionId,
-                onOpenSwarm = openSwarm,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-        },
     )
 
     if (phoneWorkbenchOpen && tabletWorkbench == null) {

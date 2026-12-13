@@ -305,6 +305,9 @@ class TabletWorkbenchState {
     /** Active tool page open inside Column 3 (`null` renders the Workbench tile grid). */
     var selectedPanel: SessionPanelKind? by mutableStateOf(null)
 
+    /** Whether the Swarm panel is expanded across Column 2+3 on tablets (`>= 700dp` wide mode). */
+    var isSwarmMaximized: Boolean by mutableStateOf(false)
+
     /** Active Bot panel tab when Column 3 displays a Bot column. */
     var selectedBotTab: BotPanelSection by mutableStateOf(BotPanelSection.Tasks)
 
@@ -381,6 +384,7 @@ class TabletWorkbenchState {
     /** Opens Column 3, optionally drilling directly into [panel]. */
     fun open(panel: SessionPanelKind? = null) {
         if (panel != null) {
+            if (panel != SessionPanelKind.Swarm) isSwarmMaximized = false
             selectedPanel = panel
         }
         isOpen = true
@@ -389,11 +393,20 @@ class TabletWorkbenchState {
     /** Closes Column 3 without losing its docked preference. */
     fun close() {
         isOpen = false
+        isSwarmMaximized = false
     }
 
     /** Navigates back from an open Workbench tool panel to the 3-column Workbench grid. */
     fun backToGrid() {
         selectedPanel = null
+        isSwarmMaximized = false
+    }
+
+    /** Toggles Swarm panel full-width expansion on tablets. */
+    fun toggleSwarmMaximized() {
+        if (selectedPanel == SessionPanelKind.Swarm) {
+            isSwarmMaximized = !isSwarmMaximized
+        }
     }
 
     /** Selects an Overview inbox item for side-by-side inspection in Column 3 and opens Column 3. */
@@ -426,6 +439,7 @@ class TabletWorkbenchState {
         if (next is TabletColumn3Context.None) {
             isOpen = false
             selectedPanel = null
+            isSwarmMaximized = false
             overviewDetail = null
             return
         }
@@ -433,7 +447,10 @@ class TabletWorkbenchState {
             overviewDetail = null
         }
         when (next) {
-            is TabletColumn3Context.Session -> selectedPanel = null
+            is TabletColumn3Context.Session -> {
+                selectedPanel = null
+                isSwarmMaximized = false
+            }
             is TabletColumn3Context.Bot -> selectedBotTab = BotPanelSection.Tasks
             TabletColumn3Context.Overview -> Unit
             TabletColumn3Context.None -> Unit
@@ -554,12 +571,25 @@ fun TabletAdaptiveShell(
         availableWidth = availableWidth,
         showingYou = showingYouSidebar && showsDockedSidebar,
     )
-    val dockedColumn3Width = resolveDockedColumn3Width(mode)
+    val swarmInColumn3 = workbenchState.isOpen &&
+        hasColumn3Context &&
+        column3Context is TabletColumn3Context.Session &&
+        workbenchState.selectedPanel == SessionPanelKind.Swarm
+    val swarmMaximized = swarmInColumn3 && workbenchState.isSwarmMaximized
+    val dockedColumn3Width = if (swarmInColumn3 && mode == TabletLayoutMode.Wide) {
+        minOf(560.dp, availableWidth * 0.48f).coerceAtLeast(resolveDockedColumn3Width(mode))
+    } else {
+        resolveDockedColumn3Width(mode)
+    }
     val mediumDrawerWidth = resolveMediumSidebarWidth(
         availableWidth = availableWidth,
         showingYou = false,
     )
-    val floatingColumn3Width = resolveFloatingColumn3Width(availableWidth)
+    val floatingColumn3Width = if (swarmInColumn3) {
+        minOf(560.dp, (availableWidth - 28.dp).coerceAtLeast(280.dp))
+    } else {
+        resolveFloatingColumn3Width(availableWidth)
+    }
 
     SideEffect {
         workbenchState.isDocked = dockedColumn3
@@ -649,30 +679,35 @@ fun TabletAdaptiveShell(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .background(colors.app),
-                    ) {
-                        TabletDetailHost(
-                            hasDetailRoute = hasDetailRoute,
-                            showsPrimaryInDetail = showsPrimaryInDetail,
-                            detailContent = detailContent,
-                            primaryDetailContent = primaryDetailContent,
-                            emptyDetailContent = emptyDetailContent,
-                            onNewSession = onNewSession,
-                            onOpenShortcuts = { workbenchState.openShortcuts() },
-                        )
+                    if (!swarmMaximized) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(colors.app),
+                        ) {
+                            TabletDetailHost(
+                                hasDetailRoute = hasDetailRoute,
+                                showsPrimaryInDetail = showsPrimaryInDetail,
+                                detailContent = detailContent,
+                                primaryDetailContent = primaryDetailContent,
+                                emptyDetailContent = emptyDetailContent,
+                                onNewSession = onNewSession,
+                                onOpenShortcuts = { workbenchState.openShortcuts() },
+                            )
+                        }
                     }
 
                     AnimatedVisibility(
                         visible = showDockedColumn3,
                         enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
                         exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                        modifier = if (swarmMaximized) Modifier.weight(1f) else Modifier,
                     ) {
                         Row(modifier = Modifier.fillMaxHeight()) {
-                            VerticalDivider(thickness = 0.5.dp, color = colors.line)
+                            if (!swarmMaximized) {
+                                VerticalDivider(thickness = 0.5.dp, color = colors.line)
+                            }
                             TabletWorkbenchColumn(
                                 context = column3Context,
                                 state = workbenchState,
@@ -689,9 +724,13 @@ fun TabletAdaptiveShell(
                                 workbenchPanelContent = workbenchPanelContent,
                                 botColumnContent = botColumnContent,
                                 overviewDetailContent = overviewDetailContent,
-                                modifier = Modifier
-                                    .width(dockedColumn3Width)
-                                    .fillMaxHeight(),
+                                modifier = if (swarmMaximized) {
+                                    Modifier.fillMaxSize()
+                                } else {
+                                    Modifier
+                                        .width(dockedColumn3Width)
+                                        .fillMaxHeight()
+                                },
                             )
                         }
                     }
@@ -1342,6 +1381,23 @@ private fun TabletWorkbenchHeader(
                     style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (!floating && context is TabletColumn3Context.Session && state.selectedPanel == SessionPanelKind.Swarm) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (state.isSwarmMaximized) colors.selected else Color.Transparent)
+                    .clickable { state.toggleSwarmMaximized() },
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = KettuIcon.Expand,
+                    size = 16.dp,
+                    tint = if (state.isSwarmMaximized) colors.control else colors.ink2,
                 )
             }
         }

@@ -180,6 +180,7 @@ import sh.kettu.android.ui.composer.SessionInfoSheet
 import sh.kettu.android.ui.composer.resolveComposerTightestLimitWindow
 import sh.kettu.android.ui.genui.GenUiTimelineCard
 import sh.kettu.android.ui.hosts.shareOrOpenExportedFile
+import sh.kettu.android.ui.main.LocalTabletWorkbenchState
 import sh.kettu.android.ui.requests.DecisionCompareSheet
 import sh.kettu.android.ui.requests.DecisionThreadCard
 import sh.kettu.android.ui.requests.InlineQuestionsThreadCard
@@ -208,10 +209,12 @@ import sh.kettu.kit.model.EditFromFacts
 import sh.kettu.kit.model.MediaKind
 import sh.kettu.kit.model.NoticeEntry
 import sh.kettu.kit.model.OutlineEntry
+import sh.kettu.android.ui.swarm.SwarmHeaderChip
+import sh.kettu.android.ui.swarm.SwarmThreadApprovalRows
+import sh.kettu.android.ui.swarm.SwarmUiCoordinator
+import sh.kettu.android.ui.swarm.rememberSwarmContext
 import sh.kettu.kit.model.SessionBranchesResult
 import sh.kettu.kit.model.SessionOrigin
-import sh.kettu.kit.model.SwarmReceiptAnchor
-import sh.kettu.kit.model.ThreadSwarmStatus
 import sh.kettu.kit.model.StopReason
 import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.PlanEntry
@@ -273,7 +276,6 @@ fun SessionScreen(
     onNavigate: (AppRoute) -> Unit,
     onOpenWorkbench: (() -> Unit)? = null,
     onOpenSwarm: (() -> Unit)? = null,
-    swarmDockSlot: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -449,17 +451,12 @@ fun SessionScreen(
         isScratch = isScratch,
     )
 
-    // Session-level swarm receipt & anchor (when session JSON carries `swarm` without a dedicated SwarmReceipt entry).
-    val sessionSwarmReceipt = sessionState.thread?.swarmReceipt
-    val hasExplicitSwarmEntry = remember(sessionState.entries) {
-        sessionState.entries.any { it is ThreadEntry.SwarmReceipt }
-    }
-    val swarmAnchorEntryId = remember(sessionSwarmReceipt, hasExplicitSwarmEntry, sessionState.entries) {
-        if (sessionSwarmReceipt != null && !hasExplicitSwarmEntry) {
-            SwarmReceiptAnchor.find(sessionState.entries)
-        } else {
-            null
-        }
+    // Live Swarm state (shared counts with Swarm panel lanes header + teammate pending approvals).
+    val swarmCtx = rememberSwarmContext(app = app, host = host, sessionId = sessionRef.sessionId)
+    val tabletWorkbench = LocalTabletWorkbenchState.current
+    val swarmPaneOpen = tabletWorkbench?.isOpen == true && tabletWorkbench.selectedPanel == SessionPanelKind.Swarm
+    val teammateApprovals = remember(swarmCtx.approvals, sessionRef.sessionId) {
+        swarmCtx.approvals.filter { it.sessionId != sessionRef.sessionId }
     }
 
     // Active plan-limit reached check for bottom RateLimitThreadCard.
@@ -960,7 +957,7 @@ fun SessionScreen(
             .fillMaxSize()
             .background(colors.app),
     ) {
-        // 1. Symmetric top navigation bar with corner waiting badge & stable dual-line title
+        // 1. Symmetric top navigation bar with corner waiting badge, stable dual-line title & Swarm status chip
         SessionTopBar(
             app = app,
             currentHostId = host.id,
@@ -976,6 +973,23 @@ fun SessionScreen(
                 } else {
                     showPanelsSheet = true
                 }
+            },
+            swarmChip = if (swarmCtx.hasSwarm && onOpenSwarm != null) {
+                {
+                    SwarmHeaderChip(
+                        activity = swarmCtx.activity,
+                        open = swarmPaneOpen,
+                        onClick = {
+                            if (swarmPaneOpen) {
+                                tabletWorkbench?.close()
+                            } else {
+                                onOpenSwarm()
+                            }
+                        },
+                    )
+                }
+            } else {
+                null
             },
         )
 
@@ -1469,10 +1483,7 @@ fun SessionScreen(
                                         sessionId = sessionRef.sessionId,
                                     )
 
-                                    is ThreadEntry.SwarmReceipt -> SwarmReceiptCard(
-                                        swarm = entry.entry.receipt,
-                                        onOpenSwarm = onOpenSwarm,
-                                    )
+                                    is ThreadEntry.SwarmReceipt -> Unit
 
                                     is ThreadEntry.Decision -> {
                                         val d = entry.entry
@@ -1919,21 +1930,24 @@ fun SessionScreen(
                                         computerName = hostState.name,
                                     )
                                 }
-                                if (sessionSwarmReceipt != null && !hasExplicitSwarmEntry && swarmDockSlot == null && swarmAnchorEntryId == item.entry.id) {
-                                    SwarmReceiptCard(
-                                        swarm = sessionSwarmReceipt,
-                                        onOpenSwarm = onOpenSwarm,
-                                    )
-                                }
                             }
                         }
                     }
 
-                    if (sessionSwarmReceipt != null && !hasExplicitSwarmEntry && swarmDockSlot == null && swarmAnchorEntryId == null) {
-                        item(key = "session_swarm_receipt_tail", contentType = "swarm_receipt") {
-                            SwarmReceiptCard(
-                                swarm = sessionSwarmReceipt,
-                                onOpenSwarm = onOpenSwarm,
+                    // Quiet thread-end Swarm approval row when Swarm panel is closed and a teammate needs approval
+                    if (!isSubagent && swarmCtx.hasSwarm && !swarmPaneOpen && teammateApprovals.isNotEmpty() && onOpenSwarm != null) {
+                        item(key = "swarm_approval_rows", contentType = "swarm_approval_rows") {
+                            SwarmThreadApprovalRows(
+                                approvals = teammateApprovals,
+                                onOpenApproval = { approval ->
+                                    SwarmUiCoordinator.requestApprovalOpen(
+                                        swarmId = swarmCtx.swarmId,
+                                        sessionId = approval.sessionId,
+                                        entryId = approval.entryId,
+                                    )
+                                    onOpenSwarm()
+                                },
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                             )
                         }
                     }
@@ -2029,7 +2043,7 @@ fun SessionScreen(
                     }
                 }
 
-                // Measured bottom stack (Swarm live dock + rate-limit notice + RequestDock / Composer)
+                // Measured bottom stack (rate-limit notice + RequestDock / Composer)
                 // so the thread LazyColumn bottom contentPadding clears every pinned tray with zero overlap.
                 Column(
                     modifier = Modifier
@@ -2037,16 +2051,6 @@ fun SessionScreen(
                         .onSizeChanged { bottomTrayHeightPx = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Optional Swarm live dock injected by Integration (W3 SwarmLiveDock), with built-in active fallback
-                    if (swarmDockSlot != null) {
-                        swarmDockSlot()
-                    } else if (sessionSwarmReceipt?.status == ThreadSwarmStatus.ACTIVE && onOpenSwarm != null) {
-                        SwarmLiveDockFallback(
-                            swarm = sessionSwarmReceipt,
-                            onOpenSwarm = onOpenSwarm,
-                        )
-                    }
-
                     // Rate limit reached notice card above bottom tray when tightest window is exhausted
                     val limitReached = reachedLimitWindow
                     if (limitReached != null && isOnline && !isSubagent && !isBotWorkSession && pendingRequests.isEmpty()) {

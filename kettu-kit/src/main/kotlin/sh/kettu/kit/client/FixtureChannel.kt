@@ -320,7 +320,7 @@ class FixtureChannel(
                     "model": "claude-sonnet-4-6",
                     "lastTurn": { "reason": "end_turn", "endedAt": ${nowMs - 60_000.0} },
                     "pinnedAt": ${nowMs - 1_800_000.0}${if (includeInboxSamples) """,
-                    "swarm": { "active": 2, "total": 3, "title": "Android Hi-Fi Alignment" }""" else ""}
+                    "swarm": { "activeCount": 2, "totalCount": 5, "postCount": 9, "waitingApprovalCount": 1, "title": "Refactor ACP stream parser" }""" else ""}
                   }
                 ]
                 """.trimIndent(),
@@ -336,6 +336,39 @@ class FixtureChannel(
                 val sidPerm = "sess-demo-perm"
                 val sidEdit = "sess-demo-edit"
                 val sidPlan = "sess-demo-plan"
+                val sidSwarmDone = "sess-demo-swarm-done"
+                val sidSwarmParser = "sess-swarm-parser"
+                val sidSwarmApi = "sess-swarm-api"
+                val sidSwarmVerifier = "sess-swarm-verifier"
+                val sidSwarmMonitor = "sess-swarm-monitor"
+
+                inboxRequestsBySession[sidSwarmVerifier] = mutableListOf(
+                    KettuJson.parseToJsonElement(
+                        """
+                        {
+                          "id": "tool-swarm-verifier-1",
+                          "kind": "tool",
+                          "title": "Run the integration suite",
+                          "toolKind": "execute",
+                          "status": "pending",
+                          "rawInput": "pnpm vitest --project acp-integration opens a local port on 4319.",
+                          "description": "pnpm vitest --project acp-integration opens a local port on 4319.",
+                          "permission": {
+                            "requestId": "req-swarm-verifier-1",
+                            "risk": "safe",
+                            "reason": "pnpm vitest --project acp-integration opens a local port on 4319.",
+                            "options": [
+                              { "id": "opt-allow-once", "name": "Allow once", "kind": "allow_once" },
+                              { "id": "opt-deny", "name": "Deny", "kind": "reject_once" }
+                            ]
+                          }
+                        }
+                        """.trimIndent(),
+                    ) as JsonObject,
+                )
+                inboxAskedAtBySession[sidSwarmVerifier] = mapOf(
+                    "tool-swarm-verifier-1" to (nowMs - 6 * 60_000.0),
+                )
 
                 inboxRequestsBySession[sidPerm] = mutableListOf(
                     KettuJson.parseToJsonElement(
@@ -596,14 +629,118 @@ class FixtureChannel(
                     }
                     """.trimIndent(),
                 ) as JsonObject
+                inboxSessions += KettuJson.parseToJsonElement(
+                    """
+                    {
+                      "id": "$sidSwarmDone",
+                      "agentId": "antigravity",
+                      "projectPath": "$projectPath",
+                      "scratch": false,
+                      "title": "Migrate relay protocol",
+                      "status": "ready",
+                      "attention": "none",
+                      "permissionCount": 0,
+                      "createdAt": ${nowMs - 2_400_000.0},
+                      "updatedAt": ${nowMs - 360_000.0},
+                      "origin": "user",
+                      "branch": "feat/relay-v2",
+                      "model": "Gemini 4 Neon",
+                      "swarm": { "activeCount": 0, "totalCount": 4, "postCount": 6, "waitingApprovalCount": 0, "title": "Migrate relay protocol" }
+                    }
+                    """.trimIndent(),
+                ) as JsonObject
+                inboxSessions += KettuJson.parseToJsonElement(
+                    """
+                    {
+                      "id": "$sidSwarmParser",
+                      "agentId": "antigravity",
+                      "projectPath": "$projectPath",
+                      "scratch": false,
+                      "title": "@parser",
+                      "status": "running",
+                      "attention": "none",
+                      "permissionCount": 0,
+                      "parentId": "$sessionId",
+                      "origin": "subagent",
+                      "acpSessionId": "conv-parser",
+                      "turnStartedAt": ${nowMs - 7 * 60_000.0},
+                      "createdAt": ${nowMs - 22 * 60_000.0},
+                      "updatedAt": ${nowMs - 30_000.0},
+                      "model": "Gemini 4 Neon"
+                    }
+                    """.trimIndent(),
+                ) as JsonObject
+                inboxSessions += KettuJson.parseToJsonElement(
+                    """
+                    {
+                      "id": "$sidSwarmApi",
+                      "agentId": "antigravity",
+                      "projectPath": "$projectPath",
+                      "scratch": false,
+                      "title": "@api",
+                      "status": "ready",
+                      "attention": "none",
+                      "permissionCount": 0,
+                      "parentId": "$sessionId",
+                      "origin": "subagent",
+                      "acpSessionId": "conv-api",
+                      "createdAt": ${nowMs - 21 * 60_000.0},
+                      "updatedAt": ${nowMs - 16 * 60_000.0},
+                      "model": "Gemini 4 Carbon"
+                    }
+                    """.trimIndent(),
+                ) as JsonObject
+                inboxSessions += KettuJson.parseToJsonElement(
+                    """
+                    {
+                      "id": "$sidSwarmVerifier",
+                      "agentId": "claude-code",
+                      "projectPath": "$projectPath",
+                      "scratch": false,
+                      "title": "@verifier",
+                      "status": "awaiting_permission",
+                      "attention": "permission",
+                      "permissionCount": 1,
+                      "parentId": "$sessionId",
+                      "origin": "subagent",
+                      "acpSessionId": "conv-verifier",
+                      "createdAt": ${nowMs - 20 * 60_000.0},
+                      "updatedAt": ${nowMs - 6 * 60_000.0},
+                      "model": "Claude Opus 5.5"
+                    }
+                    """.trimIndent(),
+                ) as JsonObject
+                inboxSessions += KettuJson.parseToJsonElement(
+                    """
+                    {
+                      "id": "$sidSwarmMonitor",
+                      "agentId": "antigravity",
+                      "projectPath": "$projectPath",
+                      "scratch": false,
+                      "title": "@monitor",
+                      "status": "ready",
+                      "attention": "none",
+                      "permissionCount": 0,
+                      "parentId": "$sessionId",
+                      "origin": "subagent",
+                      "acpSessionId": "conv-monitor",
+                      "createdAt": ${nowMs - 19 * 60_000.0},
+                      "updatedAt": ${nowMs - 8 * 60_000.0},
+                      "model": "Gemini 4 Hydrogen"
+                    }
+                    """.trimIndent(),
+                ) as JsonObject
             }
 
             fun currentSessionsList(): JsonArray = synchronized(inboxLock) {
                 val base = baseSessions.map { it as JsonObject }
                 val dynamicInbox = inboxSessions.map { obj ->
                     val sid = obj.str("id") ?: ""
+                    val hadRequests = sid in inboxRequestsBySession
                     val remaining = inboxRequestsBySession[sid]?.size ?: 0
-                    if (remaining > 0) {
+                    if (!hadRequests) {
+                        obj
+                    } else if (remaining > 0) {
                         JsonObject(
                             obj + mapOf(
                                 "permissionCount" to JsonPrimitive(remaining),
@@ -612,10 +749,11 @@ class FixtureChannel(
                             ),
                         )
                     } else {
+                        val settledStatus = if (sid == "sess-swarm-verifier") "running" else "ready"
                         JsonObject(
                             obj + mapOf(
                                 "permissionCount" to JsonPrimitive(0),
-                                "status" to JsonPrimitive("ready"),
+                                "status" to JsonPrimitive(settledStatus),
                                 "attention" to JsonPrimitive("none"),
                             ),
                         )
@@ -764,9 +902,32 @@ class FixtureChannel(
                         put("at", nowMs - 90_000.0)
                     }
                 }
+                if (sid == "sess-demo-swarm-done") {
+                    entries += buildJsonObject {
+                        put("id", "e-done-1")
+                        put("kind", "user")
+                        put("content", JsonArray(listOf(buildJsonObject {
+                            put("kind", "text")
+                            put("text", "/swarm Migrate relay protocol")
+                        })))
+                        put("at", nowMs - 40 * 60_000.0)
+                    }
+                    entries += buildJsonObject {
+                        put("id", "e-done-2")
+                        put("kind", "agent")
+                        put("markdown", "Done. Merged swarm/parser and swarm/api. 31 unit and 12 integration tests pass.")
+                        put("streaming", false)
+                        put("at", nowMs - 6 * 60_000.0)
+                    }
+                }
                 entries += inboxRequestsBySession[sid].orEmpty()
+                val enrichedSession = if (sid == "sess-demo-swarm-done") {
+                    JsonObject(summary + ("swarm" to demoDoneSwarmJson(sid, nowMs)))
+                } else {
+                    summary
+                }
                 buildJsonObject {
-                    put("session", summary)
+                    put("session", enrichedSession)
                     put("entries", JsonArray(entries))
                     put("seq", entries.size)
                 }
@@ -938,11 +1099,40 @@ class FixtureChannel(
             channel.handle("permissions.respond") { params ->
                 val sid = params.str("sessionId") ?: ""
                 val reqId = params.str("requestId") ?: ""
+                var updatedSummary: JsonObject? = null
                 synchronized(inboxLock) {
                     inboxRequestsBySession[sid]?.removeAll { entry ->
                         val perm = entry["permission"] as? JsonObject
                         perm?.get("requestId")?.let { (it as? JsonPrimitive)?.content } == reqId
                     }
+                    val remaining = inboxRequestsBySession[sid]?.size ?: 0
+                    val baseSummary = inboxSessions.firstOrNull { it.str("id") == sid }
+                    if (baseSummary != null) {
+                        val settledStatus = if (sid == "sess-swarm-verifier") "running" else "ready"
+                        updatedSummary = if (remaining > 0) {
+                            JsonObject(
+                                baseSummary + mapOf(
+                                    "permissionCount" to JsonPrimitive(remaining),
+                                    "status" to JsonPrimitive("awaiting_permission"),
+                                    "attention" to JsonPrimitive("permission"),
+                                ),
+                            )
+                        } else {
+                            JsonObject(
+                                baseSummary + mapOf(
+                                    "permissionCount" to JsonPrimitive(0),
+                                    "status" to JsonPrimitive(settledStatus),
+                                    "attention" to JsonPrimitive("none"),
+                                ),
+                            )
+                        }
+                    }
+                }
+                updatedSummary?.let { summaryObj ->
+                    channel.tryEmitEvent(
+                        "session.summary",
+                        buildJsonObject { put("summary", summaryObj) },
+                    )
                 }
                 JsonNull
             }

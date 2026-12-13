@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -237,6 +238,7 @@ internal fun SessionTopBar(
     onBack: () -> Unit,
     onTitleClick: () -> Unit,
     onPanelsClick: () -> Unit,
+    swarmChip: (@Composable () -> Unit)? = null,
 ) {
     SessionTopBarFrame(
         title = title,
@@ -252,6 +254,7 @@ internal fun SessionTopBar(
         },
         onTitleClick = onTitleClick,
         onPanelsClick = onPanelsClick,
+        swarmChip = swarmChip,
     )
 }
 
@@ -264,6 +267,7 @@ internal fun SessionTopBar(
     onBack: () -> Unit,
     onTitleClick: () -> Unit,
     onPanelsClick: () -> Unit,
+    swarmChip: (@Composable () -> Unit)? = null,
 ) {
     SessionTopBarFrame(
         title = title,
@@ -277,6 +281,7 @@ internal fun SessionTopBar(
         },
         onTitleClick = onTitleClick,
         onPanelsClick = onPanelsClick,
+        swarmChip = swarmChip,
     )
 }
 
@@ -288,6 +293,7 @@ private fun SessionTopBarFrame(
     backButton: @Composable () -> Unit,
     onTitleClick: () -> Unit,
     onPanelsClick: () -> Unit,
+    swarmChip: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val tabletSidebarToggle = LocalTabletSidebarToggle.current
@@ -296,59 +302,76 @@ private fun SessionTopBarFrame(
     val tabletDetailHasBack = LocalTabletDetailHasBack.current
     val tabletWorkbench = LocalTabletWorkbenchState.current
     val workbenchOpen = tabletWorkbench?.isOpen == true
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.app)
             .topSafeInsetPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // Leading slot: tablet sidebar toggle (paired with Back when sidebar is not docked or nested),
-            // or phone circular Back button with waiting-elsewhere badge.
-            if (tabletSidebarToggle != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    TabletSidebarToggleButton(
-                        isOpen = tabletSidebarOpen,
-                        onClick = tabletSidebarToggle,
-                    )
-                    if (!tabletSidebarDocked || tabletDetailHasBack) {
-                        backButton()
+        val inlineSwarmChip = swarmChip != null && maxWidth >= 600.dp
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                // Leading slot: tablet sidebar toggle (paired with Back when sidebar is not docked or nested),
+                // or phone circular Back button with waiting-elsewhere badge.
+                if (tabletSidebarToggle != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        TabletSidebarToggleButton(
+                            isOpen = tabletSidebarOpen,
+                            onClick = tabletSidebarToggle,
+                        )
+                        if (!tabletSidebarDocked || tabletDetailHasBack) {
+                            backButton()
+                        }
                     }
+                } else {
+                    backButton()
                 }
-            } else {
-                backButton()
+
+                // Centered stable dual-line title label
+                SessionTitleLabel(
+                    title = title,
+                    subtitle = subtitle,
+                    showChevron = !isSubSession,
+                    onClick = onTitleClick,
+                    modifier = Modifier.weight(1f),
+                )
+
+                if (inlineSwarmChip) {
+                    swarmChip?.invoke()
+                }
+
+                // Symmetric trailing slot: Workbench panel button (highlighted when tablet Column 3 is open)
+                KettuGlassIconButton(
+                    icon = KettuIcon.Panel,
+                    contentDescription = if (workbenchOpen) KettuStrings.t("Close Workbench") else KettuStrings.t("Workbench"),
+                    onClick = onPanelsClick,
+                    visualSize = 42.dp,
+                    tint = if (workbenchOpen) colors.control else colors.ink,
+                    hazeState = null,
+                )
             }
-
-            // Centered stable dual-line title label
-            SessionTitleLabel(
-                title = title,
-                subtitle = subtitle,
-                showChevron = !isSubSession,
-                onClick = onTitleClick,
-                modifier = Modifier.weight(1f),
-            )
-
-            // Symmetric trailing slot: Workbench panel button (highlighted when tablet Column 3 is open)
-            KettuGlassIconButton(
-                icon = KettuIcon.Panel,
-                contentDescription = if (workbenchOpen) KettuStrings.t("Close Workbench") else KettuStrings.t("Workbench"),
-                onClick = onPanelsClick,
-                visualSize = 42.dp,
-                tint = if (workbenchOpen) colors.control else colors.ink,
-                hazeState = null,
-            )
+            if (swarmChip != null && !inlineSwarmChip) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    swarmChip()
+                }
+            }
+            HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
         }
-        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
     }
 }
 

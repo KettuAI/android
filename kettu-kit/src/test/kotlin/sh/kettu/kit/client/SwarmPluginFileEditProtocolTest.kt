@@ -34,7 +34,6 @@ import sh.kettu.kit.model.PluginViewErrorCode
 import sh.kettu.kit.model.PluginViewResult
 import sh.kettu.kit.model.PluginViewTone
 import sh.kettu.kit.model.SessionBrowserTab
-import sh.kettu.kit.model.SwarmGraphEdge
 import sh.kettu.kit.model.SwarmMember
 import sh.kettu.kit.model.SwarmMemberRole
 import sh.kettu.kit.model.SwarmMemberState
@@ -195,12 +194,6 @@ class SwarmPluginFileEditProtocolTest {
         assertTrue(tokens.contains(SwarmPostToken.Code("foo @bar")))
         assertTrue(tokens.contains(SwarmPostToken.SeqRef(12)))
         assertFalse(tokens.any { it is SwarmPostToken.Mention && (it.name == "bar" || it.name == "test") })
-
-        // Graph builder handles @all fan-out and upToSeq replay slice
-        val edgesUpTo1 = SwarmGraphEdge.build(snap.members, snap.posts, upToSeq = 1)
-        assertEquals(3, edgesUpTo1.size) // coordinator -> atlas, fable, old
-        val allEdges = SwarmGraphEdge.build(snap.members, snap.posts)
-        assertTrue(allEdges.any { it.from == "atlas" && it.to == "fable" && it.count == 1 && it.lastSeq == 2 })
     }
 
     @Test

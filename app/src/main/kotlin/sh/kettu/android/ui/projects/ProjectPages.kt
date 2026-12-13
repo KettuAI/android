@@ -144,6 +144,8 @@ import sh.kettu.android.ui.main.TabletSidebarToggleButton
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.requestIcon
 import sh.kettu.android.ui.session.SessionBackButton
+import sh.kettu.android.ui.swarm.SwarmSidebarMemberRows
+import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.client.gitStatus
 import sh.kettu.kit.client.setWorktreeSettings
 import sh.kettu.kit.client.worktreeSettings
@@ -158,6 +160,7 @@ import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
+import sh.kettu.kit.model.deriveSwarmSidebarMembers
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.menuAgents
@@ -1371,6 +1374,19 @@ private fun ProjectTreeNodeItem(
     val haptic = LocalHapticFeedback.current
     val session = node.session
     val task = node.task
+    val cachedSwarmSnapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
+    val swarmMembers = remember(session, cachedSwarmSnapshot, node.subagents) {
+        if (session == null) {
+            emptyList()
+        } else {
+            val hasSwarm = session.swarm != null || cachedSwarmSnapshot != null
+            deriveSwarmSidebarMembers(
+                hasSwarm = hasSwarm,
+                snapshot = cachedSwarmSnapshot,
+                subagents = node.subagents,
+            )
+        }
+    }
     val isWorktree = session?.worktree?.isLive == true
     val isMuted = session != null && session.id in node.host.cachedNotificationChoices.muted
     val dustKey = when {
@@ -1751,6 +1767,23 @@ private fun ProjectTreeNodeItem(
                     }
                 }
             }
+        }
+
+        // Swarm member rows under a Coordinator session
+        if (swarmMembers.isNotEmpty() && session != null) {
+            SwarmSidebarMemberRows(
+                members = swarmMembers,
+                indentStart = 44.dp,
+                onSelectMember = { member ->
+                    val targetSid = member.sessionId
+                    if (targetSid != null) {
+                        onOpenSession(targetSid)
+                    } else {
+                        SwarmUiCoordinator.setFocus(cachedSwarmSnapshot?.id ?: session.id, member.name)
+                        onOpenSession(session.id)
+                    }
+                },
+            )
         }
 
         // Expandable child rows (sub-sessions & task steps), also anchored as DustPart.Children

@@ -74,12 +74,15 @@ import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.dustAnchor
 import sh.kettu.android.ui.common.rememberKettuHaptics
+import sh.kettu.android.ui.swarm.SwarmSidebarMemberRows
+import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.model.HOME_TREE_ROWS_SHOWN
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.ProjectSessionOrder
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.deriveSwarmSidebarMembers
 import sh.kettu.kit.model.limitHomeTreeRows
 
 // ============================================================================
@@ -729,6 +732,21 @@ internal fun HomeTreeSessionRow(
         )
     }
 
+    val cachedSwarmSnapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
+    val swarmMembers = remember(session, cachedSwarmSnapshot, node.subagents) {
+        if (session == null) {
+            emptyList()
+        } else {
+            val hasSwarm = session.swarm != null || cachedSwarmSnapshot != null
+            deriveSwarmSidebarMembers(
+                hasSwarm = hasSwarm,
+                snapshot = cachedSwarmSnapshot,
+                subagents = node.subagents,
+            )
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
     SwipeRevealRow(
         itemKey = "tsess_${node.id}",
         openedKey = openedSwipeKey,
@@ -737,7 +755,7 @@ internal fun HomeTreeSessionRow(
         trailingActions = trailingActions,
         contentBackground = colors.app,
         idleBackground = colors.app,
-        modifier = modifier.dustAnchor(key = dustKey, part = DustPart.Primary, background = colors.app),
+        modifier = Modifier.dustAnchor(key = dustKey, part = DustPart.Primary, background = colors.app),
     ) { isRevealed, close ->
         Box(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -925,6 +943,22 @@ internal fun HomeTreeSessionRow(
                 }
             }
         }
+    }
+    if (swarmMembers.isNotEmpty() && session != null) {
+        SwarmSidebarMemberRows(
+            members = swarmMembers,
+            indentStart = 66.dp,
+            onSelectMember = { member ->
+                val targetSid = member.sessionId
+                if (targetSid != null) {
+                    onOpenSession(targetSid)
+                } else {
+                    SwarmUiCoordinator.setFocus(cachedSwarmSnapshot?.id ?: session.id, member.name)
+                    onOpenSession(session.id)
+                }
+            },
+        )
+    }
     }
 }
 

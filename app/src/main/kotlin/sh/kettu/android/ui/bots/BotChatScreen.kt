@@ -234,7 +234,6 @@ import sh.kettu.android.ui.session.ReaderScroll
 import sh.kettu.android.ui.session.RemoteDelegationRow
 import sh.kettu.android.ui.session.RemoteMediaPlayerDialog
 import sh.kettu.android.ui.session.SessionJumpButton
-import sh.kettu.android.ui.session.SwarmReceiptCard
 import sh.kettu.android.ui.session.VisibleTranscriptRow
 import sh.kettu.android.ui.session.distanceToEnd
 import sh.kettu.android.ui.session.findTranscriptIndexForEntry
@@ -1769,10 +1768,7 @@ fun BotChatScreen(
                                             entry = entry.entry,
                                             hostName = hostState.name,
                                         )
-                                        is ThreadEntry.SwarmReceipt -> SwarmReceiptCard(
-                                            swarm = entry.entry.receipt,
-                                            onOpenSwarm = null,
-                                        )
+                                        is ThreadEntry.SwarmReceipt -> Unit
 
                                         is ThreadEntry.Decision -> {
                                             val d = entry.entry

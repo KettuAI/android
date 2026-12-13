@@ -89,13 +89,15 @@ suspend fun HostClient.sessionSwarmBadges(): Map<String, SwarmBadgeSummary> {
         val obj = el as? JsonObject ?: continue
         val id = obj.str("id") ?: continue
         val swarmEl = obj["swarm"] as? JsonObject ?: continue
-        val active = swarmEl.int("active")
-        val total = swarmEl.int("total")
+        val active = swarmEl.int("activeCount") ?: swarmEl.int("active")
+        val total = swarmEl.int("totalCount") ?: swarmEl.int("total")
         if (active != null && total != null) {
             badges[id] = SwarmBadgeSummary(
                 active = active,
                 total = total,
                 title = swarmEl.str("title"),
+                postCount = swarmEl.int("postCount") ?: 0,
+                waitingApprovalCount = swarmEl.int("waitingApprovalCount") ?: 0,
             )
         } else {
             val snap = runCatching { ModelJson.decodeFromJsonElement<SwarmSnapshot>(swarmEl) }.getOrNull()

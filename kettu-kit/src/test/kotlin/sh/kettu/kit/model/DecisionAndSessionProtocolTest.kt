@@ -228,11 +228,11 @@ class DecisionAndSessionProtocolTest {
     }
 
     // ========================================================================
-    // 3. Swarm Receipt & ThreadState.swarmReceipt
+    // 3. Swarm Snapshot & ThreadState.swarm
     // ========================================================================
 
     @Test
-    fun `decodes swarm_receipt entry, anchors in thread, and updates ThreadState swarmReceipt on patch`() {
+    fun `decodes session swarm snapshot, ignores legacy swarm_receipt entry safely, and updates on patch`() {
         val sessionObj = parseObj(
             """
             {
@@ -269,14 +269,15 @@ class DecisionAndSessionProtocolTest {
         val state = ThreadState.fromSnapshot(
             SessionSnapshot(session = sessionObj, entries = listOf(userEntry), seq = 1),
         )
-        val receipt = state.swarmReceipt
-        assertNotNull(receipt)
-        assertEquals("Android Hi-Fi", receipt!!.title)
-        assertEquals(ThreadSwarmStatus.ACTIVE, receipt.status)
-        assertEquals(2, receipt.workerMembers.size)
-        assertEquals(1, receipt.postCount)
-        assertEquals(50, receipt.progressPercent)
-        assertEquals("u-1", SwarmReceiptAnchor.find(state.entries))
+        val swarm = state.swarm
+        assertNotNull(swarm)
+        assertEquals("Android Hi-Fi", swarm!!.title)
+        assertEquals(SwarmStatus.ACTIVE, swarm.status)
+        assertEquals(2, swarm.workerCount)
+        assertEquals(1, swarm.posts.size)
+        assertEquals("coordinator", swarm.posts[0].from)
+        assertEquals("10:00", swarm.posts[0].time)
+        assertEquals(50, swarm.overview?.progressPercent)
 
         state.applyPatch(
             Patch.SessionUpdate(
@@ -291,7 +292,9 @@ class DecisionAndSessionProtocolTest {
                           { "name": "w1", "role": "worker", "state": "waiting" },
                           { "name": "w2", "role": "worker", "state": "waiting" }
                         ],
-                        "postCount": 4,
+                        "posts": [
+                          { "seq": 1, "agent": "w1", "text": "[done] Done", "time": "10:05" }
+                        ],
                         "overview": { "doneCount": 2, "totalCount": 2 }
                       }
                     }
@@ -299,9 +302,8 @@ class DecisionAndSessionProtocolTest {
                 ),
             ),
         )
-        assertEquals(ThreadSwarmStatus.DONE, state.swarmReceipt?.status)
-        assertEquals(100, state.swarmReceipt?.progressPercent)
-        assertEquals(4, state.swarmReceipt?.postCount)
+        assertEquals(SwarmStatus.DONE, state.swarm?.status)
+        assertEquals(100, state.swarm?.overview?.progressPercent)
 
         val explicit = ThreadEntry.fromJson(
             parseObj(
@@ -311,16 +313,13 @@ class DecisionAndSessionProtocolTest {
                   "id": "sr-1",
                   "swarmId": "sw-1",
                   "title": "Shipped",
-                  "status": "done",
-                  "postCount": 3,
-                  "doneCount": 2,
-                  "totalCount": 2
+                  "status": "done"
                 }
                 """.trimIndent(),
             ),
         )
         assertTrue(explicit is ThreadEntry.SwarmReceipt)
-        assertEquals("Shipped", (explicit as ThreadEntry.SwarmReceipt).entry.receipt.title)
+        assertEquals("sr-1", explicit.id)
     }
 
     // ========================================================================

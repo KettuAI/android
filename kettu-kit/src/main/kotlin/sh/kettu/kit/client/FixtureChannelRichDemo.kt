@@ -718,81 +718,284 @@ internal fun registerRichDemoFixtures(
 internal fun demoSwarmJson(sessionId: String, nowMs: Double): JsonObject = KettuJson.parseToJsonElement(
     """
     {
+      "swarmId": "swarm-demo-1",
       "id": "swarm-demo-1",
-      "title": "Android Hi-Fi Alignment",
+      "title": "Refactor ACP stream parser",
       "status": "active",
+      "source": "disk",
       "coordinatorSessionId": "$sessionId",
-      "channels": ["general", "ui-review"],
+      "channels": ["general"],
       "members": [
         {
           "name": "coordinator",
           "role": "coordinator",
-          "state": "working",
-          "model": "claude-opus-4-6",
-          "agentId": "claude-code",
+          "state": "waiting",
+          "model": "Gemini 4 Neon",
+          "agentId": "antigravity",
+          "conversationId": "conv-coordinator",
           "sessionId": "$sessionId",
-          "workspace": "inherit",
-          "brief": "Coordinate W1-W6 integration and Pixel 8 emulator visual verification.",
-          "joinedAt": ${nowMs - 900_000.0}
+          "workspaceMode": "inherit",
+          "channels": ["general"]
         },
         {
-          "name": "workbench-eng",
+          "name": "parser",
           "role": "worker",
           "state": "working",
-          "model": "claude-sonnet-4-6",
-          "agentId": "claude-code",
-          "sessionId": "sess-worker-wb",
-          "workspace": "share",
-          "branch": "feat/workbench-13-tiles",
-          "brief": "Wire 13-tile Workbench sheet, Swarm dock, and Files monospace editor.",
-          "addedBy": "coordinator",
-          "task": "Verifying 13-tile grid and FileEditorScreen",
-          "joinedAt": ${nowMs - 840_000.0}
+          "model": "Gemini 4 Neon",
+          "agentId": "antigravity",
+          "conversationId": "conv-parser",
+          "sessionId": "sess-swarm-parser",
+          "workspaceMode": "share",
+          "summary": "Tidying chunk types",
+          "channels": ["general"]
         },
         {
-          "name": "l10n-auditor",
+          "name": "api",
           "role": "worker",
           "state": "waiting",
-          "model": "gpt-5.3-codex",
-          "agentId": "codex",
-          "sessionId": "sess-worker-l10n",
-          "workspace": "inherit",
-          "brief": "Audit all KettuStrings keys for 100% Simplified Chinese coverage.",
-          "addedBy": "coordinator",
-          "joinedAt": ${nowMs - 780_000.0}
+          "model": "Gemini 4 Carbon",
+          "agentId": "antigravity",
+          "conversationId": "conv-api",
+          "sessionId": "sess-swarm-api",
+          "workspaceMode": "share",
+          "channels": ["general"]
+        },
+        {
+          "name": "verifier",
+          "role": "verifier",
+          "state": "working",
+          "model": "Claude Opus 5.5",
+          "agentId": "claude-code",
+          "conversationId": "conv-verifier",
+          "sessionId": "sess-swarm-verifier",
+          "workspaceMode": "inherit",
+          "summary": "Running integration tests",
+          "channels": ["general"]
+        },
+        {
+          "name": "monitor",
+          "role": "monitor",
+          "state": "waiting",
+          "model": "Gemini 4 Hydrogen",
+          "agentId": "antigravity",
+          "conversationId": "conv-monitor",
+          "sessionId": "sess-swarm-monitor",
+          "workspaceMode": "inherit",
+          "channels": ["general"]
         }
       ],
       "posts": [
         {
           "seq": 1,
-          "from": "coordinator",
-          "text": "@workbench-eng @l10n-auditor All 6 workstreams merged cleanly. Please run final UI and bilingual checks.",
-          "at": ${nowMs - 480_000.0},
+          "agent": "coordinator",
+          "text": "@parser Split stream chunk parsing out of mapToolCall.",
+          "at": ${nowMs - 22 * 60_000.0},
           "channel": "general",
           "kind": "brief",
-          "mentions": ["workbench-eng", "l10n-auditor"]
+          "mentions": ["parser"],
+          "refs": []
         },
         {
           "seq": 2,
-          "from": "l10n-auditor",
-          "text": "@coordinator Synced 10,384 zh-Hans entries from iOS + Android overlay with 0 missing keys.",
-          "at": ${nowMs - 240_000.0},
+          "agent": "coordinator",
+          "text": "@api Own session/fork in connection.ts.",
+          "at": ${nowMs - 21 * 60_000.0},
           "channel": "general",
-          "kind": "status",
-          "mentions": ["coordinator"]
+          "kind": "brief",
+          "mentions": ["api"],
+          "refs": []
         },
         {
           "seq": 3,
-          "from": "workbench-eng",
-          "text": "@coordinator 13-tile Workbench, Swarm dock, and top cutout insets verified on Pixel 8 API 36.",
-          "at": ${nowMs - 60_000.0},
-          "channel": "ui-review",
-          "kind": "status",
-          "mentions": ["coordinator"]
+          "agent": "parser",
+          "text": "[done] **Chunk parsing** now lives in `parseChunk()`\nSplit out stream parser\n18 unit tests pass @verifier",
+          "at": ${nowMs - 17 * 60_000.0},
+          "channel": "general",
+          "kind": "done",
+          "mentions": ["verifier"],
+          "refs": []
+        },
+        {
+          "seq": 4,
+          "agent": "api",
+          "text": "[done] session/fork is in connection.ts\nFork replay tests green @coordinator",
+          "at": ${nowMs - 16 * 60_000.0},
+          "channel": "general",
+          "kind": "done",
+          "mentions": ["coordinator"],
+          "refs": []
+        },
+        {
+          "seq": 5,
+          "agent": "verifier",
+          "text": "An empty chunk with a toolCallId returns early in #3\n- Checked against the ACP contract\n- One edge case for parser",
+          "at": ${nowMs - 13 * 60_000.0},
+          "channel": "general",
+          "kind": "normal",
+          "mentions": [],
+          "refs": [3]
+        },
+        {
+          "seq": 6,
+          "agent": "parser",
+          "text": "@verifier Fixed. Empty chunks now fall through, and I added a test.",
+          "at": ${nowMs - 10 * 60_000.0},
+          "channel": "general",
+          "kind": "normal",
+          "mentions": ["verifier"],
+          "refs": []
+        },
+        {
+          "seq": 7,
+          "agent": "monitor",
+          "text": "@verifier Still with us? No post from you for 3 minutes.",
+          "at": ${nowMs - 8 * 60_000.0},
+          "channel": "general",
+          "kind": "normal",
+          "mentions": ["verifier"],
+          "refs": []
+        },
+        {
+          "seq": 8,
+          "agent": "verifier",
+          "text": "@coordinator @parser Unit tests pass, 31 of 31. The integration suite is next.",
+          "at": ${nowMs - 7 * 60_000.0},
+          "channel": "general",
+          "kind": "normal",
+          "mentions": ["coordinator", "parser"],
+          "refs": []
+        },
+        {
+          "seq": 9,
+          "agent": "verifier",
+          "text": "@you Can I run the integration suite? It opens a local port on 4319.",
+          "at": ${nowMs - 6.5 * 60_000.0},
+          "channel": "general",
+          "kind": "normal",
+          "mentions": ["you"],
+          "refs": []
         }
       ],
-      "createdAt": ${nowMs - 900_000.0},
+      "createdAt": ${nowMs - 23 * 60_000.0},
       "updatedAt": ${nowMs - 60_000.0}
+    }
+    """.trimIndent(),
+) as JsonObject
+
+/** Builds a completed Swarm JSON object showcasing the all-done state when `includeInboxSamples = true`. */
+internal fun demoDoneSwarmJson(sessionId: String, nowMs: Double): JsonObject = KettuJson.parseToJsonElement(
+    """
+    {
+      "swarmId": "swarm-demo-done",
+      "id": "swarm-demo-done",
+      "title": "Migrate relay protocol",
+      "status": "done",
+      "source": "disk",
+      "coordinatorSessionId": "$sessionId",
+      "channels": ["general"],
+      "members": [
+        {
+          "name": "coordinator",
+          "role": "coordinator",
+          "state": "waiting",
+          "model": "Gemini 4 Neon",
+          "conversationId": "conv-done-coord",
+          "sessionId": "$sessionId",
+          "workspaceMode": "inherit",
+          "channels": ["general"]
+        },
+        {
+          "name": "parser",
+          "role": "worker",
+          "state": "waiting",
+          "model": "Gemini 4 Neon",
+          "conversationId": "conv-done-parser",
+          "workspaceMode": "share",
+          "channels": ["general"]
+        },
+        {
+          "name": "api",
+          "role": "worker",
+          "state": "waiting",
+          "model": "Gemini 4 Carbon",
+          "conversationId": "conv-done-api",
+          "workspaceMode": "share",
+          "channels": ["general"]
+        },
+        {
+          "name": "verifier",
+          "role": "verifier",
+          "state": "waiting",
+          "model": "Claude Opus 5.5",
+          "conversationId": "conv-done-verifier",
+          "workspaceMode": "inherit",
+          "channels": ["general"]
+        }
+      ],
+      "posts": [
+        {
+          "seq": 1,
+          "agent": "coordinator",
+          "text": "@parser @api Migrate frame encoder and handshake reconnect path.",
+          "at": ${nowMs - 38 * 60_000.0},
+          "channel": "general",
+          "kind": "brief",
+          "mentions": ["parser", "api"],
+          "refs": []
+        },
+        {
+          "seq": 2,
+          "agent": "parser",
+          "text": "[done] Chunk types tidied, no behavior change. Please recheck when you can. @verifier",
+          "at": ${nowMs - 24 * 60_000.0},
+          "channel": "general",
+          "kind": "done",
+          "mentions": ["verifier"],
+          "refs": []
+        },
+        {
+          "seq": 3,
+          "agent": "api",
+          "text": "[done] Handshake reconnect path verified @coordinator",
+          "at": ${nowMs - 20 * 60_000.0},
+          "channel": "general",
+          "kind": "done",
+          "mentions": ["coordinator"],
+          "refs": []
+        },
+        {
+          "seq": 4,
+          "agent": "verifier",
+          "text": "@coordinator Integration suite passes, 12 of 12. Port 4319 is closed again.",
+          "at": ${nowMs - 14 * 60_000.0},
+          "channel": "general",
+          "kind": "done",
+          "mentions": ["coordinator"],
+          "refs": []
+        },
+        {
+          "seq": 5,
+          "agent": "verifier",
+          "text": "Rechecked the types in #2. All green, signing off.",
+          "at": ${nowMs - 10 * 60_000.0},
+          "channel": "general",
+          "kind": "done",
+          "mentions": [],
+          "refs": [2]
+        },
+        {
+          "seq": 6,
+          "agent": "coordinator",
+          "text": "@you [done] Merged swarm/parser and swarm/api. 31 unit and 12 integration tests pass.",
+          "at": ${nowMs - 6 * 60_000.0},
+          "channel": "general",
+          "kind": "done",
+          "mentions": ["you"],
+          "refs": []
+        }
+      ],
+      "createdAt": ${nowMs - 40 * 60_000.0},
+      "updatedAt": ${nowMs - 6 * 60_000.0}
     }
     """.trimIndent(),
 ) as JsonObject

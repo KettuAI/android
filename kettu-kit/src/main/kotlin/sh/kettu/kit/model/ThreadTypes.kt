@@ -86,7 +86,7 @@ abstract class ThreadEntry {
     data class SshExec(val entry: SshExecEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class SshAlert(val entry: SshAlertEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class Decision(val entry: DecisionEntry) : ThreadEntry() { override val id: String get() = entry.id }
-    data class SwarmReceipt(val entry: SwarmReceiptEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class SwarmReceipt(override val id: String) : ThreadEntry()
     data class RemoteDelegation(val entry: RemoteDelegationEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class FileAccess(val entry: FileAccessEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class Unsupported(override val id: String, val kind: String) : ThreadEntry()
@@ -200,8 +200,7 @@ abstract class ThreadEntry {
                     .getOrElse { Unsupported(id = id, kind = kind) }
                 "decision" -> runCatching { Decision(DecisionEntry.fromJson(json)) }
                     .getOrElse { Unsupported(id = id, kind = kind) }
-                "swarm_receipt" -> runCatching { SwarmReceipt(SwarmReceiptEntry.fromJson(json)) }
-                    .getOrElse { Unsupported(id = id, kind = kind) }
+                "swarm_receipt" -> SwarmReceipt(id = id)
                 "remote_delegation" -> decodeEntry<RemoteDelegationEntry>(json, id, kind) { RemoteDelegation(it) }
                 "file_access" -> decodeEntry<FileAccessEntry>(json, id, kind) { FileAccess(it) }
                 "session_message" -> decodeEntry<SessionMessageWire>(json, id, kind) { msg ->
@@ -3108,198 +3107,6 @@ data class DecisionAnswerResult(
 data class DecisionUndoResult(
     val dispatched: Boolean = false,
 )
-
-// ============================================================================
-// Thread Swarm Receipt Models (non-colliding with W3's SwarmTypes.kt)
-// ============================================================================
-
-enum class ThreadSwarmStatus(val rawValue: String) {
-    ACTIVE("active"),
-    IDLE("idle"),
-    DONE("done");
-
-    companion object {
-        fun fromRaw(raw: String?): ThreadSwarmStatus =
-            entries.firstOrNull { it.rawValue == raw } ?: ACTIVE
-    }
-}
-
-enum class ThreadSwarmMemberRole(val rawValue: String) {
-    COORDINATOR("coordinator"),
-    WORKER("worker"),
-    VERIFIER("verifier"),
-    MONITOR("monitor");
-
-    companion object {
-        fun fromRaw(raw: String?): ThreadSwarmMemberRole =
-            entries.firstOrNull { it.rawValue == raw } ?: WORKER
-    }
-}
-
-enum class ThreadSwarmMemberState(val rawValue: String) {
-    WORKING("working"),
-    WAITING("waiting"),
-    STOPPED("stopped"),
-    KILLED("killed");
-
-    companion object {
-        fun fromRaw(raw: String?): ThreadSwarmMemberState =
-            entries.firstOrNull { it.rawValue == raw } ?: WAITING
-    }
-}
-
-/** Lightweight Swarm member summary rendered inside the in-thread Swarm receipt card. */
-data class ThreadSwarmMember(
-    val name: String,
-    val conversationId: String = "",
-    val sessionId: String? = null,
-    val role: ThreadSwarmMemberRole = ThreadSwarmMemberRole.WORKER,
-    val state: ThreadSwarmMemberState = ThreadSwarmMemberState.WAITING,
-    val quotaPaused: Boolean? = null,
-    val model: String? = null,
-    val summary: String? = null,
-) {
-    companion object {
-        fun fromJson(obj: JsonObject): ThreadSwarmMember? {
-            val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: return null
-            return ThreadSwarmMember(
-                name = name,
-                conversationId = obj.str("conversationId") ?: "",
-                sessionId = obj.str("sessionId"),
-                role = ThreadSwarmMemberRole.fromRaw(obj.str("role")),
-                state = ThreadSwarmMemberState.fromRaw(obj.str("state")),
-                quotaPaused = obj.bool("quotaPaused"),
-                model = obj.str("model"),
-                summary = obj.str("summary"),
-            )
-        }
-    }
-}
-
-/** Lightweight Swarm overview progress counters rendered inside the in-thread Swarm receipt card. */
-data class ThreadSwarmOverview(
-    val goal: String? = null,
-    val doneCount: Int = 0,
-    val totalCount: Int = 0,
-) {
-    val progress: Double
-        get() = if (totalCount > 0) (doneCount.toDouble() / totalCount.toDouble()).coerceIn(0.0, 1.0) else 0.0
-
-    companion object {
-        fun fromJson(obj: JsonObject?): ThreadSwarmOverview {
-            if (obj == null) return ThreadSwarmOverview()
-            return ThreadSwarmOverview(
-                goal = obj.str("goal"),
-                doneCount = obj.int("doneCount") ?: 0,
-                totalCount = obj.int("totalCount") ?: 0,
-            )
-        }
-    }
-}
-
-/** Lightweight Swarm snapshot extracted from `session.swarm` or a `swarm_receipt` thread entry. */
-data class ThreadSwarmReceipt(
-    val swarmId: String,
-    val title: String,
-    val status: ThreadSwarmStatus = ThreadSwarmStatus.ACTIVE,
-    val members: List<ThreadSwarmMember> = emptyList(),
-    val postCount: Int = 0,
-    val overview: ThreadSwarmOverview = ThreadSwarmOverview(),
-) {
-    val workerMembers: List<ThreadSwarmMember>
-        get() = members.filter { it.role != ThreadSwarmMemberRole.COORDINATOR && it.state != ThreadSwarmMemberState.KILLED }
-
-    val visibleMembers: List<ThreadSwarmMember>
-        get() = workerMembers.ifEmpty { members.filter { it.state != ThreadSwarmMemberState.KILLED } }
-
-    val activeCount: Int
-        get() = members.count { it.state == ThreadSwarmMemberState.WORKING }
-
-    val effectiveTotalCount: Int
-        get() = maxOf(overview.totalCount, visibleMembers.size)
-
-    val effectiveDoneCount: Int
-        get() = minOf(overview.doneCount, effectiveTotalCount)
-
-    val progressFraction: Double
-        get() {
-            val total = effectiveTotalCount
-            if (total <= 0) return if (status == ThreadSwarmStatus.DONE) 1.0 else 0.0
-            return (overview.doneCount.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
-        }
-
-    val progressPercent: Int
-        get() = (progressFraction * 100.0).roundToInt()
-
-    companion object {
-        fun fromJson(obj: JsonObject): ThreadSwarmReceipt? {
-            val swarmId = obj.str("swarmId") ?: obj.str("id") ?: ""
-            val title = obj.str("title") ?: ""
-            val members = (obj["members"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonObject)?.let { m -> ThreadSwarmMember.fromJson(m) } }
-                ?: emptyList()
-            val postsArr = obj["posts"] as? JsonArray
-            val postCount = obj.int("postCount") ?: postsArr?.size ?: 0
-            val overviewObj = obj["overview"] as? JsonObject
-            val overview = if (overviewObj != null) {
-                ThreadSwarmOverview.fromJson(overviewObj)
-            } else {
-                ThreadSwarmOverview(
-                    doneCount = obj.int("doneCount") ?: 0,
-                    totalCount = obj.int("totalCount") ?: members.size,
-                )
-            }
-            if (swarmId.isBlank() && title.isBlank() && members.isEmpty()) return null
-            return ThreadSwarmReceipt(
-                swarmId = swarmId,
-                title = title,
-                status = ThreadSwarmStatus.fromRaw(obj.str("status")),
-                members = members,
-                postCount = postCount,
-                overview = overview,
-            )
-        }
-    }
-}
-
-/** Explicit `swarm_receipt` thread entry rendered in the conversation timeline. */
-data class SwarmReceiptEntry(
-    val id: String,
-    val receipt: ThreadSwarmReceipt,
-) {
-    companion object {
-        fun fromJson(json: JsonObject): SwarmReceiptEntry {
-            val id = json.str("id") ?: throw SerializationException("SwarmReceiptEntry missing id")
-            val nested = (json["swarm"] as? JsonObject) ?: json
-            val receipt = ThreadSwarmReceipt.fromJson(nested)
-                ?: ThreadSwarmReceipt(
-                    swarmId = json.str("swarmId") ?: id,
-                    title = json.str("title") ?: "",
-                    status = ThreadSwarmStatus.fromRaw(json.str("status")),
-                )
-            return SwarmReceiptEntry(id = id, receipt = receipt)
-        }
-    }
-}
-
-/** Locates the best thread entry after which to anchor an implicit `session.swarm` receipt card. */
-object SwarmReceiptAnchor {
-    fun find(entries: List<ThreadEntry>): String? {
-        for (entry in entries) {
-            if (entry is ThreadEntry.Tool) {
-                val title = entry.entry.title.lowercase()
-                if (title.contains("swarm")) return entry.id
-            }
-        }
-        for (entry in entries) {
-            if (entry is ThreadEntry.User) {
-                val text = entry.entry.content.plainText().trimStart()
-                if (text.startsWith("/swarm", ignoreCase = true)) return entry.id
-            }
-        }
-        return entries.lastOrNull { it is ThreadEntry.User }?.id ?: entries.firstOrNull()?.id
-    }
-}
 
 // ============================================================================
 // Cross-host Remote Delegation Thread Entry (`remote_delegation`)
