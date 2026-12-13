@@ -169,6 +169,7 @@ sealed interface AppRoute {
     @Serializable data class SshServers(val hostId: String) : AppRoute
     @Serializable data class HostNotifications(val hostId: String) : AppRoute
     @Serializable data class HostLoad(val hostId: String) : AppRoute
+    @Serializable data class RemoteDesktop(val hostId: String) : AppRoute
     @Serializable data class Project(val hostId: String, val path: String) : AppRoute
     @Serializable data class NoProject(val hostId: String) : AppRoute
     @Serializable data class ProjectWorktreeSettings(val hostId: String, val path: String) : AppRoute

@@ -94,6 +94,7 @@ import sh.kettu.android.ui.plugins.PluginPanelScreen
 import sh.kettu.android.ui.projects.ProjectPageScreen
 import sh.kettu.android.ui.projects.ProjectWorktreeSettingsScreen
 import sh.kettu.android.ui.projects.ProjectWorktreesScreen
+import sh.kettu.android.ui.remotedesktop.RemoteDesktopScreen
 import sh.kettu.android.ui.routines.NewRoutineScreen
 import sh.kettu.android.ui.routines.RoutineDetailScreen
 import sh.kettu.android.ui.routines.RoutinesTabScreen
@@ -831,6 +832,19 @@ fun SecondaryRouteHost(
                     initialPlace = route.initialPlace,
                     onBack = onBack,
                     onNavigate = onNavigate,
+                )
+            } else {
+                HostMissingFallback(onBack = onBack)
+            }
+        }
+
+        is AppRoute.RemoteDesktop -> {
+            val host = resolveHost(route.hostId)
+            if (host != null) {
+                RemoteDesktopScreen(
+                    app = app,
+                    host = host,
+                    onBack = onBack,
                 )
             } else {
                 HostMissingFallback(onBack = onBack)

@@ -26,6 +26,7 @@ import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.BotScreens
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.MobileDeviceClient
+import sh.kettu.kit.client.RemoteDesktopClient
 import sh.kettu.kit.client.SessionListDelta
 import sh.kettu.kit.client.TerminalClient
 import sh.kettu.kit.client.answerBotChannelGroup
@@ -648,6 +649,7 @@ class HostModel(
     val client = HostClient(channel)
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
+    val remoteDesktop = RemoteDesktopClient(channel)
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     val botScreens = BotScreens(client, scope)
