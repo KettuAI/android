@@ -61,6 +61,8 @@ import sh.kettu.android.ui.files.FilePreviewKind
 import sh.kettu.android.ui.files.FilePreviewPreferencesBackend
 import sh.kettu.android.ui.files.FilePreviewPreferencesStore
 import sh.kettu.android.ui.requests.requestHeadline
+import sh.kettu.android.ui.tasks.TaskScreenStateBackend
+import sh.kettu.android.ui.tasks.TaskScreenStateStore
 import sh.kettu.android.widget.WidgetPlanAccount
 import sh.kettu.android.widget.WidgetPlanSnapshot
 import sh.kettu.android.widget.WidgetSessionItem
@@ -271,6 +273,25 @@ class AppModel(val context: Context) {
 
             override fun writeBoolean(key: String, value: Boolean) {
                 prefs.edit().putBoolean(key, value).apply()
+            }
+        },
+    )
+    val taskScreenState = TaskScreenStateStore(
+        object : TaskScreenStateBackend {
+            override fun readDefaultViewMode(): String? = prefs.getString(KEY_TASK_DEFAULT_VIEW_MODE, null)
+
+            override fun writeDefaultViewMode(rawValue: String) {
+                prefs.edit().putString(KEY_TASK_DEFAULT_VIEW_MODE, rawValue).apply()
+            }
+
+            override fun readTaskViewModes(): Map<String, String> {
+                val raw = prefs.getString(KEY_TASK_VIEW_MODES, null) ?: return emptyMap()
+                return runCatching { KettuJson.decodeFromString<Map<String, String>>(raw) }
+                    .getOrDefault(emptyMap())
+            }
+
+            override fun writeTaskViewModes(modes: Map<String, String>) {
+                prefs.edit().putString(KEY_TASK_VIEW_MODES, KettuJson.encodeToString(modes)).apply()
             }
         },
     )
@@ -679,6 +700,7 @@ class AppModel(val context: Context) {
         for (id in toRemove) {
             pairingRequests.onHostDropped(id)
             clearLiveUpdateStateForHost(id)
+            taskScreenState.clearInMemoryForHost(id)
             hostModels.remove(id)?.stop()
         }
 
@@ -2067,6 +2089,7 @@ class AppModel(val context: Context) {
         deviceCache.remove(hostId)
         drafts.remove(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
+        taskScreenState.removeHost(hostId)
         val curState = _state.value
         val nextHostOrder = HomeSequenceOrder.removing(hostId, curState.hostOrder)
         if (nextHostOrder != curState.hostOrder) {
@@ -2697,6 +2720,8 @@ class AppModel(val context: Context) {
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
         private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
+        private const val KEY_TASK_DEFAULT_VIEW_MODE = "taskDefaultViewMode"
+        private const val KEY_TASK_VIEW_MODES = "taskViewModes"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val COLD_START_LINK_WAIT_MS = 2_500L
         private val PAIRING_HOSTS = setOf("kettu.sh", "app.kettu.sh")

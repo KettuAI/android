@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,7 +56,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,7 +88,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -126,6 +134,7 @@ import sh.kettu.android.ui.composer.ComposerSendFace
 import sh.kettu.android.ui.composer.KettuGlassComposerTray
 import sh.kettu.android.ui.composer.SendFace
 import sh.kettu.android.ui.main.SecondaryTopBar
+import sh.kettu.android.ui.session.scrollToEnd
 import sh.kettu.kit.client.addTaskNote
 import sh.kettu.kit.client.answerStep
 import sh.kettu.kit.client.artifactComments
@@ -139,6 +148,7 @@ import sh.kettu.kit.client.reviewRound
 import sh.kettu.kit.client.task
 import sh.kettu.kit.client.taskSessions
 import sh.kettu.kit.client.updateTask
+import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.ArtifactTypeName
@@ -178,8 +188,6 @@ import kotlin.math.sin
 // Workflow 任务编排主屏幕与文档审阅屏幕（1:1 复刻 iOS TaskScreen / TaskDocumentScreen）
 // ============================================================================
 
-private enum class TaskViewMode { Timeline, Flowchart }
-
 /**
  * Workflow 任务编排详情页。
  *
@@ -201,15 +209,33 @@ fun TaskScreen(
     val scope = rememberCoroutineScope()
     val hostUi by host.state.collectAsState()
 
-    var taskView by remember(taskRef) { mutableStateOf<TaskView?>(null) }
-    var sessions by remember(taskRef) { mutableStateOf<List<SessionSummary>>(emptyList()) }
-    var loading by remember(taskRef) { mutableStateOf(true) }
+    val restoredUiState = remember(taskRef) { app.taskScreenState.stateFor(taskRef) }
+    var taskView by remember(taskRef) { mutableStateOf(restoredUiState?.cachedView) }
+    var sessions by remember(taskRef) { mutableStateOf(restoredUiState?.cachedSessions.orEmpty()) }
+    var loading by remember(taskRef) { mutableStateOf(restoredUiState?.cachedView == null) }
     var removed by remember(taskRef) { mutableStateOf(false) }
+    var taskDeleted by remember(taskRef) { mutableStateOf(false) }
     var loadError by remember(taskRef) { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    var viewMode by remember { mutableStateOf(TaskViewMode.Timeline) }
+    var savedViewModeRaw by rememberSaveable(taskRef.hostId, taskRef.taskId) {
+        mutableStateOf(app.taskScreenState.resolveInitialViewMode(taskRef).rawValue)
+    }
+    val viewMode = TaskViewMode.fromRaw(savedViewModeRaw) ?: TaskViewMode.Timeline
+    val timelineListState = remember(taskRef) {
+        val savedScroll = restoredUiState?.timelineScroll
+        LazyListState(
+            firstVisibleItemIndex = savedScroll?.firstVisibleItemIndex ?: 0,
+            firstVisibleItemScrollOffset = savedScroll?.firstVisibleItemScrollOffset ?: 0,
+        )
+    }
+    var initialTimelineScrollApplied by remember(taskRef) {
+        mutableStateOf(
+            restoredUiState?.initialTimelineScrollApplied == true ||
+                restoredUiState?.timelineScroll != null,
+        )
+    }
     var dockExpandedOnChart by remember(taskRef) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -234,19 +260,32 @@ fun TaskScreen(
             sessions = list
             loadError = null
             removed = false
+            if (!taskDeleted) {
+                app.taskScreenState.saveSnapshot(taskRef, view, list)
+            }
         }.onFailure { err ->
-            if (taskView == null) loadError = err.message ?: KettuStrings.t("Couldn't open this task")
+            if (err is HostRpcException && err.code == "not_found") {
+                removed = true
+                taskView = null
+                app.taskScreenState.removeTask(taskRef)
+            } else if (taskView == null) {
+                loadError = err.message ?: KettuStrings.t("Couldn't open this task")
+            }
         }
         loading = false
     }
 
     // 首次载入并清未读
     LaunchedEffect(host.id, taskRef.taskId) {
-        reload()
+        reload(silent = taskView != null)
         val current = taskView
         if (current != null && current.summary.unread) {
             runCatching {
-                taskView = host.client.updateTask(taskRef.taskId, unread = false)
+                val updated = host.client.updateTask(taskRef.taskId, unread = false)
+                taskView = updated
+                if (!taskDeleted) {
+                    app.taskScreenState.saveSnapshot(taskRef, updated, sessions)
+                }
                 host.refreshAll()
             }
         }
@@ -261,7 +300,10 @@ fun TaskScreen(
                     if (msg.task.id == taskRef.taskId) reload(silent = true)
                 }
                 is HostEventMessage.TaskRemoved -> {
-                    if (msg.taskId == taskRef.taskId) removed = true
+                    if (msg.taskId == taskRef.taskId) {
+                        removed = true
+                        app.taskScreenState.removeTask(taskRef)
+                    }
                 }
                 else -> Unit
             }
@@ -282,6 +324,10 @@ fun TaskScreen(
                 host.refreshAll()
                 val refreshedSessions = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrNull()
                 if (refreshedSessions != null) sessions = refreshedSessions
+                val snapshotView = taskView
+                if (snapshotView != null && !removed && !taskDeleted) {
+                    app.taskScreenState.saveSnapshot(taskRef, snapshotView, sessions)
+                }
                 if (!successToast.isNullOrBlank()) app.showToast(successToast)
                 afterSuccess?.invoke()
             }.onFailure { err ->
@@ -382,7 +428,14 @@ fun TaskScreen(
                             TaskViewMode.Flowchart to KettuStrings.t("Flowchart"),
                         ),
                         selected = viewMode,
-                        onSelect = { viewMode = it },
+                        onSelect = { nextMode ->
+                            if (viewMode != nextMode) {
+                                savedViewModeRaw = nextMode.rawValue
+                                if (!removed && !taskDeleted) {
+                                    app.taskScreenState.setViewMode(taskRef, nextMode)
+                                }
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -394,6 +447,21 @@ fun TaskScreen(
                         agents = hostUi.agents,
                         host = host,
                         taskRef = taskRef,
+                        listState = timelineListState,
+                        initialScrollApplied = initialTimelineScrollApplied,
+                        onInitialScrollApplied = { index, offset ->
+                            initialTimelineScrollApplied = true
+                            if (!removed && !taskDeleted) {
+                                app.taskScreenState.markInitialTimelineScrollApplied(taskRef)
+                                app.taskScreenState.saveTimelineScroll(taskRef, index, offset)
+                            }
+                        },
+                        onScrollPositionChanged = { index, offset ->
+                            initialTimelineScrollApplied = true
+                            if (!removed && !taskDeleted) {
+                                app.taskScreenState.saveTimelineScroll(taskRef, index, offset)
+                            }
+                        },
                         localeKey = localeKey,
                         busy = busy,
                         stepNotes = stepNotes,
@@ -449,12 +517,22 @@ fun TaskScreen(
                     )
                 } else {
                     val chartNeeds = remember(currentView.status, currentView.needs) { activeTaskNeeds(currentView) }
+                    val restoredFlowchartViewport = remember(taskRef) {
+                        app.taskScreenState.stateFor(taskRef)?.flowchartViewport
+                    }
                     LaunchedEffect(chartNeeds.isEmpty()) {
                         if (chartNeeds.isEmpty()) dockExpandedOnChart = false
                     }
                     TaskFlowchartContent(
                         view = currentView,
                         host = host,
+                        taskRef = taskRef,
+                        initialViewport = restoredFlowchartViewport,
+                        onViewportChange = { viewport ->
+                            if (!removed && !taskDeleted) {
+                                app.taskScreenState.saveFlowchartViewport(taskRef, viewport)
+                            }
+                        },
                         agents = hostUi.agents,
                         localeKey = localeKey,
                         busy = busy,
@@ -687,6 +765,8 @@ fun TaskScreen(
                             afterSuccess = onBack,
                         ) {
                             host.client.deleteTask(currentView.id)
+                            taskDeleted = true
+                            app.taskScreenState.removeTask(taskRef)
                             null
                         }
                     },
@@ -1435,6 +1515,10 @@ private fun TaskTimelineContent(
     agents: List<AgentStatus>,
     host: HostModel,
     taskRef: TaskRef,
+    listState: LazyListState,
+    initialScrollApplied: Boolean,
+    onInitialScrollApplied: (index: Int, offset: Int) -> Unit,
+    onScrollPositionChanged: (index: Int, offset: Int) -> Unit,
     localeKey: String,
     busy: Boolean,
     stepNotes: MutableMap<String, String>,
@@ -1462,9 +1546,117 @@ private fun TaskTimelineContent(
     val needsByStep = remember(view.needs) { view.needs.groupBy { it.stepIdOrNull } }
     val sessionsById = remember(sessions) { sessions.associateBy { it.id } }
 
+    var programmaticScrollActive by remember(taskRef) { mutableStateOf(false) }
+    val currentViewForInit by rememberUpdatedState(view)
+    val currentInitialScrollApplied by rememberUpdatedState(initialScrollApplied)
+    val currentOnInitialScrollApplied by rememberUpdatedState(onInitialScrollApplied)
+    val currentOnScrollPositionChanged by rememberUpdatedState(onScrollPositionChanged)
+
+    // First-entry auto-scroll: runs at most once per task when no scroll position was remembered,
+    // and never overrides manual scrolling or background TaskChanged refreshes.
+    LaunchedEffect(taskRef, listState) {
+        if (currentInitialScrollApplied) return@LaunchedEffect
+        val target = resolveInitialTimelineScrollTarget(currentViewForInit)
+        when (target) {
+            TimelineInitialScrollTarget.Top -> Unit
+            is TimelineInitialScrollTarget.Item -> {
+                programmaticScrollActive = true
+                try {
+                    listState.scrollToItem(target.index)
+                } finally {
+                    programmaticScrollActive = false
+                }
+                var userScrolled = false
+                withTimeoutOrNull(250L) {
+                    snapshotFlow {
+                        if (listState.isScrollInProgress && !programmaticScrollActive) {
+                            userScrolled = true
+                            true
+                        } else {
+                            bottomTrayHeightPx > 0 &&
+                                listState.layoutInfo.visibleItemsInfo.any { it.index == target.index }
+                        }
+                    }.first { it }
+                }
+                if (!userScrolled && !listState.isScrollInProgress) {
+                    val info = listState.layoutInfo
+                    val measured = info.visibleItemsInfo.firstOrNull { it.index == target.index }
+                    if (measured != null) {
+                        val visibleBottomPx = (info.viewportEndOffset - info.afterContentPadding).coerceAtLeast(0)
+                        val revealDelta = computeTimelineTargetRevealDeltaPx(
+                            itemOffsetPx = measured.offset,
+                            itemSizePx = measured.size,
+                            visibleBottomPx = visibleBottomPx,
+                        )
+                        if (revealDelta > 0) {
+                            programmaticScrollActive = true
+                            try {
+                                listState.scrollBy(revealDelta.toFloat())
+                            } finally {
+                                programmaticScrollActive = false
+                            }
+                        }
+                    }
+                }
+            }
+            TimelineInitialScrollTarget.Bottom -> {
+                var userScrolled = false
+                withTimeoutOrNull(250L) {
+                    snapshotFlow {
+                        if (listState.isScrollInProgress && !programmaticScrollActive) {
+                            userScrolled = true
+                            true
+                        } else {
+                            listState.layoutInfo.totalItemsCount > 0 && bottomTrayHeightPx > 0
+                        }
+                    }.first { it }
+                }
+                if (!userScrolled && !listState.isScrollInProgress) {
+                    programmaticScrollActive = true
+                    try {
+                        listState.scrollToEnd(animated = false)
+                    } finally {
+                        programmaticScrollActive = false
+                    }
+                }
+            }
+        }
+        currentOnInitialScrollApplied(
+            listState.firstVisibleItemIndex,
+            listState.firstVisibleItemScrollOffset,
+        )
+    }
+
+    // Persist scroll anchor on manual scroll and after initial positioning completes.
+    LaunchedEffect(taskRef, listState) {
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress,
+            )
+        }.collect { (index, offset, scrolling) ->
+            if (currentInitialScrollApplied || (scrolling && !programmaticScrollActive)) {
+                currentOnScrollPositionChanged(index, offset)
+            }
+        }
+    }
+
+    DisposableEffect(taskRef, listState) {
+        onDispose {
+            if (currentInitialScrollApplied) {
+                currentOnScrollPositionChanged(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    }
+
     CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
     Box(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
@@ -2632,6 +2824,9 @@ private fun wrapCanvasNodeTitle(text: String, paint: Paint, maxWidthPx: Float): 
 private fun TaskFlowchartContent(
     view: TaskView,
     host: HostModel,
+    taskRef: TaskRef,
+    initialViewport: FlowchartViewportState?,
+    onViewportChange: (FlowchartViewportState) -> Unit,
     agents: List<AgentStatus>,
     localeKey: String,
     busy: Boolean,
@@ -2653,20 +2848,43 @@ private fun TaskFlowchartContent(
     val activeNeeds = remember(view.status, view.needs) { activeTaskNeeds(view) }
     val firstNeed = activeNeeds.firstOrNull()
 
-    var scale by remember(view.id) { mutableFloatStateOf(1f) }
-    var panOffset by remember(view.id) { mutableStateOf(Offset.Zero) }
+    var scale by remember(taskRef) { mutableFloatStateOf(initialViewport?.scale ?: 1f) }
+    var panOffset by remember(taskRef) {
+        mutableStateOf(
+            if (initialViewport != null) Offset(initialViewport.panX, initialViewport.panY) else Offset.Zero,
+        )
+    }
+    var viewportInitialized by remember(taskRef) { mutableStateOf(initialViewport != null) }
     var viewportSize by remember { mutableStateOf(Size.Zero) }
+    val currentOnViewportChange by rememberUpdatedState(onViewportChange)
 
-    // Fit width on initial measure
-    LaunchedEffect(viewportSize, layout.width) {
-        if (viewportSize.width > 0f && layout.width > 0f && panOffset == Offset.Zero && scale == 1f) {
+    // Fit width on initial measure when no saved viewport exists for this task
+    LaunchedEffect(taskRef, viewportSize, layout.width) {
+        if (!viewportInitialized && viewportSize.width > 0f && layout.width > 0f) {
             val contentPxW = with(density) { layout.width.dp.toPx() }
             val fitScale = min(1.0f, (viewportSize.width * 0.94f) / contentPxW).coerceIn(0.45f, 1.15f)
-            scale = fitScale
-            panOffset = Offset(
+            val fitOffset = Offset(
                 x = (viewportSize.width - contentPxW * fitScale) / 2f,
                 y = with(density) { 12.dp.toPx() },
             )
+            scale = fitScale
+            panOffset = fitOffset
+            viewportInitialized = true
+            currentOnViewportChange(FlowchartViewportState(fitScale, fitOffset.x, fitOffset.y))
+        }
+    }
+
+    LaunchedEffect(taskRef, viewportInitialized, scale, panOffset) {
+        if (viewportInitialized) {
+            currentOnViewportChange(FlowchartViewportState(scale, panOffset.x, panOffset.y))
+        }
+    }
+
+    DisposableEffect(taskRef) {
+        onDispose {
+            if (viewportInitialized) {
+                currentOnViewportChange(FlowchartViewportState(scale, panOffset.x, panOffset.y))
+            }
         }
     }
 
@@ -2686,6 +2904,7 @@ private fun TaskFlowchartContent(
                         val zoomFactor = nextScale / oldScale
                         panOffset = centroid - (centroid - panOffset) * zoomFactor + pan
                         scale = nextScale
+                        viewportInitialized = true
                     }
                 }
                 .pointerInput(layout, scale, panOffset) {
@@ -2929,7 +3148,10 @@ private fun TaskFlowchartContent(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .clickable { scale = (scale * 0.8f).coerceIn(0.35f, 2.2f) },
+                            .clickable {
+                                scale = (scale * 0.8f).coerceIn(0.35f, 2.2f)
+                                viewportInitialized = true
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         KettuIconView(icon = KettuIcon.ZoomOut, size = 16.dp, tint = colors.ink2)
@@ -2938,7 +3160,10 @@ private fun TaskFlowchartContent(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .clickable { scale = (scale * 1.25f).coerceIn(0.35f, 2.2f) },
+                            .clickable {
+                                scale = (scale * 1.25f).coerceIn(0.35f, 2.2f)
+                                viewportInitialized = true
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         KettuIconView(icon = KettuIcon.ZoomIn, size = 16.dp, tint = colors.ink2)
@@ -2959,6 +3184,7 @@ private fun TaskFlowchartContent(
                                     x = (viewportSize.width - contentPxW * fitScale) / 2f,
                                     y = with(density) { 12.dp.toPx() },
                                 )
+                                viewportInitialized = true
                             },
                         contentAlignment = Alignment.Center,
                     ) {
