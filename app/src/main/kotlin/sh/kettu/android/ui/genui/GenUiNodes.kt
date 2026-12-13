@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DatePicker
@@ -87,6 +88,10 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.requests.SelectableOptionCard
+import sh.kettu.android.ui.requests.resolveOptionCardColumns
+import sh.kettu.android.ui.requests.shouldStackSegmentedChoices
+import sh.kettu.android.ui.requests.splitRecommendedOptionLabel
 import sh.kettu.kit.model.GenUiChartPoint
 import sh.kettu.kit.model.GenUiNode
 import sh.kettu.kit.model.GenUiState
@@ -129,7 +134,7 @@ fun GenUiNodeList(
     modifier: Modifier = Modifier,
 ) {
     val visible = remember(nodes, ctx.state) {
-        nodes.filter { evalGenUiCondition(it.visibleWhen, ctx.state) && it !is GenUiNode.Unknown }
+        nodes.filter { evalGenUiCondition(it.visibleWhen, ctx.state) }
     }
     if (visible.isEmpty()) return
     Column(
@@ -176,7 +181,40 @@ fun GenUiNodeView(
         is GenUiNode.CheckboxGroup -> CheckboxGroupNodeView(node, ctx)
         is GenUiNode.DatePicker -> DatePickerNodeView(node, ctx)
         is GenUiNode.Button -> GenUiButtonView(node, ctx)
-        is GenUiNode.Unknown -> Unit
+        is GenUiNode.Unknown -> GenUiUnknownNodeCard(node)
+    }
+}
+
+/** Quiet fallback card rendered for unknown GenUI block types so sibling nodes continue to render (`g4-thread`). */
+@Composable
+private fun GenUiUnknownNodeCard(node: GenUiNode.Unknown) {
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.subtle)
+            .border(1.dp, colors.lineStrong, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        KettuIconView(icon = KettuIcon.Shapes, size = 15.dp, tint = colors.ink3)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = KettuStrings.tf("Unsupported block (%@)", node.rawType.ifBlank { "unknown" }),
+                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = KettuStrings.t("This version of Kettu doesn’t support this block yet."),
+                style = KettuType.tag,
+                color = colors.ink3,
+            )
+        }
     }
 }
 
@@ -246,7 +284,7 @@ private fun StackNodeView(node: GenUiNode.Stack, ctx: GenUiRenderContext) {
         GenUiNode.StackGap.LG -> 16.dp
     }
     val visible = remember(node.children, ctx.state) {
-        node.children.filter { evalGenUiCondition(it.visibleWhen, ctx.state) && it !is GenUiNode.Unknown }
+        node.children.filter { evalGenUiCondition(it.visibleWhen, ctx.state) }
     }
     if (visible.isEmpty()) return
 
@@ -286,7 +324,7 @@ private fun StackNodeView(node: GenUiNode.Stack, ctx: GenUiRenderContext) {
 @Composable
 private fun GridNodeView(node: GenUiNode.Grid, ctx: GenUiRenderContext) {
     val visible = remember(node.children, ctx.state) {
-        node.children.filter { evalGenUiCondition(it.visibleWhen, ctx.state) && it !is GenUiNode.Unknown }
+        node.children.filter { evalGenUiCondition(it.visibleWhen, ctx.state) }
     }
     if (visible.isEmpty()) return
 
@@ -631,27 +669,29 @@ private fun KvNodeView(node: GenUiNode.Kv, ctx: GenUiRenderContext) {
 private fun CalloutNodeView(node: GenUiNode.Callout, ctx: GenUiRenderContext) {
     val colors = Palette.colors
     val shape = RoundedCornerShape(10.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(toneBackground(node.tone, colors))
-            .border(0.5.dp, toneBorder(node.tone, colors), shape)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        if (!node.title.isNullOrBlank()) {
+    SelectionContainer {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(toneBackground(node.tone, colors))
+                .border(0.5.dp, toneBorder(node.tone, colors), shape)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            if (!node.title.isNullOrBlank()) {
+                Text(
+                    text = interpolateGenUiText(node.title!!, ctx.state),
+                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                    color = toneForeground(node.tone, colors),
+                )
+            }
             Text(
-                text = interpolateGenUiText(node.title!!, ctx.state),
-                style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                color = toneForeground(node.tone, colors),
+                text = interpolateGenUiText(node.content, ctx.state),
+                style = KettuType.facts.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                color = colors.ink,
             )
         }
-        Text(
-            text = interpolateGenUiText(node.content, ctx.state),
-            style = KettuType.facts.copy(fontSize = 13.sp, lineHeight = 19.sp),
-            color = colors.ink,
-        )
     }
 }
 
@@ -1635,39 +1675,65 @@ private fun SegmentedNodeView(node: GenUiNode.Segmented, ctx: GenUiRenderContext
                 color = colors.ink,
             )
         }
-        val scrollable = node.options.size > 4
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(colors.subtle)
-                .then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            node.options.forEach { opt ->
-                val selected = current == opt.value
-                Box(
-                    modifier = Modifier
-                        .then(if (scrollable) Modifier else Modifier.weight(1f))
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) colors.raised else Color.Transparent)
-                        .clickable(enabled = ctx.interactive) {
-                            ctx.onChange(node.bind, GenUiValue.Str(opt.value))
-                        }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stackVertically = shouldStackSegmentedChoices(
+                labels = node.options.map { it.label },
+                availableWidthDp = maxWidth.value,
+            )
+            if (stackVertically) {
+                // Fall back to full-width stacked selectable cards whenever labels would clip
+                // inside a horizontal segmented bar on narrow screens.
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = opt.label,
-                        style = KettuType.facts.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) colors.ink else colors.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    node.options.forEach { opt ->
+                        val (cleanLabel, recommended) = splitRecommendedOptionLabel(opt.label)
+                        SelectableOptionCard(
+                            title = cleanLabel,
+                            description = null,
+                            selected = current == opt.value,
+                            multiSelect = false,
+                            recommended = recommended,
+                            enabled = ctx.interactive,
+                            onClick = { ctx.onChange(node.bind, GenUiValue.Str(opt.value)) },
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.subtle)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    node.options.forEach { opt ->
+                        val selected = current == opt.value
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) colors.raised else Color.Transparent)
+                                .clickable(enabled = ctx.interactive) {
+                                    ctx.onChange(node.bind, GenUiValue.Str(opt.value))
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = opt.label,
+                                style = KettuType.facts.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (selected) colors.ink else colors.ink2,
+                                softWrap = true,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1773,57 +1839,81 @@ private fun RadioGroupNodeView(node: GenUiNode.RadioGroup, ctx: GenUiRenderConte
             )
         }
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val cols = when {
-                requestedCols <= 1 || maxWidth < 260.dp -> 1
-                maxWidth < 380.dp -> min(requestedCols, 2)
-                else -> requestedCols.coerceIn(1, 3)
-            }
-            val rows = remember(node.options, cols) { node.options.chunked(cols) }
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                rows.forEach { rowOpts ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        rowOpts.forEach { opt ->
-                            val selected = current == opt.value
-                            val shape = RoundedCornerShape(10.dp)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(shape)
-                                    .background(if (selected) colors.controlTint else colors.card)
-                                    .border(
-                                        width = if (selected) 1.dp else 0.5.dp,
-                                        color = if (selected) colors.control else colors.line,
-                                        shape = shape,
-                                    )
-                                    .clickable(enabled = ctx.interactive) {
-                                        ctx.onChange(node.bind, GenUiValue.Str(opt.value))
-                                    }
-                                    .padding(horizontal = 11.dp, vertical = 9.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = opt.label,
-                                    style = KettuType.facts.copy(
-                                        fontSize = 13.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (selected) colors.primaryInk else colors.ink,
-                                )
-                                val optDesc = opt.description
-                                if (!optDesc.isNullOrBlank()) {
+            val cols = resolveOptionCardColumns(
+                labels = node.options.map { it.label },
+                descriptions = node.options.map { it.description },
+                availableWidthDp = maxWidth.value,
+                requestedColumns = requestedCols,
+            )
+            if (cols == 1) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    node.options.forEach { opt ->
+                        val (cleanLabel, recommended) = splitRecommendedOptionLabel(opt.label)
+                        SelectableOptionCard(
+                            title = cleanLabel,
+                            description = opt.description,
+                            selected = current == opt.value,
+                            multiSelect = false,
+                            recommended = recommended,
+                            enabled = ctx.interactive,
+                            onClick = { ctx.onChange(node.bind, GenUiValue.Str(opt.value)) },
+                        )
+                    }
+                }
+            } else {
+                val rows = remember(node.options, cols) { node.options.chunked(cols) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rows.forEach { rowOpts ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowOpts.forEach { opt ->
+                                val selected = current == opt.value
+                                val shape = RoundedCornerShape(12.dp)
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                        .clip(shape)
+                                        .background(if (selected) colors.attTint else colors.card)
+                                        .border(
+                                            width = if (selected) 1.25.dp else 0.75.dp,
+                                            color = if (selected) colors.fox else colors.line,
+                                            shape = shape,
+                                        )
+                                        .clickable(enabled = ctx.interactive) {
+                                            ctx.onChange(node.bind, GenUiValue.Str(opt.value))
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
                                     Text(
-                                        text = optDesc,
-                                        style = KettuType.tag.copy(fontSize = 11.5.sp),
-                                        color = colors.ink3,
+                                        text = opt.label,
+                                        style = KettuType.facts.copy(
+                                            fontSize = 14.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = colors.ink,
+                                        softWrap = true,
                                     )
+                                    val optDesc = opt.description
+                                    if (!optDesc.isNullOrBlank()) {
+                                        Text(
+                                            text = optDesc,
+                                            style = KettuType.tag.copy(fontSize = 12.sp),
+                                            color = colors.ink2,
+                                            softWrap = true,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        repeat(cols - rowOpts.size) {
-                            Spacer(modifier = Modifier.weight(1f))
+                            repeat(cols - rowOpts.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -2043,6 +2133,7 @@ fun GenUiButtonView(
         icon = icon,
         enabled = enabled,
         compact = true,
+        maxLines = Int.MAX_VALUE,
         modifier = modifier,
     )
 }

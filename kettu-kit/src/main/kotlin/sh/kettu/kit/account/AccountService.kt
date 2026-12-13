@@ -6,13 +6,18 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import sh.kettu.kit.core.KettuJson
+import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.primOrNull
 import sh.kettu.kit.core.str
 import sh.kettu.kit.remote.Relay
@@ -30,6 +35,8 @@ data class AccountHttpRequest(
     val body: ByteArray? = null,
     val contentType: String? = null,
     val timeoutMs: Long? = null,
+    /** Optional leaf certificate SPKI SHA-256 base64url pin for bare-IP regional relays. */
+    val pin: String? = null,
 )
 
 /** 账号服务 HTTP 响应抽象。 */
@@ -105,14 +112,89 @@ class AccountService(
     )
 
     /** 吊销刷新令牌及其整个家族（RFC 7009）。 */
-    suspend fun revoke(refreshToken: String) {
+    suspend fun revoke(refreshToken: String, targetClientId: String = clientId) {
         postForm(
             "/api/oauth/revoke",
             mapOf(
                 "token" to refreshToken,
                 "token_type_hint" to "refresh_token",
-                "client_id" to clientId,
+                "client_id" to targetClientId,
             ),
+        )
+    }
+
+    /** 吊销已代签发但未成功挂载的 daemon 凭证（`client_id = kettu-daemon`）。 */
+    suspend fun revokeDaemon(refreshToken: String) {
+        revoke(refreshToken = refreshToken, targetClientId = DAEMON_CLIENT_ID)
+    }
+
+    /** 以当前已登录账号的身份为一台 daemon 代签发独立凭证（`POST /api/v1/me/clients/daemon`）。 */
+    suspend fun delegateDaemon(
+        accessToken: String,
+        info: DaemonClientInfo,
+        mode: DaemonDelegationMode = DaemonDelegationMode.NEW,
+        language: String = "en",
+    ): DelegatedDaemon {
+        val payload = JsonObject(
+            mapOf(
+                "client_info" to info.toJson(),
+                "mode" to JsonPrimitive(mode.rawValue),
+            ),
+        )
+        val rawBody = KettuJson.encodeToString(JsonObject.serializer(), payload).toByteArray(Charsets.UTF_8)
+        val body = send(
+            AccountHttpRequest(
+                url = "$normalizedBase/api/v1/me/clients/daemon",
+                method = "POST",
+                headers = mapOf(
+                    "Authorization" to "Bearer $accessToken",
+                    "Content-Type" to "application/json",
+                    "Accept-Language" to language,
+                ),
+                body = rawBody,
+                contentType = "application/json",
+            ),
+            path = "/api/v1/me/clients/daemon",
+        ) ?: throw unexpected("/api/v1/me/clients/daemon")
+
+        val familyId = body.str("familyId")?.takeIf { it.isNotEmpty() }
+        val access = body.str("access_token")?.takeIf { it.isNotEmpty() }
+        val refresh = body.str("refresh_token")?.takeIf { it.isNotEmpty() }
+        val expiresInSec = (body as? JsonObject)?.get("expires_in")?.primOrNull()?.takeIf { !it.isString }?.doubleOrNull
+        val accountObj = body.obj("account")
+        val accId = accountObj?.str("id")?.takeIf { it.isNotEmpty() }
+        val accEmail = accountObj?.str("email")?.takeIf { it.isNotEmpty() }
+        val subStatus = body.obj("subscription")?.str("status")?.takeIf { it.isNotEmpty() }
+        val nameElem = accountObj?.get("name")
+        val avatarElem = accountObj?.get("avatarUrl")
+        val nameValid = nameElem == null || nameElem is JsonNull || (nameElem.primOrNull()?.isString == true)
+        val avatarValid = avatarElem == null || avatarElem is JsonNull || (avatarElem.primOrNull()?.isString == true)
+        if (
+            familyId == null ||
+            access == null ||
+            refresh == null ||
+            expiresInSec == null ||
+            accId == null ||
+            accEmail == null ||
+            subStatus == null ||
+            !nameValid ||
+            !avatarValid
+        ) {
+            throw unexpected("/api/v1/me/clients/daemon")
+        }
+        val effectiveMs = maxOf(0.0, expiresInSec - EXPIRY_MARGIN_SECONDS) * 1000.0
+        return DelegatedDaemon(
+            familyId = familyId,
+            accessToken = access,
+            refreshToken = refresh,
+            accessExpiresAtMs = nowMs() + effectiveMs.toLong(),
+            account = AccountProfile(
+                id = accId,
+                email = accEmail,
+                name = accountObj.str("name")?.takeIf { it.isNotEmpty() },
+                avatarUrl = accountObj.str("avatarUrl")?.takeIf { it.isNotEmpty() },
+            ),
+            subscription = subStatus,
         )
     }
 
@@ -144,6 +226,40 @@ class AccountService(
         )
         val list = (body as? JsonObject)?.get("clients") as? JsonArray ?: throw unexpected("/api/v1/me/clients")
         return list.mapNotNull { AccountClient.fromJson(it) }
+    }
+
+    /**
+     * 更新当前已登录客户端在账号服务端的元数据（`PATCH /api/v1/me/clients/current`）。
+     * 仅发送规范化后非空的字段；若没有任何有效字段则直接返回 null 不发起网络请求。
+     */
+    suspend fun updateCurrentClient(
+        accessToken: String,
+        patch: CurrentClientPatch,
+    ): AccountClient? {
+        val entries = LinkedHashMap<String, JsonElement>()
+        AccountClientMetadata.normalizeClientName(patch.name)?.let { entries["name"] = JsonPrimitive(it) }
+        AccountClientMetadata.normalizeClientField(patch.version)?.let { entries["version"] = JsonPrimitive(it) }
+        AccountClientMetadata.normalizeClientField(patch.os)?.let { entries["os"] = JsonPrimitive(it) }
+        AccountClientMetadata.normalizeClientField(patch.arch)?.let { entries["arch"] = JsonPrimitive(it) }
+        AccountClientMetadata.normalizeDeviceId(patch.deviceId)?.let { entries["deviceId"] = JsonPrimitive(it) }
+        if (entries.isEmpty()) return null
+
+        val rawBody = KettuJson.encodeToString(JsonObject.serializer(), JsonObject(entries))
+            .toByteArray(Charsets.UTF_8)
+        val body = send(
+            AccountHttpRequest(
+                url = "$normalizedBase/api/v1/me/clients/current",
+                method = "PATCH",
+                headers = mapOf(
+                    "Authorization" to "Bearer $accessToken",
+                    "Content-Type" to "application/json",
+                ),
+                body = rawBody,
+                contentType = "application/json",
+            ),
+            path = "/api/v1/me/clients/current",
+        )
+        return body?.obj("client")?.let { AccountClient.fromJson(it) }
     }
 
     /** 在账号服务端强制下线指定客户端（`DELETE /api/v1/me/clients/{id}`）。 */
@@ -281,7 +397,16 @@ class AccountService(
             )
         val message = parsed.str("error_description") ?: parsed.str("message") ?: code
         val reason = parsed.str("reason")?.takeIf { it.isNotEmpty() }
-        throw AccountServiceException(code = code, message = message, status = response.statusCode, reason = reason)
+        val devices = (parsed as? JsonObject)?.get("devices")?.primOrNull()?.takeIf { !it.isString }?.intOrNull?.takeIf { it >= 0 }
+        val maxDevices = (parsed as? JsonObject)?.get("maxDevices")?.primOrNull()?.takeIf { !it.isString }?.intOrNull?.takeIf { it >= 0 }
+        throw AccountServiceException(
+            code = code,
+            message = message,
+            status = response.statusCode,
+            reason = reason,
+            devices = devices,
+            maxDevices = maxDevices,
+        )
     }
 
     private fun unexpected(path: String): AccountServiceException =
@@ -293,6 +418,9 @@ class AccountService(
 
         /** 默认 Android 公开客户端 ID（构造时可覆盖以兼容其他客户端 ID）。 */
         const val DEFAULT_CLIENT_ID: String = "kettu-android"
+
+        /** daemon 客户端 ID，用于撤销代签发的 daemon 凭证。 */
+        const val DAEMON_CLIENT_ID: String = "kettu-daemon"
 
         /** 默认回调自定义 URI Scheme（RFC 8252 私有反向域名 Scheme）。 */
         const val DEFAULT_CALLBACK_SCHEME: String = "sh.kettu.android"
@@ -427,7 +555,7 @@ class AccountService(
             }
         }
 
-        private val defaultFetcher: AccountHttpFetcher = AccountHttpFetcher { req ->
+        internal val defaultFetcher: AccountHttpFetcher = AccountHttpFetcher { req ->
             val builder = Request.Builder().url(req.url)
             for ((k, v) in req.headers) {
                 builder.header(k, v)

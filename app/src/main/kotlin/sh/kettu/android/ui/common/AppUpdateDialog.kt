@@ -15,8 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -227,9 +227,8 @@ fun AppUpdateDialogHost(updater: AppUpdateController) {
                                 .background(colors.subtle)
                                 .padding(12.dp),
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
+                            DotMatrix(
+                                size = 18.dp,
                                 color = colors.control,
                             )
                             Text(
@@ -315,12 +314,13 @@ fun AppUpdateDialogHost(updater: AppUpdateController) {
                                 .padding(12.dp),
                         ) {
                             KettuIconView(icon = KettuIcon.AlertCircle, size = 18.dp, tint = colors.dangerStrong)
-                            Text(
-                                text = s.message,
-                                style = KettuType.facts,
-                                color = colors.dangerStrong,
-                                modifier = Modifier.weight(1f),
-                            )
+                            SelectionContainer(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = s.message,
+                                    style = KettuType.facts,
+                                    color = colors.dangerStrong,
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -375,9 +375,10 @@ fun AppUpdateDialogHost(updater: AppUpdateController) {
     }
 }
 
-/** 将 APK 字节数格式化为易读 MB/KB 文本。 */
+/** Format an APK byte count as human-readable B / KB / MB text. */
 internal fun formatApkSize(bytes: Long): String {
-    if (bytes <= 0L) return ""
+    if (bytes < 0L) return ""
+    if (bytes < 1024L) return "$bytes B"
     val mb = bytes / (1024.0 * 1024.0)
     return if (mb >= 1.0) {
         String.format(Locale.US, "%.1f MB", mb)

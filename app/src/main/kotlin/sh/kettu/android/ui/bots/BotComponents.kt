@@ -19,11 +19,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,13 +37,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -47,15 +58,19 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sh.kettu.android.R
+import sh.kettu.android.app.BotSortMode
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
+import sh.kettu.android.theme.KettuMonoFont
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.DropdownMenu
+import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.kit.model.BotAvatar
@@ -80,46 +95,23 @@ import kotlin.math.abs
 // Reusable Compose components for Kettu Bots (avatars, plugin badges, dispatch cards)
 // ============================================================================
 
-/** Maps each origami preset to its bundled drawable-nodpi WebP resource. */
+/** Fallback drawable resource mapping retained for widget and legacy compatibility. */
 @DrawableRes
 fun BotAvatarPreset.drawableRes(): Int = when (animalName) {
     "owl" -> R.drawable.bot_avatar_owl
     "penguin" -> R.drawable.bot_avatar_penguin
     "bear" -> R.drawable.bot_avatar_bear
     "rabbit" -> R.drawable.bot_avatar_rabbit
-    "shiba" -> R.drawable.bot_avatar_shiba
-    "cat" -> R.drawable.bot_avatar_cat
-    "koala" -> R.drawable.bot_avatar_koala
+    "lion" -> R.drawable.bot_avatar_shiba
+    "elephant" -> R.drawable.bot_avatar_cat
+    "whale" -> R.drawable.bot_avatar_koala
     else -> R.drawable.bot_avatar_fox
 }
 
-private data class BotPaletteColors(
-    val background: Color,
-    val foreground: Color,
-)
-
-private fun paletteColors(palette: BotAvatarPalette, isDark: Boolean): BotPaletteColors = when (palette) {
-    BotAvatarPalette.FOX -> if (isDark) BotPaletteColors(Color(0xFF3A241A), Color(0xFFFFA57A))
-    else BotPaletteColors(Color(0xFFFFEFE6), Color(0xFFC2410C))
-    BotAvatarPalette.SLATE -> if (isDark) BotPaletteColors(Color(0xFF282C34), Color(0xFFD1D7E0))
-    else BotPaletteColors(Color(0xFFEEF0F4), Color(0xFF334155))
-    BotAvatarPalette.SAGE -> if (isDark) BotPaletteColors(Color(0xFF1E3128), Color(0xFF8CD9B2))
-    else BotPaletteColors(Color(0xFFEAF5EE), Color(0xFF256A46))
-    BotAvatarPalette.INDIGO -> if (isDark) BotPaletteColors(Color(0xFF242744), Color(0xFFA8B3FF))
-    else BotPaletteColors(Color(0xFFEEF0FF), Color(0xFF3F4BC2))
-    BotAvatarPalette.AMBER -> if (isDark) BotPaletteColors(Color(0xFF352A17), Color(0xFFF3CA6C))
-    else BotPaletteColors(Color(0xFFFCF4DF), Color(0xFF946200))
-    BotAvatarPalette.ROSE -> if (isDark) BotPaletteColors(Color(0xFF3A2129), Color(0xFFF8A1B8))
-    else BotPaletteColors(Color(0xFFFDECF1), Color(0xFFB52E56))
-    BotAvatarPalette.CYAN -> if (isDark) BotPaletteColors(Color(0xFF1A3138), Color(0xFF7FD9EB))
-    else BotPaletteColors(Color(0xFFE8F7FA), Color(0xFF0E6D82))
-    BotAvatarPalette.PLUM -> if (isDark) BotPaletteColors(Color(0xFF31223B), Color(0xFFD5A9F7))
-    else BotPaletteColors(Color(0xFFF5EEFC), Color(0xFF6E3A9C))
-}
-
 /**
- * Renders a Bot's Squircle avatar from an origami WebP preset, monogram tile, or uploaded image,
- * with a subtle border and optional live status dot.
+ * Squircle Bot avatar rendering one of the 12 programmatic flat origami animals,
+ * a monogram tile, or an uploaded custom photo (`bots.readAvatar`) with crop support,
+ * plus optional status dot overlay and top-right private lock badge.
  */
 @Composable
 fun BotAvatarView(
@@ -131,10 +123,14 @@ fun BotAvatarView(
     host: HostModel? = null,
     status: BotStatus? = null,
     showStatusDot: Boolean = false,
+    unread: Boolean = false,
+    isPrivate: Boolean = false,
+    offline: Boolean = false,
+    ground: Color = Palette.colors.app,
+    showReadyDot: Boolean = false,
 ) {
     val colors = Palette.colors
-    val shape = RoundedCornerShape(percent = 26)
-    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val shape = RoundedCornerShape(size * 0.265f)
 
     var customBitmap by remember(botId, avatar) { mutableStateOf<ImageBitmap?>(null) }
     if (avatar is BotAvatar.Image && botId != null && host != null && avatar.file.isNotBlank()) {
@@ -149,58 +145,66 @@ fun BotAvatarView(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(shape)
-                .border(0.5.dp, borderColor, shape),
+                .alpha(if (offline) 0.72f else 1f)
+                .border(0.5.dp, colors.line, shape),
             contentAlignment = Alignment.Center,
         ) {
             when (avatar) {
                 is BotAvatar.Preset -> {
-                    val pal = paletteColors(avatar.palette, colors.isDark)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(pal.background),
+                            .background(avatar.palette.tileBackground(colors.isDark)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Image(
-                            painter = painterResource(id = avatar.preset.drawableRes()),
-                            contentDescription = name,
-                            contentScale = ContentScale.Crop,
+                        BotOrigamiFigureView(
+                            preset = avatar.preset,
+                            palette = avatar.palette,
+                            status = status,
+                            unread = unread,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
+
                 is BotAvatar.Monogram -> {
-                    val pal = paletteColors(avatar.palette, colors.isDark)
                     val text = avatar.text.trim().take(2).uppercase(Locale.ROOT)
                         .ifEmpty { name.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "B" } }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(pal.background),
+                            .background(avatar.palette.tileBackground(colors.isDark)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = text,
-                            fontSize = (size.value * (if (text.length > 1) 0.34f else 0.42f)).sp,
+                            fontSize = (size.value * (if (text.length > 1) 0.36f else 0.44f)).sp,
                             fontWeight = FontWeight.Bold,
-                            color = pal.foreground,
+                            color = avatar.palette.ink(colors.isDark),
                             maxLines = 1,
                         )
                     }
                 }
+
                 is BotAvatar.Image -> {
                     val bmp = customBitmap
                     if (bmp != null) {
                         val crop = avatar.crop
+                        val desatFilter = if (offline) {
+                            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.25f) })
+                        } else {
+                            null
+                        }
                         Image(
                             bitmap = bmp,
                             contentDescription = name,
                             contentScale = ContentScale.Crop,
+                            colorFilter = desatFilter,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     if (crop != null) {
-                                        val s = crop.scale.toFloat().coerceIn(0.5f, 4f)
+                                        val s = crop.scale.toFloat().coerceIn(1f, 4f)
                                         scaleX = s
                                         scaleY = s
                                         translationX = crop.x.toFloat() * this.size.width
@@ -209,19 +213,18 @@ fun BotAvatarView(
                                 },
                         )
                     } else {
-                        val pal = paletteColors(BotAvatarPalette.FOX, colors.isDark)
                         val initial = name.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "B" }
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(pal.background),
+                                .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = initial,
-                                fontSize = (size.value * 0.42f).sp,
+                                fontSize = (size.value * 0.44f).sp,
                                 fontWeight = FontWeight.Bold,
-                                color = pal.foreground,
+                                color = BotAvatarPalette.SLATE.ink(colors.isDark),
                             )
                         }
                     }
@@ -229,54 +232,58 @@ fun BotAvatarView(
             }
         }
 
-        if (showStatusDot && status != null && status != BotStatus.IDLE) {
-            when (status) {
-                BotStatus.NEEDS_YOU -> {
-                    val dotSize = (size.value * 0.25f).coerceIn(8f, 12f).dp
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .offset(x = 1.dp, y = 1.dp)
-                            .size(dotSize)
-                            .clip(CircleShape)
-                            .background(colors.attDot)
-                            .border(1.5.dp, colors.app, CircleShape),
-                    )
-                }
-                BotStatus.RUNNING -> {
-                    if (size >= 38.dp) {
-                        TypingDotsCapsule(
-                            compact = true,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .offset(x = 3.dp, y = 2.dp),
-                        )
-                    } else {
-                        val dotSize = (size.value * 0.25f).coerceIn(8f, 10f).dp
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .offset(x = 1.dp, y = 1.dp)
-                                .size(dotSize)
-                                .clip(CircleShape)
-                                .background(colors.fox)
-                                .border(1.5.dp, colors.app, CircleShape),
-                        )
-                    }
-                }
-                BotStatus.PAUSED -> {
-                    val dotSize = (size.value * 0.24f).coerceIn(8f, 11f).dp
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .offset(x = 1.dp, y = 1.dp)
-                            .size(dotSize)
-                            .clip(CircleShape)
-                            .background(colors.faint)
-                            .border(1.5.dp, colors.app, CircleShape),
-                    )
-                }
-                BotStatus.IDLE -> Unit
+        val dotColor: Color? = when {
+            !showStatusDot -> null
+            offline -> colors.disabled
+            status == BotStatus.NEEDS_YOU -> colors.attDot
+            status == BotStatus.RUNNING -> colors.online
+            status == BotStatus.PAUSED -> colors.disabled
+            status == BotStatus.IDLE && unread -> colors.control
+            status == BotStatus.IDLE && showReadyDot -> colors.online
+            status == null && unread -> colors.control
+            else -> null
+        }
+
+        if (dotColor != null) {
+            val dotSize = (size.value * 0.24f).coerceIn(8f, 11f).dp
+            val dotOffset = (size.value * 0.045f).coerceAtLeast(1.5f).dp
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = dotOffset, y = dotOffset)
+                    .clip(CircleShape)
+                    .background(ground)
+                    .padding(2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(dotSize)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
+        }
+
+        if (isPrivate && size >= 28.dp) {
+            val badgeSize = (size.value * 0.34f).coerceIn(14f, 18f).dp
+            val badgeOffset = (size.value * 0.06f).coerceAtLeast(2f).dp
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = badgeOffset, y = -badgeOffset)
+                    .size(badgeSize)
+                    .clip(CircleShape)
+                    .background(ground)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(colors.ink3.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = KettuIcon.Lock,
+                    size = badgeSize * 0.52f,
+                    tint = colors.ink2,
+                )
             }
         }
     }
@@ -326,6 +333,7 @@ fun botSourceShortLabel(kind: BotRequestSourceKind, label: String? = null): Stri
     return when (kind) {
         BotRequestSourceKind.Channel -> cleanLabel ?: KettuStrings.t("Channel")
         BotRequestSourceKind.Routine -> KettuStrings.t("Routine")
+        BotRequestSourceKind.Webhook -> cleanLabel ?: KettuStrings.t("Webhook")
         BotRequestSourceKind.Main -> KettuStrings.t("Main")
         BotRequestSourceKind.Mention -> "@Bot"
         BotRequestSourceKind.Handoff -> KettuStrings.t("Handoff")
@@ -495,6 +503,7 @@ fun botRequestStatusColors(status: BotRequestStatus): Triple<String, Color, Colo
         BotRequestStatus.Queued,
         -> Triple(KettuStrings.t("Queued"), colors.subtle, colors.ink2)
         BotRequestStatus.WaitingHost -> Triple(KettuStrings.t("Waiting host"), colors.warningTint, colors.warning)
+        BotRequestStatus.ApprovalTimeout -> Triple(KettuStrings.t("Approval timed out"), colors.warningTint, colors.warning)
         BotRequestStatus.Delivered -> Triple(KettuStrings.t("Done"), colors.successTint, colors.success)
         BotRequestStatus.Failed -> Triple(KettuStrings.t("Failed"), colors.dangerTint, colors.danger)
         BotRequestStatus.Cancelled -> Triple(KettuStrings.t("Cancelled"), colors.subtle, colors.ink3)
@@ -705,13 +714,25 @@ fun BotDispatchCard(
             // Optional brief error or summary note
             val noteText = entry.error?.takeIf { it.isNotBlank() } ?: entry.summary?.takeIf { it.isNotBlank() }
             if (noteText != null) {
-                Text(
-                    text = noteText,
-                    style = KettuType.tag,
-                    color = if (!entry.error.isNullOrBlank()) colors.danger else colors.ink3,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (!entry.error.isNullOrBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = noteText,
+                            style = KettuType.tag,
+                            color = colors.danger,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = noteText,
+                        style = KettuType.tag,
+                        color = colors.ink3,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -801,6 +822,8 @@ fun BotHandoffRow(
 fun BotChangeTimelineCard(
     entry: BotChangeEntry,
     onJumpToPending: (() -> Unit)? = null,
+    onEditFirst: ((NewBotPrefill) -> Unit)? = null,
+    sessionId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -827,6 +850,10 @@ fun BotChangeTimelineCard(
         else -> colors.ink3
     }
 
+    val grants = entry.bot.grants.orEmpty()
+    val widerIndices = entry.proposer?.widerGrantIndices.orEmpty().toSet()
+    val widerThanProposer = widerIndices.isNotEmpty()
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -843,41 +870,444 @@ fun BotChangeTimelineCard(
         color = colors.card,
         border = BorderStroke(if (waiting) 1.dp else 0.5.dp, if (waiting) colors.attRing else colors.line),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            BotAvatarView(
-                avatar = entry.bot.avatar,
-                name = entry.bot.name,
-                size = 32.dp,
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = actionTitle,
-                    style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                BotAvatarView(
+                    avatar = entry.bot.avatar,
+                    name = entry.bot.name,
+                    size = 34.dp,
                 )
-                Text(
-                    text = statusText,
-                    style = KettuType.tag,
-                    color = statusTint,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = actionTitle,
+                        style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val proposerName = entry.proposer?.botName?.takeIf { it.isNotBlank() }
+                    if (proposerName != null) {
+                        Text(
+                            text = KettuStrings.tf("Proposed by %@", proposerName),
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (entry.outcome is BotChangeEntry.Outcome.Failed) {
+                        SelectionContainer {
+                            Text(
+                                text = statusText,
+                                style = KettuType.tag,
+                                color = statusTint,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = statusText,
+                            style = KettuType.tag,
+                            color = statusTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (widerThanProposer) {
+                    BotMiniTag(
+                        text = KettuStrings.t("Wider than proposer"),
+                        fg = colors.att,
+                        bg = colors.attTint,
+                        border = colors.attRing,
+                    )
+                }
+            }
+
+            if (grants.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.subtle)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    grants.take(4).forEach { grant ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            KettuIconView(
+                                icon = BotV2Labels.grantKindIcon(grant),
+                                size = 13.dp,
+                                tint = colors.ink2,
+                            )
+                            Text(
+                                text = BotV2Labels.grantTitle(grant),
+                                style = KettuType.facts,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            when (grant) {
+                                is sh.kettu.kit.model.BotGrant.Ssh -> BotSshLevelPill(grant.level)
+                                is sh.kettu.kit.model.BotGrant.Project -> BotGrantLevelPill(grant.level)
+                                is sh.kettu.kit.model.BotGrant.Folder -> BotGrantLevelPill(grant.level)
+                                is sh.kettu.kit.model.BotGrant.Computer -> BotGrantLevelPill(grant.level)
+                                is sh.kettu.kit.model.BotGrant.McpTool -> BotMiniTag(
+                                    text = KettuStrings.t("Always allow"),
+                                    fg = colors.control,
+                                    bg = colors.controlTint,
+                                )
+                            }
+                        }
+                    }
+                    if (grants.size > 4) {
+                        Text(
+                            text = KettuStrings.tf("+%lld more", (grants.size - 4).toLong()),
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                        )
+                    }
+                }
+            }
+
+            if (waiting && (onEditFirst != null && entry.action == BotChangeEntry.Action.CREATE || onJumpToPending != null)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onEditFirst != null && entry.action == BotChangeEntry.Action.CREATE) {
+                        Text(
+                            text = KettuStrings.t("Edit first"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.control,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.controlTint)
+                                .clickable {
+                                    onEditFirst(
+                                        NewBotPrefill(
+                                            name = entry.bot.name,
+                                            handle = entry.bot.handle,
+                                            description = entry.bot.description,
+                                            avatar = entry.bot.avatar,
+                                            agentId = entry.bot.agentId,
+                                            model = entry.bot.model,
+                                            effort = entry.bot.effort,
+                                            roleMarkdown = entry.bot.roleMarkdown.orEmpty(),
+                                            grants = grants,
+                                            changeRequestId = entry.id,
+                                            changeSessionId = sessionId,
+                                        ),
+                                    )
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (onJumpToPending != null) {
+                        Text(
+                            text = KettuStrings.t("Waiting below"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = colors.att,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Shared Bot sort menu and long-press action sheet (Home and Bots screens)
+// ============================================================================
+
+/**
+ * Dropdown sort switcher for Bot lists allowing users to choose between
+ * last conversation time and status priority while keeping pinned Bots on top.
+ */
+@Composable
+fun BotSortMenuButton(
+    sortMode: BotSortMode,
+    onSelectSortMode: (BotSortMode) -> Unit,
+    circularButtonSize: Dp? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    var expanded by remember { mutableStateOf(false) }
+    val sortLabel = KettuStrings.t("Sort bots")
+    val highlight = sortMode != BotSortMode.LastConversation
+
+    Box(modifier = modifier) {
+        if (circularButtonSize != null) {
+            Box(
+                modifier = Modifier
+                    .size(circularButtonSize)
+                    .semantics {
+                        contentDescription = sortLabel
+                        role = Role.Button
+                    }
+                    .clip(CircleShape)
+                    .background(colors.card)
+                    .border(0.5.dp, colors.line, CircleShape)
+                    .clickable { expanded = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = KettuIcon.Sort,
+                    size = if (circularButtonSize >= 38.dp) 16.dp else 15.dp,
+                    tint = if (highlight) colors.control else colors.ink,
                 )
             }
-            if (waiting && onJumpToPending != null) {
-                Text(
-                    text = KettuStrings.t("Waiting below"),
-                    style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                    color = colors.att,
+        } else {
+            Box(
+                modifier = Modifier
+                    .semantics {
+                        contentDescription = sortLabel
+                        role = Role.Button
+                    }
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { expanded = true }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = KettuIcon.Sort,
+                    size = 15.dp,
+                    tint = if (highlight) colors.control else colors.ink3,
                 )
             }
         }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.raised,
+        ) {
+            BotSortChoiceItem(
+                icon = KettuIcon.Clock,
+                label = KettuStrings.t("Last conversation"),
+                selected = sortMode == BotSortMode.LastConversation,
+                onClick = {
+                    onSelectSortMode(BotSortMode.LastConversation)
+                    expanded = false
+                },
+            )
+            BotSortChoiceItem(
+                icon = KettuIcon.Activity,
+                label = KettuStrings.t("Status priority"),
+                selected = sortMode == BotSortMode.StatusPriority,
+                onClick = {
+                    onSelectSortMode(BotSortMode.StatusPriority)
+                    expanded = false
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun BotSortChoiceItem(
+    icon: KettuIcon,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = Palette.colors
+    DropdownMenuItem(
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.width(196.dp),
+            ) {
+                KettuIconView(icon = icon, size = 15.dp, tint = colors.ink2)
+                Text(
+                    text = label,
+                    style = KettuType.buttonSmall,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (selected) {
+                    KettuIconView(icon = KettuIcon.Check, size = 15.dp, tint = colors.control)
+                }
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+/**
+ * Long-press context action sheet for a Bot row or card (Pin/Unpin, Open chat, Channels, Edit, Pause/Resume, Delete).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BotActionSheet(
+    item: ScopedBotItem,
+    onDismiss: () -> Unit,
+    onTogglePin: () -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenChannels: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
+    onTogglePaused: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+) {
+    val colors = Palette.colors
+    val bot = item.bot
+    val isOnline = item.hostState.linkVisual == HostLinkVisual.Online
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.card,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                BotAvatarView(
+                    avatar = bot.avatar,
+                    name = bot.name,
+                    size = 34.dp,
+                    botId = bot.id,
+                    host = item.host,
+                    status = bot.effectiveStatus,
+                    showStatusDot = true,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = bot.name,
+                        style = KettuType.navTitle,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (bot.handle.isNotBlank()) {
+                        Text(
+                            text = "@${bot.handle}",
+                            style = KettuType.tag.copy(fontFamily = KettuMonoFont),
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+
+            BotSheetActionRow(
+                icon = if (item.isPinned) KettuIcon.Unpin else KettuIcon.Pin,
+                label = if (item.isPinned) KettuStrings.t("Unpin Bot") else KettuStrings.t("Pin Bot"),
+                iconTint = if (item.isPinned) colors.ink2 else colors.usageOrange,
+                onClick = {
+                    onTogglePin()
+                    onDismiss()
+                },
+            )
+            BotSheetActionRow(
+                icon = KettuIcon.Chat,
+                label = KettuStrings.t("Open chat"),
+                onClick = {
+                    onDismiss()
+                    onOpenChat()
+                },
+            )
+            if (onOpenChannels != null) {
+                BotSheetActionRow(
+                    icon = KettuIcon.Plug,
+                    label = KettuStrings.t("Channels"),
+                    onClick = {
+                        onDismiss()
+                        onOpenChannels()
+                    },
+                )
+            }
+            if (isOnline && onEdit != null) {
+                BotSheetActionRow(
+                    icon = KettuIcon.Edit,
+                    label = KettuStrings.t("Edit Bot"),
+                    onClick = {
+                        onDismiss()
+                        onEdit()
+                    },
+                )
+            }
+            if (isOnline && onTogglePaused != null) {
+                BotSheetActionRow(
+                    icon = if (bot.paused) KettuIcon.Play else KettuIcon.Pause,
+                    label = if (bot.paused) KettuStrings.t("Resume Bot") else KettuStrings.t("Pause Bot"),
+                    onClick = {
+                        onTogglePaused()
+                        onDismiss()
+                    },
+                )
+            }
+            if (isOnline && onDelete != null) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colors.lineSubtle,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                BotSheetActionRow(
+                    icon = KettuIcon.Trash,
+                    label = KettuStrings.t("Delete Bot"),
+                    iconTint = colors.dangerStrong,
+                    textColor = colors.dangerStrong,
+                    onClick = {
+                        onDismiss()
+                        onDelete()
+                    },
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun BotSheetActionRow(
+    icon: KettuIcon,
+    label: String,
+    iconTint: Color = Palette.colors.ink2,
+    textColor: Color = Palette.colors.ink,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        KettuIconView(icon = icon, size = 18.dp, tint = iconTint)
+        Text(text = label, style = KettuType.body, color = textColor)
     }
 }

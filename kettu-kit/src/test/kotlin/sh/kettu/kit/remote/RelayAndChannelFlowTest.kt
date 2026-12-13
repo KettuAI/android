@@ -196,25 +196,29 @@ class RelayAndChannelFlowTest {
         val direct = PathRef("direct 192.168.1.8 47821", relay = false)
         val relay = PathRef("relay https://relay.kettu.sh", relay = true)
 
-        // 直连 110ms vs 中继 100ms：因直连享有 1.2x 优先系数（110/1.2 = 91.7 < 100），直连排在前面
+        // Direct 110ms (score 38.5 / 1.2 = 32.08) vs relay 100ms (score 35.0): direct ranks first.
         times.sample(direct.key, 110.0)
         times.sample(relay.key, 100.0)
         assertEquals(listOf(direct, relay), times.rank(listOf(relay, direct)))
-        // 差距不够明显（110 > 100 * 0.7），不抖动切换
+        // Composite score gain is too small (35.0 - 32.08 < 25.0) -> do not churn.
         assertFalse(times.shouldMove(from = relay, to = direct, failing = false))
 
-        // 直连变为 60ms（<= 100 * 0.7），触发切换
+        // Direct 60ms (score 21.0 / 1.2 = 17.5) still has gain 17.5 < MIN_MOVE_GAIN (25.0) -> hold.
         repeat(5) { times.sample(direct.key, 60.0) }
+        assertFalse(times.shouldMove(from = relay, to = direct, failing = false))
+
+        // Direct 10ms (score 3.5 / 1.2 = 2.92): ratio <= 0.7 and gain 32.08 >= 25.0 -> switch.
+        repeat(5) { times.sample(direct.key, 10.0) }
         assertTrue(times.shouldMove(from = relay, to = direct, failing = false))
 
-        // 突发慢 ping（> 2x 中位数）触发重测信号
-        assertTrue(times.sample(direct.key, 150.0))
+        // Sudden slow ping (> 2x median) triggers a re-compare signal.
+        assertTrue(times.sample(direct.key, 50.0))
 
-        // 连续两次失败后评分翻倍 4x，中继反超直连
+        // Two recent failures add fixed-step penalty (+240) so relay overtakes direct.
         times.failed(direct.key, atMs = now)
         times.failed(direct.key, atMs = now)
         assertEquals(listOf(relay, direct), times.rank(listOf(direct, relay), atMs = now))
-        // 超过 10 分钟失败窗口后恢复
+        // After the 10-minute failure window expires, direct ranks ahead again.
         now += PathTimes.FAILURE_WINDOW_MS + 1
         assertEquals(listOf(direct, relay), times.rank(listOf(direct, relay), atMs = now))
     }
@@ -303,13 +307,13 @@ class RelayAndChannelFlowTest {
             }
 
             val fastTiming = RemoteChannel.Timing(
-                attemptMs = 3_000L,
-                pairingMs = 5_000L,
-                reconnectingMs = 2_000L,
+                attemptMs = 5_000L,
+                pairingMs = 8_000L,
+                reconnectingMs = 5_000L,
                 backoffMs = 50L,
                 maxBackoffMs = 200L,
-                quietMs = 1_000L,
-                answerMs = 500L,
+                quietMs = 10_000L,
+                answerMs = 5_000L,
             )
 
             val code = PairingCode.create(hostKey.publicKey, secret, listOf(addr))
@@ -360,6 +364,10 @@ class RelayAndChannelFlowTest {
             }
             currentHostTransport?.close()
             resumedSignal.await()
+            // RemoteChannel emits Resumed just before transitioning connectionState to Online.
+            withTimeout(5_000L) {
+                channel.connectionState.first { it == ConnectionState.Online }
+            }
             assertEquals(ConnectionState.Online, channel.connectionState.value)
             assertEquals(2, receivedHellos.size)
             assertNull(receivedHellos[1]["device"])
@@ -651,7 +659,7 @@ class RelayAndChannelFlowTest {
             val paired = channel.pair()
             assertEquals("OwnRelayMac", paired.name)
             assertEquals(relayA, paired.relay)
-            assertEquals(HostReach.Relay(originA, null), channel.reachState.value)
+            assertEquals(HostReach.Relay(originA, null, own = true), channel.reachState.value)
             assertEquals(1, dialedCalls.size)
             assertEquals(pinA, dialedCalls[0].second)
             assertFalse(dialedCalls[0].third.contains("token"), "自建中继 connect 消息绝不能携带 token")
@@ -673,7 +681,7 @@ class RelayAndChannelFlowTest {
 
             val reachedB = async {
                 withTimeout(4_000L) {
-                    channel.reachState.first { it == HostReach.Relay(originB, null) }
+                    channel.reachState.first { it == HostReach.Relay(originB, null, own = true) }
                 }
             }
             currentHostTransport?.close()

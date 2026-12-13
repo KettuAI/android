@@ -28,6 +28,7 @@ import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectMcpEntry
 import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.QueuedComments
+import sh.kettu.kit.model.SessionProviderArg
 import sh.kettu.kit.model.SessionSnapshot
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.UserContent
@@ -141,6 +142,7 @@ class HostClient(
         parentId: String? = null,
         worktree: NewWorktree? = null,
         role: String? = null,
+        provider: SessionProviderArg? = null,
     ): SessionSummary {
         val params = buildJsonObject {
             put("agentId", agentId)
@@ -151,20 +153,27 @@ class HostClient(
             if (parentId != null) put("parentId", parentId)
             if (worktree != null) put("worktree", worktree.toJson())
             if (role != null) put("role", role)
+            if (provider != null) put("provider", provider.toJsonElement())
         }
         return call("sessions.create", params)
     }
 
-    /** 打开当前连接的预热会话，拉取对应配置项并替换此前预热会话。 */
+    /** Opens this connection's prepared session to fetch live model-specific config options. */
     suspend fun prepareSession(
         agentId: String,
         projectPath: String?,
         options: Map<String, ConfigValue> = emptyMap(),
+        parentId: String? = null,
+        replace: Boolean = false,
+        provider: SessionProviderArg? = null,
     ): SessionSummary {
         val params = buildJsonObject {
             put("agentId", agentId)
             put("projectPath", projectPath?.let { JsonPrimitive(it) } ?: JsonNull)
+            if (parentId != null) put("parentId", parentId)
             if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
+            if (replace) put("replace", true)
+            if (provider != null) put("provider", provider.toJsonElement())
         }
         return call("sessions.prepare", params)
     }
@@ -192,8 +201,14 @@ class HostClient(
         ModelJson.decodeFromJsonElement(raw)
     }
 
-    suspend fun snapshot(sessionId: String): SessionSnapshot =
-        call("sessions.snapshot", buildJsonObject { put("sessionId", sessionId) })
+    suspend fun snapshot(sessionId: String, from: Int? = null): SessionSnapshot =
+        call(
+            "sessions.snapshot",
+            buildJsonObject {
+                put("sessionId", sessionId)
+                if (from != null) put("from", from)
+            },
+        )
 
     /** 读取单条完整条目 JSON（用于展开摘要化的工具调用内容）。 */
     suspend fun entry(sessionId: String, entryId: String): JsonObject =
@@ -437,6 +452,7 @@ class HostClient(
         content: List<UserContent>,
         options: Map<String, ConfigValue> = emptyMap(),
         summarize: Boolean = false,
+        provider: SessionProviderArg? = null,
     ) {
         send("sessions.switchAgent", buildJsonObject {
             put("sessionId", sessionId)
@@ -444,6 +460,7 @@ class HostClient(
             put("content", ModelJson.encodeToJsonElement(content))
             if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
             if (summarize) put("summarize", true)
+            if (provider != null) put("provider", provider.toJsonElement())
         })
     }
 

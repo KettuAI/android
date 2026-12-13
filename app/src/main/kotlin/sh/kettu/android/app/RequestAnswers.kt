@@ -1,7 +1,9 @@
 package sh.kettu.android.app
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,32 +13,55 @@ import kotlinx.serialization.SerializationException
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.answerBrowserOrigin
 import sh.kettu.kit.client.answerBotChange
+import sh.kettu.kit.client.answerBotChannelReply
+import sh.kettu.kit.client.answerBotSshAccess
+import sh.kettu.kit.client.answerBotTargetAccess
 import sh.kettu.kit.client.answerComputerApp
 import sh.kettu.kit.client.answerControlAsk
+import sh.kettu.kit.client.answerDecision
+import sh.kettu.kit.client.answerMcpChange
 import sh.kettu.kit.client.answerMemory
 import sh.kettu.kit.client.answerProjectHooks
 import sh.kettu.kit.client.answerPublish
 import sh.kettu.kit.client.answerReport
+import sh.kettu.kit.client.answerRoutineChange
 import sh.kettu.kit.client.answerSettingsChange
+import sh.kettu.kit.client.answerSshAccess
+import sh.kettu.kit.client.answerSshExec
+import sh.kettu.kit.client.answerSshRollout
 import sh.kettu.kit.client.answerSurfaceAccess
 import sh.kettu.kit.client.answerWorkflowSuggestion
+import sh.kettu.kit.client.botDeliveryAction
 import sh.kettu.kit.client.declineComputerSetup
+import sh.kettu.kit.client.declineFileAccess
 import sh.kettu.kit.client.genUiDismiss
 import sh.kettu.kit.client.respondWithValues
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.BotChangeEntry
+import sh.kettu.kit.model.BotDeliveryAction
+import sh.kettu.kit.model.BotGrantLevel
+import sh.kettu.kit.model.BotHostProjectMode
+import sh.kettu.kit.model.BotSshAccessDecision
+import sh.kettu.kit.model.BotSshGrantLevel
+import sh.kettu.kit.model.BotTargetAccessDecision
 import sh.kettu.kit.model.ControlAskEntry
+import sh.kettu.kit.model.DecisionAnswerKind
 import sh.kettu.kit.model.DeviceAccessEntry
 import sh.kettu.kit.model.FormValue
 import sh.kettu.kit.model.HostRequestEntry
 import sh.kettu.kit.model.MarketPublishEntry
+import sh.kettu.kit.model.McpChangeEntry
 import sh.kettu.kit.model.PendingPermission
 import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.ProjectHooksEntry
 import sh.kettu.kit.model.ProjectMcpEntry
 import sh.kettu.kit.model.QuestionAnswer
+import sh.kettu.kit.model.RoutineChangeEntry
 import sh.kettu.kit.model.SettingsChangeEntry
+import sh.kettu.kit.model.SshAccessDecision
+import sh.kettu.kit.model.SshExecDecision
+import sh.kettu.kit.model.SshRolloutDecision
 import sh.kettu.kit.model.SurfaceAccessEntry
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
@@ -94,11 +119,69 @@ class RequestAnswerer(
         request: ThreadRequest,
         decision: String,
         payload: Map<String, Any?> = emptyMap(),
+        skipVerification: Boolean = false,
+        fallbackOnRestricted: (suspend () -> Any?)? = null,
+        onRestrictedFailure: (() -> Unit)? = null,
         onFailed: (String) -> Unit = {},
+        onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
     ): Boolean {
         val call = answerCall(sessionId, request, decision, payload) ?: return false
-        return send(sessionId, request.answerKey, answerAllows(request, decision, payload), call, onFailed, onAnswered)
+        return send(
+            sessionId = sessionId,
+            requestId = request.answerKey,
+            allows = answerAllows(request, decision, payload),
+            call = call,
+            skipVerification = skipVerification,
+            fallbackOnRestricted = fallbackOnRestricted,
+            onRestrictedFailure = onRestrictedFailure,
+            onFailed = onFailed,
+            onSettled = onSettled,
+            onAnswered = onAnswered,
+        )
+    }
+
+    /**
+     * Answers [request] while tracking optimistic hide/error state under [trackingSessionId]:
+     * sends the RPC to [targetClient]/[targetSessionId], and if the host rejects with `restricted`
+     * (older host predating `#4795`), transparently retries via [fallbackClient]/[fallbackSessionId]
+     * or triggers [onRestrictedFailure] so the caller can show a one-tap Bot chat fallback banner.
+     */
+    fun answerWithFallback(
+        trackingSessionId: String,
+        targetSessionId: String,
+        targetClient: HostClient = client,
+        request: ThreadRequest,
+        decision: String,
+        payload: Map<String, Any?> = emptyMap(),
+        fallbackClient: HostClient? = null,
+        fallbackSessionId: String? = null,
+        skipVerification: Boolean = false,
+        onRestrictedFailure: (() -> Unit)? = null,
+        onFailed: (String) -> Unit = {},
+        onSettled: () -> Unit = {},
+        onAnswered: (Any?) -> Unit = {},
+    ): Boolean {
+        val primaryCall = answerCall(targetSessionId, request, decision, payload) ?: return false
+        val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
+            answerCall(fallbackSessionId, request, decision, payload)?.let { fn ->
+                suspend { fn(fallbackClient) }
+            }
+        } else {
+            null
+        }
+        return send(
+            sessionId = trackingSessionId,
+            requestId = request.answerKey,
+            allows = answerAllows(request, decision, payload),
+            call = { primaryCall(targetClient) },
+            skipVerification = skipVerification,
+            fallbackOnRestricted = fallbackCall,
+            onRestrictedFailure = onRestrictedFailure,
+            onFailed = onFailed,
+            onSettled = onSettled,
+            onAnswered = onAnswered,
+        )
     }
 
     /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. */
@@ -107,14 +190,18 @@ class RequestAnswerer(
         requestId: String,
         allows: Boolean,
         call: suspend (HostClient) -> Any?,
+        skipVerification: Boolean = false,
+        fallbackOnRestricted: (suspend () -> Any?)? = null,
+        onRestrictedFailure: (() -> Unit)? = null,
         onFailed: (String) -> Unit = {},
+        onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
     ): Boolean {
         val key = sessionId to requestId
         if (!sending.add(key)) return false
         scope.launch {
             try {
-                if (allows && !mayAllow()) return@launch
+                if (allows && !skipVerification && !mayAllow()) return@launch
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
                 val result = try {
                     call(client)
@@ -124,6 +211,28 @@ class RequestAnswerer(
                 } catch (e: Throwable) {
                     // Answered first on another device, or ended: nothing waits for this answer any more.
                     if (e is HostRpcException && e.code == "not_found") return@launch
+                    if (e is HostRpcException && e.code == "restricted") {
+                        if (fallbackOnRestricted != null) {
+                            try {
+                                val fallbackResult = fallbackOnRestricted()
+                                answered(sessionId)
+                                onAnswered(fallbackResult)
+                                return@launch
+                            } catch (fe: CancellationException) {
+                                edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
+                                throw fe
+                            } catch (fe: Throwable) {
+                                if (fe is HostRpcException && fe.code == "not_found") return@launch
+                                onRestrictedFailure?.invoke()
+                                val words = failureWords(fe, computerName())
+                                edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
+                                onFailed(words)
+                                return@launch
+                            }
+                        } else {
+                            onRestrictedFailure?.invoke()
+                        }
+                    }
                     val words = failureWords(e, computerName())
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
                     onFailed(words)
@@ -133,6 +242,7 @@ class RequestAnswerer(
                 onAnswered(result)
             } finally {
                 sending.remove(key)
+                onSettled()
             }
         }
         return true
@@ -156,6 +266,11 @@ val ThreadRequest.answerKey: String
         is ThreadRequest.Questions -> permission.requestId
         is ThreadRequest.PlanApproval -> permission.requestId
         is ThreadRequest.Elicitation -> permission.requestId
+        is ThreadRequest.BotWorkRequest -> entry.permission?.requestId ?: id
+        // 同一 ssh_exec 条目会先后经历 exec 审批与 rollout 试跑确认，必须使用不同键防止第二阶段被误隐藏
+        is ThreadRequest.SshExec -> "${entry.id}:exec"
+        is ThreadRequest.SshRollout -> "${entry.id}:rollout"
+        is ThreadRequest.FileAccess -> "file_access:${entry.id}"
         else -> id
     }
 
@@ -196,6 +311,10 @@ internal fun answerCall(
     is ThreadRequest.ProjectMcp -> {
         val choice = projectMcpChoice(decision)
         ({ client -> client.answerProjectMcp(sessionId, request.entry.id, choice) })
+    }
+    is ThreadRequest.McpChange -> {
+        val mcpDecision = mcpChangeDecision(decision)
+        ({ client -> client.answerMcpChange(sessionId, request.entry.id, mcpDecision) })
     }
     is ThreadRequest.HostAccess -> when (request.entry.subject) {
         is HostRequestEntry.Subject.Site -> {
@@ -272,7 +391,77 @@ internal fun answerCall(
             BotChangeEntry.Decision.DECLINE
         }
         val keepSessions = payload["keepSessions"] as? Boolean
-        ({ client -> client.answerBotChange(sessionId, request.entry.id, botDecision, keepSessions) })
+        val createdBotId = payload["createdBotId"] as? String
+        ({ client -> client.answerBotChange(sessionId, request.entry.id, botDecision, keepSessions, createdBotId) })
+    }
+    is ThreadRequest.BotTargetAccess -> {
+        val targetDecision = BotTargetAccessDecision.fromRaw(decision) ?: BotTargetAccessDecision.DECLINE
+        val projectMode = payload["projectMode"] as? BotHostProjectMode
+        val projectPaths = (payload["projectPaths"] as? List<*>)?.filterIsInstance<String>()
+        val level = payload["level"] as? BotGrantLevel
+        val registerProject = payload["registerProject"] as? Boolean
+        ({ client ->
+            client.answerBotTargetAccess(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = targetDecision,
+                projectMode = projectMode,
+                projectPaths = projectPaths,
+                level = level,
+                registerProject = registerProject,
+            )
+        })
+    }
+    is ThreadRequest.BotSshAccess -> {
+        val sshDecision = BotSshAccessDecision.fromRaw(decision) ?: BotSshAccessDecision.DECLINE
+        val level = payload["level"] as? BotSshGrantLevel
+        ({ client ->
+            client.answerBotSshAccess(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = sshDecision,
+                level = level,
+            )
+        })
+    }
+    is ThreadRequest.BotChannelReply -> {
+        val send = decision == "send" || decision == "allow"
+        val text = payload["text"] as? String
+        ({ client -> client.answerBotChannelReply(request.entry.botId, request.entry.replyId, send, text) })
+    }
+    is ThreadRequest.BotWorkRequest -> {
+        val permission = request.entry.permission
+        if (permission != null && sessionId.isNotBlank()) {
+            // 主机协议要求升级的工作会话权限必须提交至 Bot 主对话 sessionId，由主对话所属主机转发（含跨机）
+            when {
+                !permission.questions.isNullOrEmpty() -> {
+                    val answers = (payload["answers"] as? List<*>)?.filterIsInstance<QuestionAnswer>() ?: emptyList()
+                    ({ client -> client.respondToQuestions(sessionId, permission.requestId, answers) })
+                }
+                permission.elicitation != null -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val values = payload["values"] as? Map<String, FormValue>
+                    if (values != null) {
+                        ({ client -> client.respondWithValues(sessionId, permission.requestId, values) })
+                    } else {
+                        permissionCall(sessionId, permission, decision, payload)
+                    }
+                }
+                else -> permissionCall(sessionId, permission, decision, payload)
+            }
+        } else {
+            null
+        }
+    }
+    is ThreadRequest.BotDelivery -> {
+        val action = BotDeliveryAction.fromRaw(decision)
+        action?.let { chosen ->
+            { client -> client.botDeliveryAction(request.entry.requestId, chosen) }
+        }
+    }
+    is ThreadRequest.RoutineChange -> {
+        val routineDecision = routineChangeDecision(decision)
+        ({ client -> client.answerRoutineChange(sessionId, request.entry.id, routineDecision) })
     }
     is ThreadRequest.GenUi -> {
         if (decision == "dismiss") {
@@ -280,6 +469,65 @@ internal fun answerCall(
         } else {
             null
         }
+    }
+    is ThreadRequest.SshAccess -> {
+        val sshDecision = SshAccessDecision.fromRaw(decision) ?: SshAccessDecision.DENY
+        val duration = (payload["durationMinutes"] as? Number)?.toInt()
+        ({ client ->
+            client.answerSshAccess(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = sshDecision,
+                durationMinutes = if (sshDecision != SshAccessDecision.DENY) duration else null,
+            )
+        })
+    }
+    is ThreadRequest.SshExec -> {
+        val execDecision = SshExecDecision.fromRaw(decision) ?: SshExecDecision.DENY
+        val canary = payload["canary"] as? Boolean
+        val canaryAlias = payload["canaryAlias"] as? String
+        ({ client ->
+            client.answerSshExec(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = execDecision,
+                canary = if (execDecision == SshExecDecision.RUN) canary else null,
+                canaryAlias = if (execDecision == SshExecDecision.RUN) canaryAlias else null,
+            )
+        })
+    }
+    is ThreadRequest.SshRollout -> {
+        val rolloutDecision = SshRolloutDecision.fromRaw(decision) ?: SshRolloutDecision.STOP
+        ({ client ->
+            client.answerSshRollout(
+                sessionId = sessionId,
+                entryId = request.entry.id,
+                decision = rolloutDecision,
+            )
+        })
+    }
+    is ThreadRequest.Decision -> {
+        val kind = DecisionAnswerKind.fromRaw(decision)
+        val optionId = (payload["optionId"] as? String)?.takeIf { it.isNotBlank() }
+        val note = (payload["note"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        if (kind == DecisionAnswerKind.PICK && optionId == null) {
+            null
+        } else if (kind == DecisionAnswerKind.REVISE && note == null) {
+            null
+        } else {
+            ({ client ->
+                client.answerDecision(
+                    sessionId = sessionId,
+                    entryId = request.entry.id,
+                    kind = kind,
+                    optionId = optionId,
+                    note = note,
+                )
+            })
+        }
+    }
+    is ThreadRequest.FileAccess -> {
+        ({ client -> client.declineFileAccess(sessionId, request.entry.id) })
     }
 }
 
@@ -307,7 +555,8 @@ internal fun failureWords(error: Throwable, computer: String): String {
     return when {
         error.code == "offline" -> KettuStrings.tf("%@ isn't connected. Try again once it's back.", computer)
         error.code == "host_restarted" -> KettuStrings.tf("The connection to %@ dropped. Try again once it's back.", computer)
-        error.code == "unknown_method" -> KettuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
+        error.code == "unknown_method" || error.code == "method_not_found" ->
+            KettuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
         error.code == "busy" && error.message.isBlank() ->
             KettuStrings.tf("%@ is busy with this right now. Try again in a moment.", computer)
         error.message.isNotBlank() -> error.message
@@ -330,6 +579,7 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
                 optionAllows(request.permission.options, permissionOptionId(request.permission.options, decision, payload))
         is ThreadRequest.DeviceAccess -> deviceAccessChoice(decision) != DeviceAccessEntry.Choice.DENY
         is ThreadRequest.ProjectMcp -> projectMcpChoice(decision) != ProjectMcpEntry.Choice.SKIP
+        is ThreadRequest.McpChange -> mcpChangeDecision(decision) == McpChangeEntry.Decision.CONFIRM
         is ThreadRequest.ProjectHooks -> projectHooksChoice(decision) != ProjectHooksEntry.Choice.SKIP
         is ThreadRequest.HostAccess -> when (request.entry.subject) {
             is HostRequestEntry.Subject.Site -> siteChoice(decision) != HostRequestEntry.SiteChoice.DENY
@@ -339,6 +589,22 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         is ThreadRequest.SettingsChange -> settingsDecision(decision) == SettingsChangeEntry.Decision.CHANGE
         is ThreadRequest.SurfaceAccess -> surfaceChoice(decision) == SurfaceAccessEntry.Choice.ALLOW
         is ThreadRequest.BotChange -> decision == "confirm" || decision == "allow"
+        is ThreadRequest.BotTargetAccess -> decision == "allow_once" || decision == "allow_permanent"
+        is ThreadRequest.BotSshAccess -> decision == "allow_once" || decision == "allow_permanent"
+        is ThreadRequest.BotChannelReply -> decision == "send" || decision == "allow"
+        is ThreadRequest.BotWorkRequest -> request.entry.permission?.let { perm ->
+            when {
+                !perm.questions.isNullOrEmpty() -> false
+                perm.elicitation != null -> payload["values"] != null ||
+                    optionAllows(perm.options, permissionOptionId(perm.options, decision, payload))
+                else -> optionAllows(perm.options, permissionOptionId(perm.options, decision, payload))
+            }
+        } == true
+        is ThreadRequest.RoutineChange -> routineChangeDecision(decision) == RoutineChangeEntry.Decision.CONFIRM
+        is ThreadRequest.SshAccess -> decision == "allow" || decision == "allow_readonly"
+        is ThreadRequest.SshExec -> decision == "run"
+        is ThreadRequest.SshRollout -> decision == "continue"
+        is ThreadRequest.BotDelivery,
         is ThreadRequest.Questions,
         is ThreadRequest.MemoryProposal,
         is ThreadRequest.ControlStep,
@@ -346,6 +612,8 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         is ThreadRequest.MarketPublish,
         is ThreadRequest.WorkflowProposal,
         is ThreadRequest.GenUi,
+        is ThreadRequest.Decision,
+        is ThreadRequest.FileAccess,
         -> false
     }
 
@@ -404,3 +672,103 @@ internal fun settingsDecision(decision: String): SettingsChangeEntry.Decision =
 
 internal fun surfaceChoice(decision: String): SurfaceAccessEntry.Choice =
     if (decision == "allow") SurfaceAccessEntry.Choice.ALLOW else SurfaceAccessEntry.Choice.DENY
+
+internal fun routineChangeDecision(decision: String): RoutineChangeEntry.Decision =
+    if (decision == "confirm" || decision == "allow") {
+        RoutineChangeEntry.Decision.CONFIRM
+    } else {
+        RoutineChangeEntry.Decision.DECLINE
+    }
+
+/**
+ * Builds the exact decision and payload a permission card's Allow once or Deny button sends.
+ */
+internal fun batchPermissionAnswerSpec(
+    permission: PendingPermission,
+    allow: Boolean,
+): Pair<String, Map<String, Any?>> {
+    val options = permission.options
+    if (allow) {
+        val opt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
+            ?: options.firstOrNull { it.kind.allows }
+        val decision = opt?.kind?.rawValue ?: "allow_once"
+        val payload = if (opt != null) mapOf<String, Any?>("optionId" to opt.id) else emptyMap()
+        return decision to payload
+    }
+    val opt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
+        ?: options.firstOrNull { !it.kind.allows }
+    val decision = opt?.kind?.rawValue ?: "reject_once"
+    val payload = if (opt != null) mapOf<String, Any?>("optionId" to opt.id) else emptyMap()
+    return decision to payload
+}
+
+/** One selected safe permission targeted by an Overview Inbox batch action. */
+internal data class BatchPermissionTarget(
+    val entryId: String,
+    val sessionId: String,
+    val request: ThreadRequest.Permission,
+    val answerer: RequestAnswerer,
+    val onAnswered: () -> Unit = {},
+)
+
+/** Outcome of dispatching a batch Allow once / Deny across selected permissions. */
+internal data class BatchPermissionDispatch(
+    val verified: Boolean,
+    val dispatchedIds: List<String>,
+    val failedIds: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Dispatches Allow once or Deny for every target in [targets] and awaits settlement.
+ * When [allow] is true, [verifyBatchAllow] runs once before any request is sent and covers the
+ * entire batch; denying never prompts. Each target uses its own host's [RequestAnswerer] so
+ * failures stay in the list with their per-request error message.
+ */
+internal suspend fun executeBatchPermissionAnswers(
+    targets: List<BatchPermissionTarget>,
+    allow: Boolean,
+    verifyBatchAllow: suspend () -> Boolean,
+    onItemFailed: (entryId: String, reason: String) -> Unit = { _, _ -> },
+): BatchPermissionDispatch {
+    if (targets.isEmpty()) return BatchPermissionDispatch(verified = true, dispatchedIds = emptyList())
+    if (allow && !verifyBatchAllow()) {
+        return BatchPermissionDispatch(verified = false, dispatchedIds = emptyList())
+    }
+    val dispatched = mutableListOf<String>()
+    val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
+    val pending = mutableListOf<CompletableDeferred<Unit>>()
+    for (target in targets) {
+        val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow)
+        val done = CompletableDeferred<Unit>()
+        val started = target.answerer.answer(
+            sessionId = target.sessionId,
+            request = target.request,
+            decision = decision,
+            payload = payload,
+            skipVerification = allow,
+            onFailed = { reason ->
+                failed[target.entryId] = reason
+                onItemFailed(target.entryId, reason)
+            },
+            onAnswered = { target.onAnswered() },
+            onSettled = { done.complete(Unit) },
+        )
+        if (started) {
+            dispatched += target.entryId
+            pending += done
+        }
+    }
+    pending.awaitAll()
+    return BatchPermissionDispatch(
+        verified = true,
+        dispatchedIds = dispatched,
+        failedIds = failed.toMap(),
+    )
+}
+
+internal fun mcpChangeDecision(decision: String): McpChangeEntry.Decision =
+    if (decision == "confirm" || decision == "allow") {
+        McpChangeEntry.Decision.CONFIRM
+    } else {
+        McpChangeEntry.Decision.DECLINE
+    }

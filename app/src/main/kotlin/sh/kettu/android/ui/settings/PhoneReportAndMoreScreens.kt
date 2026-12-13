@@ -3,7 +3,6 @@ package sh.kettu.android.ui.settings
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -30,7 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +64,14 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.AppUpdateState
 import sh.kettu.android.system.CrashReports
+import sh.kettu.android.system.MAX_REPORT_SCREENSHOTS
+import sh.kettu.android.system.ReportScreenshotAttachment
+import sh.kettu.android.system.ReportScreenshotError
+import sh.kettu.android.system.ReportScreenshotException
+import sh.kettu.android.system.formatReportScreenshotBatchNotice
+import sh.kettu.android.system.loadAndCompressReportScreenshot
+import sh.kettu.android.system.planReportScreenshotSelection
+import sh.kettu.android.system.removeReportScreenshot
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -71,15 +79,19 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.rememberThemeStore
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.ConnectionStatusDot
+import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.requests.formatProblemReportFailure
 import sh.kettu.kit.account.AccountNetworkException
 import sh.kettu.kit.account.AccountNotSignedInException
@@ -407,8 +419,13 @@ internal fun WhatsNewSettingsSubScreen(
                 ),
                 WhatsNewHighlight(
                     icon = KettuIcon.Appearance,
-                    title = "7-step text size, 6 app icons & instant language switch",
-                    detail = "System/Light/Dark appearance previews, live 7-step text scaling, 6 launcher icons, and instant English / Simplified Chinese switching without restarting.",
+                    title = "Dynamic themes, 7-step text size, 15 app icons & instant language switch",
+                    detail = "Sync custom light/dark themes from your computer, pick Classic or Origami launcher icons, scale text across 7 steps, and switch languages without restarting.",
+                ),
+                WhatsNewHighlight(
+                    icon = KettuIcon.Server,
+                    title = "Model Providers, SSH Servers & owner-editable Remote Access",
+                    detail = "Manage custom AI model providers, inspect and trust SSH host-key fingerprints, approve encrypted Cloud Sync items, and configure remote access directly from your phone.",
                 ),
             )
         }
@@ -514,18 +531,19 @@ internal fun AboutSettingsSubScreen(
     app: AppModel,
     activity: AppCompatActivity,
     onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val _lang = LocalLanguageVersion.current
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val updateState by app.updater.state.collectAsState()
     val availableUpdate by app.updater.availableRelease.collectAsState()
+    val themeState by rememberThemeStore().state.collectAsState()
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
     val zh = KettuStrings.isChinese()
 
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
-    var showLicensesDialog by remember { mutableStateOf(false) }
 
     val hostVersions = remember(ui.hosts) {
         ui.hosts.mapNotNull { it.state.value.version?.takeIf { v -> v.isNotBlank() } }.distinct()
@@ -536,7 +554,7 @@ internal fun AboutSettingsSubScreen(
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("OS: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("ABI: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
-        appendLine("Language: ${ui.language} | Appearance: ${ui.appearance.key}")
+        appendLine("Language: ${ui.language} | Appearance: ${ui.appearance.key} | Theme: ${themeState.activeThemeName}")
         appendLine("Local mode: ${ui.localMode} | Relay enabled: ${ui.relayEnabled}")
         appendLine("Signed in: ${accountStatus is AccountStatus.SignedIn}")
         appendLine("Paired computers: ${ui.hosts.size}" + if (hostVersions.isNotEmpty()) " (host versions: ${hostVersions.joinToString(", ")})" else "")
@@ -635,9 +653,8 @@ internal fun AboutSettingsSubScreen(
                         trailing = when {
                             updateState is AppUpdateState.Checking || updateState is AppUpdateState.Verifying -> {
                                 {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
+                                    DotMatrix(
+                                        size = 14.dp,
                                         color = colors.control,
                                     )
                                 }
@@ -712,10 +729,10 @@ internal fun AboutSettingsSubScreen(
                     )
                     SettingsRowDivider()
                     SettingsItemRow(
-                        title = if (KettuStrings.isChinese()) "开源协议与致谢" else "Open source licenses",
+                        title = KettuStrings.t("Acknowledgements"),
                         icon = KettuIcon.Doc,
                         showChevron = true,
-                        onClick = { showLicensesDialog = true },
+                        onClick = { onNavigate(AppRoute.YouPage(YouSubPage.Acknowledgements)) },
                     )
                 }
             }
@@ -758,66 +775,102 @@ internal fun AboutSettingsSubScreen(
         }
     }
 
-    if (showLicensesDialog) {
-        val licenses = listOf(
-            "Jetpack Compose & AndroidX" to "Apache-2.0",
-            "Kotlin Coroutines & Serialization" to "Apache-2.0",
-            "OkHttp" to "Apache-2.0",
-            "Coil" to "Apache-2.0",
-            "ZXing" to "Apache-2.0",
-            "Mermaid & KaTeX" to "MIT",
-            "JetBrains Mono & Source Serif 4" to "OFL-1.1",
-            "Hugeicons" to "MIT",
-        )
-        AlertDialog(
-            onDismissRequest = { showLicensesDialog = false },
-            containerColor = colors.card,
-            title = {
-                Text(
-                    text = if (KettuStrings.isChinese()) "开源协议与致谢" else "Open source licenses",
-                    style = KettuType.navTitle,
-                    color = colors.ink,
-                )
+    pendingExternalUrl?.let { url ->
+        LinkConfirmationDialog(
+            url = url,
+            onConfirm = {
+                pendingExternalUrl = null
+                openExternalUrl(activity, url)
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    licenses.forEach { (lib, license) ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = lib,
-                                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = license,
-                                style = KettuType.code.copy(fontSize = 12.sp),
-                                color = colors.ink3,
-                            )
-                        }
+            onDismiss = { pendingExternalUrl = null },
+        )
+    }
+}
+
+// ============================================================================
+// Sub-screen 11: Acknowledgements (open-source licenses, host versions, trademarks)
+// ============================================================================
+
+@Composable
+internal fun AcknowledgementsSettingsSubScreen(
+    app: AppModel,
+    activity: AppCompatActivity,
+    onBack: () -> Unit,
+) {
+    val _lang = LocalLanguageVersion.current
+    val ui by app.state.collectAsState()
+    val colors = Palette.colors
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
+
+    val hostVersions = remember(ui.hosts) {
+        ui.hosts.mapNotNull { it.state.value.version?.takeIf { v -> v.isNotBlank() } }
+            .distinct()
+            .sortedDescending()
+    }
+    val licenses = remember {
+        listOf(
+            Triple("Jetpack Compose & AndroidX", "Apache-2.0", "https://developer.android.com/jetpack/compose"),
+            Triple("Kotlin Coroutines & Serialization", "Apache-2.0", "https://github.com/Kotlin/kotlinx.coroutines"),
+            Triple("OkHttp", "Apache-2.0", "https://square.github.io/okhttp/"),
+            Triple("Coil", "Apache-2.0", "https://github.com/coil-kt/coil"),
+            Triple("ZXing", "Apache-2.0", "https://github.com/zxing/zxing"),
+            Triple("KaTeX", "MIT", "https://github.com/KaTeX/KaTeX"),
+            Triple("Mermaid", "MIT", "https://github.com/mermaid-js/mermaid"),
+            Triple("JetBrains Mono", "OFL-1.1", "https://github.com/JetBrains/JetBrainsMono"),
+            Triple("Source Serif 4", "OFL-1.1", "https://github.com/adobe-fonts/source-serif"),
+            Triple("Simple Icons", "CC0-1.0", "https://simpleicons.org"),
+            Triple("Hugeicons", "MIT", "https://hugeicons.com"),
+        )
+    }
+
+    val footerText = buildString {
+        if (hostVersions.isNotEmpty()) {
+            val joined = if (KettuStrings.isChinese()) {
+                hostVersions.joinToString("、")
+            } else {
+                hostVersions.joinToString(", ")
+            }
+            appendLine(KettuStrings.tf("Your computers run Kettu %@.", joined))
+        }
+        appendLine(KettuStrings.t("The agents' names and marks are trademarks of their owners."))
+        append("© 2026 Kettu")
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.desk)
+            .navigationBarsPadding(),
+    ) {
+        SettingsTopBar(title = KettuStrings.t("Acknowledgements"), onBack = onBack)
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item(key = "ack_licenses") {
+                SettingsGroupSection(
+                    header = KettuStrings.t("Licenses"),
+                    footer = footerText,
+                ) {
+                    licenses.forEachIndexed { idx, (name, license, url) ->
+                        if (idx > 0) SettingsRowDivider()
+                        SettingsItemRow(
+                            title = name,
+                            value = license,
+                            showExternal = true,
+                            onClick = { pendingExternalUrl = url },
+                        )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (KettuStrings.isChinese()) {
-                            "各智能体品牌名称与商标归其各自所有者所有。"
-                        } else {
-                            "Agent names and marks are trademarks of their respective owners."
-                        },
-                        style = KettuType.tag,
-                        color = colors.faint,
+                    SettingsRowDivider()
+                    SettingsItemRow(
+                        title = KettuStrings.t("Agent marks"),
+                        value = KettuStrings.t("Their owners'"),
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLicensesDialog = false }) {
-                    Text(KettuStrings.t("Done"), color = colors.control)
-                }
-            },
-        )
+            }
+        }
     }
 
     pendingExternalUrl?.let { url ->
@@ -845,7 +898,6 @@ fun LanguageScreen(
     val _recompose = langVersion
     val ui by app.state.collectAsState()
     val colors = Palette.colors
-    val context = LocalContext.current
 
     val systemMatched = remember(langVersion) {
         if (Locale.getDefault().language.startsWith("zh")) "简体中文" else "English"
@@ -954,33 +1006,6 @@ fun LanguageScreen(
                     modifier = Modifier.padding(horizontal = 6.dp),
                 )
             }
-
-            // Android 13+ 系统应用语言设置快捷入口
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                item(key = "lang_system_settings") {
-                    Spacer(Modifier.height(4.dp))
-                    SettingsGroupSection(
-                        footer = if (KettuStrings.isChinese()) {
-                            "也可以在 Android 系统设置中为 Kettu 单独指定应用语言。"
-                        } else {
-                            "You can also choose a per-app language in Android system settings."
-                        },
-                    ) {
-                        SettingsItemRow(
-                            title = if (KettuStrings.isChinese()) "系统应用语言设置" else "Language in Android Settings",
-                            icon = KettuIcon.Settings,
-                            showExternal = true,
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_APP_LOCALE_SETTINGS).apply {
-                                    data = Uri.fromParts("package", context.packageName, null)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                runCatching { context.startActivity(intent) }
-                            },
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -1018,6 +1043,11 @@ fun PhoneReportScreen(
     var draftNote by remember { mutableStateOf<String?>(null) }
     var drafting by remember { mutableStateOf(false) }
 
+    var screenshots by remember { mutableStateOf<List<ReportScreenshotAttachment>>(emptyList()) }
+    var loadingScreenshotUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var screenshotNotice by remember { mutableStateOf<String?>(null) }
+    var previewScreenshotIndex by remember { mutableStateOf<Int?>(null) }
+
     var withDeviceLog by remember { mutableStateOf(true) }
     var hasCrashFile by remember { mutableStateOf(app.crashReports.hasCrashReport()) }
     var crashPreview by remember { mutableStateOf<String?>(null) }
@@ -1033,12 +1063,58 @@ fun PhoneReportScreen(
                 ?: onlineHosts.firstOrNull()?.first?.id,
         )
     }
-    var selectedRange by remember { mutableStateOf(ReportRange.TODAY) }
+    var selectedRange by remember { mutableStateOf<ReportRange>(ReportRange.TODAY) }
 
     var sending by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var submittedReportId by remember { mutableStateOf<String?>(null) }
     var submittedHostReportId by remember { mutableStateOf<String?>(null) }
+
+    val screenshotPicker = rememberReportScreenshotPicker(
+        onUrisPicked = { picked ->
+            val uriByKey = picked.associateBy { it.toString() }
+            val existingKeys = screenshots.map { it.sourceUri }.toSet() + loadingScreenshotUris
+            val plan = planReportScreenshotSelection(
+                pickedUris = picked.map { it.toString() },
+                existingUris = existingKeys,
+                occupiedCount = screenshots.size + loadingScreenshotUris.size,
+            )
+            if (plan.acceptedUris.isEmpty()) {
+                screenshotNotice = formatReportScreenshotBatchNotice(plan, emptyList())
+                return@rememberReportScreenshotPicker
+            }
+            screenshotNotice = null
+            loadingScreenshotUris = loadingScreenshotUris + plan.acceptedUris
+            scope.launch {
+                val batchErrors = mutableListOf<ReportScreenshotError>()
+                for (uriKey in plan.acceptedUris) {
+                    val uri = uriByKey[uriKey] ?: Uri.parse(uriKey)
+                    try {
+                        val processed = withContext(Dispatchers.IO) {
+                            loadAndCompressReportScreenshot(context, uri)
+                        }
+                        if (screenshots.size < MAX_REPORT_SCREENSHOTS &&
+                            screenshots.none { it.sourceUri == processed.sourceUri }
+                        ) {
+                            screenshots = screenshots + processed
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (err: ReportScreenshotException) {
+                        batchErrors += err.error
+                    } catch (_: Throwable) {
+                        batchErrors += ReportScreenshotError.UNREADABLE
+                    } finally {
+                        loadingScreenshotUris = loadingScreenshotUris - uriKey
+                    }
+                }
+                screenshotNotice = formatReportScreenshotBatchNotice(plan, batchErrors)
+            }
+        },
+        onPickerUnavailable = { message ->
+            screenshotNotice = message
+        },
+    )
 
     // 进入时若由崩溃提醒打开则关闭横幅，并异步读取崩溃堆栈摘要
     LaunchedEffect(includeCrash) {
@@ -1057,13 +1133,16 @@ fun PhoneReportScreen(
         onlineHosts.firstOrNull { it.first.id == selectedHostId } ?: onlineHosts.firstOrNull()
     }
 
-    /** 构造用于本地分享/导出的纯文本诊断摘要。 */
+    /** Builds a plain-text diagnostic summary for local sharing and clipboard export. */
     suspend fun buildExportSummary(): String = withContext(Dispatchers.IO) {
         buildString {
             appendLine("=== Kettu Android Diagnostic Report ===")
             appendLine("App: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}")
             appendLine("Signed in: $signedIn | Local mode: ${ui.localMode} | Relay: ${ui.relayEnabled}")
+            if (screenshots.isNotEmpty()) {
+                appendLine("Screenshots attached: ${screenshots.size}")
+            }
             appendLine()
             appendLine("--- Description ---")
             appendLine(description.trim().ifEmpty { "(no description)" })
@@ -1128,11 +1207,16 @@ fun PhoneReportScreen(
             }
             return
         }
+        if (!signedIn && screenshots.isNotEmpty()) {
+            errorMessage = KettuStrings.t("Sign in to Kettu under You to upload screenshots with this report.")
+            return
+        }
         sending = true
         errorMessage = null
         submittedHostReportId = null
         val hostVersions = hostPairs.mapNotNull { it.second.version }
         val hostTarget = if (useHost) chosenOnlineHost else null
+        val attachedScreenshots = screenshots.map { it.toDiagnosticScreenshot() }
         scope.launch {
             try {
                 var hostRefId: String? = null
@@ -1153,6 +1237,7 @@ fun PhoneReportScreen(
                             includeLog = withDeviceLog,
                             includeCrash = withCrash && hasCrashFile,
                             deviceFacts = CrashReports.defaultDeviceFacts(hostVersions),
+                            screenshots = attachedScreenshots,
                         )
                     }
                     val fullDesc = buildString {
@@ -1227,9 +1312,8 @@ fun PhoneReportScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 if (drafting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 1.8.dp,
+                                    DotMatrix(
+                                        size = 13.dp,
                                         color = colors.control,
                                     )
                                 } else {
@@ -1277,6 +1361,31 @@ fun PhoneReportScreen(
                         )
                     }
                 }
+            }
+
+            // Optional screenshots attached via the zero-permission Android system Photo Picker
+            item(key = "report_screenshots") {
+                ReportScreenshotsSection(
+                    screenshots = screenshots,
+                    loadingCount = loadingScreenshotUris.size,
+                    noticeMessage = screenshotNotice,
+                    disabled = sending,
+                    onAddClick = {
+                        screenshotPicker.launch(screenshots.size, loadingScreenshotUris.size)
+                    },
+                    onPreviewClick = { index ->
+                        previewScreenshotIndex = index
+                    },
+                    onRemoveClick = { id ->
+                        screenshots = removeReportScreenshot(screenshots, id)
+                        screenshotNotice = null
+                        val activePreview = previewScreenshotIndex
+                        if (activePreview != null && activePreview >= screenshots.size) {
+                            previewScreenshotIndex = screenshots.lastIndex.takeIf { it >= 0 }
+                        }
+                    },
+                    onDismissNotice = { screenshotNotice = null },
+                )
             }
 
             // 2. 本机日志与崩溃报告附件卡片
@@ -1351,17 +1460,19 @@ fun PhoneReportScreen(
                                 )
                             }
                             AnimatedVisibility(visible = crashExpanded) {
-                                Text(
-                                    text = crashPreview.orEmpty(),
-                                    style = KettuType.code.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                                    color = colors.ink2,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(colors.codeBlock)
-                                        .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
-                                        .padding(10.dp),
-                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = crashPreview.orEmpty(),
+                                        style = KettuType.code.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                                        color = colors.ink2,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(colors.codeBlock)
+                                            .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                                            .padding(10.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1481,11 +1592,13 @@ fun PhoneReportScreen(
                         cornerRadius = 12.dp,
                         padding = PaddingValues(12.dp),
                     ) {
-                        Text(
-                            text = errorMessage!!,
-                            style = KettuType.facts,
-                            color = colors.dangerStrong,
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = errorMessage!!,
+                                style = KettuType.facts,
+                                color = colors.dangerStrong,
+                            )
+                        }
                     }
                 }
             }
@@ -1501,7 +1614,7 @@ fun PhoneReportScreen(
                         },
                         icon = if (sending) null else KettuIcon.Send,
                         style = KettuButtonStyle.Primary,
-                        enabled = !sending && description.isNotBlank(),
+                        enabled = !sending && loadingScreenshotUris.isEmpty() && description.isNotBlank(),
                         onClick = { submitProblemReport() },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1551,6 +1664,27 @@ fun PhoneReportScreen(
                 }
             }
         }
+    }
+
+    val activePreviewIndex = previewScreenshotIndex
+    if (activePreviewIndex != null && screenshots.isNotEmpty()) {
+        val viewerImages = remember(screenshots, langVersion) {
+            screenshots.mapIndexed { index, shot ->
+                ViewerImage(
+                    id = "screenshot:${shot.id}",
+                    mimeType = shot.mimeType,
+                    bytes = shot.bytes,
+                    title = KettuStrings.tf("Screenshot %lld", index + 1),
+                    previewBytes = shot.thumbnailBytes,
+                    load = { shot.bytes },
+                )
+            }
+        }
+        ImageViewerDialog(
+            images = viewerImages,
+            startIndex = activePreviewIndex.coerceIn(0, viewerImages.lastIndex),
+            onDismiss = { previewScreenshotIndex = null },
+        )
     }
 }
 

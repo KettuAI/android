@@ -25,6 +25,7 @@ import sh.kettu.kit.model.PendingQuestion
 import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.QuestionAnswer
+import sh.kettu.kit.model.RoutineChangeEntry
 import sh.kettu.kit.model.SettingsChangeEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
@@ -345,5 +346,139 @@ class RequestAnswererTest {
         } finally {
             host.stop()
         }
+    }
+
+    @Test
+    fun `routine change requests send routines answerChange and enforce verification on confirm`() = runBlocking {
+        val channel = FixtureChannel().respondOk("routines.answerChange")
+        var verifyCalls = 0
+        var allowVerify = false
+        val answers = answerer(channel, mayAllow = {
+            verifyCalls += 1
+            allowVerify
+        })
+        val change = ThreadRequest.RoutineChange(
+            RoutineChangeEntry(
+                id = "e:rc-1",
+                action = RoutineChangeEntry.Action.CREATE,
+                routine = RoutineChangeEntry.CardFields(name = "Morning triage"),
+            ),
+        )
+
+        // Declining sends immediately without biometric verification.
+        assertTrue(answers.answer("s1", change, "decline"))
+        assertEquals(0, verifyCalls)
+        assertEquals("routines.answerChange", channel.lastRequest!!.method)
+        assertEquals("s1", channel.lastRequest!!.params["sessionId"]!!.jsonPrimitive.content)
+        assertEquals("e:rc-1", channel.lastRequest!!.params["entryId"]!!.jsonPrimitive.content)
+        assertEquals("decline", channel.lastRequest!!.params["decision"]!!.jsonPrimitive.content)
+        assertTrue(answers.of("s1").hides(change))
+
+        // Confirming checks biometric verification first.
+        val change2 = ThreadRequest.RoutineChange(
+            RoutineChangeEntry(
+                id = "e:rc-2",
+                action = RoutineChangeEntry.Action.RUN,
+                routineId = "r-1",
+                routine = RoutineChangeEntry.CardFields(name = "Nightly sweep"),
+            ),
+        )
+        answers.answer("s1", change2, "confirm")
+        assertEquals(1, verifyCalls)
+        assertFalse(answers.of("s1").hides(change2))
+
+        allowVerify = true
+        assertTrue(answers.answer("s1", change2, "confirm"))
+        assertEquals(2, verifyCalls)
+        assertEquals("routines.answerChange", channel.lastRequest!!.method)
+        assertEquals("e:rc-2", channel.lastRequest!!.params["entryId"]!!.jsonPrimitive.content)
+        assertEquals("confirm", channel.lastRequest!!.params["decision"]!!.jsonPrimitive.content)
+        assertTrue(answers.of("s1").hides(change2))
+    }
+
+    @Test
+    fun `batch permission allow runs biometric verification once across items and preserves failures`() = runBlocking {
+        val channelA = FixtureChannel().respondOk("permissions.respond")
+        val channelB = FixtureChannel().fail("permissions.respond", "offline", "Computer offline")
+        var perItemMayAllowCalls = 0
+        val answererA = answerer(channelA, mayAllow = {
+            perItemMayAllowCalls += 1
+            true
+        })
+        val answererB = answerer(channelB, mayAllow = {
+            perItemMayAllowCalls += 1
+            true
+        })
+
+        val permA = ThreadRequest.Permission(
+            tool = ToolEntry(id = "t-a", title = "Edit A", toolKind = ToolEntry.Kind.EDIT),
+            permission = PendingPermission(requestId = "req-a", options = options),
+        )
+        val permB = ThreadRequest.Permission(
+            tool = ToolEntry(id = "t-b", title = "Edit B", toolKind = ToolEntry.Kind.EDIT),
+            permission = PendingPermission(requestId = "req-b", options = options),
+        )
+        val targets = listOf(
+            BatchPermissionTarget("e-a", "s-a", permA, answererA),
+            BatchPermissionTarget("e-b", "s-b", permB, answererB),
+        )
+
+        // Cancelled batch verification sends nothing.
+        var batchVerifyCalls = 0
+        val cancelled = executeBatchPermissionAnswers(
+            targets = targets,
+            allow = true,
+            verifyBatchAllow = {
+                batchVerifyCalls += 1
+                false
+            },
+        )
+        assertFalse(cancelled.verified)
+        assertEquals(1, batchVerifyCalls)
+        assertEquals(0, channelA.recorded.size)
+        assertEquals(0, channelB.recorded.size)
+
+        // Approved batch verification runs once, skips per-item prompts, hides succeeded, and keeps failed with reason.
+        val approved = executeBatchPermissionAnswers(
+            targets = targets,
+            allow = true,
+            verifyBatchAllow = {
+                batchVerifyCalls += 1
+                true
+            },
+        )
+        assertTrue(approved.verified)
+        assertEquals(2, batchVerifyCalls)
+        assertEquals(0, perItemMayAllowCalls)
+        assertEquals(listOf("e-a", "e-b"), approved.dispatchedIds)
+        assertTrue(answererA.of("s-a").hides(permA))
+        assertFalse(answererB.of("s-b").hides(permB))
+        assertTrue(approved.failedIds.containsKey("e-b"))
+        assertTrue(answererB.of("s-b").failure(permB)!!.isNotBlank())
+        assertEquals("allow-once", channelA.lastRequest!!.params["optionId"]!!.jsonPrimitive.content)
+
+        // Batch deny never prompts for biometric verification.
+        val channelC = FixtureChannel().respondOk("permissions.respond")
+        val answererC = answerer(channelC, mayAllow = {
+            perItemMayAllowCalls += 1
+            false
+        })
+        val permC = ThreadRequest.Permission(
+            tool = ToolEntry(id = "t-c", title = "Edit C", toolKind = ToolEntry.Kind.EDIT),
+            permission = PendingPermission(requestId = "req-c", options = options),
+        )
+        val denied = executeBatchPermissionAnswers(
+            targets = listOf(BatchPermissionTarget("e-c", "s-c", permC, answererC)),
+            allow = false,
+            verifyBatchAllow = {
+                batchVerifyCalls += 1
+                false
+            },
+        )
+        assertTrue(denied.verified)
+        assertEquals(2, batchVerifyCalls)
+        assertEquals(0, perItemMayAllowCalls)
+        assertEquals("reject-once", channelC.lastRequest!!.params["optionId"]!!.jsonPrimitive.content)
+        assertTrue(answererC.of("s-c").hides(permC))
     }
 }

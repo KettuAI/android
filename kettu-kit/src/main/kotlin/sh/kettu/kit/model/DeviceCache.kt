@@ -79,8 +79,11 @@ class HostCache {
     private val _bots = linkedMapOf<String, BotView>()
     private val _botRequests = linkedMapOf<String, BotRequest>()
     private var _botChannels: List<BotChannelView> = emptyList()
+    private val _botMemoryProposals = linkedMapOf<String, List<BotMemoryProposal>>()
     private val archiving = hashMapOf<String, Double>()
     private val leaving = hashMapOf<String, LeavingSubSession>()
+    private val pendingDeletes = hashMapOf<String, PendingSessionDelete>()
+    private val pendingTaskDeletes = hashMapOf<String, PendingTaskDelete>()
 
     private data class LeavingSubSession(
         val at: Double,
@@ -88,8 +91,26 @@ class HostCache {
         var reported: String?,
     )
 
+    private data class PendingSessionDelete(
+        val at: Double,
+        var holding: Boolean,
+        var hostConfirmed: Boolean,
+        val saved: MutableMap<String, SessionSummary>,
+    )
+
+    private data class PendingTaskDelete(
+        val at: Double,
+        var holding: Boolean,
+        var hostConfirmed: Boolean,
+        var task: TaskSummary,
+        val steps: MutableMap<String, SessionSummary>,
+    )
+
     val summaries: Map<String, SessionSummary> get() = _summaries.toMap()
     var projects: List<Project> = emptyList()
+        private set
+    /** The No project group's orders and the Pinned group's orders; null until a host sends them. */
+    var noProject: NoProject? = null
         private set
     var agents: List<AgentStatus> = emptyList()
         private set
@@ -100,6 +121,7 @@ class HostCache {
     val bots: Map<String, BotView> get() = _bots.toMap()
     val botRequests: Map<String, BotRequest> get() = _botRequests.toMap()
     val botChannels: List<BotChannelView> get() = _botChannels
+    val botMemoryProposals: Map<String, List<BotMemoryProposal>> get() = _botMemoryProposals.toMap()
     /** 当前连接专属的预热会话。 */
     var prepared: SessionSummary? = null
         private set
@@ -133,38 +155,51 @@ class HostCache {
         loaded = true
     }
 
-    /** 仅替换会话摘要列表（保留已知的 Workflow 步骤会话），用于部分 RPC 成功时增量刷新。 */
-    fun loadSessions(sessions: List<SessionSummary>) {
-        // 主机普通列表不包含 Workflow 步骤会话，刷新时保留已知步骤会话，随任务一起清理
-        val steps = _summaries.filterValues { it.origin == SessionOrigin.TASK }
-        _summaries.clear()
-        for ((id, step) in steps) _summaries[id] = step
+    /** Replaces the listed sessions (keeping known workflow step sessions and held dust-deleting rows). */
+    fun loadSessions(
+        sessions: List<SessionSummary>,
+        clearPrepared: Boolean = true,
+    ) {
+        val steps = _summaries.filter { (id, s) -> s.origin == SessionOrigin.TASK && !isDeletingSession(id) }
+        val next = linkedMapOf<String, SessionSummary>()
+        for ((id, step) in steps) next[id] = step
         for (session in sessions) {
-            _summaries[session.id] = listed(session)
+            if (isDeletingSession(session.id)) continue
+            next[session.id] = listed(session)
         }
-        prepared = null
+        reapplyHoldingSessions(next)
+        _summaries.clear()
+        _summaries.putAll(next)
+        if (clearPrepared) prepared = null
         loaded = true
     }
 
+    /** Clears the connection-bound prepared session summary (for example on disconnect or adoption). */
+    fun clearPrepared() {
+        prepared = null
+    }
+
     /**
-     * 应用主机 `sessions.list` 增量同步结果（支持 `session-list-delta`）：
-     * - [full] 为 true 时全量替换普通会话列表（保留 Workflow 步骤会话）；
-     * - [full] 为 false 时仅删除 [removed] 并按 [changed] 执行 upsert。
+     * Applies a `sessions.list` delta response (`session-list-delta`):
+     * - when [full] is true, replaces regular sessions while preserving workflow step sessions;
+     * - when [full] is false, removes [removed] and upserts [changed].
      */
     fun applySessionsDelta(
         full: Boolean,
         changed: List<SessionSummary>,
         removed: List<String>,
+        clearPreparedOnFull: Boolean = true,
     ) {
         if (full) {
-            loadSessions(changed)
+            loadSessions(changed, clearPrepared = clearPreparedOnFull)
             return
         }
         for (sessionId in removed) {
+            if (prepared?.id == sessionId) prepared = null
+            if (interceptHoldingRemoval(sessionId)) continue
             _summaries.remove(sessionId)
             archiving.remove(sessionId)
             leaving.remove(sessionId)
-            if (prepared?.id == sessionId) prepared = null
         }
         for (session in changed) {
             val info = session.prepared
@@ -178,7 +213,10 @@ class HostCache {
                 }
             } else {
                 if (prepared?.id == session.id) prepared = null
-                _summaries[session.id] = listed(session)
+                if (isDeletingSession(session.id)) continue
+                val shown = listed(session)
+                updateHoldingSnapshot(shown)
+                _summaries[session.id] = shown
             }
         }
         loaded = true
@@ -188,6 +226,35 @@ class HostCache {
     fun loadProjects(projects: List<Project>) {
         this.projects = projects
         loaded = true
+    }
+
+    /** Updates the No project group's sort orders from the host. */
+    fun loadNoProject(noProject: NoProject?) {
+        this.noProject = noProject
+    }
+
+    /**
+     * Optimistically moves [path] immediately before [before] (or last when null), matching
+     * `projects.move`. Returns false if either path is not found or they are identical.
+     */
+    fun moveProject(path: String, before: String?): Boolean {
+        if (path == before) return false
+        val from = projects.indexOfFirst { it.path == path }
+        if (from < 0) return false
+        val ordered = projects.toMutableList()
+        val moved = ordered.removeAt(from)
+        val insertIndex = if (before != null) {
+            val idx = ordered.indexOfFirst { it.path == before }
+            if (idx < 0) return false
+            idx
+        } else {
+            ordered.size
+        }
+        ordered.add(insertIndex, moved)
+        projects = ordered.mapIndexed { index, project ->
+            project.copy(order = index.toDouble(), movable = true)
+        }
+        return true
     }
 
     /** Inserts or updates a single project entry in place without reordering existing items. */
@@ -213,14 +280,22 @@ class HostCache {
         loaded = true
     }
 
-    /** 载入主机返回的 Workflow 任务列表，并清理已消失任务的残留步骤会话。 */
+    /** Loads workflow tasks from the host, preserving held dust-deleting rows and dropping gone steps. */
     fun loadTasks(tasks: List<TaskSummary>) {
+        val next = linkedMapOf<String, TaskSummary>()
+        for (task in tasks) {
+            if (isDeletingTask(task.id)) continue
+            next[task.id] = task
+        }
+        reapplyHoldingTasks(next)
         _tasks.clear()
-        for (task in tasks) _tasks[task.id] = task
+        _tasks.putAll(next)
+        val live = _tasks.keys
         _summaries.entries.removeAll { (_, s) ->
             val taskId = s.task?.taskId ?: return@removeAll false
-            taskId !in _tasks
+            taskId !in live
         }
+        reconcileTaskStepSessions(checkOrphansWithoutRef = true)
     }
 
     /** Loads Bots, dispatch requests, and installed plugin Bot channels from bots.list. */
@@ -238,6 +313,26 @@ class HostCache {
         val idx = next.indexOfFirst { it.channelKey == channel.channelKey }
         if (idx >= 0) next[idx] = channel else next.add(channel)
         _botChannels = next
+    }
+
+    /** Stores pending external-channel memory proposals for [botId]. */
+    fun loadBotMemoryProposals(botId: String, proposals: List<BotMemoryProposal>) {
+        if (proposals.isEmpty()) {
+            _botMemoryProposals.remove(botId)
+        } else {
+            _botMemoryProposals[botId] = proposals
+        }
+    }
+
+    /**
+     * Optimistically clears a Bot's `unread` indicator while the user is looking at it.
+     * Returns true if the cached Bot actually transitioned from unread to read.
+     */
+    fun clearBotUnread(botId: String): Boolean {
+        val bot = _bots[botId] ?: return false
+        if (!bot.unread) return false
+        _bots[botId] = bot.copy(unread = false)
+        return true
     }
 
     /** 增量补充列表外的会话摘要（例如 Workflow 任务页加载的步骤会话）。 */
@@ -261,14 +356,18 @@ class HostCache {
                     }
                 } else {
                     if (prepared?.id == summary.id) prepared = null
-                    _summaries[summary.id] = listed(summary)
+                    if (isDeletingSession(summary.id)) return
+                    val shown = listed(summary)
+                    updateHoldingSnapshot(shown)
+                    _summaries[summary.id] = shown
                 }
             }
             is HostEventMessage.SessionRemoved -> {
+                if (prepared?.id == event.sessionId) prepared = null
+                if (interceptHoldingRemoval(event.sessionId)) return
                 _summaries.remove(event.sessionId)
                 archiving.remove(event.sessionId)
                 leaving.remove(event.sessionId)
-                if (prepared?.id == event.sessionId) prepared = null
             }
             is HostEventMessage.AgentStatusUpdated -> {
                 val next = agents.toMutableList()
@@ -286,9 +385,25 @@ class HostCache {
                 if (idx >= 0) next[idx] = event.options else next.add(event.options)
                 agentOptions = next
             }
-            is HostEventMessage.ProjectsChanged -> projects = event.projects
-            is HostEventMessage.TaskChanged -> _tasks[event.task.id] = event.task
+            is HostEventMessage.ProjectsChanged -> {
+                projects = event.projects
+                if (event.noProject != null) noProject = event.noProject
+            }
+            is HostEventMessage.TaskChanged -> {
+                if (isDeletingTask(event.task.id)) return
+                val holding = pendingTaskDeletes[event.task.id]
+                if (holding != null && holding.holding) {
+                    holding.task = event.task
+                }
+                _tasks[event.task.id] = event.task
+                reconcileTaskStepSessionsForTask(event.task)
+            }
             is HostEventMessage.TaskRemoved -> {
+                val holding = pendingTaskDeletes[event.taskId]
+                if (holding != null && holding.holding) {
+                    holding.hostConfirmed = true
+                    return
+                }
                 _tasks.remove(event.taskId)
                 _summaries.entries.removeAll { (_, s) -> s.task?.taskId == event.taskId }
             }
@@ -298,6 +413,7 @@ class HostCache {
             is HostEventMessage.BotRemoved -> {
                 _bots.remove(event.botId)
                 _botRequests.entries.removeAll { it.value.botId == event.botId }
+                _botMemoryProposals.remove(event.botId)
             }
             is HostEventMessage.BotRequestUpdated -> {
                 _botRequests[event.request.id] = event.request
@@ -305,7 +421,20 @@ class HostCache {
             is HostEventMessage.BotChannelsChanged -> {
                 _botChannels = event.channels
             }
+            is HostEventMessage.BotMemoryProposals -> {
+                loadBotMemoryProposals(event.botId, event.proposals)
+            }
+            is HostEventMessage.BotTargetsChanged,
+            is HostEventMessage.BotHostOnline,
+            is HostEventMessage.SshVaultChanged,
+            is HostEventMessage.SshLeases,
             is HostEventMessage.SessionPatches,
+            is HostEventMessage.BrowserTabs,
+            is HostEventMessage.McpCheckChanged,
+            is HostEventMessage.McpToolsChanged,
+            is HostEventMessage.MarketConnectionChanged,
+            is HostEventMessage.ProvidersChanged,
+            is HostEventMessage.AgentProvidersChanged,
             is HostEventMessage.Other,
             -> Unit
         }
@@ -345,11 +474,219 @@ class HostCache {
         }
     }
 
+    // ========================================================================
+    // Optimistic deletion with 3-phase hold / commit / settle for row dust dissolve
+    // ========================================================================
+
+    /** Holds a session tree in cache while its dust-dissolve sweep is playing. */
+    fun holdDelete(id: String, at: Double): Set<String> {
+        val ids = sessionTreeIds(id)
+        val saved = linkedMapOf<String, SessionSummary>()
+        for (sessionId in ids) {
+            _summaries[sessionId]?.let { saved[sessionId] = it }
+        }
+        pendingDeletes[id] = PendingSessionDelete(
+            at = at,
+            holding = true,
+            hostConfirmed = false,
+            saved = saved,
+        )
+        return ids
+    }
+
+    /** Removes a held session tree from cache once the dust sweep clears the row. */
+    fun commitDelete(id: String, at: Double): Set<String> {
+        val pending = pendingDeletes[id] ?: return emptySet()
+        if (pending.at != at) return emptySet()
+        if (!pending.holding) return pending.saved.keys.toSet()
+        pending.holding = false
+        val removed = pending.saved.keys + id
+        for (sessionId in removed) {
+            _summaries.remove(sessionId)
+            if (prepared?.id == sessionId) prepared = null
+        }
+        if (pending.hostConfirmed) {
+            pendingDeletes.remove(id)
+        }
+        return removed
+    }
+
+    /** Immediately removes a session tree optimistically (for reduced-motion or detail deletion). */
+    fun deleteNow(id: String, at: Double): Set<String> {
+        holdDelete(id, at)
+        return commitDelete(id, at)
+    }
+
+    /** Settles a pending session deletion after the host responds; restores on failure. */
+    fun deleteSettled(id: String, at: Double, deleted: Boolean) {
+        val pending = pendingDeletes[id] ?: return
+        if (pending.at != at) return
+        if (deleted) {
+            if (pending.holding) {
+                pending.hostConfirmed = true
+            } else {
+                pendingDeletes.remove(id)
+            }
+            return
+        }
+        pendingDeletes.remove(id)
+        if (pending.holding) return
+        for ((sessionId, summary) in pending.saved) {
+            if (_summaries[sessionId] == null) {
+                _summaries[sessionId] = summary
+            }
+        }
+    }
+
+    /** Holds a workflow task and its step sessions while dust sweep is playing. */
+    fun holdDeleteTask(id: String, at: Double): Set<String> {
+        val task = _tasks[id] ?: return emptySet()
+        val steps = _summaries.filterValues { it.task?.taskId == id }.toMutableMap()
+        pendingTaskDeletes[id] = PendingTaskDelete(
+            at = at,
+            holding = true,
+            hostConfirmed = false,
+            task = task,
+            steps = steps,
+        )
+        return steps.keys.toSet()
+    }
+
+    /** Removes a held workflow task and its step sessions once the sweep finishes. */
+    fun commitDeleteTask(id: String, at: Double): Set<String> {
+        val pending = pendingTaskDeletes[id] ?: return emptySet()
+        if (pending.at != at) return emptySet()
+        if (!pending.holding) return pending.steps.keys.toSet()
+        pending.holding = false
+        _tasks.remove(id)
+        val stepIds = pending.steps.keys.toSet()
+        _summaries.entries.removeAll { (_, s) -> s.task?.taskId == id }
+        if (pending.hostConfirmed) {
+            pendingTaskDeletes.remove(id)
+        }
+        return stepIds
+    }
+
+    /** Immediately removes a workflow task optimistically. */
+    fun deleteTaskNow(id: String, at: Double): Set<String> {
+        holdDeleteTask(id, at)
+        return commitDeleteTask(id, at)
+    }
+
+    /** Settles a pending task deletion after host response; restores task and steps on failure. */
+    fun deleteTaskSettled(id: String, at: Double, deleted: Boolean) {
+        val pending = pendingTaskDeletes[id] ?: return
+        if (pending.at != at) return
+        if (deleted) {
+            if (pending.holding) {
+                pending.hostConfirmed = true
+            } else {
+                pendingTaskDeletes.remove(id)
+            }
+            return
+        }
+        pendingTaskDeletes.remove(id)
+        if (pending.holding) return
+        if (_tasks[id] == null) _tasks[id] = pending.task
+        for ((stepId, summary) in pending.steps) {
+            if (_summaries[stepId] == null) {
+                _summaries[stepId] = summary
+            }
+        }
+    }
+
+    private fun sessionTreeIds(rootId: String): Set<String> {
+        val result = linkedSetOf(rootId)
+        val queue = ArrayDeque<String>()
+        queue.add(rootId)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            for (summary in _summaries.values) {
+                if (summary.parentId == current && result.add(summary.id)) {
+                    queue.add(summary.id)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun isDeletingSession(id: String): Boolean =
+        pendingDeletes.values.any { !it.holding && it.saved.containsKey(id) } ||
+            pendingTaskDeletes.values.any { !it.holding && it.steps.containsKey(id) }
+
+    private fun isDeletingTask(id: String): Boolean =
+        pendingTaskDeletes[id]?.holding == false
+
+    private fun updateHoldingSnapshot(summary: SessionSummary) {
+        for (pending in pendingDeletes.values) {
+            if (pending.holding && pending.saved.containsKey(summary.id)) {
+                pending.saved[summary.id] = summary
+            }
+        }
+    }
+
+    private fun interceptHoldingRemoval(sessionId: String): Boolean {
+        var intercepted = false
+        for ((rootId, pending) in pendingDeletes) {
+            if (pending.holding && (rootId == sessionId || pending.saved.containsKey(sessionId))) {
+                intercepted = true
+                if (rootId == sessionId) {
+                    pending.hostConfirmed = true
+                }
+            }
+        }
+        for (pending in pendingTaskDeletes.values) {
+            if (pending.holding && pending.steps.containsKey(sessionId)) {
+                intercepted = true
+            }
+        }
+        return intercepted
+    }
+
+    private fun reapplyHoldingSessions(next: MutableMap<String, SessionSummary>) {
+        for ((rootId, pending) in pendingDeletes) {
+            if (!pending.holding) continue
+            if (!next.containsKey(rootId)) {
+                pending.hostConfirmed = true
+            }
+            for ((sessionId, saved) in pending.saved.toMap()) {
+                val fresh = next[sessionId]
+                if (fresh != null) {
+                    pending.saved[sessionId] = fresh
+                } else {
+                    next[sessionId] = saved
+                }
+            }
+        }
+        for (pending in pendingTaskDeletes.values) {
+            if (!pending.holding) continue
+            for ((stepId, saved) in pending.steps) {
+                if (!next.containsKey(stepId)) {
+                    next[stepId] = saved
+                }
+            }
+        }
+    }
+
+    private fun reapplyHoldingTasks(next: MutableMap<String, TaskSummary>) {
+        for ((taskId, pending) in pendingTaskDeletes) {
+            if (!pending.holding) continue
+            val fresh = next[taskId]
+            if (fresh != null) {
+                pending.task = fresh
+            } else {
+                pending.hostConfirmed = true
+                next[taskId] = pending.task
+            }
+        }
+    }
+
     /** 导出为可持久化至磁盘的 [CachedLists]。 */
     fun cached(savedAtMillis: Long = System.currentTimeMillis()): CachedLists = CachedLists(
         savedAt = savedAtMillis,
         sessions = _summaries.values.toList(),
         projects = projects,
+        noProject = noProject,
         agents = agents,
         agentOptions = agentOptions,
         tasks = _tasks.values.toList(),
@@ -366,6 +703,7 @@ class HostCache {
             agents = cached.agents,
             agentOptions = cached.agentOptions,
         )
+        noProject = cached.noProject
         loadTasks(cached.tasks ?: emptyList())
         loadBots(
             BotList(
@@ -388,9 +726,13 @@ class HostCache {
         _bots.clear()
         _botRequests.clear()
         _botChannels = emptyList()
+        _botMemoryProposals.clear()
         archiving.clear()
         leaving.clear()
+        pendingDeletes.clear()
+        pendingTaskDeletes.clear()
         projects = emptyList()
+        noProject = null
         agents = emptyList()
         agentOptions = emptyList()
         prepared = null
@@ -421,6 +763,137 @@ class HostCache {
                 emptyList()
             }
         }
+
+    /**
+     * 按权威 Workflow 任务摘要核对并收口本地残留的步骤会话摘要：
+     * 由于 `sessions.list` 不返回 `origin == TASK` 的步骤会话，一旦错过实时终态事件或恢复旧离线缓存，
+     * 步骤会话可能永久滞留在 `RUNNING` / `AWAITING_PERMISSION`，因此需在全量拉取任务与收到 `task.changed` 时即时对齐。
+     */
+    private fun reconcileTaskStepSessions(checkOrphansWithoutRef: Boolean) {
+        if (_summaries.isEmpty()) return
+        val anyTaskActive = _tasks.values.any { task ->
+            task.archivedAt == null &&
+                task.status == TaskStatus.RUNNING &&
+                (task.running || task.needsYou || task.steps.any {
+                    it.state == StepState.RUNNING || it.state == StepState.NEEDS_YOU
+                })
+        }
+        val updates = ArrayList<Pair<String, SessionSummary>>()
+        for ((id, summary) in _summaries) {
+            val taskRef = summary.task
+            if (taskRef != null) {
+                val task = _tasks[taskRef.taskId] ?: continue
+                reconcileSingleStepSession(summary, task)?.let { updates.add(id to it) }
+            } else if (checkOrphansWithoutRef &&
+                summary.origin == SessionOrigin.TASK &&
+                !anyTaskActive &&
+                (summary.status.isRunning || summary.permissionCount > 0 || summary.attention == SessionAttention.PERMISSION)
+            ) {
+                updates.add(
+                    id to summary.copy(
+                        status = SessionStatus.READY,
+                        permissionCount = 0,
+                        attention = if (summary.attention == SessionAttention.PERMISSION) SessionAttention.NONE else summary.attention,
+                        turnStartedAt = null,
+                        lastTurn = summary.lastTurn ?: LastTurn(
+                            reason = LastTurn.Reason.END_TURN,
+                            endedAt = summary.updatedAt,
+                        ),
+                    ),
+                )
+            }
+        }
+        for ((id, updated) in updates) {
+            _summaries[id] = updated
+        }
+    }
+
+    /** 针对单个发生状态变更的 Workflow 任务，即时收口其已完结或已切轮的陈旧步骤会话摘要。 */
+    private fun reconcileTaskStepSessionsForTask(task: TaskSummary) {
+        if (_summaries.isEmpty()) return
+        val updates = ArrayList<Pair<String, SessionSummary>>()
+        for ((id, summary) in _summaries) {
+            if (summary.task?.taskId != task.id) continue
+            reconcileSingleStepSession(summary, task)?.let { updates.add(id to it) }
+        }
+        for ((id, updated) in updates) {
+            _summaries[id] = updated
+        }
+    }
+
+    private fun reconcileSingleStepSession(
+        summary: SessionSummary,
+        task: TaskSummary,
+    ): SessionSummary? {
+        val taskRef = summary.task ?: return null
+        val inheritedArchivedAt = summary.archivedAt ?: task.archivedAt
+        val isActiveSummary = summary.status.isRunning ||
+            summary.permissionCount > 0 ||
+            summary.attention == SessionAttention.PERMISSION
+
+        if (!isActiveSummary) {
+            return if (inheritedArchivedAt != summary.archivedAt) {
+                summary.copy(archivedAt = inheritedArchivedAt)
+            } else {
+                null
+            }
+        }
+
+        val step = task.steps.firstOrNull { it.id == taskRef.stepId }
+        val taskFinished = task.status == TaskStatus.DONE ||
+            task.status == TaskStatus.DROPPED ||
+            task.status == TaskStatus.CANCELLED ||
+            task.archivedAt != null
+        val taskIdleWithSteps = task.steps.isNotEmpty() && !task.running && !task.needsYou
+        val stepReplacedByNewerSession = step?.sessionId != null && step.sessionId != summary.id
+        val stepNotActive = step != null &&
+            step.state != StepState.RUNNING &&
+            step.state != StepState.NEEDS_YOU
+
+        if (taskFinished || taskIdleWithSteps || stepReplacedByNewerSession || stepNotActive) {
+            val stepFailed = step?.state == StepState.ERROR
+            val settledStatus = if (stepFailed) SessionStatus.FAILED else SessionStatus.READY
+            val settledReason = when {
+                stepFailed -> LastTurn.Reason.FAILED
+                task.status == TaskStatus.CANCELLED || task.status == TaskStatus.DROPPED -> LastTurn.Reason.CANCELLED
+                else -> LastTurn.Reason.END_TURN
+            }
+            val settledEndedAt = step?.endedAt ?: task.endedAt ?: task.updatedAt
+            val settledAttention = if (summary.attention == SessionAttention.PERMISSION) {
+                SessionAttention.NONE
+            } else {
+                summary.attention
+            }
+            return summary.copy(
+                status = settledStatus,
+                permissionCount = 0,
+                attention = settledAttention,
+                turnStartedAt = null,
+                archivedAt = inheritedArchivedAt,
+                lastTurn = summary.lastTurn ?: LastTurn(reason = settledReason, endedAt = settledEndedAt),
+            )
+        }
+
+        // 任务与步骤仍在运行但已不再等待审批时，清除步骤会话上陈旧的权限待审批状态
+        if (step?.state == StepState.RUNNING && !task.needsYou &&
+            (summary.status == SessionStatus.AWAITING_PERMISSION ||
+                summary.permissionCount > 0 ||
+                summary.attention == SessionAttention.PERMISSION)
+        ) {
+            return summary.copy(
+                status = SessionStatus.RUNNING,
+                permissionCount = 0,
+                attention = if (summary.attention == SessionAttention.PERMISSION) SessionAttention.NONE else summary.attention,
+                archivedAt = inheritedArchivedAt,
+            )
+        }
+
+        return if (inheritedArchivedAt != summary.archivedAt) {
+            summary.copy(archivedAt = inheritedArchivedAt)
+        } else {
+            null
+        }
+    }
 }
 
 /** 磁盘序列化的主机列表缓存。 */
@@ -430,6 +903,7 @@ data class CachedLists(
     val savedAt: Long,
     val sessions: List<SessionSummary> = emptyList(),
     val projects: List<Project> = emptyList(),
+    val noProject: NoProject? = null,
     val agents: List<AgentStatus> = emptyList(),
     val agentOptions: List<AgentOptions> = emptyList(),
     val tasks: List<TaskSummary>? = null,
@@ -529,7 +1003,9 @@ class DeviceCache(
         val file = threadFile(sessionId, hostId)
         val mem = synchronized(lock) { pending[file]?.content as? Content.Thread }
         if (mem != null) {
-            trimmed(mem.snapshot, mem.savedAt)?.let { return it }
+            // Return the latest in-memory trim result directly (including null when the newest
+            // entry exceeds bytesPerThread) rather than falling back to an outdated disk file.
+            return trimmed(mem.snapshot, mem.savedAt)
         }
         return readFile<CachedThread>(file)
     }
@@ -668,7 +1144,11 @@ class DeviceCache(
         val jsonText = when (content) {
             is Content.Lists -> ModelJson.encodeToString(Envelope(version = 1, content = content.lists))
             is Content.Thread -> {
-                val cached = trimmed(content.snapshot, content.savedAt) ?: return
+                val cached = trimmed(content.snapshot, content.savedAt)
+                if (cached == null) {
+                    if (file.exists()) file.delete()
+                    return
+                }
                 ModelJson.encodeToString(Envelope(version = 1, content = cached))
             }
         }

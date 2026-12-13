@@ -1,5 +1,6 @@
 package sh.kettu.kit.model
 
+import kotlin.math.roundToLong
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -24,15 +25,18 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.double
+import sh.kettu.kit.core.int
 import sh.kettu.kit.core.jsonObj
 import sh.kettu.kit.core.jsonObjNullable
 import sh.kettu.kit.core.long
 import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
+import sh.kettu.kit.core.strVal
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
@@ -42,6 +46,73 @@ import java.util.UUID
 internal val ModelJson: Json = Json(KettuJson) {
     coerceInputValues = true
 }
+
+/**
+ * Saturating JSON integer serializer that accepts 64-bit integers and finite floating-point
+ * JSON numbers without failing on 32-bit JVM Int overflow (such as cumulative token counters
+ * in long desktop sessions).
+ */
+internal object FlexibleIntSerializer : KSerializer<Int> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("FlexibleInt", PrimitiveKind.INT)
+
+    override fun serialize(encoder: Encoder, value: Int) {
+        encoder.encodeInt(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Int {
+        val jsonDecoder = decoder as? JsonDecoder ?: return decoder.decodeInt()
+        val primitive = jsonDecoder.decodeJsonElement() as? JsonPrimitive
+            ?: throw SerializationException("Expected JSON number for FlexibleInt")
+        return parseFlexibleInt(primitive)
+            ?: throw SerializationException("Expected JSON number for FlexibleInt, got: ${primitive.content}")
+    }
+}
+
+internal fun parseFlexibleInt(primitive: JsonPrimitive?): Int? {
+    if (primitive == null || primitive is JsonNull || primitive.isString) return null
+    primitive.longOrNull?.let {
+        return it.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+    }
+    val dbl = primitive.doubleOrNull?.takeIf { it.isFinite() } ?: return null
+    return when {
+        dbl >= Int.MAX_VALUE.toDouble() -> Int.MAX_VALUE
+        dbl <= Int.MIN_VALUE.toDouble() -> Int.MIN_VALUE
+        else -> dbl.roundToLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+    }
+}
+
+internal object FlexibleLongSerializer : KSerializer<Long> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("FlexibleLong", PrimitiveKind.LONG)
+
+    override fun serialize(encoder: Encoder, value: Long) {
+        encoder.encodeLong(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Long {
+        val jsonDecoder = decoder as? JsonDecoder ?: return decoder.decodeLong()
+        val primitive = jsonDecoder.decodeJsonElement() as? JsonPrimitive
+            ?: throw SerializationException("Expected JSON number for FlexibleLong")
+        return parseFlexibleLong(primitive)
+            ?: throw SerializationException("Expected JSON number for FlexibleLong, got: ${primitive.content}")
+    }
+}
+
+internal fun parseFlexibleLong(primitive: JsonPrimitive?): Long? {
+    if (primitive == null || primitive is JsonNull || primitive.isString) return null
+    primitive.longOrNull?.let { return it }
+    val dbl = primitive.doubleOrNull?.takeIf { it.isFinite() } ?: return null
+    return when {
+        dbl >= Long.MAX_VALUE.toDouble() -> Long.MAX_VALUE
+        dbl <= Long.MIN_VALUE.toDouble() -> Long.MIN_VALUE
+        else -> dbl.roundToLong()
+    }
+}
+
+internal fun JsonElement?.flexInt(key: String): Int? =
+    parseFlexibleInt((this as? JsonObject)?.get(key) as? JsonPrimitive)
+
+internal fun JsonElement?.flexLong(key: String): Long? =
+    parseFlexibleLong((this as? JsonObject)?.get(key) as? JsonPrimitive)
 
 // ============================================================================
 // 主机信息与系统负载（对照 HostInfo.swift / HostLoad.swift）
@@ -333,24 +404,197 @@ data class LiveLoad(
 // 项目与 Worktree 分支配置（对照 ProjectTypes.swift / HostTypes.swift）
 // ============================================================================
 
-/** 主机上的一个项目目录。 */
+/** How a project or the No project group orders its sessions and tasks; `pin` is for Pinned alone. */
+@Serializable(with = SessionSortSerializer::class)
+enum class SessionSort(val rawValue: String) {
+    ACTIVITY("activity"),
+    CREATED("created"),
+    NAME("name"),
+    CUSTOM("custom"),
+    PIN("pin");
+
+    companion object {
+        fun fromRaw(raw: String?): SessionSort? =
+            entries.firstOrNull { it.rawValue == raw }
+    }
+}
+
+private object SessionSortSerializer : KSerializer<SessionSort> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("SessionSort", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: SessionSort) = encoder.encodeString(value.rawValue)
+    override fun deserialize(decoder: Decoder): SessionSort {
+        val raw = decoder.decodeString()
+        return SessionSort.fromRaw(raw)
+            ?: throw SerializationException("Unknown SessionSort: $raw")
+    }
+}
+
+/** One folder of a project's repository list: root folder, discovered repo, or added folder. */
 @Serializable
+data class ProjectRepository(
+    val path: String,
+    val name: String,
+    /** `"root"`, `"discovered"`, or `"added"`. */
+    val source: String,
+    /** False for a project folder or an added folder that is not a Git repository. */
+    val git: Boolean,
+    val missing: Boolean? = null,
+)
+
+/** A project folder registered on a host. */
+@Serializable(with = ProjectSerializer::class)
 data class Project(
     val path: String,
     val name: String,
     val missing: Boolean = false,
     val lastOpenedAt: Double = 0.0,
-    /** 项目置顶时间（毫秒）；旧主机或未置顶时为 null。 */
+    /** Project pin timestamp (ms); null when unpinned or on older hosts. */
     val pinnedAt: Double? = null,
-    /** 用户手动排序后的序号；未排序或旧主机为 null。 */
-    val order: Int? = null,
+    /** Desktop manual order position; null until moved (when host orders by latest opened). */
+    val order: Double? = null,
     /** True when the project uses a user-defined display name instead of the folder basename. */
     val customName: Boolean? = null,
     /** Custom sidebar icon (built-in icon with optional preset color, or emoji); null uses the default folder mark. */
-    @Serializable(with = LenientProjectIconSerializer::class)
     val icon: ProjectIcon? = null,
+    /** Every source folder (`path` first) when the project spans multiple folders. */
+    val folders: List<String>? = null,
+    /** Archive timestamp (ms) when archived on desktop; null while active. */
+    val archivedAt: Double? = null,
+    /** True when the host tracks project order (sent `"order"` key on wire, even if null). */
+    val movable: Boolean = order != null,
+    /** How its sessions and tasks are ordered; null on hosts without session sorting. */
+    val sessionSort: SessionSort? = null,
+    /** Session and task ids in user-defined order when `sessionSort == SessionSort.CUSTOM`. */
+    val sessionOrder: List<String>? = null,
+    /** The project folder, discovered repositories, and added folders; null on older hosts or before scan. */
+    val repositories: List<ProjectRepository>? = null,
 ) {
     val id: String get() = path
+
+    /** True when at least one scanned folder is a Git repository. */
+    val isRepository: Boolean get() = repositories?.any { it.git } == true
+
+    /** True when this project can be reordered on its host. */
+    val canMove: Boolean get() = movable || order != null
+}
+
+private object ProjectSerializer : KSerializer<Project> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("Project")
+
+    override fun serialize(encoder: Encoder, value: Project) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("Project only supports JSON encoding")
+        val obj = buildJsonObject {
+            put("path", value.path)
+            put("name", value.name)
+            value.customName?.let { put("customName", it) }
+            value.icon?.let { put("icon", it.toWireJson()) }
+            value.folders?.let { put("folders", JsonArray(it.map { f -> JsonPrimitive(f) })) }
+            put("missing", value.missing)
+            put("lastOpenedAt", value.lastOpenedAt)
+            value.pinnedAt?.let { put("pinnedAt", it) }
+            value.archivedAt?.let { put("archivedAt", it) }
+            if (value.order != null) {
+                put("order", value.order)
+            } else if (value.movable) {
+                put("order", JsonNull)
+            }
+            value.sessionSort?.let { put("sessionSort", it.rawValue) }
+            value.sessionOrder?.let { put("sessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+            value.repositories?.let { put("repositories", ModelJson.encodeToJsonElement(it)) }
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: Decoder): Project {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("Project only supports JSON decoding")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("Project must be a JSON object")
+        val path = obj.str("path") ?: throw SerializationException("Project missing path")
+        val name = obj.str("name") ?: throw SerializationException("Project missing name")
+        val customName = obj.bool("customName")
+        val icon = obj["icon"]?.takeIf { it !is JsonNull }?.let { ProjectIcon.parse(it) }
+        val folders = obj["folders"]?.takeIf { it !is JsonNull }
+            ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() }
+        val missing = obj.bool("missing") ?: false
+        val lastOpenedAt = obj.double("lastOpenedAt") ?: 0.0
+        val pinnedAt = obj.double("pinnedAt")
+        val archivedAt = obj.double("archivedAt")
+        val order = obj.double("order")
+        val movable = obj.containsKey("order")
+        val sessionSort = obj.str("sessionSort")?.let { SessionSort.fromRaw(it) }
+        val sessionOrder = obj["sessionOrder"]?.takeIf { it !is JsonNull }
+            ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() }
+        val repositories = obj["repositories"]?.takeIf { it !is JsonNull }
+            ?.let { runCatching { ModelJson.decodeFromJsonElement<List<ProjectRepository>>(it) }.getOrNull() }
+        return Project(
+            path = path,
+            name = name,
+            missing = missing,
+            lastOpenedAt = lastOpenedAt,
+            pinnedAt = pinnedAt,
+            order = order,
+            customName = customName,
+            icon = icon,
+            folders = folders,
+            archivedAt = archivedAt,
+            movable = movable,
+            sessionSort = sessionSort,
+            sessionOrder = sessionOrder,
+            repositories = repositories,
+        )
+    }
+}
+
+/**
+ * The sidebar's No project group holding sessions started without a project, along with
+ * desktop sort orders for No project and the Pinned group.
+ */
+@Serializable(with = NoProjectSerializer::class)
+data class NoProject(
+    val pinnedAt: Double? = null,
+    val sessionSort: SessionSort? = null,
+    val sessionOrder: List<String>? = null,
+    val pinnedSessionSort: SessionSort? = null,
+    val pinnedSessionOrder: List<String>? = null,
+    val pinnedProjectOrder: List<String>? = null,
+)
+
+private object NoProjectSerializer : KSerializer<NoProject> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("NoProject")
+
+    override fun serialize(encoder: Encoder, value: NoProject) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("NoProject only supports JSON encoding")
+        val obj = buildJsonObject {
+            value.pinnedAt?.let { put("pinnedAt", it) }
+            value.sessionSort?.let { put("sessionSort", it.rawValue) }
+            value.sessionOrder?.let { put("sessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+            value.pinnedSessionSort?.let { put("pinnedSessionSort", it.rawValue) }
+            value.pinnedSessionOrder?.let { put("pinnedSessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+            value.pinnedProjectOrder?.let { put("pinnedProjectOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: Decoder): NoProject {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("NoProject only supports JSON decoding")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("NoProject must be a JSON object")
+        return NoProject(
+            pinnedAt = obj.double("pinnedAt"),
+            sessionSort = obj.str("sessionSort")?.let { SessionSort.fromRaw(it) },
+            sessionOrder = obj["sessionOrder"]?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
+            pinnedSessionSort = obj.str("pinnedSessionSort")?.let { SessionSort.fromRaw(it) },
+            pinnedSessionOrder = obj["pinnedSessionOrder"]?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
+            pinnedProjectOrder = obj["pinnedProjectOrder"]?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
+        )
+    }
 }
 
 /** `Project` 的别名，便于跨模块统一使用。 */
@@ -632,6 +876,8 @@ data class LastTurn(
     /** `failed` 或 `limit` 时的首行错误信息。 */
     val error: String? = null,
     val limit: Limit? = null,
+    /** Scheduled auto-continue timestamp (epoch ms) after a rate-limit reset; null when not scheduled. */
+    val continuesAt: Double? = null,
 ) {
     @Serializable(with = LastTurnReasonSerializer::class)
     enum class Reason(val rawValue: String) {
@@ -715,11 +961,13 @@ data class PlanProgress(
     )
 }
 
-/** 预热会话（Prepared Session）携带的初始选项信息。 */
+/** 预热会话（Prepared Session）携带的初始选项与可用斜杠命令信息。 */
 @Serializable
 data class PreparedInfo(
     val config: List<ConfigOption> = emptyList(),
     val openedAt: Double,
+    /** 预热会话已上报的 Agent 可用斜杠命令与 Skill 列表（旧宿主省略时默认为空）。 */
+    val commands: List<SlashCommand> = emptyList(),
 )
 
 /** 会话列表中的单条会话摘要。 */
@@ -748,6 +996,7 @@ data class SessionSummary(
     /** 底层 Harness 自己的会话 ID，用于 CLI 恢复。 */
     val acpSessionId: String? = null,
     val model: String? = null,
+    val provider: SessionProviderView? = null,
     val pinnedAt: Double? = null,
     val archivedAt: Double? = null,
     /** 预热会话信息（首条消息发送前不展示在普通列表中）。 */
@@ -764,6 +1013,10 @@ data class SessionSummary(
     val subagentCount: Int? = null,
     /** Bot ownership metadata for `bot_main` and `bot_work` sessions; null on older hosts. */
     val bot: BotSessionRef? = null,
+    /** Main thread's prompt cache snapshot as its last turn or request left it; null on older hosts. */
+    val cache: PromptCache? = null,
+    /** Lightweight Swarm badge summary when this session coordinates a Swarm; null otherwise. */
+    val swarm: SwarmBadgeSummary? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
@@ -805,6 +1058,8 @@ data class PlanLimit(
     val resetsAt: Double? = null,
     val state: State = State.OK,
     val observedAt: Double = 0.0,
+    /** Models counted by a group window, as reported by the agent; null for whole-plan windows or older hosts. */
+    val models: List<String>? = null,
 ) {
     @Serializable(with = PlanLimitStateSerializer::class)
     enum class State(val rawValue: String) {
@@ -1028,10 +1283,14 @@ data class AgentStatus(
         val listSessions: Boolean? = null,
         val forkSession: Boolean? = null,
         val forkAtMessage: Boolean? = null,
+        /** Whether the agent accepts a steered message into a running turn. */
+        val steering: Boolean? = null,
         /** Whether the agent can cut its conversation before a turn for Edit from here. */
         val rewind: Boolean? = null,
         /** Whether rewinding also reverts files changed by the agent since that turn. */
         val rewindFiles: Boolean? = null,
+        /** Whether the agent supports HTTP MCP (required for Bot coordinator tools). */
+        val mcpHttp: Boolean? = null,
     )
 
     /** `agents.setApiKey` 交给 Harness 的 API Key 元数据（不含密钥本身）。 */
@@ -1197,7 +1456,7 @@ data class ActiveSpeed(
     val isUltrafast: Boolean get() = tier == Tier.ULTRAFAST
 }
 
-/** Agent 暴露的可配置项（模型、权限模式、推理档位、布尔开关等）。 */
+/** Configurable option exposed by an agent (model, permission mode, reasoning effort, speed tier, toggles). */
 @Serializable
 data class ConfigOption(
     val id: String,
@@ -1208,6 +1467,8 @@ data class ConfigOption(
     val value: ConfigValue,
     val choices: List<Choice>? = null,
     val idleOnly: Boolean? = null,
+    /** Inherited value of a boolean switch when `value` is `"default"`; null until resolved. */
+    val defaultValue: Boolean? = null,
 ) {
     @Serializable(with = ConfigCategorySerializer::class)
     enum class Category(val rawValue: String) {
@@ -1218,8 +1479,14 @@ data class ConfigOption(
         OTHER("other");
 
         companion object {
-            fun fromRaw(raw: String?): Category =
-                entries.firstOrNull { it.rawValue == raw } ?: OTHER
+            fun fromRaw(raw: String?): Category {
+                val trimmed = raw?.trim()?.lowercase(Locale.ROOT) ?: return OTHER
+                entries.firstOrNull { it.rawValue == trimmed }?.let { return it }
+                return when (trimmed) {
+                    "model-config", "speed", "service_tier", "service-tier" -> MODEL_CONFIG
+                    else -> OTHER
+                }
+            }
         }
     }
 
@@ -1229,6 +1496,8 @@ data class ConfigOption(
         val name: String,
         val description: String? = null,
         val group: String? = null,
+        /** Canonical model identifier this choice represents, when reported by the host. */
+        val modelId: String? = null,
     )
 
     /** Selected string value when this option holds a text/select choice. */
@@ -1236,6 +1505,16 @@ data class ConfigOption(
 
     /** True when this option is a boolean switch. */
     val isBoolean: Boolean get() = type == "boolean"
+
+    /** Effective value of a boolean switch, resolving `"default"` through [defaultValue]. */
+    val booleanValue: Boolean?
+        get() = when (value) {
+            is ConfigValue.Bool -> value.value
+            is ConfigValue.Text -> if (value.value == "default") defaultValue else null
+        }
+
+    /** True when a boolean switch is effectively on. */
+    val isBooleanOn: Boolean get() = booleanValue == true
 
     /** True when this option is a select with at least one available choice. */
     val isSelect: Boolean get() = type == "select" && !choices.isNullOrEmpty()
@@ -1247,10 +1526,19 @@ data class ConfigOption(
     val isFast: Boolean get() = isBoolean && id.contains("fast", ignoreCase = true)
 
     /**
-     * True when this option is a multi-tier speed selector (`service-tier`), emitted instead of a
-     * boolean fast toggle when a model advertises multiple speed tiers.
+     * True when this option is a multi-tier speed / service-tier selector (such as Codex's
+     * `service-tier`, or adapter variants like `service_tier`, `serviceTier`, `speed`, `speed-tier`,
+     * or legacy select `fast-mode`), emitted instead of a boolean fast toggle.
      */
-    val isSpeedSelect: Boolean get() = isSelect && id == SERVICE_TIER_ID
+    val isSpeedSelect: Boolean
+        get() = isSelect &&
+            category != Category.MODEL &&
+            category != Category.MODE &&
+            category != Category.THOUGHT_LEVEL &&
+            isSpeedSelectId(id)
+
+    /** True when this option controls processing speed as either a multi-tier select or fast toggle. */
+    val isSpeedOption: Boolean get() = isSpeedSelect || isFast
 
     /** Currently selected choice entry when this option's string value matches one of [choices]. */
     val activeChoice: Choice?
@@ -1275,7 +1563,7 @@ data class ConfigOption(
                     isSelect = true,
                 )
             }
-            if (isFast && (value as? ConfigValue.Bool)?.value == true) {
+            if (isFast && isBooleanOn) {
                 return ActiveSpeed(
                     tier = ActiveSpeed.Tier.FAST,
                     label = name,
@@ -1293,16 +1581,36 @@ data class ConfigOption(
 
     /** Human-readable display name for the active value. */
     val valueName: String
-        get() = when (value) {
-            is ConfigValue.Bool -> if (value.value) "On" else "Off"
-            is ConfigValue.Text -> choices?.firstOrNull { it.value == value.value }?.name ?: value.value
+        get() {
+            if (isBoolean) {
+                booleanValue?.let { return if (it) "On" else "Off" }
+            }
+            return when (value) {
+                is ConfigValue.Bool -> if (value.value) "On" else "Off"
+                is ConfigValue.Text -> choices?.firstOrNull { it.value == value.value }?.name ?: value.value
+            }
         }
 
     companion object {
         const val SERVICE_TIER_ID = "service-tier"
+        const val FAST_MODE_ID = "fast-mode"
 
+        private val OPTION_KEY_SEPARATOR_REGEX = Regex("""[\s_-]+""")
+        private val SPEED_SELECT_KEYS = setOf("servicetier", "speed", "speedtier", "fastmode", "fast")
         private val STANDARD_SPEED_ALIASES = setOf("default", "standard", "off", "normal")
+        private val FAST_SPEED_ALIASES = setOf("fast", "priority", "on")
         private val ULTRAFAST_SPEED_REGEX = Regex("""ultra[\s_-]*fast""", RegexOption.IGNORE_CASE)
+
+        /** Normalizes an option identifier for case- and separator-insensitive matching. */
+        internal fun normalizeOptionKey(id: String): String =
+            id.trim().lowercase(Locale.ROOT).replace(OPTION_KEY_SEPARATOR_REGEX, "")
+
+        /** True when [id] names a multi-tier speed or service-tier selector. */
+        fun isSpeedSelectId(id: String): Boolean = normalizeOptionKey(id) in SPEED_SELECT_KEYS
+
+        /** True when [id] names either a speed selector or a boolean fast toggle. */
+        fun isSpeedOptionId(id: String): Boolean =
+            isSpeedSelectId(id) || id.contains("fast", ignoreCase = true)
 
         /** True when a speed-tier value represents the standard (non-accelerated) tier. */
         fun isStandardSpeed(value: String): Boolean {
@@ -1310,8 +1618,33 @@ data class ConfigOption(
             return normalized.isEmpty() || normalized in STANDARD_SPEED_ALIASES
         }
 
+        /** True when a speed-tier value or label represents the Fast / Priority tier. */
+        fun isFastSpeedAlias(value: String): Boolean =
+            value.trim().lowercase(Locale.ROOT) in FAST_SPEED_ALIASES
+
         /** True when a speed-tier value or choice label represents an ultrafast tier. */
         fun isUltrafastSpeed(value: String): Boolean = ULTRAFAST_SPEED_REGEX.containsMatchIn(value)
+
+        /**
+         * Builds a model option focused on [value], falling back to a synthetic select option when
+         * cached model choices are not loaded yet so model-pool filtering still runs.
+         */
+        fun modelOption(option: ConfigOption?, value: String?): ConfigOption? {
+            if (value == null || value.trim().isEmpty()) return null
+            if (option != null) {
+                return option.copy(value = ConfigValue.Text(value))
+            }
+            return ConfigOption(
+                id = "model",
+                name = "Model",
+                description = null,
+                category = Category.MODEL,
+                type = "select",
+                value = ConfigValue.Text(value),
+                choices = emptyList(),
+                idleOnly = null,
+            )
+        }
     }
 }
 
@@ -1332,6 +1665,10 @@ fun List<ConfigOption>.switches(): List<ConfigOption> = filter { it.isBoolean }
 fun List<ConfigOption>.modelConfigSelects(): List<ConfigOption> =
     filter { it.isModelConfigSelect || it.isSpeedSelect }
 
+/** Returns the primary speed control option, preferring a multi-tier selector over a fast toggle. */
+fun List<ConfigOption>.speedOption(): ConfigOption? =
+    firstOrNull { it.isSpeedSelect } ?: firstOrNull { it.isFast }
+
 /**
  * Returns the active non-standard speed tier across these options, preferring a multi-tier
  * `service-tier` select over a legacy boolean fast switch.
@@ -1342,35 +1679,214 @@ fun List<ConfigOption>.activeSpeed(): ActiveSpeed? =
 /** True when any accelerated speed tier (select or legacy boolean fast mode) is active. */
 fun List<ConfigOption>.isFastOn(): Boolean = activeSpeed() != null
 
-/** 将用户刚选择但 Agent 尚未响应的选项叠加到当前配置列表，并按选中模型同步对应推理档位。 */
+/**
+ * Translates a speed pick across single-tier (`fast-mode` / `fast` boolean) and multi-tier
+ * (`service-tier` / `service_tier` / `speed` select) forms when [option]'s own id is not in [picks]
+ * but a peer speed option id is. Returns null when no equivalent value exists on [option]
+ * (for example `ultrafast` or `flex` on a Fast-only boolean toggle).
+ */
+fun resolveCrossSpeedPick(
+    option: ConfigOption,
+    picks: Map<String, ConfigValue>,
+): ConfigValue? {
+    if (!option.isSpeedOption || option.id in picks) return null
+    val peerEntry = picks.entries.lastOrNull { (peerId, _) ->
+        peerId != option.id && ConfigOption.isSpeedOptionId(peerId)
+    } ?: return null
+    val peerValue = peerEntry.value
+    if (option.isFast) {
+        return when (peerValue) {
+            is ConfigValue.Bool -> peerValue
+            is ConfigValue.Text -> when {
+                ConfigOption.isStandardSpeed(peerValue.value) -> ConfigValue.Bool(false)
+                ConfigOption.isFastSpeedAlias(peerValue.value) -> ConfigValue.Bool(true)
+                else -> null
+            }
+        }
+    }
+    if (option.isSpeedSelect) {
+        val choices = option.choices.orEmpty()
+        if (choices.isEmpty()) return null
+        return when (peerValue) {
+            is ConfigValue.Bool -> {
+                val choice = if (peerValue.value) {
+                    choices.firstOrNull {
+                        ConfigOption.isFastSpeedAlias(it.value) || ConfigOption.isFastSpeedAlias(it.name)
+                    }
+                } else {
+                    choices.firstOrNull { ConfigOption.isStandardSpeed(it.value) }
+                }
+                choice?.let { ConfigValue.Text(it.value) }
+            }
+            is ConfigValue.Text -> {
+                val raw = peerValue.value.trim()
+                val matched = choices.firstOrNull { it.value.equals(raw, ignoreCase = true) }
+                    ?: when {
+                        ConfigOption.isStandardSpeed(raw) ->
+                            choices.firstOrNull { ConfigOption.isStandardSpeed(it.value) }
+                        ConfigOption.isFastSpeedAlias(raw) ->
+                            choices.firstOrNull {
+                                ConfigOption.isFastSpeedAlias(it.value) || ConfigOption.isFastSpeedAlias(it.name)
+                            }
+                        ConfigOption.isUltrafastSpeed(raw) ->
+                            choices.firstOrNull {
+                                ConfigOption.isUltrafastSpeed(it.value) || ConfigOption.isUltrafastSpeed(it.name)
+                            }
+                        else -> null
+                    }
+                matched?.let { ConfigValue.Text(it.value) }
+            }
+        }
+    }
+    return null
+}
+
+/**
+ * Applies a single user option pick onto [picks], keeping peer speed keys mutually exclusive and
+ * carrying or clearing `thought_level` picks when switching models so unsupported effort levels are
+ * not sent to the target model.
+ */
+fun applyConfigOptionPick(
+    picks: Map<String, ConfigValue>,
+    options: List<ConfigOption>,
+    levels: Map<String, ConfigOption> = emptyMap(),
+    optionId: String,
+    value: ConfigValue,
+    noLevels: List<String> = emptyList(),
+): Map<String, ConfigValue> {
+    val next = LinkedHashMap(picks)
+    val pickedOption = options.firstOrNull { it.id == optionId }
+    val isSpeedPick = pickedOption?.isSpeedOption == true || ConfigOption.isSpeedOptionId(optionId)
+    if (isSpeedPick) {
+        val staleSpeedIds = next.keys.filter { key ->
+            key != optionId && (
+                options.any { it.id == key && it.isSpeedOption } || ConfigOption.isSpeedOptionId(key)
+                )
+        }
+        staleSpeedIds.forEach { next.remove(it) }
+    }
+    next[optionId] = value
+
+    val isModelPick = pickedOption?.category == ConfigOption.Category.MODEL && !pickedOption.isBoolean
+    if (isModelPick && value is ConfigValue.Text) {
+        val currentBaseModel = pickedOption?.stringValue
+        val targetLevel = if (value.value in noLevels) {
+            null
+        } else {
+            levels[value.value]
+                ?: if (currentBaseModel == value.value) {
+                    options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+                } else {
+                    null
+                }
+        }
+        val effortIds = buildSet {
+            options.filter { it.category == ConfigOption.Category.THOUGHT_LEVEL }.forEach { add(it.id) }
+            levels.values.filter { it.category == ConfigOption.Category.THOUGHT_LEVEL }.forEach { add(it.id) }
+        }
+        for (effortId in effortIds) {
+            val prev = next[effortId] ?: continue
+            val carried = if (targetLevel?.id == effortId && prev is ConfigValue.Text) {
+                carriedLevel(targetLevel, prev.value)?.let { ConfigValue.Text(it) }
+            } else {
+                null
+            }
+            if (carried == null) {
+                next.remove(effortId)
+            } else {
+                next[effortId] = carried
+            }
+        }
+    }
+    return next
+}
+
+/**
+ * Orders option ids for sequential host application: model first (its choices govern effort and
+ * speed options), then model_config / speed options, thought_level, other options, and mode last.
+ */
+fun orderStartOptionIds(
+    config: List<ConfigOption>,
+    ids: Collection<String>,
+): List<String> {
+    fun rank(optionId: String): Int {
+        val option = config.firstOrNull { it.id == optionId }
+        return when {
+            option?.category == ConfigOption.Category.MODEL -> 0
+            option?.category == ConfigOption.Category.MODEL_CONFIG ||
+                option?.isSpeedOption == true ||
+                ConfigOption.isSpeedOptionId(optionId) -> 1
+            option?.category == ConfigOption.Category.THOUGHT_LEVEL -> 2
+            option?.category == ConfigOption.Category.MODE || optionId == "mode" -> 4
+            else -> 3
+        }
+    }
+    return ids.sortedBy(::rank)
+}
+
+/** Overlays pending local picks onto current options and aligns per-model effort levels and cross-form speed picks. */
 fun List<ConfigOption>.showing(
     picks: Map<String, ConfigValue>,
     levels: Map<String, ConfigOption> = emptyMap(),
+    noLevels: List<String> = emptyList(),
 ): List<ConfigOption> {
     val modelOption = firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     val pickedModel = modelOption?.let { opt ->
         val chosen = picks[opt.id] as? ConfigValue.Text
         if (chosen != null && opt.takes(chosen)) chosen.value else null
     }
-    return map { raw ->
-        var option = raw
-        if (option.category == ConfigOption.Category.THOUGHT_LEVEL && pickedModel != null) {
-            levels[pickedModel]?.let { option = it }
+    val activeModel = pickedModel ?: modelOption?.stringValue
+    val hidesLevel = activeModel != null && activeModel in noLevels
+    val hasLevel = any { it.category == ConfigOption.Category.THOUGHT_LEVEL }
+    val addedLevel = if (!hasLevel && !hidesLevel && activeModel != null) levels[activeModel] else null
+
+    fun applyPick(raw: ConfigOption): ConfigOption {
+        val directPick = picks[raw.id]
+        val resolvedPick = when {
+            directPick != null && raw.takes(directPick) -> directPick
+            directPick is ConfigValue.Text && raw.category == ConfigOption.Category.THOUGHT_LEVEL ->
+                carriedLevel(raw, directPick.value)?.let { ConfigValue.Text(it) }
+            directPick == null && raw.isSpeedOption ->
+                resolveCrossSpeedPick(raw, picks)?.takeIf { raw.takes(it) }
+            else -> null
         }
-        val pick = picks[option.id]
-        if (pick != null && option.takes(pick)) {
-            option = option.copy(value = pick)
-        }
-        option
+        return if (resolvedPick != null) raw.copy(value = resolvedPick) else raw
     }
+
+    val resolved = ArrayList<ConfigOption>(size + if (addedLevel != null) 1 else 0)
+    for (raw in this) {
+        var option = raw
+        if (option.category == ConfigOption.Category.THOUGHT_LEVEL) {
+            // Hide thought_level when the active model is known not to offer effort levels.
+            if (hidesLevel) continue
+            if (activeModel != null) {
+                levels[activeModel]?.let { option = it }
+            }
+        }
+        resolved.add(applyPick(option))
+    }
+
+    if (addedLevel != null) {
+        // Restore thought_level when switching from a no-level default model to one that supports levels.
+        val extra = applyPick(addedLevel)
+        val modelIndex = resolved.indexOfFirst { it.category == ConfigOption.Category.MODEL }
+        val insertAt = if (modelIndex >= 0) modelIndex + 1 else resolved.size
+        resolved.add(insertAt, extra)
+    }
+    return resolved
 }
 
-/** 构造 `sessions.create` 启动时应携带的初始选项映射。 */
+/** Builds the initial option map sent to `sessions.create`. */
 fun List<ConfigOption>.startValues(picks: Map<String, ConfigValue>): Map<String, ConfigValue> {
     val values = LinkedHashMap<String, ConfigValue>()
     for (option in this) {
-        val pick = picks[option.id]?.takeIf { option.takes(it) }
-        if (option.category == ConfigOption.Category.OTHER && !option.isSpeedSelect) {
+        val directPick = picks[option.id]?.takeIf { option.takes(it) }
+        val pick = directPick ?: if (option.id !in picks && option.isSpeedOption) {
+            resolveCrossSpeedPick(option, picks)?.takeIf { option.takes(it) }
+        } else {
+            null
+        }
+        if (option.category == ConfigOption.Category.OTHER && !option.isSpeedOption) {
             if (pick != null) values[option.id] = pick
         } else {
             values[option.id] = pick ?: option.value
@@ -1379,37 +1895,70 @@ fun List<ConfigOption>.startValues(picks: Map<String, ConfigValue>): Map<String,
     return values
 }
 
-/** 新建会话前 Agent 记忆与上报的选项快照。 */
+/** Snapshot of an agent's cached and remembered config options before a session starts. */
 @Serializable
 data class AgentOptions(
     val agentId: String,
     val config: List<ConfigOption> = emptyList(),
-    /** 各模型上次见到的推理档位配置项，键为模型 value。 */
+    /** Last observed `thought_level` option per model choice value. */
     val levels: Map<String, ConfigOption>? = null,
+    /** Models observed not to offer a `thought_level` option, preventing fallback to default model levels. */
+    val noLevels: List<String>? = null,
     val remembered: Map<String, ConfigValue> = emptyMap(),
     val observedAt: Double = 0.0,
-    /** 主机设置中为该 Agent 配置的新会话起始权限模式。 */
+    /** Host-configured default permission mode for new sessions of this agent. */
     val startMode: String? = null,
 ) {
-    /** 合并默认选项、记忆值、起始权限模式与本次用户选择。 */
+    /** Returns true when [model] has been observed not to offer a `thought_level` option. */
+    fun hasNoLevels(model: String?): Boolean = model != null && noLevels?.contains(model) == true
+
+    /**
+     * Resolves the `thought_level` option for [model]; returns null when [model] is known to have
+     * no effort levels, otherwise prefers the per-model cached level option over the default config.
+     */
+    fun effortOption(model: String?): ConfigOption? {
+        if (hasNoLevels(model)) return null
+        val own = model?.let { levels?.get(it) }
+        val option = own ?: config.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+        return option?.takeIf { !it.choices.isNullOrEmpty() }
+    }
+
+    /** All `thought_level` option IDs observed across the default config and per-model cached levels. */
+    val thoughtLevelIds: Set<String>
+        get() = buildSet {
+            config.filter { it.category == ConfigOption.Category.THOUGHT_LEVEL }.forEach { add(it.id) }
+            levels?.values?.filter { it.category == ConfigOption.Category.THOUGHT_LEVEL }?.forEach { add(it.id) }
+        }
+
+    /** Merges agent defaults, remembered selections, configured start mode, and local picks. */
     fun startConfig(picks: Map<String, ConfigValue> = emptyMap()): List<ConfigOption> {
         val carriedIds = config.filter {
             it.category in setOf(
                 ConfigOption.Category.MODEL,
                 ConfigOption.Category.MODEL_CONFIG,
                 ConfigOption.Category.THOUGHT_LEVEL,
-            ) || it.isSpeedSelect
-        }.map { it.id }.toSet()
+            ) || it.isSpeedOption
+        }.map { it.id }.toSet() + thoughtLevelIds
+        val hasSpeedOption = config.any { it.isSpeedOption }
+        val explicitSpeedPicked = picks.keys.any { key ->
+            config.any { it.id == key && it.isSpeedOption } || ConfigOption.isSpeedOptionId(key)
+        }
         val values = LinkedHashMap<String, ConfigValue>()
         for ((id, value) in remembered) {
-            if (id in carriedIds) values[id] = value
+            val isPeerSpeed = hasSpeedOption && ConfigOption.isSpeedOptionId(id)
+            if (id in carriedIds || isPeerSpeed) {
+                if (explicitSpeedPicked && (isPeerSpeed || config.any { it.id == id && it.isSpeedOption })) {
+                    continue
+                }
+                values[id] = value
+            }
         }
         if (startMode != null) {
             val modeOpt = config.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
             if (modeOpt != null) values[modeOpt.id] = ConfigValue.Text(startMode)
         }
         values.putAll(picks)
-        return config.showing(picks = values, levels = levels ?: emptyMap())
+        return config.showing(picks = values, levels = levels ?: emptyMap(), noLevels = noLevels.orEmpty())
     }
 }
 
@@ -1502,6 +2051,12 @@ data class ModelInfo(
     }
 }
 
+/** Kettu-synthesized option id for session-scoped "Always allow in this session". */
+const val KETTU_ALLOW_SESSION_OPTION_ID: String = "__kettu_allow_session__"
+
+/** Kettu-synthesized option id for Bot-scoped persistent MCP tool authorization ("Always allow for this Bot"). */
+const val KETTU_ALLOW_BOT_MCP_OPTION_ID: String = "__kettu_allow_bot_mcp__"
+
 /** 权限选项类型。 */
 @Serializable(with = PermissionKindSerializer::class)
 enum class PermissionKind(val rawValue: String) {
@@ -1576,7 +2131,13 @@ data class SlashCommand(
     val description: String,
     val inputHint: String? = null,
     val source: CommandSource? = null,
-)
+    /** 命令类别：`"skill"` 表示可堆叠的内联 Skill，`"command"` 或省略表示独占前导命令。 */
+    val kind: String? = null,
+) {
+    /** 当前条目是否为可内联插入并堆叠的 Skill。 */
+    val isSkill: Boolean
+        get() = kind.equals("skill", ignoreCase = true)
+}
 
 /** 用户发送消息的一段内容（纯文本、展开的斜杠命令或引用）。 */
 @Serializable(with = UserContentSerializer::class)
@@ -1660,8 +2221,8 @@ data class Attachment(
 @Serializable(with = ContentRefSerializer::class)
 sealed class ContentRef {
     data class Image(val mimeType: String, val data: String? = null, val blob: String? = null) : ContentRef()
-    data class Audio(val mimeType: String, val data: String, val size: Int, val name: String? = null) : ContentRef()
-    data class Video(val mimeType: String, val data: String, val size: Int, val name: String? = null) : ContentRef()
+    data class Audio(val mimeType: String, val data: String = "", val size: Int = 0, val name: String? = null, val blob: String? = null) : ContentRef()
+    data class Video(val mimeType: String, val data: String = "", val size: Int = 0, val name: String? = null, val blob: String? = null) : ContentRef()
     data class Link(val uri: String, val name: String) : ContentRef()
     data class AttachmentRef(val attachment: Attachment) : ContentRef()
     data class Terminal(val id: String, val name: String) : ContentRef()
@@ -1686,14 +2247,16 @@ private object ContentRefSerializer : KSerializer<ContentRef> {
             is ContentRef.Audio -> buildJsonObject {
                 put("kind", "audio")
                 put("mimeType", value.mimeType)
-                put("data", value.data)
+                if (value.data.isNotEmpty()) put("data", value.data)
+                value.blob?.let { put("blob", it) }
                 put("size", value.size)
                 value.name?.let { put("name", it) }
             }
             is ContentRef.Video -> buildJsonObject {
                 put("kind", "video")
                 put("mimeType", value.mimeType)
-                put("data", value.data)
+                if (value.data.isNotEmpty()) put("data", value.data)
+                value.blob?.let { put("blob", it) }
                 put("size", value.size)
                 value.name?.let { put("name", it) }
             }
@@ -1753,20 +2316,29 @@ private object ContentRefSerializer : KSerializer<ContentRef> {
                 data = obj.str("data") ?: "",
                 size = obj["size"]?.let { (it as? JsonPrimitive)?.intOrNull } ?: 0,
                 name = obj.str("name"),
+                blob = obj.str("blob"),
             )
             "video" -> ContentRef.Video(
                 mimeType = obj.str("mimeType") ?: "video/mp4",
                 data = obj.str("data") ?: "",
                 size = obj["size"]?.let { (it as? JsonPrimitive)?.intOrNull } ?: 0,
                 name = obj.str("name"),
+                blob = obj.str("blob"),
             )
             "link" -> ContentRef.Link(
                 uri = obj.str("uri") ?: "",
                 name = obj.str("name") ?: "",
             )
             "attachment" -> {
-                val attEl = obj["attachment"] ?: throw SerializationException("缺少 attachment 字段")
-                ContentRef.AttachmentRef(ModelJson.decodeFromJsonElement<Attachment>(attEl))
+                val attEl = obj["attachment"]
+                val decoded = attEl?.let {
+                    runCatching { ModelJson.decodeFromJsonElement<Attachment>(it) }.getOrNull()
+                }
+                if (decoded != null) {
+                    ContentRef.AttachmentRef(decoded)
+                } else {
+                    ContentRef.Unsupported(label = obj.str("label") ?: obj.str("name") ?: "attachment")
+                }
             }
             "terminal" -> ContentRef.Terminal(
                 id = obj.str("terminalId") ?: "",
@@ -1918,18 +2490,78 @@ data class QueuedComments(
     }
 }
 
-/** 跨会话消息的发送者信息（如父会话向子会话下发指令或子会话汇报轮次结束）。 */
+/** Bot attribution carried when a Bot writes into one of the user's own sessions. */
+@Serializable
+data class FromBot(
+    val id: String,
+    val name: String,
+    val avatar: BotAvatar? = null,
+    val level: BotGrantLevel = BotGrantLevel.READ,
+)
+
+/** File returned alongside a Bot handoff result, relative to the Bot's space root. */
+@Serializable
+data class FromHandoffFile(
+    val name: String,
+    val path: String,
+    val bytes: Long = 0L,
+)
+
+/** Result of a job handed to a Bot, rendered as a handoff card in the calling session. */
+@Serializable
+data class FromHandoff(
+    val id: String,
+    val botId: String,
+    val name: String,
+    val avatar: BotAvatar? = null,
+    val title: String,
+    val status: String = "completed",
+    val result: String? = null,
+    val tookMs: Double = 0.0,
+    val files: List<FromHandoffFile>? = null,
+)
+
+/** Channel origin metadata attached to a user message received from an external Bot channel. */
+@Serializable
+data class FromChannel(
+    val channelKey: String,
+    val title: String,
+    val chatTitle: String? = null,
+    val senderLabel: String? = null,
+    val messageId: String? = null,
+    val topicId: String? = null,
+    val deliveryId: String? = null,
+    val quoted: Quoted? = null,
+) {
+    @Serializable
+    data class Quoted(
+        val authorLabel: String,
+        val text: String,
+    )
+}
+
+/** Sender metadata for an inter-session message or turn-completion report. */
 @Serializable
 data class FromSession(
     val sessionId: String,
     val title: String? = null,
+    val hostId: String? = null,
+    val hostName: String? = null,
     val report: Boolean? = null,
     val ended: Ended? = null,
+    val bot: FromBot? = null,
+    val handoff: FromHandoff? = null,
 ) {
     @Serializable
     data class Ended(
         val agent: String,
         val stopReason: StopReason? = null,
+        @Serializable(with = FlexibleIntSerializer::class)
+        val round: Int? = null,
+        val completedAt: Double? = null,
+        val entryId: String? = null,
+        @Serializable(with = FlexibleIntSerializer::class)
+        val pos: Int? = null,
     )
 }
 
@@ -1963,25 +2595,73 @@ data class PromptCache(
     val ttl: Double? = null,
 )
 
-/** Token 用量汇总。 */
+/** Measured prompt cache hit-rate drop observed after a completed turn compared with the prior baseline. */
+@Serializable
+data class PromptCacheDrop(
+    val at: Double,
+    val baselineShare: Double,
+    val currentShare: Double,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val baselineCacheRead: Long,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val currentCacheRead: Long,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val currentTotalInput: Long,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val missedTokens: Long,
+    val reason: Reason? = null,
+    val extraCostUsd: Double? = null,
+) {
+    @Serializable(with = PromptCacheDropReasonSerializer::class)
+    enum class Reason(val rawValue: String) {
+        MODEL_CHANGED("model_changed"),
+        COMPACTED("compacted"),
+        EXPIRED("expired"),
+        OTHER("other");
+
+        companion object {
+            fun fromRaw(raw: String?): Reason =
+                entries.firstOrNull { it.rawValue == raw } ?: OTHER
+        }
+    }
+}
+
+private object PromptCacheDropReasonSerializer : KSerializer<PromptCacheDrop.Reason> {
+    override val descriptor = PrimitiveSerialDescriptor("PromptCacheDropReason", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: PromptCacheDrop.Reason) = encoder.encodeString(value.rawValue)
+    override fun deserialize(decoder: Decoder): PromptCacheDrop.Reason =
+        PromptCacheDrop.Reason.fromRaw(decoder.decodeString())
+}
+
+/** Cumulative token totals reported for a session (64-bit to avoid overflow on long sessions). */
 @Serializable
 data class TokenTotals(
-    val total: Int = 0,
-    val input: Int = 0,
-    val output: Int = 0,
-    val thought: Int? = null,
-    val cacheRead: Int? = null,
-    val cacheWrite: Int? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val total: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val input: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val output: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val thought: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheRead: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite: Long? = null,
 )
 
-/** 会话上下文窗口用量与费用。 */
+/** Context window usage and cost totals for a session. */
 @Serializable
 data class SessionUsage(
+    @Serializable(with = FlexibleIntSerializer::class)
     val used: Int,
+    @Serializable(with = FlexibleIntSerializer::class)
     val size: Int,
     val cost: Cost? = null,
     val tokens: TokenTotals? = null,
     val cache: PromptCache? = null,
+    /** True right after compaction while waiting for the next model request's fresh count. */
+    val pending: Boolean? = null,
 ) {
     @Serializable
     data class Cost(
@@ -2003,6 +2683,8 @@ data class SubagentInfo(
     val canCancel: Boolean = false,
     val stateKnown: Boolean = false,
     val stopReason: String? = null,
+    /** Swarm member ownership metadata when this sub-agent belongs to a Swarm. */
+    val swarmMember: SwarmMemberInfo? = null,
 )
 
 /** 会话错误信息。 */
@@ -2063,11 +2745,12 @@ data class ComputerUse(
 @Serializable
 data class RewoundView(
     /** Number of user turns set aside, which Put back returns to the thread. */
+    @Serializable(with = FlexibleIntSerializer::class)
     val turns: Int,
 )
 
-/** 会话完整视图（随 `sessions.open` / `sessions.snapshot` 返回并由 `session.update` 补丁增量更新）。 */
-@Serializable
+/** Full session view returned by `sessions.open` / `sessions.snapshot` and updated via `session.update` patches. */
+@Serializable(with = SessionViewSerializer::class)
 data class SessionView(
     val id: String,
     val agentId: String,
@@ -2100,24 +2783,175 @@ data class SessionView(
     val rewound: RewoundView? = null,
     /** True when the agent reported this conversation cannot be cut (for example legacy Codex threads). */
     val noRewind: Boolean? = null,
-)
+    /** Ephemeral prompt cache hit drop observed after the latest completed turn; null when none occurred. */
+    val cacheDrop: PromptCacheDrop? = null,
+    /** True when the turn itself is idle and waiting only for a background task to report back. */
+    val waitingBackground: Boolean? = null,
+    /** Predicted next user message from the host; null when absent or disabled. */
+    val suggestion: String? = null,
+    /** Library MCP servers added or changed since the agent attached, by display name. */
+    val mcpChanged: List<String>? = null,
+    /** Active custom model provider for this session; null when using official account. */
+    val provider: SessionProviderView? = null,
+    /** Queued provider switch scheduled while a turn is running; null when idle or none queued. */
+    val pendingProvider: PendingSessionProvider? = null,
+    /** Full live Swarm snapshot when this session coordinates a Swarm. */
+    val swarm: SwarmSnapshot? = null,
+) {
+    /** Waiting only on a background task rather than actively generating. */
+    val isWaitingBackground: Boolean
+        get() = status == SessionStatus.RUNNING && waitingBackground == true
+
+    /** Actively running a turn (not merely waiting on a background task). */
+    val isActivelyRunning: Boolean
+        get() = status.isRunning && !isWaitingBackground
+
+    /** Turn-level run state used to decide when closing turn items (changes card, worked-for footer) may settle. */
+    val turnRunState: TurnRunState
+        get() = when {
+            isWaitingBackground -> TurnRunState.WAITING_BACKGROUND
+            isActivelyRunning -> TurnRunState.RUNNING
+            else -> TurnRunState.IDLE
+        }
+}
+
+/**
+ * Resilient serializer for [SessionView]: malformed or evolved optional sub-objects degrade safely
+ * to null or empty lists instead of breaking `sessions.open` / `sessions.snapshot` / `session.update`.
+ */
+private object SessionViewSerializer : KSerializer<SessionView> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("SessionView")
+
+    private inline fun <reified T> decodeOptional(obj: JsonObject, key: String): T? {
+        val el = obj[key] ?: return null
+        if (el is JsonNull) return null
+        return runCatching { ModelJson.decodeFromJsonElement<T>(el) }.getOrNull()
+    }
+
+    private inline fun <reified T> decodeListLenient(obj: JsonObject, key: String): List<T> {
+        val arr = obj[key] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { item ->
+            if (item is JsonNull) null else runCatching { ModelJson.decodeFromJsonElement<T>(item) }.getOrNull()
+        }
+    }
+
+    private inline fun <reified T> decodeNullableListLenient(obj: JsonObject, key: String): List<T>? {
+        val el = obj[key] ?: return null
+        if (el is JsonNull) return null
+        val arr = el as? JsonArray ?: return null
+        return arr.mapNotNull { item ->
+            if (item is JsonNull) null else runCatching { ModelJson.decodeFromJsonElement<T>(item) }.getOrNull()
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: SessionView) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("SessionView only supports JSON encoding")
+        val map = LinkedHashMap<String, JsonElement>()
+        map["id"] = JsonPrimitive(value.id)
+        map["agentId"] = JsonPrimitive(value.agentId)
+        map["projectPath"] = JsonPrimitive(value.projectPath)
+        map["status"] = JsonPrimitive(value.status.rawValue)
+        value.title?.let { map["title"] = JsonPrimitive(it) }
+        map["config"] = ModelJson.encodeToJsonElement(value.config)
+        map["commands"] = ModelJson.encodeToJsonElement(value.commands)
+        value.usage?.let { map["usage"] = ModelJson.encodeToJsonElement(it) }
+        value.error?.let { map["error"] = ModelJson.encodeToJsonElement(it) }
+        value.turnStartedAt?.let { map["turnStartedAt"] = JsonPrimitive(it) }
+        value.turnStartUsed?.let { map["turnStartUsed"] = JsonPrimitive(it) }
+        map["createdAt"] = JsonPrimitive(value.createdAt)
+        map["updatedAt"] = JsonPrimitive(value.updatedAt)
+        value.parentId?.let { map["parentId"] = JsonPrimitive(it) }
+        map["origin"] = JsonPrimitive(value.origin.rawValue)
+        value.subagent?.let { map["subagent"] = ModelJson.encodeToJsonElement(it) }
+        value.routine?.let { map["routine"] = ModelJson.encodeToJsonElement(it) }
+        value.bot?.let { map["bot"] = ModelJson.encodeToJsonElement(it) }
+        map["queue"] = ModelJson.encodeToJsonElement(value.queue)
+        map["queuePaused"] = JsonPrimitive(value.queuePaused)
+        value.background?.let { map["background"] = ModelJson.encodeToJsonElement(it) }
+        value.computer?.let { map["computer"] = ModelJson.encodeToJsonElement(it) }
+        value.speed?.let { map["speed"] = ModelJson.encodeToJsonElement(it) }
+        value.lastRequest?.let { map["lastRequest"] = ModelJson.encodeToJsonElement(it) }
+        value.sideChat?.let { map["sideChat"] = ModelJson.encodeToJsonElement(it) }
+        value.heldOutside?.let { map["heldOutside"] = JsonPrimitive(it) }
+        value.rewound?.let { map["rewound"] = ModelJson.encodeToJsonElement(it) }
+        value.noRewind?.let { map["noRewind"] = JsonPrimitive(it) }
+        value.cacheDrop?.let { map["cacheDrop"] = ModelJson.encodeToJsonElement(it) }
+        value.waitingBackground?.let { map["waitingBackground"] = JsonPrimitive(it) }
+        value.suggestion?.let { map["suggestion"] = JsonPrimitive(it) }
+        value.mcpChanged?.let { map["mcpChanged"] = JsonArray(it.map { name -> JsonPrimitive(name) }) }
+        value.provider?.let { map["provider"] = ModelJson.encodeToJsonElement(it) }
+        value.pendingProvider?.let { map["pendingProvider"] = ModelJson.encodeToJsonElement(it) }
+        value.swarm?.let { map["swarm"] = ModelJson.encodeToJsonElement(it) }
+        jsonEncoder.encodeJsonElement(JsonObject(map))
+    }
+
+    override fun deserialize(decoder: Decoder): SessionView {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("SessionView only supports JSON decoding")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("SessionView must be a JSON object")
+        val id = obj.str("id") ?: throw SerializationException("SessionView missing id")
+        val agentId = obj.str("agentId") ?: throw SerializationException("SessionView missing agentId")
+        val projectPath = obj.str("projectPath") ?: ""
+        val status = SessionStatus.fromRaw(obj.str("status"))
+        return SessionView(
+            id = id,
+            agentId = agentId,
+            projectPath = projectPath,
+            status = status,
+            title = obj.str("title"),
+            config = decodeListLenient(obj, "config"),
+            commands = decodeListLenient(obj, "commands"),
+            usage = decodeOptional(obj, "usage"),
+            error = decodeOptional(obj, "error"),
+            turnStartedAt = obj.double("turnStartedAt"),
+            turnStartUsed = obj.flexInt("turnStartUsed"),
+            createdAt = obj.double("createdAt") ?: 0.0,
+            updatedAt = obj.double("updatedAt") ?: 0.0,
+            parentId = obj.str("parentId"),
+            origin = obj.str("origin")?.let { SessionOrigin.fromRaw(it) } ?: SessionOrigin.USER,
+            subagent = decodeOptional(obj, "subagent"),
+            routine = decodeOptional(obj, "routine"),
+            bot = decodeOptional(obj, "bot"),
+            queue = decodeListLenient(obj, "queue"),
+            queuePaused = obj.bool("queuePaused") ?: false,
+            background = decodeNullableListLenient(obj, "background"),
+            computer = decodeOptional(obj, "computer"),
+            speed = decodeOptional(obj, "speed"),
+            lastRequest = decodeOptional(obj, "lastRequest"),
+            sideChat = decodeOptional(obj, "sideChat"),
+            heldOutside = obj.bool("heldOutside"),
+            rewound = decodeOptional(obj, "rewound"),
+            noRewind = obj.bool("noRewind"),
+            cacheDrop = decodeOptional(obj, "cacheDrop"),
+            waitingBackground = obj.bool("waitingBackground"),
+            suggestion = obj.str("suggestion"),
+            mcpChanged = decodeNullableListLenient(obj, "mcpChanged"),
+            provider = decodeOptional(obj, "provider"),
+            pendingProvider = decodeOptional(obj, "pendingProvider"),
+            swarm = decodeOptional(obj, "swarm"),
+        )
+    }
+}
 
 // ============================================================================
-// 输出速度、模型请求历史与侧边问答（对照 ModelRequests.swift / SideChat.swift）
+// Output speed, model request inspection, and side chat
 // ============================================================================
 
-/** 模型输出速度统计。 */
+/** Model output speed statistics. */
 @Serializable
 data class OutputSpeed(
     val last: Sample,
-    /** 最近最多 12 次请求的速率，从旧到新。 */
+    /** Up to the 12 most recent request speeds, oldest first. */
     val recent: List<Reading> = emptyList(),
     val turn: Totals,
     val session: Totals,
 ) {
     @Serializable
     data class Sample(
-        val tokens: Int,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val tokens: Long,
         val ms: Double,
         val approx: Boolean = false,
         val firstTokenMs: Double? = null,
@@ -2125,48 +2959,61 @@ data class OutputSpeed(
 
     @Serializable
     data class Reading(
-        /** Token/秒。 */
+        /** Tokens per second. */
         val rate: Double,
         val approx: Boolean = false,
     )
 
     @Serializable
     data class Totals(
-        val tokens: Int,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val tokens: Long,
         val ms: Double,
-        val requests: Int,
-        val approx: Int = 0,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val requests: Long,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val approx: Long = 0L,
         val since: Double? = null,
     ) {
         val rate: Double get() = if (ms > 0.0) tokens.toDouble() * 1000.0 / ms else 0.0
     }
 }
 
-/** 主线程最近一次模型请求的流式统计。 */
+/** Latest main-thread model request statistics. */
 @Serializable
 data class LastRequest(
     val at: Double,
-    val input: Int? = null,
-    val cacheRead: Int? = null,
-    val cacheWrite: Int? = null,
-    val output: Int? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val input: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheRead: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val output: Long? = null,
     val ms: Double? = null,
 )
 
-/** 单次请求的 Token 细分。 */
+/** Per-request token breakdown. */
 @Serializable
 data class RequestTokens(
-    val input: Int? = null,
-    val cacheRead: Int? = null,
-    val cacheWrite: Int? = null,
-    val cacheWrite1h: Int? = null,
-    val output: Int? = null,
-    val reasoning: Int? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val input: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheRead: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite1h: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val output: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val reasoning: Long? = null,
 ) {
-    /** 全部输入 Token（含缓存读/写）；均未知时为 null。 */
-    val inputTotal: Int?
+    /** Total input tokens including cache reads and writes, or null when none are reported. */
+    val inputTotal: Long?
         get() = if (input == null && cacheRead == null && cacheWrite == null) null
-        else (input ?: 0) + (cacheRead ?: 0) + (cacheWrite ?: 0)
+        else (input ?: 0L) + (cacheRead ?: 0L) + (cacheWrite ?: 0L)
 }
 
 /** 会话发往模型的一次请求记录。 */
@@ -2360,15 +3207,19 @@ data class SideChatEntry(
     @Serializable
     data class Saw(
         val source: String,
+        @Serializable(with = FlexibleIntSerializer::class)
         val compacted: Int = 0,
         val copy: Copy? = null,
         val fellBackFrom: String? = null,
     ) {
         @Serializable
         data class Copy(
+            @Serializable(with = FlexibleIntSerializer::class)
             val turns: Int,
+            @Serializable(with = FlexibleIntSerializer::class)
             val total: Int,
             val first: Boolean,
+            @Serializable(with = FlexibleIntSerializer::class)
             val bytes: Int,
         )
     }
@@ -2515,7 +3366,112 @@ data class OutlineEntry(
     val entryId: String,
     val text: String,
     val title: String? = null,
+    /** Full text indexed for outline filtering; omitted by older hosts. */
+    val body: String? = null,
+    /** Send timestamp (epoch ms); omitted when unavailable or on older hosts. */
+    val at: Double? = null,
 )
+
+/** One compressed segment of an agent's native conversation tree inside a single session (e.g. Pi). */
+@Serializable
+data class SessionBranchNode(
+    val id: String,
+    val parentId: String? = null,
+    val label: String? = null,
+    val preview: String = "",
+    val previewRole: String = "user",
+    val timestamp: Double? = null,
+    val turnCount: Int = 0,
+    val depth: Int = 0,
+    val isLeaf: Boolean = false,
+    val isCurrent: Boolean = false,
+    val onActivePath: Boolean = false,
+)
+
+/** Native branches inside a single session, returned by `sessions.branches` and `sessions.switchBranch`. */
+@Serializable
+data class SessionBranchesResult(
+    val activeLeafId: String? = null,
+    val branchCount: Int = 0,
+    val hasBranches: Boolean = false,
+    val nodes: List<SessionBranchNode> = emptyList(),
+)
+
+/** Permission mode available for a delegated child session. */
+@Serializable
+data class DelegateModeOption(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+)
+
+/** Agent on the session's host eligible for manual task delegation (`sessions.delegateAgents`). */
+@Serializable
+data class DelegateTargetAgent(
+    val id: String,
+    val name: String = id,
+    val harnessId: String = "",
+    val harnessName: String = "",
+    val isCurrent: Boolean = false,
+    val status: String = "ready",
+    val modes: List<DelegateModeOption> = emptyList(),
+    val inheritedMode: InheritedMode? = null,
+) {
+    @Serializable
+    data class InheritedMode(
+        val id: String,
+        val name: String,
+    )
+}
+
+/** Available delegation targets and eligibility returned by `sessions.delegateAgents`. */
+@Serializable
+data class DelegateAgentsResult(
+    val canDelegate: Boolean = false,
+    val reason: String? = null,
+    val agents: List<DelegateTargetAgent> = emptyList(),
+)
+
+/** Worktree mode for `sessions.fork`. */
+enum class ForkWorktreeMode(val rawValue: String) {
+    NEW("new"),
+    SAME("same"),
+}
+
+/** Parameters for `sessions.recordRemoteDelegation`. */
+data class RemoteDelegationRecord(
+    val sessionId: String,
+    val delegationId: String,
+    val phase: String = "started",
+    val targetHostId: String?,
+    val targetHostName: String,
+    val targetHostPlatform: String? = null,
+    val targetSessionId: String,
+    val targetProjectPath: String?,
+    val targetProjectName: String?,
+    val targetAgentId: String,
+    val targetAgentName: String,
+    val targetTitle: String,
+    val promptPreview: String? = null,
+    val at: Double? = null,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("sessionId", sessionId)
+        put("delegationId", delegationId)
+        put("phase", phase)
+        if (targetHostId != null) put("targetHostId", targetHostId) else put("targetHostId", JsonNull)
+        put("targetHostName", targetHostName)
+        targetHostPlatform?.let { put("targetHostPlatform", it) }
+        put("targetSessionId", targetSessionId)
+        if (targetProjectPath != null) put("targetProjectPath", targetProjectPath) else put("targetProjectPath", JsonNull)
+        if (targetProjectName != null) put("targetProjectName", targetProjectName) else put("targetProjectName", JsonNull)
+        put("targetAgentId", targetAgentId)
+        put("targetAgentName", targetAgentName)
+        put("targetTitle", targetTitle)
+        promptPreview?.let { put("promptPreview", it) }
+        at?.let { put("at", it) }
+    }
+}
 
 /** 模型为大纲消息生成的标题。 */
 @Serializable
@@ -2743,7 +3699,10 @@ sealed class HostEventMessage {
     data class AgentStatusUpdated(val status: AgentStatus) : HostEventMessage()
     data class AgentRemoved(val agentId: String) : HostEventMessage()
     data class AgentOptionsUpdated(val options: AgentOptions) : HostEventMessage()
-    data class ProjectsChanged(val projects: List<Project>) : HostEventMessage()
+    data class ProjectsChanged(
+        val projects: List<Project>,
+        val noProject: NoProject? = null,
+    ) : HostEventMessage()
     data class TaskChanged(val task: TaskSummary) : HostEventMessage()
     data class TaskRemoved(val taskId: String) : HostEventMessage()
     /** A Bot definition, role, channels, or aggregate status changed. */
@@ -2753,6 +3712,33 @@ sealed class HostEventMessage {
     data class BotRequestUpdated(val request: BotRequest) : HostEventMessage()
     /** Plugin-provided Bot channel states or host-level configuration changed. */
     data class BotChannelsChanged(val channels: List<BotChannelView>) : HostEventMessage()
+    /** Pending external-channel Bot memory write proposals updated for a Bot. */
+    data class BotMemoryProposals(val botId: String, val proposals: List<BotMemoryProposal>) : HostEventMessage()
+    /** Available cross-computer Bot targets changed (paired host came online, projects changed, etc.). */
+    data object BotTargetsChanged : HostEventMessage()
+    /** A paired computer came back online with pending Bot requests ready to drain. */
+    data class BotHostOnline(
+        val hostId: String,
+        val hostName: String,
+        val pendingCount: Int,
+        val botIds: List<String>,
+    ) : HostEventMessage()
+    /** Managed SSH vault snapshot changed on the host. */
+    data class SshVaultChanged(val snapshot: SshVaultSnapshot) : HostEventMessage()
+    /** 主机推送的当前活跃托管 SSH 访问租约列表变更事件（`ssh.leases`）。 */
+    data class SshLeases(val leases: List<SshAccessLease>) : HostEventMessage()
+    /** Open browser tabs attached to a session changed on the desktop host. */
+    data class BrowserTabs(val sessionId: String, val tabs: List<SessionBrowserTab>) : HostEventMessage()
+    /** A library MCP server's health check updated on the host (`market.mcpCheckChanged`). */
+    data class McpCheckChanged(val serverId: String, val check: SessionMcpCheckState?) : HostEventMessage()
+    /** An MCP server's held or changed tool list updated (`market.mcpToolsChanged`). */
+    data class McpToolsChanged(val serverId: String, val changes: SessionMcpToolChanges?) : HostEventMessage()
+    /** An MCP server's OAuth connection state changed (`market.connectionChanged`). */
+    data class MarketConnectionChanged(val change: MarketConnectionChange) : HostEventMessage()
+    /** Model provider definitions changed (`providers.changed`). */
+    data object ProvidersChanged : HostEventMessage()
+    /** One agent's model provider bindings or default selection changed (`agentProviders.changed`). */
+    data class AgentProvidersChanged(val agentId: String) : HostEventMessage()
     data class Other(val type: String, val json: JsonElement?) : HostEventMessage()
 
     companion object {
@@ -2780,7 +3766,10 @@ sealed class HostEventMessage {
                     ModelJson.decodeFromJsonElement<AgentOptions>(obj?.get("options") ?: JsonNull),
                 )
                 "projects.changed" -> ProjectsChanged(
-                    ModelJson.decodeFromJsonElement<List<Project>>(obj?.get("projects") ?: JsonArray(emptyList())),
+                    projects = ModelJson.decodeFromJsonElement<List<Project>>(obj?.get("projects") ?: JsonArray(emptyList())),
+                    noProject = obj?.get("noProject")?.takeIf { it !is JsonNull }?.let {
+                        runCatching { ModelJson.decodeFromJsonElement<NoProject>(it) }.getOrNull()
+                    },
                 )
                 "task.changed" -> TaskChanged(
                     ModelJson.decodeFromJsonElement<TaskSummary>(obj?.get("task") ?: JsonNull),
@@ -2798,6 +3787,64 @@ sealed class HostEventMessage {
                         obj?.get("channels") ?: JsonArray(emptyList()),
                     ),
                 )
+                "bot.memoryProposals" -> BotMemoryProposals(
+                    botId = obj.str("botId") ?: "",
+                    proposals = ModelJson.decodeFromJsonElement<List<BotMemoryProposal>>(
+                        obj?.get("proposals") ?: JsonArray(emptyList()),
+                    ),
+                )
+                "bot.targetsChanged" -> BotTargetsChanged
+                "bot.hostOnline" -> BotHostOnline(
+                    hostId = obj.str("hostId") ?: "",
+                    hostName = obj.str("hostName") ?: "",
+                    pendingCount = obj.int("pendingCount") ?: 0,
+                    botIds = (obj?.get("botIds") as? JsonArray)?.mapNotNull { it.strVal() } ?: emptyList(),
+                )
+                "sshVault.changed" -> SshVaultChanged(
+                    ModelJson.decodeFromJsonElement<SshVaultSnapshot>(
+                        obj?.get("snapshot") ?: JsonObject(emptyMap()),
+                    ),
+                )
+                "ssh.leases" -> {
+                    val arr = obj?.get("leases") as? JsonArray ?: JsonArray(emptyList())
+                    val leases = arr.mapNotNull { item ->
+                        runCatching { ModelJson.decodeFromJsonElement<SshAccessLease>(item) }.getOrNull()
+                    }
+                    SshLeases(leases = leases)
+                }
+                "browser.tabs" -> {
+                    val sid = obj.str("sessionId") ?: ""
+                    val arr = obj?.get("tabs") as? JsonArray ?: JsonArray(emptyList())
+                    val tabs = arr.mapNotNull { item ->
+                        runCatching { ModelJson.decodeFromJsonElement<SessionBrowserTab>(item) }.getOrNull()
+                    }
+                    BrowserTabs(sessionId = sid, tabs = tabs)
+                }
+                "market.mcpCheckChanged" -> {
+                    val serverId = obj.str("serverId") ?: ""
+                    val check = obj?.get("check")?.takeIf { it !is JsonNull }?.let {
+                        runCatching { ModelJson.decodeFromJsonElement<SessionMcpCheckState>(it) }.getOrNull()
+                    }
+                    McpCheckChanged(serverId = serverId, check = check)
+                }
+                "market.mcpToolsChanged" -> {
+                    val parsed = SessionMcpToolsChange.fromEvent(obj)
+                    if (parsed != null) {
+                        McpToolsChanged(serverId = parsed.serverId, changes = parsed.changes)
+                    } else {
+                        Other(type, json)
+                    }
+                }
+                "market.connectionChanged" -> {
+                    val parsed = obj?.let { MarketConnectionChange.fromEvent(it) }
+                    if (parsed != null) {
+                        MarketConnectionChanged(parsed)
+                    } else {
+                        Other(type, json)
+                    }
+                }
+                "providers.changed" -> ProvidersChanged
+                "agentProviders.changed" -> AgentProvidersChanged(agentId = obj.str("agentId") ?: "")
                 else -> Other(type, json)
             }
         }

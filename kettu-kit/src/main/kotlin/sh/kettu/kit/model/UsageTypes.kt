@@ -25,6 +25,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.time.temporal.WeekFields
 import java.util.Locale
 import kotlin.math.ceil
@@ -72,29 +73,37 @@ private object UsageSourceSerializer : KSerializer<UsageSource> {
     }
 }
 
-/** Token 计数与附带的请求数、轮次、费用和缓存节省金额。 */
+/** Token counts and attached request/turn/cost/cache-savings metrics (64-bit to avoid 90d/1y/All overflow). */
 @Serializable
 data class TokenParts(
-    val input: Int = 0,
-    val output: Int = 0,
-    val reasoning: Int = 0,
-    val cacheRead: Int = 0,
-    val cacheWrite: Int = 0,
-    /** 累加的行数：日志模式为请求数，Kettu 模式为记录行数。 */
-    val requests: Int = 0,
-    /** Kettu 的对话轮次数；导入的日志为 0。 */
-    val turns: Int = 0,
-    /** 已定价模型的费用（美元）；无任何定价模型时为 null。 */
+    @Serializable(with = FlexibleLongSerializer::class)
+    val input: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val output: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val reasoning: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheRead: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val cacheWrite: Long = 0L,
+    /** Accumulated rows: request count in computer-log mode, turn rows in Kettu mode. */
+    @Serializable(with = FlexibleLongSerializer::class)
+    val requests: Long = 0L,
+    /** Kettu conversation turns; 0 for imported external logs. */
+    @Serializable(with = FlexibleLongSerializer::class)
+    val turns: Long = 0L,
+    /** Estimated cost in USD for priced models; null when no model is priced. */
     val cost: Double? = null,
-    /** 未覆盖定价模型的 Token 总量。 */
-    val unpricedTokens: Int = 0,
-    /** Prompt 缓存读取节省的金额（美元）。 */
+    /** Total tokens from models without pricing metadata. */
+    @Serializable(with = FlexibleLongSerializer::class)
+    val unpricedTokens: Long = 0L,
+    /** Estimated USD saved by prompt cache reads. */
     val cacheSaved: Double = 0.0,
 ) {
-    /** Token 总量（仅在单独上报推理 Token 时计入 `reasoning`）。 */
-    val total: Int get() = input + output + reasoning + cacheRead + cacheWrite
+    /** Total tokens (including `reasoning` only when reported separately). */
+    val total: Long get() = input + output + reasoning + cacheRead + cacheWrite
 
-    /** 将另一组统计累加到当前值，返回新对象。 */
+    /** Accumulates another [TokenParts] into a new instance. */
     operator fun plus(other: TokenParts): TokenParts = TokenParts(
         input = input + other.input,
         output = output + other.output,
@@ -113,16 +122,19 @@ data class TokenParts(
     )
 
     internal companion object {
+        private fun JsonObject.longValue(key: String): Long =
+            parseFlexibleLong(this[key] as? JsonPrimitive) ?: 0L
+
         fun decodeFromObject(obj: JsonObject): TokenParts = TokenParts(
-            input = obj.int("input") ?: 0,
-            output = obj.int("output") ?: 0,
-            reasoning = obj.int("reasoning") ?: 0,
-            cacheRead = obj.int("cacheRead") ?: 0,
-            cacheWrite = obj.int("cacheWrite") ?: 0,
-            requests = obj.int("requests") ?: 0,
-            turns = obj.int("turns") ?: 0,
+            input = obj.longValue("input"),
+            output = obj.longValue("output"),
+            reasoning = obj.longValue("reasoning"),
+            cacheRead = obj.longValue("cacheRead"),
+            cacheWrite = obj.longValue("cacheWrite"),
+            requests = obj.longValue("requests"),
+            turns = obj.longValue("turns"),
             cost = obj.double("cost"),
-            unpricedTokens = obj.int("unpricedTokens") ?: 0,
+            unpricedTokens = obj.longValue("unpricedTokens"),
             cacheSaved = obj.double("cacheSaved") ?: 0.0,
         )
 
@@ -297,34 +309,41 @@ data class UsageSummary(
     val pricesAsOf: String = "",
 )
 
-/** `usage.total` 响应：某时间段内的总 Token 与按 Agent 分布。 */
+/** Response for `usage.total`: cumulative 64-bit token counts and per-agent breakdown. */
 @Serializable
 data class UsageTotal(
-    val total: Int = 0,
-    val byAgent: Map<String, Int> = emptyMap(),
-    val requests: Int = 0,
-    val turns: Int = 0,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val total: Long = 0L,
+    val byAgent: Map<String, @Serializable(with = FlexibleLongSerializer::class) Long> = emptyMap(),
+    @Serializable(with = FlexibleLongSerializer::class)
+    val requests: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val turns: Long = 0L,
     val cost: Double? = null,
-    val unpricedTokens: Int = 0,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val unpricedTokens: Long = 0L,
     val cacheSaved: Double = 0.0,
 )
 
-/** 日志扫描进度。 */
+/** Log scanning progress counters. */
 @Serializable
 data class ScanProgress(
     val files: Int,
-    val bytes: Int,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val bytes: Long,
     val doneFiles: Int,
-    val doneBytes: Int,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val doneBytes: Long,
 )
 
-/** 单个 Agent 的本地日志扫描状态。 */
+/** Per-agent local log scanning status. */
 @Serializable
 data class UsageLogStatus(
     val agentId: String,
     val locations: List<String> = emptyList(),
     val found: Boolean? = null,
-    val rows: Int = 0,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val rows: Long = 0L,
     val first: Double? = null,
     val last: Double? = null,
     val syncedAt: Double? = null,
@@ -468,6 +487,16 @@ val PlanLimit.model: String?
     }
 
 private val TRAILING_MODEL_VERSION_REGEX = Regex("""\s+\d+(?:\.\d+)*$""")
+private val WHOLE_PLAN_LENGTH_REGEX = Regex("""^\d+_(?:minute|hour|day)$""")
+private val LEADING_PERIOD_PREFIX_REGEX = Regex("""^(?:five_hour|seven_day)_""")
+private val LEADING_PERIOD_LABEL_REGEX = Regex("""^(?:Weekly|5-hour) (.+)$""")
+private val TRAILING_PERIOD_SUFFIX_REGEX = Regex("""_(five_hour|seven_day|monthly|annual|\d+_(?:minute|hour|day))$""")
+private val WHOLE_PLAN_LENGTHS: Set<String> = setOf(
+    "five_hour", "rolling", "seven_day", "weekly", "daily", "1_day", "monthly", "annual",
+)
+
+private fun isWholePlanLength(id: String): Boolean =
+    id in WHOLE_PLAN_LENGTHS || WHOLE_PLAN_LENGTH_REGEX.matches(id)
 
 /** 限额窗口对应的展示模型名（如 `"Opus"`、`"Gemini"`）；全套餐窗口返回 null。 */
 val PlanLimit.scope: String?
@@ -482,13 +511,111 @@ val PlanLimit.scope: String?
         return if (name.isEmpty()) name else name.substring(0, 1).uppercase(Locale.ROOT) + name.substring(1)
     }
 
+/**
+ * The model, model group, or pool scope parsed from `window` and `label` in parity with desktop's
+ * `windowParts(limit).scope`; null for whole-plan or non-model windows.
+ */
+internal val PlanLimit.matchingScope: String?
+    get() {
+        val separator = " · "
+        var id = window
+        var currentLabel = label
+        val colonIndex = id.indexOf(':')
+        if (colonIndex >= 0) {
+            id = id.substring(colonIndex + 1)
+            val splitIndex = currentLabel.indexOf(separator)
+            if (splitIndex >= 0) {
+                currentLabel = currentLabel.substring(splitIndex + separator.length)
+            }
+        }
+
+        val dotIndex = currentLabel.indexOf(separator)
+        val named = if (dotIndex >= 0) currentLabel.substring(dotIndex + separator.length) else null
+
+        if (isWholePlanLength(id)) return null
+
+        val leading = LEADING_PERIOD_PREFIX_REGEX.find(id)
+        if (leading != null) {
+            if (named != null) return named
+            val labelMatch = LEADING_PERIOD_LABEL_REGEX.matchEntire(currentLabel)
+            if (labelMatch != null) return labelMatch.groupValues[1]
+            val suffix = id.substring(leading.range.last + 1)
+            return suffix.split('_')
+                .filter { it.isNotEmpty() }
+                .joinToString(" ") { word ->
+                    word.substring(0, 1).uppercase(Locale.ROOT) + word.substring(1)
+                }
+        }
+
+        if (named != null) {
+            val ending = TRAILING_PERIOD_SUFFIX_REGEX.find(id)
+            if (ending != null && isWholePlanLength(ending.groupValues[1])) {
+                return named
+            }
+        }
+
+        return null
+    }
+
+/**
+ * Whether plan limits display the share used or the share left, matching desktop's `usage.limits`.
+ */
+@Serializable
+enum class PlanLimitDisplayMode(val rawValue: String) {
+    /** Shows the percentage used in each plan window (0% empty to 100% full). */
+    @SerialName("used")
+    USED("used"),
+
+    /** Shows the percentage left in each plan window (100% full to 0% empty). */
+    @SerialName("left")
+    LEFT("left");
+
+    /** Whether rings and bars fill with the remaining share rather than the used share. */
+    val showsRemaining: Boolean get() = this == LEFT
+
+    /** Whole percentage (0..100) shown for a window's used percentage; used and left sum to 100. */
+    fun shownPercent(usedPercent: Int, reached: Boolean = false): Int {
+        val used = if (reached) 100 else usedPercent.coerceIn(0, 100)
+        return if (this == LEFT) max(0, 100 - used) else used
+    }
+
+    /** Normalized fill fraction (0.0..1.0) drawn by rings and progress bars under this mode. */
+    fun shownShare(usedPercent: Int, reached: Boolean = false): Double =
+        shownPercent(usedPercent = usedPercent, reached = reached) / 100.0
+
+    /** Formatted whole percentage text (for example, `"72%"` or `"28%"`). */
+    fun formattedPercent(usedPercent: Int, reached: Boolean = false): String =
+        "${shownPercent(usedPercent = usedPercent, reached = reached)}%"
+
+    companion object {
+        /** SharedPreferences / DataStore key for this device's plan-limit display mode. */
+        const val STORAGE_KEY: String = "planLimitDisplayMode"
+
+        /** Resolves a stored raw value, falling back to [USED] when absent or unrecognized. */
+        fun resolve(rawValue: String?): PlanLimitDisplayMode =
+            entries.firstOrNull { it.rawValue == rawValue } ?: USED
+    }
+}
+
 /** 卡片上渲染的单个限额窗口（已处理过期归零与取整）。 */
 data class CardWindow(
     val limit: PlanLimit,
     val percent: Int,
     val level: PlanLimitLevel,
     val reached: Boolean,
-)
+) {
+    /** Whole percentage (0..100) displayed for this window under [mode]. */
+    fun shownPercent(mode: PlanLimitDisplayMode): Int =
+        mode.shownPercent(usedPercent = percent, reached = reached)
+
+    /** Normalized fill fraction (0.0..1.0) drawn by rings and progress bars under [mode]. */
+    fun shownShare(mode: PlanLimitDisplayMode): Double =
+        mode.shownShare(usedPercent = percent, reached = reached)
+
+    /** Formatted whole percentage text (for example, `"72%"` or `"28%"`) under [mode]. */
+    fun formattedPercent(mode: PlanLimitDisplayMode): String =
+        mode.formattedPercent(usedPercent = percent, reached = reached)
+}
 
 /** 按作用范围分组的限额窗口集合（全套餐窗口组 `scope == null` 排在最前）。 */
 data class CardGroup(
@@ -496,20 +623,107 @@ data class CardGroup(
     val windows: List<CardWindow>,
 )
 
-/** 过滤并排序用于卡片展示的限额窗口（最长周期优先，全套餐优先于单模型）。 */
-fun List<PlanLimit>.cardWindows(now: Double): List<CardWindow> {
-    val ordered = withIndex()
-        .filter { it.value.usedPercent != null }
+/** Input item for ordering plan-limit windows from outermost ring / top row downward. */
+data class PlanWindowOrderEntry<T>(
+    val item: T,
+    /** The model or model group this window scopes; null for a plan-wide window. */
+    val scope: String?,
+    /** Duration rank where larger values sit further out (outermost first); -1.0 when unknown. */
+    val length: Double,
+    /** Whether the window narrows a per-model slice of a plan window (defaults to scope != null). */
+    val perModel: Boolean = !scope.isNullOrBlank(),
+)
+
+private data class IndexedPlanWindowOrderEntry<T>(
+    val item: T,
+    val scopeKey: String?,
+    val length: Double,
+    val perModel: Boolean,
+    val index: Int,
+)
+
+/**
+ * Orders plan-limit windows for display (top-to-bottom list and outermost-to-innermost rings).
+ *
+ * When a card has no timed plan-wide base pool and contains at least one multi-window model group
+ * (such as Google Antigravity's Gemini Models and Claude and GPT models), windows are grouped in
+ * upstream first-seen model-group order with longer periods before shorter ones inside each group
+ * (e.g. Weekly before 5-hour), leaving any untimed unscoped entries (e.g. overage) at the end.
+ *
+ * Otherwise (single base-pool accounts such as Codex, Claude Code, or OpenCode), windows are
+ * ordered from longest period to shortest, with plan-wide windows outside per-model windows of
+ * the same length, preserving upstream order on ties.
+ */
+fun <T> orderPlanWindows(entries: List<PlanWindowOrderEntry<T>>): List<T> {
+    if (entries.isEmpty()) return emptyList()
+    val indexed = entries.mapIndexed { index, entry ->
+        val scopeKey = entry.scope?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { null }
+        IndexedPlanWindowOrderEntry(
+            item = entry.item,
+            scopeKey = scopeKey,
+            length = entry.length,
+            perModel = entry.perModel,
+            index = index,
+        )
+    }
+
+    val scopeCounts = HashMap<String, Int>()
+    var hasBasePool = false
+    for (entry in indexed) {
+        if (entry.scopeKey != null) {
+            scopeCounts[entry.scopeKey] = (scopeCounts[entry.scopeKey] ?: 0) + 1
+        } else if (entry.length >= 0.0) {
+            hasBasePool = true
+        }
+    }
+
+    val hasMultiWindowGroup = scopeCounts.values.any { it > 1 }
+    if (!hasBasePool && hasMultiWindowGroup) {
+        val groupOrder = HashMap<String, Int>()
+        for (entry in indexed) {
+            if (entry.scopeKey != null && !groupOrder.containsKey(entry.scopeKey)) {
+                groupOrder[entry.scopeKey] = groupOrder.size
+            }
+        }
+        val unscopedRank = groupOrder.size
+        return indexed
+            .sortedWith { a, b ->
+                val ra = a.scopeKey?.let { groupOrder.getValue(it) } ?: unscopedRank
+                val rb = b.scopeKey?.let { groupOrder.getValue(it) } ?: unscopedRank
+                if (ra != rb) return@sortedWith ra.compareTo(rb)
+                if (a.length != b.length) return@sortedWith b.length.compareTo(a.length)
+                a.index.compareTo(b.index)
+            }
+            .map { it.item }
+    }
+
+    return indexed
         .sortedWith { a, b ->
-            val la = a.value.lengthMs ?: -1.0
-            val lb = b.value.lengthMs ?: -1.0
-            if (la != lb) return@sortedWith lb.compareTo(la)
-            val ma = a.value.model != null
-            val mb = b.value.model != null
-            if (ma != mb) return@sortedWith if (!ma) -1 else 1
+            if (a.length != b.length) return@sortedWith b.length.compareTo(a.length)
+            val pa = if (a.perModel) 1 else 0
+            val pb = if (b.perModel) 1 else 0
+            if (pa != pb) return@sortedWith pa.compareTo(pb)
             a.index.compareTo(b.index)
         }
-    return ordered.map { (_, limit) ->
+        .map { it.item }
+}
+
+/**
+ * Filters and orders plan-limit windows for display using [orderPlanWindows], resetting expired
+ * windows to 0% / [PlanLimitLevel.OK].
+ */
+fun List<PlanLimit>.cardWindows(now: Double): List<CardWindow> {
+    val ordered = orderPlanWindows(
+        filter { it.usedPercent != null }.map { limit ->
+            PlanWindowOrderEntry(
+                item = limit,
+                scope = limit.scope,
+                length = limit.lengthMs ?: -1.0,
+                perModel = limit.model != null,
+            )
+        },
+    )
+    return ordered.map { limit ->
         val stale = limit.isStale(now)
         CardWindow(
             limit = limit,
@@ -520,22 +734,77 @@ fun List<PlanLimit>.cardWindows(now: Double): List<CardWindow> {
     }
 }
 
-/** 将窗口按全套餐/单模型分组，供套餐卡片分层展示。 */
+/**
+ * Groups ordered plan-limit windows by normalized scope. When a timed plan-wide base pool exists,
+ * the plan-wide group leads; otherwise groups follow [cardWindows] order so multi-window model
+ * pools keep upstream group order with any trailing untimed unscoped entries (e.g. overage) last.
+ */
 fun List<PlanLimit>.cardGroups(now: Double): List<CardGroup> {
     val windows = cardWindows(now)
-    val ordered = windows.filter { it.limit.model == null } + windows.filter { it.limit.model != null }
-    val groups = mutableListOf<Pair<String?, MutableList<CardWindow>>>()
+    if (windows.isEmpty()) return emptyList()
+
+    val firstSeenScope = HashMap<String, String>()
+    for (limit in this) {
+        if (limit.usedPercent == null) continue
+        val display = limit.scope ?: continue
+        val key = display.trim().lowercase(Locale.ROOT)
+        if (key.isEmpty()) continue
+        firstSeenScope.putIfAbsent(key, display)
+    }
+
+    val hasTimedBasePool = windows.any { it.limit.scope == null && (it.limit.lengthMs ?: -1.0) >= 0.0 }
+    val ordered = if (hasTimedBasePool) {
+        windows.filter { it.limit.scope == null } + windows.filter { it.limit.scope != null }
+    } else {
+        windows
+    }
+
+    data class GroupBucket(
+        val key: String?,
+        val displayScope: String?,
+        val windows: MutableList<CardWindow>,
+    )
+
+    val groups = mutableListOf<GroupBucket>()
     for (window in ordered) {
-        val scope = window.limit.scope
-        val existing = groups.firstOrNull { it.first == scope }
+        val rawScope = window.limit.scope
+        val key = rawScope?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { null }
+        val existing = groups.firstOrNull { it.key == key }
         if (existing != null) {
-            existing.second.add(window)
+            existing.windows.add(window)
         } else {
-            groups.add(scope to mutableListOf(window))
+            val displayScope = key?.let { firstSeenScope[it] } ?: rawScope
+            groups.add(GroupBucket(key, displayScope, mutableListOf(window)))
         }
     }
-    return groups.map { (scope, list) -> CardGroup(scope, list) }
+    return groups.map { CardGroup(it.displayScope, it.windows) }
 }
+
+/** Returns true when these groups contain a timed plan-wide base pool (`scope == null` with a known period). */
+fun List<CardGroup>.hasTimedBasePool(): Boolean = any { group ->
+    group.scope == null && group.windows.any { (it.limit.lengthMs ?: -1.0) >= 0.0 }
+}
+
+/**
+ * Returns true when these groups represent a multi-group model pool without a timed plan-wide
+ * base pool (such as Google Antigravity's Gemini and Claude and GPT pools).
+ */
+fun List<CardGroup>.isModelGroupPool(): Boolean =
+    !hasTimedBasePool() && count { it.scope != null } > 1
+
+/**
+ * Returns true when any scoped model group owns multiple windows (for example Weekly and 5-hour
+ * limits for the same model group).
+ */
+fun List<CardGroup>.hasMultiWindowModelGroups(): Boolean =
+    any { it.scope != null && it.windows.size > 1 }
+
+/**
+ * Returns true when UI surfaces should present windows as titled model groups rather than a
+ * single primary base pool with flat per-model slices.
+ */
+fun List<CardGroup>.usesModelGroupPresentation(): Boolean =
+    isModelGroupPool() || hasMultiWindowModelGroups()
 
 /** 返回最紧张的窗口（已耗尽者优先，否则百分比最高者）。 */
 fun List<PlanLimit>.tightest(now: Double): CardWindow? =
@@ -559,27 +828,132 @@ fun List<PlanLimit>.tightest(now: Double, lengthMs: Double): CardWindow? =
             }
         }
 
-/** 筛出当前所选模型会受到约束的限额窗口（避免无关单模型窗口误报限额）。 */
+private enum class PlanModelFamily {
+    GEMINI,
+    CLAUDE,
+    GPT,
+}
+
+private data class AnalyzedPlanLimit(
+    val limit: PlanLimit,
+    val isGrouped: Boolean,
+    val isScoped: Boolean,
+    val exactModel: Boolean,
+    val exactScope: Boolean,
+    val familyPool: Boolean,
+    val sameFamily: Boolean,
+    val disjointFamily: Boolean,
+)
+
+private val EFFORT_WORDS: Set<String> = setOf(
+    "low", "medium", "high", "xhigh", "minimal", "max", "thinking",
+)
+private val ORCHESTRATOR_CODENAMES: List<String> = listOf("neon", "carbon", "argon", "hydrogen")
+private val PURE_FAMILY_BRANCH: Map<String, PlanModelFamily> = mapOf(
+    "gemini" to PlanModelFamily.GEMINI,
+    "claude" to PlanModelFamily.CLAUDE,
+    "gpt" to PlanModelFamily.GPT,
+    "chatgpt" to PlanModelFamily.GPT,
+    "openai" to PlanModelFamily.GPT,
+)
+private val VERSION_ZERO_REGEX = Regex("""(\d+)\.0(?=$|[^0-9])""")
+private val EFFORT_VALUE_SUFFIX_REGEX = Regex(
+    """(?i)(?:\s*\(\s*(?:low|medium|high|xhigh|minimal|max|thinking)\s*\)|[-_\s]+(?:low|medium|high|xhigh|minimal|max|thinking))+$""",
+)
+private val SCOPE_TRAILING_MODELS_REGEX = Regex("""(?i)\s+models?$""")
+private val SCOPE_BRANCH_SPLIT_REGEX = Regex("""(?i)\s*(?:,|/|&|\band\b|\bor\b)\s*""")
+
+/**
+ * Filters plan-limit windows that constrain a session on the model selected in [option].
+ *
+ * A per-model window counts only on a model that names it; a window naming none of the menu's
+ * models or families counts for all of them, and so does every window when the model is unknown.
+ * Model-pool windows (such as Gemini Models vs Claude and GPT models) match by explicit model list,
+ * scope branch, or model family, and never fall back across disjoint model families.
+ */
 fun List<PlanLimit>.holding(option: ConfigOption?): List<PlanLimit> {
-    if (option == null) return this
-    val choices = option.choices ?: return this
-    val value = (option.value as? ConfigValue.Text)?.value ?: return this
-    val current = choices.firstOrNull { it.value == value } ?: return this
-    val known = extractAsciiWords(choices.flatMap { listOf(it.value, it.name) })
-    val own = extractAsciiWords(listOf(current.value, current.name, current.description.orEmpty()))
-    return filter { limit ->
-        val names = limit.model?.split('_')?.filter { it.isNotEmpty() }
-        if (names.isNullOrEmpty() || !names.all { it in known }) {
-            true
-        } else {
-            names.all { it in own }
+    val selected = (option?.value as? ConfigValue.Text)?.value?.trim() ?: return this
+    if (selected.isEmpty()) return this
+
+    val choices = option.choices.orEmpty()
+    val baseValue = stripEffortValue(selected).lowercase(Locale.ROOT)
+    val current = choices.firstOrNull { it.value == selected }
+        ?: choices.firstOrNull { it.modelId == selected }
+        ?: choices.firstOrNull {
+            it.value.lowercase(Locale.ROOT) == baseValue ||
+                it.modelId?.lowercase(Locale.ROOT) == baseValue
         }
+
+    val known = extractWords(
+        listOf<String?>(selected) + choices.flatMap { listOf(it.value, it.name, it.modelId) },
+    )
+    val ownIdentity = if (current != null) {
+        extractWords(listOf(selected, current.value, current.name, current.modelId))
+    } else {
+        extractWords(listOf(selected))
+    }
+    // Only inspect choice description when the model's own id and name do not establish its family
+    // (e.g. a "Default" alias whose description names the resolved model).
+    val own = if (modelFamilies(ownIdentity).isEmpty() && !current?.description.isNullOrEmpty()) {
+        extractWords(listOf(selected, current?.value, current?.name, current?.modelId, current?.description))
+    } else {
+        ownIdentity
+    }
+    val ownFamilies = modelFamilies(own)
+
+    val analyzed = map { limit ->
+        val listed = limit.models.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+        val scope = limit.matchingScope
+        val branches = scope?.let(::scopeBranches).orEmpty()
+        val families = modelFamilies(extractWords(listed + listOf(scope)))
+        val poolFamilies = familyPoolFamilies(branches)
+        val scopeKnown = branches.isNotEmpty() && branches.any { branch -> branch.all { it in known } }
+        val isGrouped = listed.isNotEmpty()
+        val isScoped = isGrouped || (scope != null && (families.isNotEmpty() || scopeKnown))
+        val exactModel = isGrouped && listed.any { matchesModelName(own, it) }
+        val exactScope = branches.isNotEmpty() && matchesScopeBranches(own, branches)
+        val familyPool = hasFamilyOverlap(ownFamilies, poolFamilies)
+        val sameFamily = hasFamilyOverlap(ownFamilies, families)
+        val disjointFamily = ownFamilies.isNotEmpty() && families.isNotEmpty() && !sameFamily
+        AnalyzedPlanLimit(
+            limit = limit,
+            isGrouped = isGrouped,
+            isScoped = isScoped,
+            exactModel = exactModel,
+            exactScope = exactScope,
+            familyPool = familyPool,
+            sameFamily = sameFamily,
+            disjointFamily = disjointFamily,
+        )
+    }
+
+    val hasExactGroupedModel = analyzed.any { it.isGrouped && it.exactModel }
+    val hasExactGroupedScope = !hasExactGroupedModel && analyzed.any { it.isGrouped && it.exactScope }
+    val hasFamilyGrouped = !hasExactGroupedModel &&
+        !hasExactGroupedScope &&
+        analyzed.any { it.isGrouped && (it.familyPool || it.sameFamily) }
+
+    return analyzed.mapNotNull { entry ->
+        if (!entry.isScoped) return@mapNotNull entry.limit
+        if (entry.isGrouped) {
+            if (hasExactGroupedModel) return@mapNotNull if (entry.exactModel) entry.limit else null
+            if (hasExactGroupedScope) return@mapNotNull if (entry.exactScope) entry.limit else null
+            if (hasFamilyGrouped) return@mapNotNull if (entry.familyPool || entry.sameFamily) entry.limit else null
+            if (entry.disjointFamily) return@mapNotNull null
+            return@mapNotNull if (ownFamilies.isEmpty()) entry.limit else null
+        }
+        if (entry.exactScope || entry.familyPool) entry.limit else null
     }
 }
 
-private fun extractAsciiWords(texts: List<String>): Set<String> {
-    val result = hashSetOf<String>()
-    val joined = texts.joinToString(" ").lowercase(Locale.ROOT)
+private fun normalizeVersion(text: String): String =
+    VERSION_ZERO_REGEX.replace(text) { it.groupValues[1] }
+
+private fun extractWordList(texts: List<String?>): List<String> {
+    val joined = texts.mapNotNull { it?.let(::normalizeVersion) }
+        .joinToString(" ")
+        .lowercase(Locale.ROOT)
+    val result = ArrayList<String>()
     val sb = StringBuilder()
     for (ch in joined) {
         if ((ch in 'a'..'z') || (ch in '0'..'9')) {
@@ -592,6 +966,76 @@ private fun extractAsciiWords(texts: List<String>): Set<String> {
     if (sb.isNotEmpty()) result.add(sb.toString())
     return result
 }
+
+private fun extractWords(texts: List<String?>): Set<String> = extractWordList(texts).toHashSet()
+
+private fun stripEffortTokens(tokens: List<String>): List<String> {
+    var end = tokens.size
+    while (end > 0 && tokens[end - 1] in EFFORT_WORDS) {
+        end--
+    }
+    if (end == 0 || end == tokens.size) return tokens
+    val core = tokens.subList(0, end)
+    return if (core.any { word -> !word.all { it in '0'..'9' } }) core else tokens
+}
+
+private fun stripEffortValue(value: String): String =
+    EFFORT_VALUE_SUFFIX_REGEX.replace(value, "").trim()
+
+private fun matchesModelName(own: Set<String>, name: String): Boolean {
+    val tokens = extractWordList(listOf(name))
+    if (tokens.isEmpty()) return false
+    if (tokens.all { it in own }) return true
+    val core = stripEffortTokens(tokens)
+    return core.size < tokens.size && core.all { it in own }
+}
+
+private fun modelFamilies(tokens: Set<String>): Set<PlanModelFamily> {
+    val families = HashSet<PlanModelFamily>()
+    if ("gemini" in tokens ||
+        ("orchestrator" in tokens && ORCHESTRATOR_CODENAMES.any { it in tokens })
+    ) {
+        families.add(PlanModelFamily.GEMINI)
+    }
+    if ("claude" in tokens || "opus" in tokens || "sonnet" in tokens ||
+        "haiku" in tokens || "fable" in tokens
+    ) {
+        families.add(PlanModelFamily.CLAUDE)
+    }
+    if ("gpt" in tokens || "chatgpt" in tokens || "openai" in tokens ||
+        "codex" in tokens || "o1" in tokens || "o3" in tokens || "o4" in tokens ||
+        tokens.any { word -> word.startsWith("gpt") && word.length > 3 && word[3] in '0'..'9' }
+    ) {
+        families.add(PlanModelFamily.GPT)
+    }
+    return families
+}
+
+private fun hasFamilyOverlap(a: Set<PlanModelFamily>, b: Set<PlanModelFamily>): Boolean =
+    a.isNotEmpty() && b.isNotEmpty() && a.any { it in b }
+
+private fun scopeBranches(scope: String): List<List<String>> {
+    val stripped = SCOPE_TRAILING_MODELS_REGEX.replace(scope, "")
+    return SCOPE_BRANCH_SPLIT_REGEX.split(stripped)
+        .map { part ->
+            val cleaned = SCOPE_TRAILING_MODELS_REGEX.replace(part, "")
+            extractWordList(listOf(cleaned))
+        }
+        .filter { it.isNotEmpty() }
+}
+
+private fun familyPoolFamilies(branches: List<List<String>>): Set<PlanModelFamily> {
+    val families = HashSet<PlanModelFamily>()
+    for (branch in branches) {
+        if (branch.size == 1) {
+            PURE_FAMILY_BRANCH[branch[0]]?.let(families::add)
+        }
+    }
+    return families
+}
+
+private fun matchesScopeBranches(own: Set<String>, branches: List<List<String>>): Boolean =
+    branches.any { branch -> branch.isNotEmpty() && branch.all { it in own } }
 
 /** 供应商多钱包汇总（以首个钱包的币种汇总相同币种金额）。 */
 data class BalanceTotal(
@@ -717,6 +1161,158 @@ class PlanReadings(hosts: List<Pair<String, List<AgentStatus>>>) {
         agent.accountKey?.let { byAccount[it]?.limits } ?: agent.limits
 }
 
+/** 参与套餐限额汇总的单台主机智能体快照。 */
+data class HostPlanSnapshot(
+    val hostId: String,
+    val agents: List<AgentStatus>,
+)
+
+/**
+ * 跨主机归并后的单个套餐限额来源（同订阅账号合并为一条，同时包含多供应商 Agent 下的 Provider）。
+ * 用量页套餐卡片与设置页「用量」行尾预览共享同一归并结果，确保展示口径严格一致。
+ */
+data class PlanLimitSource(
+    val cardKey: String,
+    val agentId: String,
+    val title: String,
+    /** 设置页行尾预览展示的简短名称（常规 Agent 优先套餐档位，否则取名称；供应商取供应商名称）。 */
+    val previewLabel: String,
+    val subtitle: String?,
+    val planTier: String?,
+    val limits: List<PlanLimit>,
+    val balances: List<ProviderBalance>,
+    val resets: AccountResets?,
+    val readAt: Double?,
+    val primaryHostId: String,
+    val hostAgentRefs: List<Pair<String, String>>,
+)
+
+/** 从全部可用套餐限额来源中挑出的最紧张（最满）限额窗口。 */
+data class FullestPlanLimit(
+    val label: String,
+    val window: CardWindow,
+)
+
+/**
+ * 按与用量页一致的口径汇总筛选主机内的全部套餐限额来源：
+ * 1. 若指定 [hostFilter]，仅统计该主机；
+ * 2. 仅纳入 [listedAgents]（过滤未启用/隐藏 Agent）；
+ * 3. 多主机同订阅账号通过 [PlanReadings] 合并为一条，取最新 `limitsReadAt` 的整组读数；
+ * 4. 纳入多供应商 Agent 下 `usage.state == "ready"` 的单个供应商限额与余额。
+ */
+fun summarizePlanLimitSources(
+    hosts: List<HostPlanSnapshot>,
+    hostFilter: String? = null,
+): List<PlanLimitSource> {
+    val scopedHosts = if (hostFilter == null) {
+        hosts
+    } else {
+        hosts.filter { it.hostId == hostFilter }
+    }
+    val listedHosts = scopedHosts.map { it.hostId to it.agents.listedAgents() }
+    val readings = PlanReadings(listedHosts)
+    val byKey = LinkedHashMap<String, PlanLimitSource>()
+
+    for ((hostId, listed) in listedHosts) {
+        for (agent in listed) {
+            val accKey = agent.accountKey
+            val resolvedLimits = readings.limitsOf(agent)
+            val resolvedResets = AccountResets.from(agent, hostId)
+            val resolvedBalances = agent.balances.orEmpty().ifEmpty { agent.balance?.balances.orEmpty() }
+
+            // 1. 常规 Agent（带限额、余额或 Reset Credits）
+            if (resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
+                val cardKey = if (accKey != null) "account:$accKey" else "agent:$hostId:${agent.id}"
+                val hostAgentRef = hostId to agent.id
+                val existing = byKey[cardKey]
+                if (existing != null) {
+                    val mergedRefs = if (hostAgentRef in existing.hostAgentRefs) {
+                        existing.hostAgentRefs
+                    } else {
+                        existing.hostAgentRefs + hostAgentRef
+                    }
+                    val newerRead = maxOf(existing.readAt ?: 0.0, agent.limitsReadAt ?: 0.0)
+                    val primary = readings.reading(accKey.orEmpty())?.hostId ?: existing.primaryHostId
+                    byKey[cardKey] = existing.copy(
+                        limits = if (resolvedLimits.isNotEmpty()) resolvedLimits else existing.limits,
+                        balances = existing.balances.ifEmpty { resolvedBalances },
+                        resets = AccountResets.newer(existing.resets, resolvedResets),
+                        readAt = newerRead.takeIf { it > 0.0 },
+                        primaryHostId = primary,
+                        hostAgentRefs = mergedRefs,
+                    )
+                } else {
+                    val reading = accKey?.let { readings.reading(it) }
+                    val previewLabel = agent.account?.tier?.takeIf { it.isNotBlank() } ?: agent.name
+                    byKey[cardKey] = PlanLimitSource(
+                        cardKey = cardKey,
+                        agentId = reading?.agentId ?: agent.id,
+                        title = agent.name,
+                        previewLabel = previewLabel,
+                        subtitle = agent.account?.email ?: agent.account?.label?.takeIf { it != agent.name },
+                        planTier = agent.account?.planTier ?: agent.account?.tier,
+                        limits = resolvedLimits,
+                        balances = resolvedBalances,
+                        resets = resolvedResets,
+                        readAt = reading?.readAt ?: agent.limitsReadAt,
+                        primaryHostId = reading?.hostId ?: hostId,
+                        hostAgentRefs = listOf(hostAgentRef),
+                    )
+                }
+            }
+
+            // 2. OpenCode 等多供应商 Agent 下的单个供应商限额与余额
+            for (provider in agent.providers.orEmpty()) {
+                val usage = provider.usage ?: continue
+                if (usage.state != "ready") continue
+                if (usage.limits.isEmpty() && usage.balances.isEmpty()) continue
+                val pKey = "provider:$hostId:${agent.id}:${provider.id}"
+                byKey[pKey] = PlanLimitSource(
+                    cardKey = pKey,
+                    agentId = agent.id,
+                    title = provider.name,
+                    previewLabel = provider.name,
+                    subtitle = provider.activeAccount?.label ?: agent.name,
+                    planTier = null,
+                    limits = usage.limits,
+                    balances = usage.balances,
+                    resets = null,
+                    readAt = usage.observedAt.takeIf { it > 0.0 },
+                    primaryHostId = hostId,
+                    hostAgentRefs = listOf(hostId to agent.id),
+                )
+            }
+        }
+    }
+
+    return byKey.values.toList()
+}
+
+/**
+ * 复用 [summarizePlanLimitSources] 与 [List.tightest]（基于 [List.cardWindows] 过滤 `usedPercent != null`
+ * 并将 `isStale(nowMs)` 的过期窗口归零为 0% / `reached = false`），选出最紧张的单个限额窗口。
+ */
+fun pickFullestPlanLimit(
+    hosts: List<HostPlanSnapshot>,
+    nowMs: Double,
+    hostFilter: String? = null,
+): FullestPlanLimit? {
+    val sources = summarizePlanLimitSources(hosts = hosts, hostFilter = hostFilter)
+    var best: FullestPlanLimit? = null
+    for (source in sources) {
+        val candidate = source.limits.tightest(nowMs) ?: continue
+        val current = best?.window
+        val isTighter = current == null || when {
+            candidate.reached != current.reached -> candidate.reached
+            else -> candidate.percent > current.percent
+        }
+        if (isTighter) {
+            best = FullestPlanLimit(label = source.previewLabel, window = candidate)
+        }
+    }
+    return best
+}
+
 // ============================================================================
 // 日期范围、指标、趋势柱状图、热力图与连续活跃天数（UsageCalendar）
 // ============================================================================
@@ -730,7 +1326,8 @@ sealed class UsageRange {
 
     companion object {
         val presets: List<UsageRange> = listOf(Days(1), Days(7), Days(30), Days(90), Days(365), All)
-        val segments: List<UsageRange> = listOf(Days(1), Days(7), Days(30), Days(90), Days(365))
+        /** The six quick ranges filling the Usage range bar (`Today · 7d · 30d · 90d · 1y · All`). */
+        val segments: List<UsageRange> = listOf(Days(1), Days(7), Days(30), Days(90), Days(365), All)
     }
 }
 
@@ -773,19 +1370,19 @@ data class UsagePreset(
     enum class Period { YESTERDAY, THIS_WEEK, LAST_WEEK, THIS_MONTH, LAST_MONTH, THIS_YEAR }
 }
 
-/** 单个自然日（或单小时）的汇总行。 */
+/** Summary row for a single local calendar day (or hour). */
 data class DayTotal(
     val day: Double,
-    val total: Int = 0,
+    val total: Long = 0L,
     val parts: TokenParts = TokenParts(),
-    val byAgent: Map<String, Int> = emptyMap(),
+    val byAgent: Map<String, Long> = emptyMap(),
     val agentParts: Map<String, TokenParts> = emptyMap(),
 )
 
-/** 选定时间范围的汇总指标卡片数据。 */
+/** Overview summary metrics for a selected range. */
 data class UsageFigures(
     val total: Double = 0.0,
-    val tokens: Int = 0,
+    val tokens: Long = 0L,
     val parts: TokenParts = TokenParts(),
     val days: Int = 0,
     val activeDays: Int = 0,
@@ -817,21 +1414,21 @@ data class TrendSeries(
     val bars: List<TrendBar>,
 )
 
-/** 分布明细单行（按 Agent、模型或项目）。 */
+/** Single breakdown row (by agent, model, or project). */
 data class BreakdownRow(
     val key: String,
     val name: String? = null,
     val path: String? = null,
-    val total: Int = 0,
+    val total: Long = 0L,
     val value: Double? = null,
 ) {
     val id: String get() = key
 }
 
-/** 明细折叠后的“其余 N 项”汇总行。 */
+/** Folded remainder row summarizing remaining items beyond the top rows. */
 data class RestRow(
     val count: Int,
-    val total: Int,
+    val total: Long,
     val value: Double? = null,
 )
 
@@ -926,7 +1523,7 @@ class UsageCalendar(
                     bestSum = sum
                 }
             }
-            return bestFrom to (bestSum / total)
+            return bestFrom to (bestSum / total).coerceIn(0.0, 1.0)
         }
 
         /** 按主机顺序返回趋势图中实际有数据的 Agent 系列列表。 */
@@ -1074,16 +1671,27 @@ class UsageCalendar(
     /** 返回该日所在自然年的 1 月 1 日零点（毫秒）。 */
     fun yearStart(of: Double): Double = startOfDayMillis(localDate(of).withDayOfYear(1))
 
-    /** 计算两个自然日起点之间相隔的整天数。 */
-    fun days(from: Double, to: Double): Int = round((to - from) / 86_400_000.0).toInt()
+    /** Computes whole local calendar days between two start-of-day timestamps (DST-safe). */
+    fun days(from: Double, to: Double): Int =
+        ChronoUnit.DAYS.between(localDate(from), localDate(to)).toInt()
 
-    /** 将 [UsageRange] 解析为具体的 `[from, to)` 半开区间。 */
+    /** Resolves a [UsageRange] into a concrete local half-open `[from, to)` day range. */
     fun range(choice: UsageRange, today: Double, first: Double?): DayRange {
         val to = addDays(1, today)
         return when (choice) {
-            is UsageRange.Custom -> DayRange(from = choice.from, to = addDays(1, choice.to))
-            UsageRange.All -> DayRange(from = first?.let { min(day(it), today) } ?: today, to = to)
-            is UsageRange.Days -> DayRange(from = addDays(1 - choice.count, today), to = to)
+            is UsageRange.Custom -> {
+                val startDay = day(min(choice.from, choice.to))
+                val endDay = day(max(choice.from, choice.to))
+                DayRange(from = startDay, to = addDays(1, endDay))
+            }
+            UsageRange.All -> {
+                val earliest = first?.takeIf { it.isFinite() && it > 0.0 }?.let { min(day(it), today) } ?: today
+                DayRange(from = earliest, to = to)
+            }
+            is UsageRange.Days -> {
+                val n = max(1, choice.count)
+                DayRange(from = addDays(1 - n, today), to = to)
+            }
         }
     }
 
@@ -1129,20 +1737,20 @@ class UsageCalendar(
         return starts
     }
 
-    /** 将 [UsageSummary.days] 映射到对应的时间槽汇总数组。 */
+    /** Maps [UsageSummary.days] into per-slot [DayTotal] entries. */
     fun dayTotals(summary: UsageSummary, starts: List<Double>, agent: String?): List<DayTotal> {
         if (starts.size <= 1) return emptyList()
         val count = starts.size - 1
-        val totals = IntArray(count)
+        val totals = LongArray(count)
         val parts = Array(count) { TokenParts() }
-        val byAgent = Array(count) { linkedMapOf<String, Int>() }
+        val byAgent = Array(count) { linkedMapOf<String, Long>() }
         val agentParts = Array(count) { linkedMapOf<String, TokenParts>() }
         for (row in summary.days) {
             if (agent != null && row.agentId != agent) continue
             if (row.day !in 0 until count) continue
             val t = row.parts.total
             totals[row.day] += t
-            byAgent[row.day][row.agentId] = (byAgent[row.day][row.agentId] ?: 0) + t
+            byAgent[row.day][row.agentId] = (byAgent[row.day][row.agentId] ?: 0L) + t
             agentParts[row.day][row.agentId] = (agentParts[row.day][row.agentId] ?: TokenParts()) + row.parts
             parts[row.day] = parts[row.day] + row.parts
         }
@@ -1157,7 +1765,7 @@ class UsageCalendar(
         }
     }
 
-    /** 计算选定区间内的汇总指标卡片数据。 */
+    /** Computes overview card summary figures for [range]. */
     fun figures(
         days: List<DayTotal>,
         range: DayRange,
@@ -1165,7 +1773,7 @@ class UsageCalendar(
         scope: UsageScope = UsageScope.COMPUTER,
     ): UsageFigures {
         var total = 0.0
-        var tokens = 0
+        var tokens = 0L
         var parts = TokenParts()
         var dayCount = 0
         var activeDays = 0
@@ -1174,7 +1782,7 @@ class UsageCalendar(
         for (day in days) {
             if (day.day < range.from || day.day >= range.to) continue
             dayCount += 1
-            if (day.total <= 0) continue
+            if (day.total <= 0L) continue
             activeDays += 1
             tokens += day.total
             parts += day.parts
@@ -1185,7 +1793,10 @@ class UsageCalendar(
                 peak = UsageFigures.Peak(day = day.day, total = v)
             }
         }
-        val inputSide = parts.input + parts.cacheRead + parts.cacheWrite
+        val safeInput = parts.input.coerceAtLeast(0L)
+        val safeCacheRead = parts.cacheRead.coerceAtLeast(0L)
+        val safeCacheWrite = parts.cacheWrite.coerceAtLeast(0L)
+        val inputSide = safeInput + safeCacheRead + safeCacheWrite
         return UsageFigures(
             total = total,
             tokens = tokens,
@@ -1194,7 +1805,7 @@ class UsageCalendar(
             activeDays = activeDays,
             average = if (activeDays > 0) total / activeDays else null,
             peak = peak,
-            cacheShare = if (inputSide > 0) parts.cacheRead.toDouble() / inputSide else null,
+            cacheShare = if (inputSide > 0L) (safeCacheRead.toDouble() / inputSide.toDouble()).coerceIn(0.0, 1.0) else null,
             priced = priced,
         )
     }
@@ -1340,7 +1951,7 @@ class UsageCalendar(
             val weekday = (firstWeekday + i) % 7
             if (sums[weekday] > sums[best]) best = weekday
         }
-        return best to (sums[best] / total)
+        return best to (sums[best] / total).coerceIn(0.0, 1.0)
     }
 
     /** 生成日历选择器预设项列表。 */
@@ -1357,4 +1968,170 @@ class UsageCalendar(
             UsagePreset(UsagePreset.Period.THIS_YEAR, yearStart(today), today),
         )
     }
+}
+
+// ============================================================================
+// Atomic UsagePageSnapshot, Multi-Host Timestamp Merge & Offline Re-Slicing
+// ============================================================================
+
+/** Hourly breakdown accompanying a single-day [UsagePageSnapshot]. */
+data class HourlyUsageSnapshot(
+    val starts: List<Double>,
+    val summary: UsageSummary,
+)
+
+/**
+ * Atomic snapshot of a host's (or merged hosts') usage data where [starts] is always
+ * consistent with [summary].days indices, preventing index mismatches across range switches
+ * or offline re-slicing.
+ */
+data class UsagePageSnapshot(
+    val calendar: UsageCalendar,
+    val todayMs: Double,
+    val starts: List<Double>,
+    val range: DayRange,
+    val summary: UsageSummary,
+    val hourly: HourlyUsageSnapshot? = null,
+    val clockRange: DayRange = calendar.clockRange(range),
+) {
+    /** Daily totals aligned to [starts], optionally filtered to one agent. */
+    fun dayTotals(agent: String?): List<DayTotal> = calendar.dayTotals(summary, starts, agent)
+
+    /** Hourly totals for a single-day range when [hourly] was fetched. */
+    fun hourTotals(agent: String?): List<DayTotal>? = hourly?.let { calendar.dayTotals(it.summary, it.starts, agent) }
+}
+
+/**
+ * Re-slices a cached [UsagePageSnapshot]'s 53-week daily array when every selected computer is
+ * offline, defaulting [UsageRange.Days] (1 day / Today) to 7 days so yesterday's figures are
+ * never presented as "Today".
+ */
+fun offlineCachedUsagePage(
+    saved: UsagePageSnapshot,
+    requestedRange: UsageRange,
+): UsagePageSnapshot {
+    val effective = if (requestedRange == UsageRange.Days(1)) UsageRange.Days(7) else requestedRange
+    val sliced = saved.calendar.range(effective, saved.todayMs, saved.summary.first)
+    return saved.copy(
+        range = sliced,
+        hourly = null,
+        clockRange = saved.calendar.clockRange(sliced),
+    )
+}
+
+/**
+ * Merges multiple per-host [UsagePageSnapshot] instances into one combined snapshot, aligning
+ * daily rows by their actual local start-of-day timestamp rather than raw array index so hosts
+ * covering different history spans (such as `All`) merge accurately.
+ */
+fun mergeUsagePageSnapshots(
+    pages: List<UsagePageSnapshot>,
+    calendar: UsageCalendar = UsageCalendar(),
+): UsagePageSnapshot? {
+    if (pages.isEmpty()) return null
+    if (pages.size == 1) return pages.first()
+
+    val validStarts = pages.filter { it.starts.size >= 2 }
+    val minStart = validStarts.minOfOrNull { it.starts.first() } ?: pages.minOf { it.range.from }
+    val maxEnd = validStarts.maxOfOrNull { it.starts.last() } ?: pages.maxOf { it.range.to }
+    val mergedStarts = calendar.dayStarts(DayRange(from = minStart, to = maxEnd))
+    val startIndexByDay = HashMap<Double, Int>(mergedStarts.size)
+    for (i in 0 until mergedStarts.lastIndex) {
+        startIndexByDay[mergedStarts[i]] = i
+    }
+
+    val daysMap = LinkedHashMap<Pair<Int, String>, TokenParts>()
+    val clockMap = LinkedHashMap<Pair<Int, String>, TokenParts>()
+    val modelsMap = LinkedHashMap<Pair<String, String>, TokenParts>()
+    val projectsMap = LinkedHashMap<Triple<String, String?, Boolean>, TokenParts>()
+    val sources = LinkedHashMap<String, UsageSource>()
+    val agents = LinkedHashSet<String>()
+    var earliestFirst: Double? = null
+    var pricesAsOf = ""
+
+    for (page in pages) {
+        val s = page.summary
+        for (d in s.days) {
+            val ts = page.starts.getOrNull(d.day) ?: continue
+            val mappedIdx = startIndexByDay[ts] ?: continue
+            val k = mappedIdx to d.agentId
+            daysMap[k] = (daysMap[k] ?: TokenParts()) + d.parts
+        }
+        for (h in s.clock) {
+            val k = h.hour to h.agentId
+            clockMap[k] = (clockMap[k] ?: TokenParts()) + h.parts
+        }
+        for (m in s.models) {
+            val k = m.agentId to m.model
+            modelsMap[k] = (modelsMap[k] ?: TokenParts()) + m.parts
+        }
+        for (p in s.projects) {
+            val k = Triple(p.agentId, p.project, p.scratch)
+            projectsMap[k] = (projectsMap[k] ?: TokenParts()) + p.parts
+        }
+        sources.putAll(s.sources)
+        agents.addAll(s.agents)
+        val sf = s.first?.takeIf { it.isFinite() && it > 0.0 }
+        if (sf != null && (earliestFirst == null || sf < earliestFirst!!)) {
+            earliestFirst = sf
+        }
+        if (s.pricesAsOf > pricesAsOf) pricesAsOf = s.pricesAsOf
+    }
+
+    val mergedSummary = UsageSummary(
+        days = daysMap.map { (k, v) -> DayUsage(day = k.first, agentId = k.second, parts = v) },
+        clock = clockMap.map { (k, v) -> HourUsage(hour = k.first, agentId = k.second, parts = v) },
+        models = modelsMap.map { (k, v) -> ModelUsage(agentId = k.first, model = k.second, parts = v) },
+        projects = projectsMap.map { (k, v) ->
+            ProjectUsage(agentId = k.first, project = k.second, scratch = k.third, parts = v)
+        },
+        sources = sources,
+        first = earliestFirst,
+        agents = agents.toList(),
+        pricesAsOf = pricesAsOf,
+    )
+
+    val mergedRange = DayRange(
+        from = pages.minOf { it.range.from },
+        to = pages.maxOf { it.range.to },
+    )
+    val mergedToday = pages.maxOf { it.todayMs }
+
+    val hourlyPages = pages.mapNotNull { it.hourly }.filter { it.starts.size >= 2 }
+    val mergedHourly = if (hourlyPages.isNotEmpty() && calendar.isOneDay(mergedRange)) {
+        val baseStarts = hourlyPages.first().starts
+        val hourIndexByTs = HashMap<Double, Int>(baseStarts.size)
+        for (i in 0 until baseStarts.lastIndex) {
+            hourIndexByTs[baseStarts[i]] = i
+        }
+        val hourDaysMap = LinkedHashMap<Pair<Int, String>, TokenParts>()
+        for (hp in hourlyPages) {
+            for (d in hp.summary.days) {
+                val ts = hp.starts.getOrNull(d.day) ?: continue
+                val idx = hourIndexByTs[ts] ?: continue
+                val k = idx to d.agentId
+                hourDaysMap[k] = (hourDaysMap[k] ?: TokenParts()) + d.parts
+            }
+        }
+        HourlyUsageSnapshot(
+            starts = baseStarts,
+            summary = UsageSummary(
+                days = hourDaysMap.map { (k, v) -> DayUsage(day = k.first, agentId = k.second, parts = v) },
+                agents = agents.toList(),
+                pricesAsOf = pricesAsOf,
+            ),
+        )
+    } else {
+        null
+    }
+
+    return UsagePageSnapshot(
+        calendar = calendar,
+        todayMs = mergedToday,
+        starts = mergedStarts,
+        range = mergedRange,
+        summary = mergedSummary,
+        hourly = mergedHourly,
+        clockRange = calendar.clockRange(mergedRange),
+    )
 }

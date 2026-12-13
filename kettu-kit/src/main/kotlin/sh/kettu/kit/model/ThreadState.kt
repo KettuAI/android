@@ -118,35 +118,40 @@ private object PatchSerializer : KSerializer<Patch> {
     }
 }
 
-/** 主机推送的一批有序补丁。 */
+/** Ordered batch of thread patches pushed by the host. */
 @Serializable
 data class PatchBatch(
     val sessionId: String,
+    @Serializable(with = FlexibleIntSerializer::class)
     val seq: Int,
-    /** 当该批次由多个连续批次合并而来时，表示起始 seq。 */
+    /** First seq covered when this batch was coalesced from consecutive batches on the host. */
+    @Serializable(with = FlexibleIntSerializer::class)
     val from: Int? = null,
     val patches: List<Patch> = emptyList(),
 ) {
-    /** 本批次覆盖的起始序号。 */
+    /** Starting sequence number covered by this batch. */
     val first: Int get() = from ?: seq
 }
 
-/** 会话快照：完整 SessionView JSON 与最新一页条目。 */
+/** Session snapshot containing raw SessionView JSON and the latest page of thread entries. */
 @Serializable
 data class SessionSnapshot(
     val session: JsonObject,
     val entries: List<JsonObject> = emptyList(),
+    @Serializable(with = FlexibleIntSerializer::class)
     val seq: Int,
-    /** 拉取更早一页条目的游标；到达开头时为 null。 */
+    /** Cursor for fetching the next older page via `sessions.page`; null when at thread start. */
+    @Serializable(with = FlexibleIntSerializer::class)
     val older: Int? = null,
-    /** 当最新 Plan 落在当前页之前时由主机单独携带。 */
+    /** Latest plan entry when it falls before the current page. */
     val plan: JsonObject? = null,
 )
 
-/** 更早一页的历史对话条目。 */
+/** One older page of historical thread entries returned by `sessions.page`. */
 @Serializable
 data class OlderPage(
     val entries: List<JsonObject> = emptyList(),
+    @Serializable(with = FlexibleIntSerializer::class)
     val older: Int? = null,
 )
 
@@ -332,6 +337,9 @@ class ThreadState private constructor(
             return _cachedPlanEntry
         }
 
+    /** Full live Swarm snapshot decoded from `session.swarm` when this session coordinates a Swarm. */
+    val swarm: SwarmSnapshot? get() = _session.swarm
+
     /** 内部零拷贝访问入口，供同模块读路径避免整表复制。 */
     internal val orderView: List<String> get() = _order
     internal fun rawEntry(id: String): JsonObject? = _raw[id]
@@ -410,6 +418,32 @@ class ThreadState private constructor(
             _older = page.older
             if (_revision == beforeRev) _revision += 1L
         }
+    }
+
+    /**
+     * Preserves already-loaded older history entries from [previous] when a fresh single-page
+     * snapshot overlaps with it. Returns true when at least one older entry is prepended.
+     */
+    fun preserveOlderPrefixFrom(previous: ThreadState): Boolean {
+        if (_older == null) return false
+        if (previous._session.id != _session.id) return false
+        val firstSnapId = _order.firstOrNull { !it.startsWith(OPTIMISTIC_ENTRY_PREFIX) } ?: return false
+        val overlapIndex = previous._order.indexOf(firstSnapId)
+        if (overlapIndex <= 0) return false
+        val prefix = ArrayList<JsonObject>(overlapIndex)
+        for (i in 0 until overlapIndex) {
+            val id = previous._order[i]
+            if (id.startsWith(OPTIMISTIC_ENTRY_PREFIX)) continue
+            val rawEntry = previous._raw[id] ?: continue
+            prefix.add(rawEntry)
+        }
+        if (prefix.isEmpty()) return false
+        prepend(prefix)
+        if (_older != previous._older) {
+            _older = previous._older
+            markMutated()
+        }
+        return true
     }
 
     /** 将更早的条目插入到列表头部，跳过已存在的条目 ID。 */

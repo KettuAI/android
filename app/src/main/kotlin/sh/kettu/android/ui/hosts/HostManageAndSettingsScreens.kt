@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -31,8 +32,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -82,6 +84,7 @@ import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.ConnectionStatusDot
+import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -93,10 +96,12 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.requests.formatProblemReportFailure
 import sh.kettu.kit.client.activateProvider
 import sh.kettu.kit.client.addAgent
 import sh.kettu.kit.client.agentEnvironment
+import sh.kettu.kit.client.answerPairing
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.autoCompact
 import sh.kettu.kit.client.buildReport
@@ -106,23 +111,31 @@ import sh.kettu.kit.client.checkAgents
 import sh.kettu.kit.client.claudeSettings
 import sh.kettu.kit.client.clearApiKey
 import sh.kettu.kit.client.clearUsageRecord
+import sh.kettu.kit.client.closePairing
 import sh.kettu.kit.client.connectCloudflare
 import sh.kettu.kit.client.deviceActivity
+import sh.kettu.kit.client.diagnosticsStatus
+import sh.kettu.kit.client.disconnectAllForwards
 import sh.kettu.kit.client.draftReport
+import sh.kettu.kit.client.forwardsStatus
 import sh.kettu.kit.client.gitTools
 import sh.kettu.kit.client.hostDetails
 import sh.kettu.kit.client.hostSettings
 import sh.kettu.kit.client.importMemory
+import sh.kettu.kit.client.inboxStatus
 import sh.kettu.kit.client.installAgent
 import sh.kettu.kit.client.isCloudflareToken
 import sh.kettu.kit.client.lightAgents
+import sh.kettu.kit.client.listLoopbackPorts
 import sh.kettu.kit.client.logOut
 import sh.kettu.kit.client.logOutProvider
+import sh.kettu.kit.client.measureRelays
 import sh.kettu.kit.client.memoryEntries
 import sh.kettu.kit.client.memoryImportScan
 import sh.kettu.kit.client.memoryOverview
 import sh.kettu.kit.client.moveMemoryToGlobal
 import sh.kettu.kit.client.newShareCode
+import sh.kettu.kit.client.openPairing
 import sh.kettu.kit.client.openSharedLink
 import sh.kettu.kit.client.refreshAccount
 import sh.kettu.kit.client.reinstallHarness
@@ -136,6 +149,9 @@ import sh.kettu.kit.client.removeDevice
 import sh.kettu.kit.client.removeMemory
 import sh.kettu.kit.client.renameAgent
 import sh.kettu.kit.client.renameDevice
+import sh.kettu.kit.client.resetRemoteAccess
+import sh.kettu.kit.remote.isAgentNameTooLong
+import sh.kettu.kit.remote.normalizedAgentName
 import sh.kettu.kit.client.retryAgent
 import sh.kettu.kit.client.retryDirect
 import sh.kettu.kit.client.retryRelay
@@ -162,6 +178,7 @@ import sh.kettu.kit.client.updateAgent
 import sh.kettu.kit.client.updateHostSettings
 import sh.kettu.kit.client.updateProgram
 import sh.kettu.kit.client.usageStatus
+import sh.kettu.kit.client.useOwnRelay
 import sh.kettu.kit.client.workflowSettings
 import sh.kettu.kit.model.AgentProvider
 import sh.kettu.kit.model.AgentStatus
@@ -171,13 +188,19 @@ import sh.kettu.kit.model.ClaudeSettingChange
 import sh.kettu.kit.model.ClaudeSettings
 import sh.kettu.kit.model.CloudflareAccountChoice
 import sh.kettu.kit.model.CloudflareConnection
+import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.DeviceActivity
 import sh.kettu.kit.model.DeviceReport
+import sh.kettu.kit.model.DirectAddress
 import sh.kettu.kit.model.DirectStatus
+import sh.kettu.kit.model.DiscoveredLoopbackPort
 import sh.kettu.kit.model.EnvironmentInfo
 import sh.kettu.kit.model.GitTools
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.HostDetails
+import sh.kettu.kit.model.HostDiagnosticsStatus
+import sh.kettu.kit.model.HostInboxStatus
+import sh.kettu.kit.model.HostPairing
 import sh.kettu.kit.model.HostSettings
 import sh.kettu.kit.model.HostSettingsPatch
 import sh.kettu.kit.model.HostUpdateStatus
@@ -189,30 +212,40 @@ import sh.kettu.kit.model.MemoryImportScan
 import sh.kettu.kit.model.MemoryOverview
 import sh.kettu.kit.model.MemoryRefusal
 import sh.kettu.kit.model.MemoryScope
+import sh.kettu.kit.model.OwnRelayCheck
+import sh.kettu.kit.model.OwnRelayProblem
 import sh.kettu.kit.model.OwnRelayReport
 import sh.kettu.kit.model.PairedDevice
+import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PublishedArtifact
+import sh.kettu.kit.model.RecordedSpan
+import sh.kettu.kit.model.RelayDisableWarning
 import sh.kettu.kit.model.RelayLink
 import sh.kettu.kit.model.RelayRegionStatus
 import sh.kettu.kit.model.RelayReport
 import sh.kettu.kit.model.RemoteAccessStatus
+import sh.kettu.kit.model.evaluateRelayDisableWarning
 import sh.kettu.kit.model.ReportExtra
 import sh.kettu.kit.model.ReportOrigin
 import sh.kettu.kit.model.ReportRange
 import sh.kettu.kit.model.ShareAccess
 import sh.kettu.kit.model.SharingStatus
+import sh.kettu.kit.model.SharingTarget
 import sh.kettu.kit.model.SubmittedReport
 import sh.kettu.kit.model.UpdateConfirmationAction
 import sh.kettu.kit.model.UsageStatus
+import sh.kettu.kit.model.UserForwardsStatus
 import sh.kettu.kit.model.WorkflowSettings
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.kit.push.NotificationsState
 import sh.kettu.kit.push.NotificationsUpdate
+import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.Relay
 import sh.kettu.kit.remote.RelayRegionService
 import java.io.File
+import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -227,6 +260,8 @@ fun HostManageScreen(
     app: AppModel,
     host: HostModel,
     page: HostManagePage,
+    recordedFrom: Double? = null,
+    recordedTo: Double? = null,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -234,10 +269,20 @@ fun HostManageScreen(
         HostManagePage.Agents -> HostAgentsManagePage(app, host, onBack, onNavigate)
         HostManagePage.Harnesses -> HostHarnessesManagePage(app, host, onBack, onNavigate)
         HostManagePage.RemoteAccess -> HostRemoteAccessPage(app, host, onBack)
+        HostManagePage.HostFiles -> HostFileBrowserScreen(app, host, onBack)
+        HostManagePage.CloudSync -> HostCloudSyncScreen(app, host, onBack)
         HostManagePage.Updates -> HostUpdatesPage(app, host, onBack, onNavigate)
         HostManagePage.Memory -> HostMemoryPage(app, host, onBack)
         HostManagePage.Sharing -> HostSharingPage(app, host, onBack)
-        HostManagePage.ReportProblem -> HostReportProblemPage(app, host, onBack)
+        HostManagePage.ComputerUse -> HostComputerUsePage(host, onBack)
+        HostManagePage.ReportProblem -> {
+            val recordedSpan = if (recordedFrom != null && recordedTo != null) {
+                RecordedSpan(from = recordedFrom, to = recordedTo)
+            } else {
+                null
+            }
+            HostReportProblemPage(app, host, recordedSpan = recordedSpan, onBack = onBack)
+        }
     }
 }
 
@@ -295,6 +340,7 @@ private fun HostAgentsManagePage(
         HostPageTopBar(
             title = KettuStrings.t("Agents"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -529,6 +575,7 @@ private fun AddCustomAgentSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -659,6 +706,34 @@ private fun HostHarnessesManagePage(
     var installMethodTarget by remember { mutableStateOf<AgentStatus?>(null) }
     var uninstallTarget by remember { mutableStateOf<AgentStatus?>(null) }
     var uninstallRemoveProgram by remember { mutableStateOf(false) }
+    var activeHarnessDetailId by remember { mutableStateOf<String?>(null) }
+    var activeHarnessLogId by remember { mutableStateOf<String?>(null) }
+
+    if (activeHarnessLogId != null) {
+        val logId = activeHarnessLogId!!
+        BackHandler { activeHarnessLogId = null }
+        HarnessLogScreen(
+            app = app,
+            host = host,
+            harnessId = logId,
+            onBack = { activeHarnessLogId = null },
+        )
+        return
+    }
+
+    if (activeHarnessDetailId != null) {
+        val detailId = activeHarnessDetailId!!
+        BackHandler { activeHarnessDetailId = null }
+        HarnessDetailScreen(
+            app = app,
+            host = host,
+            harnessId = detailId,
+            onBack = { activeHarnessDetailId = null },
+            onNavigate = onNavigate,
+            onOpenLog = { activeHarnessLogId = detailId },
+        )
+        return
+    }
 
     suspend fun reload(checkUpdates: Boolean = false) {
         runCatching {
@@ -717,6 +792,7 @@ private fun HostHarnessesManagePage(
         HostPageTopBar(
             title = KettuStrings.t("Harnesses"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 HostTopBarIconButton(
@@ -819,7 +895,8 @@ private fun HostHarnessesManagePage(
                                 uninstallRemoveProgram = false
                                 uninstallTarget = agent
                             },
-                            onOpenDetail = { onNavigate(AppRoute.AgentDetail(host.id, agent.id)) },
+                            onOpenDetail = { onNavigate(AppRoute.HarnessDetail(host.id, agent.id)) },
+                            onOpenLog = { onNavigate(AppRoute.HarnessLog(host.id, agent.id)) },
                         )
                     }
                 }
@@ -848,7 +925,8 @@ private fun HostHarnessesManagePage(
                                 uninstallRemoveProgram = false
                                 uninstallTarget = agent
                             },
-                            onOpenDetail = { onNavigate(AppRoute.AgentDetail(host.id, agent.id)) },
+                            onOpenDetail = { onNavigate(AppRoute.HarnessDetail(host.id, agent.id)) },
+                            onOpenLog = { onNavigate(AppRoute.HarnessLog(host.id, agent.id)) },
                         )
                     }
                 }
@@ -878,7 +956,14 @@ private fun HostHarnessesManagePage(
                             onRetry = { runHarnessAction(agent.id) { host.client.retryAgent(agent.id) } },
                             onToggleSkip = {},
                             onUninstall = {},
-                            onOpenDetail = { onNavigate(AppRoute.AgentDetail(host.id, agent.id)) },
+                            onOpenDetail = {
+                                if (agent.task != null || agent.state == "installing") {
+                                    onNavigate(AppRoute.HarnessLog(host.id, agent.id))
+                                } else {
+                                    onNavigate(AppRoute.HarnessDetail(host.id, agent.id))
+                                }
+                            },
+                            onOpenLog = { onNavigate(AppRoute.HarnessLog(host.id, agent.id)) },
                         )
                     }
                 }
@@ -891,7 +976,7 @@ private fun HostHarnessesManagePage(
         ModalBottomSheet(
             onDismissRequest = { installMethodTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.card,
+            containerColor = colors.desk,
         ) {
             Column(
                 modifier = Modifier
@@ -905,24 +990,32 @@ private fun HostHarnessesManagePage(
                     style = KettuType.navTitle,
                     color = colors.ink,
                 )
-                target.installMethods.orEmpty().forEach { method ->
-                    KettuCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .alpha(if (method.available) 1f else 0.45f)
-                            .clickable(enabled = method.available) {
-                                installMethodTarget = null
-                                runHarnessAction(target.id) {
-                                    host.client.installAgent(target.id, method.id)
-                                }
-                            },
-                    ) {
-                        Text(text = method.label, style = KettuType.rowTitle, color = colors.ink)
-                        Spacer(Modifier.height(4.dp))
-                        Text(text = method.command, style = KettuType.code, color = colors.ink3)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    target.installMethods.orEmpty().forEach { method ->
+                        KettuCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (method.available) 1f else 0.45f)
+                                .clickable(enabled = method.available) {
+                                    installMethodTarget = null
+                                    runHarnessAction(target.id) {
+                                        host.client.installAgent(target.id, method.id)
+                                    }
+                                },
+                        ) {
+                            Text(text = method.label, style = KettuType.rowTitle, color = colors.ink)
+                            Spacer(Modifier.height(4.dp))
+                            Text(text = method.command, style = KettuType.code, color = colors.ink3)
+                        }
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(8.dp))
             }
         }
     }
@@ -1009,6 +1102,7 @@ private fun HarnessItemCard(
     onToggleSkip: () -> Unit,
     onUninstall: () -> Unit,
     onOpenDetail: () -> Unit,
+    onOpenLog: () -> Unit = {},
 ) {
     val colors = Palette.colors
     val task = agent.task
@@ -1044,16 +1138,13 @@ private fun HarnessItemCard(
                 }.joinToString(" · ")
                 if (info.isNotEmpty()) {
                     Text(text = info, style = KettuType.facts, color = colors.ink3)
-                } else if (!agent.detail.isNullOrBlank()) {
+                } else if (agent.uninstalled != true && !agent.detail.isNullOrBlank()) {
+                    // 已卸载项统一按普通“未安装”展示，避免旧版主机下发“已卸载”文案。
                     Text(text = agent.detail!!, style = KettuType.facts, color = colors.ink3, maxLines = 2)
                 }
             }
             if (isRunning) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = colors.control,
-                )
+                DotMatrix(size = 16.dp, color = colors.control)
             } else if (agent.listedInstalled) {
                 KettuTag(
                     text = KettuStrings.t("Installed"),
@@ -1138,6 +1229,13 @@ private fun HarnessItemCard(
             when {
                 isRunning -> {
                     KettuButton(
+                        text = KettuStrings.t("View log"),
+                        icon = KettuIcon.Terminal,
+                        style = KettuButtonStyle.Subtle,
+                        compact = true,
+                        onClick = onOpenLog,
+                    )
+                    KettuButton(
                         text = KettuStrings.t("Cancel"),
                         style = KettuButtonStyle.Danger,
                         compact = true,
@@ -1152,6 +1250,12 @@ private fun HarnessItemCard(
                         compact = true,
                         enabled = !busy,
                         onClick = onRetry,
+                    )
+                    KettuButton(
+                        text = KettuStrings.t("View log"),
+                        style = KettuButtonStyle.Subtle,
+                        compact = true,
+                        onClick = onOpenLog,
                     )
                     KettuButton(
                         text = KettuStrings.t("Cancel"),
@@ -1217,10 +1321,587 @@ private fun HarnessItemCard(
     }
 }
 
-// ============================================================================
-// 1.3 Remote Access page (read-only protected host settings, writable host name
-// and official relay regions, retry controls, and self-device removal)
-// ============================================================================
+/**
+ * Detail page for a single harness on a connected computer: program path, version & updates,
+ * auto-update toggle, agents running on this harness, install/update log link, reinstall, and uninstall.
+ */
+@Composable
+fun HarnessDetailScreen(
+    app: AppModel,
+    host: HostModel,
+    harnessId: String,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+    onOpenLog: (() -> Unit)? = null,
+) {
+    val _lang = LocalLanguageVersion.current
+    val hostUi by host.state.collectAsState()
+    val colors = Palette.colors
+    val scope = rememberCoroutineScope()
+
+    var allAgents by remember(host.id) { mutableStateOf(hostUi.agents) }
+    var settings by remember(host.id) { mutableStateOf<HostSettings?>(null) }
+    var loading by remember(host.id) { mutableStateOf(true) }
+    var busy by remember(host.id) { mutableStateOf(false) }
+    var error by remember(host.id) { mutableStateOf<String?>(null) }
+    var confirmUninstall by remember { mutableStateOf(false) }
+    var uninstallRemoveCli by remember { mutableStateOf(false) }
+    var showLogInline by remember { mutableStateOf(false) }
+
+    if (showLogInline) {
+        BackHandler { showLogInline = false }
+        HarnessLogScreen(app = app, host = host, harnessId = harnessId, onBack = { showLogInline = false })
+        return
+    }
+
+    suspend fun reload() {
+        runCatching {
+            allAgents = host.client.agents()
+            settings = runCatching { host.client.hostSettings() }.getOrNull()
+        }.onFailure { error = it.message }
+        loading = false
+    }
+
+    LaunchedEffect(host.id, harnessId) { reload() }
+
+    val harness = remember(allAgents, harnessId) {
+        allAgents.firstOrNull { it.id == harnessId }
+            ?: allAgents.firstOrNull { (it.harnessId ?: it.id) == harnessId && it.isDefault != false }
+    }
+    val harnessKey = harness?.harnessId ?: harness?.id ?: harnessId
+    val harnessAgents = remember(allAgents, harnessKey) {
+        allAgents.filter { (it.harnessId ?: it.id) == harnessKey && it.registered != false }
+    }
+    val hasTask = harness?.task != null || harness?.state == "installing"
+    val autoUpdate = settings?.agents?.get(harnessKey)?.autoUpdate ?: true
+
+    fun runAction(block: suspend () -> Unit) {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { block() }
+                .onSuccess {
+                    reload()
+                    host.refreshAll()
+                }
+                .onFailure { error = it.message ?: KettuStrings.t("Action failed") }
+            busy = false
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.desk)
+            .navigationBarsPadding(),
+    ) {
+        HostPageTopBar(
+            title = harness?.harnessName ?: harness?.name ?: harnessId,
+            subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
+            onBack = onBack,
+            trailing = {
+                HostTopBarIconButton(
+                    icon = KettuIcon.Refresh,
+                    enabled = !loading && !busy,
+                    onClick = { scope.launch { reload() } },
+                )
+            },
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (!error.isNullOrBlank()) {
+                item { HostBanner(text = error!!, tone = "danger") }
+            }
+
+            if (loading && harness == null) {
+                item { HostLoadingCard(KettuStrings.t("Loading harness…")) }
+            } else if (harness == null) {
+                item {
+                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = KettuStrings.t("Harness not found on this computer."),
+                            style = KettuType.body,
+                            color = colors.ink3,
+                        )
+                    }
+                }
+            } else {
+                // Header card
+                item {
+                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.subtle),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AgentMark(agentId = harness.id, size = 26.dp)
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = harness.harnessName ?: harness.name,
+                                    style = KettuType.navTitle,
+                                    color = colors.ink,
+                                )
+                                val meta = buildList {
+                                    harness.version?.let { add("v$it") }
+                                    harness.cli?.installed?.version?.let { add("CLI $it") }
+                                    if (harness.listedInstalled) add(KettuStrings.t("Installed"))
+                                    else add(KettuStrings.t("Not installed"))
+                                }.joinToString(" · ")
+                                Text(text = meta, style = KettuType.facts, color = colors.ink3)
+                            }
+                            if (harness.task?.state == "running" || harness.state == "installing") {
+                                DotMatrix(size = 16.dp, color = colors.control)
+                            }
+                        }
+
+                        if (hasTask) {
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (harness.task?.state == "failed") {
+                                        KettuStrings.t("Last install or update failed")
+                                    } else {
+                                        KettuStrings.t("Install or update in progress")
+                                    },
+                                    style = KettuType.facts,
+                                    color = if (harness.task?.state == "failed") colors.dangerStrong else colors.primaryInk,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                KettuButton(
+                                    text = KettuStrings.t("View log"),
+                                    icon = KettuIcon.Terminal,
+                                    style = KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    onClick = {
+                                        if (onOpenLog != null) onOpenLog() else showLogInline = true
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Program & Updates section
+                item {
+                    KettuSectionHeader(title = KettuStrings.t("Program"))
+                    Spacer(Modifier.height(4.dp))
+                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                        val path = harness.binaryOverride ?: harness.cli?.installed?.path ?: harness.binaryCommand ?: harness.program?.command
+                        if (!path.isNullOrBlank()) {
+                            Text(text = KettuStrings.t("Executable path"), style = KettuType.facts, color = colors.ink3)
+                            Spacer(Modifier.height(4.dp))
+                            SelectionContainer {
+                                Text(text = path, style = KettuType.code, color = colors.ink)
+                            }
+                        }
+                        if (harness.listedInstalled && harness.pkg != null) {
+                            if (!path.isNullOrBlank()) {
+                                Spacer(Modifier.height(10.dp))
+                                HostCardDivider(startIndent = 0.dp)
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            HostSwitchRow(
+                                title = KettuStrings.t("Auto-update harness"),
+                                subtitle = KettuStrings.t("Keep Kettu's managed adapter up to date automatically"),
+                                checked = autoUpdate,
+                                enabled = !busy && harness.task?.state != "running",
+                                onCheckedChange = { on ->
+                                    runAction {
+                                        settings = host.client.updateHostSettings(HostSettingsPatch().autoUpdate(harnessKey, on))
+                                    }
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!harness.listedInstalled) {
+                                KettuButton(
+                                    text = KettuStrings.t("Install"),
+                                    icon = KettuIcon.Download,
+                                    compact = true,
+                                    enabled = !busy,
+                                    onClick = {
+                                        val method = harness.installMethods.orEmpty().firstOrNull { it.available }?.id
+                                        runAction { host.client.installAgent(harness.id, method) }
+                                    },
+                                )
+                            } else {
+                                if (harness.update != null) {
+                                    KettuButton(
+                                        text = KettuStrings.tf("Update to %@", harness.update!!.adapterVersion),
+                                        icon = KettuIcon.Download,
+                                        compact = true,
+                                        enabled = !busy,
+                                        onClick = { runAction { host.client.updateAgent(harness.id) } },
+                                    )
+                                } else if (harness.cli?.update != null) {
+                                    KettuButton(
+                                        text = KettuStrings.tf("Update CLI (%@)", harness.cli!!.update!!.version),
+                                        icon = KettuIcon.Download,
+                                        compact = true,
+                                        enabled = !busy,
+                                        onClick = { runAction { host.client.updateProgram(harness.id) } },
+                                    )
+                                }
+                                KettuButton(
+                                    text = KettuStrings.t("Reinstall"),
+                                    style = KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    enabled = !busy,
+                                    onClick = { runAction { host.client.reinstallHarness(harness.id) } },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Agents running on this harness
+                if (harnessAgents.isNotEmpty()) {
+                    item {
+                        KettuSectionHeader(title = KettuStrings.t("Agents"), count = harnessAgents.size)
+                        Spacer(Modifier.height(4.dp))
+                        KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+                            harnessAgents.forEachIndexed { idx, ag ->
+                                if (idx > 0) HostCardDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onNavigate(AppRoute.AgentDetail(host.id, ag.id)) }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    AgentMark(agentId = ag.id, size = 20.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(text = ag.name, style = KettuType.rowTitle, color = colors.ink)
+                                        Text(
+                                            text = ag.account?.label ?: localizedAgentState(ag.state),
+                                            style = KettuType.facts,
+                                            color = colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Danger zone
+                if (harness.listedInstalled) {
+                    item {
+                        KettuSectionHeader(title = KettuStrings.t("Danger zone"))
+                        Spacer(Modifier.height(4.dp))
+                        KettuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
+                            KettuButton(
+                                text = KettuStrings.t("Uninstall"),
+                                icon = KettuIcon.Trash,
+                                style = KettuButtonStyle.Danger,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy,
+                                onClick = {
+                                    uninstallRemoveCli = false
+                                    confirmUninstall = true
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmUninstall && harness != null) {
+        AlertDialog(
+            onDismissRequest = { confirmUninstall = false },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.tf("Uninstall %@?", harness.harnessName ?: harness.name), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = KettuStrings.t("Existing sessions stay on disk, but new sessions with this harness will be unavailable until reinstalled."),
+                        style = KettuType.facts,
+                        color = colors.ink2,
+                    )
+                    if (!harness.uninstallCommand.isNullOrBlank()) {
+                        HostSwitchRow(
+                            title = KettuStrings.t("Also remove CLI program"),
+                            checked = uninstallRemoveCli,
+                            onCheckedChange = { uninstallRemoveCli = it },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val removeCli = uninstallRemoveCli
+                        confirmUninstall = false
+                        runAction {
+                            val res = host.client.uninstallHarness(harness.id, removeProgram = removeCli)
+                            if (!res.error.isNullOrBlank()) {
+                                error = res.error
+                            } else {
+                                app.showToast(KettuStrings.t("Uninstalled"))
+                                onBack()
+                            }
+                        }
+                    },
+                ) { Text(KettuStrings.t("Uninstall"), color = colors.dangerStrong) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUninstall = false }) { Text(KettuStrings.t("Cancel"), color = colors.ink2) }
+            },
+        )
+    }
+}
+
+private val HarnessErrorLineRegex = Regex("\\b(error|failed|fatal)\\b|ERR!", RegexOption.IGNORE_CASE)
+
+/**
+ * Live install/update log screen for a harness (1:1 parity with iOS `HarnessLogPage.swift`).
+ * Displays streaming log lines with red error highlighting, Copy log, Retry, and Cancel.
+ */
+@Composable
+fun HarnessLogScreen(
+    app: AppModel,
+    host: HostModel,
+    harnessId: String,
+    onBack: () -> Unit,
+) {
+    val _lang = LocalLanguageVersion.current
+    val hostUi by host.state.collectAsState()
+    val colors = Palette.colors
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+
+    var harness by remember(host.id, harnessId) {
+        mutableStateOf(hostUi.agents.firstOrNull { it.id == harnessId })
+    }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    var lastKind by remember { mutableStateOf(harness?.task?.kind) }
+
+    LaunchedEffect(host.id, harnessId) {
+        while (isActive) {
+            runCatching {
+                val found = host.client.agents().firstOrNull { it.id == harnessId }
+                if (found != null) {
+                    harness = found
+                    found.task?.kind?.let { lastKind = it }
+                }
+            }
+            val stillRunning = harness?.task?.state == "running" || harness?.state == "installing"
+            if (!stillRunning) break
+            delay(1500L)
+        }
+    }
+
+    val task = harness?.task
+    val isRunning = task?.state == "running" || harness?.state == "installing"
+    val isFailed = task?.state == "failed" || (task == null && harness?.state == "failed")
+    val isUpdate = (task?.kind ?: lastKind) == "update"
+    val displayName = harness?.harnessName ?: harness?.name ?: harnessId
+    val command = task?.command
+    val lines = task?.progress.orEmpty().ifEmpty { harness?.progress.orEmpty() }
+    val taskError = task?.error ?: if (isFailed) harness?.detail else null
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.desk)
+            .navigationBarsPadding(),
+    ) {
+        HostPageTopBar(
+            title = if (isUpdate) KettuStrings.tf("%@ update", displayName) else KettuStrings.tf("Install %@", displayName),
+            subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
+            onBack = onBack,
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (!error.isNullOrBlank()) {
+                item { HostBanner(text = error!!, tone = "danger") }
+            }
+
+            // Status summary header
+            item {
+                KettuCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        when {
+                            isRunning -> DotMatrix(size = 20.dp, color = colors.control)
+                            isFailed -> KettuIconView(icon = KettuIcon.XCircle, size = 24.dp, tint = colors.dangerStrong)
+                            else -> KettuIconView(icon = KettuIcon.CheckCircle, size = 24.dp, tint = colors.ok)
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = when {
+                                    isRunning && isUpdate -> KettuStrings.tf("Updating %@", displayName)
+                                    isRunning -> KettuStrings.tf("Installing %@", displayName)
+                                    isFailed && isUpdate -> KettuStrings.t("Update failed")
+                                    isFailed -> KettuStrings.t("Install failed")
+                                    isUpdate -> KettuStrings.tf("%@ is updated", displayName)
+                                    else -> KettuStrings.tf("%@ is installed", displayName)
+                                },
+                                style = KettuType.rowTitle,
+                                color = colors.ink,
+                            )
+                            val sub = when {
+                                isRunning && isUpdate -> KettuStrings.t("Running sessions keep going.")
+                                isRunning -> lines.lastOrNull() ?: command ?: KettuStrings.t("Installing…")
+                                isFailed -> taskError ?: KettuStrings.t("The command exited with an error.")
+                                isUpdate -> KettuStrings.tf("%@ uses the new version from its next start.", displayName)
+                                else -> KettuStrings.t("Ready to start sessions.")
+                            }
+                            Text(text = sub, style = KettuType.facts, color = colors.ink3)
+                        }
+                    }
+                }
+            }
+
+            // Monospace log output card
+            item {
+                KettuSectionHeader(title = KettuStrings.t("Log"))
+                Spacer(Modifier.height(4.dp))
+                KettuCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    backgroundColor = colors.codeBlock,
+                ) {
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!command.isNullOrBlank()) {
+                                Text(
+                                    text = "$ $command",
+                                    style = KettuType.code.copy(fontSize = 12.sp),
+                                    color = colors.ink,
+                                )
+                            }
+                            if (lines.isEmpty() && !isRunning) {
+                                Text(
+                                    text = KettuStrings.t("It stopped before printing anything."),
+                                    style = KettuType.facts,
+                                    color = colors.ink3,
+                                )
+                            } else {
+                                lines.forEach { line ->
+                                    val isErrLine = HarnessErrorLineRegex.containsMatchIn(line)
+                                    Text(
+                                        text = line,
+                                        style = KettuType.code.copy(fontSize = 12.sp),
+                                        color = if (isErrLine) colors.dangerStrong else colors.ink2,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Actions
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isRunning) {
+                        KettuButton(
+                            text = if (isUpdate) KettuStrings.t("Cancel update") else KettuStrings.t("Cancel install"),
+                            style = KettuButtonStyle.Danger,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    runCatching {
+                                        host.client.cancelAgentTask(harnessId)
+                                        onBack()
+                                    }.onFailure { error = it.message }
+                                    busy = false
+                                }
+                            },
+                        )
+                    } else {
+                        if (isFailed) {
+                            KettuButton(
+                                text = KettuStrings.t("Retry"),
+                                icon = KettuIcon.Refresh,
+                                enabled = !busy,
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        runCatching {
+                                            if (isUpdate && task?.method != null) {
+                                                host.client.updateProgram(harnessId)
+                                            } else if (isUpdate) {
+                                                host.client.updateAgent(harnessId)
+                                            } else {
+                                                host.client.retryAgent(harnessId)
+                                            }
+                                            harness = host.client.agents().firstOrNull { it.id == harnessId }
+                                        }.onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                            )
+                        }
+                        KettuButton(
+                            text = if (copied) KettuStrings.t("Log copied") else KettuStrings.t("Copy log"),
+                            icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
+                            style = KettuButtonStyle.Subtle,
+                            onClick = {
+                                val fullLog = buildList {
+                                    command?.let { add("$ $it") }
+                                    addAll(lines)
+                                    taskError?.let { add(it) }
+                                }.joinToString("\n")
+                                clipboard.setText(AnnotatedString(fullLog))
+                                copied = true
+                                app.showToast(KettuStrings.t("Log copied"))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class RemoteSafetyConfirm(
+    val title: String,
+    val message: String,
+    val confirmLabel: String,
+    val onConfirm: () -> Unit,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1238,19 +1919,36 @@ private fun HostRemoteAccessPage(
     val thisDeviceId = remember(app) {
         runCatching { KnownHost.deviceId(app.deviceKeyStore.key().publicKey) }.getOrNull()
     }
+    val accountStatus by app.account.status.collectAsState()
+    val activeReach = hostUi.reach ?: host.remote?.reachState?.value
+    val isUsingDirect = activeReach is HostReach.Direct
+    val isUsingOfficialRelay = (activeReach as? HostReach.Relay)?.own == false
+    val isUsingOwnRelay = (activeReach as? HostReach.Relay)?.own == true
 
     var status by remember { mutableStateOf<RemoteAccessStatus?>(null) }
     var settings by remember { mutableStateOf<HostSettings?>(null) }
     var details by remember { mutableStateOf<HostDetails?>(null) }
+    var forwards by remember { mutableStateOf<UserForwardsStatus?>(null) }
+    var discoveredPorts by remember { mutableStateOf<List<DiscoveredLoopbackPort>>(emptyList()) }
+    var inbox by remember { mutableStateOf<HostInboxStatus?>(null) }
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    var measuringRelays by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    // Editable host display name (`remote.name` remains writable over paired-device RPC).
+    // Editable host display name (`remote.name`).
     var hostNameDraft by remember { mutableStateOf("") }
 
-    // Selected device detail sheet state.
+    // Selected device detail sheet, safety confirmation, port/address/own-relay/pairing dialogs.
     var selectedDevice by remember { mutableStateOf<PairedDevice?>(null) }
+    var pendingConfirm by remember { mutableStateOf<RemoteSafetyConfirm?>(null) }
+    var showEditPortDialog by remember { mutableStateOf(false) }
+    var portDraft by remember { mutableStateOf("") }
+    var showAddAddressDialog by remember { mutableStateOf(false) }
+    var addressHostDraft by remember { mutableStateOf("") }
+    var addressPortDraft by remember { mutableStateOf("") }
+    var showOwnRelaySheet by remember { mutableStateOf(false) }
+    var showAddDeviceSheet by remember { mutableStateOf(false) }
 
     suspend fun reload() {
         loading = true
@@ -1263,6 +1961,10 @@ private fun HostRemoteAccessPage(
             settings = cfg
             details = det
             hostNameDraft = cfg.remote.name ?: st.hostName
+            if (det?.remoteDataControl == true) {
+                forwards = runCatching { host.client.forwardsStatus() }.getOrNull()
+                inbox = runCatching { host.client.inboxStatus() }.getOrNull()
+            }
         }.onFailure { error = it.message ?: KettuStrings.t("Could not load remote access status") }
         loading = false
     }
@@ -1276,6 +1978,8 @@ private fun HostRemoteAccessPage(
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.RemoteChanged -> status = ev.status
                 is HostAdminEvent.SettingsChanged -> settings = ev.settings
+                is HostAdminEvent.ForwardsChanged -> forwards = ev.status
+                is HostAdminEvent.InboxChanged -> inbox = ev.status
                 else -> Unit
             }
         }
@@ -1304,8 +2008,119 @@ private fun HostRemoteAccessPage(
         }
     }
 
+    fun triggerMeasureRelays() {
+        if (measuringRelays) return
+        measuringRelays = true
+        error = null
+        scope.launch {
+            runCatching {
+                host.client.measureRelays()
+                status = runCatching { host.client.remoteStatus() }.getOrNull() ?: status
+            }.onFailure { error = it.message ?: KettuStrings.t("Could not test relay speeds") }
+            measuringRelays = false
+        }
+    }
+
     val isDaemon = details?.remoteSwitch == false
+    val isOwner = remember(status?.account, accountStatus) {
+        val hostAccount = status?.account
+        val myAccount = accountStatus.accountOrNull?.profile?.id
+        hostAccount == null || myAccount == null || hostAccount == myAccount
+    }
     val displayHostName = status?.hostName?.takeIf { it.isNotBlank() } ?: hostUi.name
+
+    fun askTurnOffRemoteAccess(st: RemoteAccessStatus?) {
+        val otherCount = ((st?.devices?.size ?: 1) - 1).coerceAtLeast(0)
+        pendingConfirm = RemoteSafetyConfirm(
+            title = KettuStrings.t("Turn off remote access?"),
+            message = KettuStrings.tf(
+                "This phone and %lld other device(s) will disconnect from %@ right away. To reconnect later, turn Remote access back on at %@.",
+                otherCount,
+                displayHostName,
+                displayHostName,
+            ),
+            confirmLabel = KettuStrings.t("Turn off"),
+            onConfirm = { updateSettings(HostSettingsPatch().remoteAccess(false)) },
+        )
+    }
+
+    fun askTurnOffOfficialRelay(ownWillRemainOn: Boolean, legacyOff: Boolean = false) {
+        pendingConfirm = RemoteSafetyConfirm(
+            title = if (legacyOff) KettuStrings.t("Switch to no relay?") else KettuStrings.t("Turn off official Kettu relay?"),
+            message = if (ownWillRemainOn) {
+                KettuStrings.t("This phone is connected through the official Kettu relay right now. Turning it off will disconnect this phone immediately while it switches over to your own relay or local network.")
+            } else {
+                KettuStrings.tf(
+                    "This phone is connected through the official Kettu relay right now and will disconnect immediately. To reconnect, join the same local network or VPN as %@, or turn the relay back on at %@.",
+                    displayHostName,
+                    displayHostName,
+                )
+            },
+            confirmLabel = if (legacyOff) KettuStrings.t("Switch to no relay") else KettuStrings.t("Turn off"),
+            onConfirm = {
+                if (legacyOff) updateSettings(HostSettingsPatch().relay(HostSettings.RelayChoice.OFF))
+                else updateSettings(HostSettingsPatch().relay(false))
+            },
+        )
+    }
+
+    fun askTurnOffOwnRelay(officialWillRemainOn: Boolean, legacyChoice: HostSettings.RelayChoice? = null) {
+        pendingConfirm = RemoteSafetyConfirm(
+            title = KettuStrings.t("Turn off your own relay?"),
+            message = if (officialWillRemainOn) {
+                KettuStrings.t("This phone is connected through your own relay right now. Turning it off will disconnect this phone immediately while it switches to the official Kettu relay or local network.")
+            } else {
+                KettuStrings.tf(
+                    "This phone is connected through your own relay right now and will disconnect immediately. To reconnect, join the same local network or VPN as %@, or turn a relay back on at %@.",
+                    displayHostName,
+                    displayHostName,
+                )
+            },
+            confirmLabel = KettuStrings.t("Turn off"),
+            onConfirm = {
+                if (legacyChoice != null) updateSettings(HostSettingsPatch().relay(legacyChoice))
+                else updateSettings(HostSettingsPatch().ownRelayEnabled(false))
+            },
+        )
+    }
+
+    fun askTurnOffDirect() {
+        pendingConfirm = RemoteSafetyConfirm(
+            title = KettuStrings.t("Turn off direct connections?"),
+            message = KettuStrings.t("This phone is connected over the local network right now. Turning off direct connections will drop this connection immediately and reconnect through a relay if one is reachable."),
+            confirmLabel = KettuStrings.t("Turn off"),
+            onConfirm = { updateSettings(HostSettingsPatch().directEnabled(false)) },
+        )
+    }
+
+    fun askResetRemoteAccess(st: RemoteAccessStatus?) {
+        val count = st?.devices?.size ?: 0
+        val hint = if (isDaemon || st?.service == true) {
+            KettuStrings.tf("Run kettu pair on %@ or connect over SSH to pair again.", displayHostName)
+        } else {
+            KettuStrings.tf("Open Settings › Remote access on %@ to pair devices again.", displayHostName)
+        }
+        pendingConfirm = RemoteSafetyConfirm(
+            title = KettuStrings.t("Reset remote access?"),
+            message = KettuStrings.tf(
+                "All %lld paired device(s) — including this phone — will be cut off immediately and %@ will generate a new identity key. %@",
+                count,
+                displayHostName,
+                hint,
+            ),
+            confirmLabel = KettuStrings.t("Reset"),
+            onConfirm = {
+                busy = true
+                error = null
+                scope.launch {
+                    runCatching { host.client.resetRemoteAccess() }
+                        .onSuccess { app.showToast(KettuStrings.t("Remote access reset")) }
+                        .onFailure { error = it.message ?: KettuStrings.t("Could not reset remote access") }
+                    busy = false
+                }
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1316,6 +2131,7 @@ private fun HostRemoteAccessPage(
         HostPageTopBar(
             title = KettuStrings.t("Remote Access"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 HostTopBarIconButton(
@@ -1371,7 +2187,7 @@ private fun HostRemoteAccessPage(
                                     st?.online?.size?.takeIf { it > 0 }?.let { count ->
                                         add(KettuStrings.tf("%lld online", count))
                                     }
-                                    st?.ownRelay?.let { add(KettuStrings.tf("Through %@", OwnRelay.name(it.url))) }
+                                    st?.ownRelay?.let { add(KettuStrings.tf("Own relay · %@", OwnRelay.name(it.url))) }
                                 }.joinToString(" · ")
                                 if (summaryLine.isNotEmpty()) {
                                     Text(
@@ -1393,11 +2209,24 @@ private fun HostRemoteAccessPage(
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            HostReadOnlyStatusRow(
-                                title = KettuStrings.t("Remote access"),
-                                subtitle = KettuStrings.t("Let paired devices connect to this computer"),
-                                on = cfg.remote.enabled,
-                            )
+                            if (isOwner) {
+                                HostSwitchRow(
+                                    title = KettuStrings.t("Remote access"),
+                                    subtitle = KettuStrings.t("Let paired devices connect to this computer"),
+                                    checked = cfg.remote.enabled,
+                                    enabled = !busy,
+                                    onCheckedChange = { next ->
+                                        if (!next) askTurnOffRemoteAccess(st)
+                                        else updateSettings(HostSettingsPatch().remoteAccess(true))
+                                    },
+                                )
+                            } else {
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("Remote access"),
+                                    subtitle = KettuStrings.t("Let paired devices connect to this computer"),
+                                    on = cfg.remote.enabled,
+                                )
+                            }
                         } else if (isDaemon) {
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -1416,85 +2245,215 @@ private fun HostRemoteAccessPage(
                                 value = hostNameDraft,
                                 onValueChange = { hostNameDraft = it },
                                 placeholder = KettuStrings.t("Display name for this computer"),
+                                enabled = isOwner && !busy,
                                 modifier = Modifier.weight(1f),
                             )
-                            KettuButton(
-                                text = KettuStrings.t("Save"),
-                                compact = true,
-                                enabled = !busy && hostNameDraft.trim().isNotEmpty(),
-                                onClick = { updateSettings(HostSettingsPatch().hostName(hostNameDraft.trim())) },
-                            )
+                            if (isOwner) {
+                                KettuButton(
+                                    text = KettuStrings.t("Save"),
+                                    compact = true,
+                                    enabled = !busy && hostNameDraft.trim().isNotEmpty(),
+                                    onClick = { updateSettings(HostSettingsPatch().hostName(hostNameDraft.trim())) },
+                                )
+                            }
                         }
                         if (cfg != null) {
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            HostReadOnlyStatusRow(
-                                title = KettuStrings.t("Allow remote terminal"),
-                                subtitle = KettuStrings.t("Let paired phones open a shell on this computer"),
-                                on = cfg.remote.terminal,
+                            val discoverableDisplay = resolveHostDiscoverableStatus(
+                                isDualRelay = isDualRelay,
+                                supportsOwnRelay = supportsOwnRelay,
+                                officialOn = officialOn,
+                                ownOn = ownOn,
+                                currentChoice = currentChoice,
                             )
-                            Spacer(Modifier.height(10.dp))
-                            val canDiscover = if (isDualRelay) {
-                                officialOn
+                            if (isOwner) {
+                                HostSwitchRow(
+                                    title = KettuStrings.t("Allow remote terminal"),
+                                    subtitle = KettuStrings.t("Let paired phones open a shell on this computer"),
+                                    checked = cfg.remote.terminal,
+                                    enabled = !busy,
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().terminal(on)) },
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                HostSwitchRow(
+                                    title = discoverableDisplay.title,
+                                    subtitle = discoverableDisplay.subtitle,
+                                    checked = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
+                                    enabled = !busy && discoverableDisplay.canDiscover,
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().discoverable(on)) },
+                                )
+                                cfg.remote.preventSleep?.let { sleepMode ->
+                                    Spacer(Modifier.height(10.dp))
+                                    HostCardDivider(startIndent = 0.dp)
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = KettuStrings.t("Prevent idle sleep"),
+                                        style = KettuType.rowTitle,
+                                        color = colors.ink,
+                                    )
+                                    Text(
+                                        text = KettuStrings.tf("Keep %@ awake while remote access is on.", displayHostName),
+                                        style = KettuType.facts,
+                                        color = colors.ink3,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    KettuSegmentedControl(
+                                        options = listOf(
+                                            "off" to KettuStrings.t("Off"),
+                                            "ac" to KettuStrings.t("On power"),
+                                            "always" to KettuStrings.t("Always"),
+                                        ),
+                                        selected = sleepMode,
+                                        onSelect = { mode -> updateSettings(HostSettingsPatch().preventSleep(mode)) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             } else {
-                                !supportsOwnRelay || currentChoice == HostSettings.RelayChoice.KETTU
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("Allow remote terminal"),
+                                    subtitle = KettuStrings.t("Let paired phones open a shell on this computer"),
+                                    on = cfg.remote.terminal,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                HostReadOnlyStatusRow(
+                                    title = discoverableDisplay.title,
+                                    subtitle = discoverableDisplay.subtitle,
+                                    on = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
+                                )
+                                cfg.remote.preventSleep?.let { sleepMode ->
+                                    Spacer(Modifier.height(10.dp))
+                                    HostReadOnlyValueRow(
+                                        title = KettuStrings.t("Prevent idle sleep"),
+                                        value = when (sleepMode) {
+                                            "ac" -> KettuStrings.t("On power")
+                                            "always" -> KettuStrings.t("Always")
+                                            else -> KettuStrings.t("Off")
+                                        },
+                                    )
+                                }
                             }
-                            HostReadOnlyStatusRow(
-                                title = KettuStrings.t("Discoverable on your account"),
-                                subtitle = if (canDiscover) {
-                                    KettuStrings.t("Show this computer in Add a computer on your other signed-in devices")
-                                } else {
-                                    KettuStrings.t("Only with the Kettu relay.")
-                                },
-                                on = canDiscover && (cfg.remote.discoverable ?: true),
-                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    HostBanner(
-                        text = if (isDaemon) {
-                            KettuStrings.tf(
-                                "Remote access settings, device pairing, and device management can only be changed on %@ (for example with kettu pair).",
+                    if (!isOwner) {
+                        HostBanner(
+                            text = KettuStrings.tf(
+                                "Only the owner of %@ can change remote access settings.",
                                 displayHostName,
-                            )
-                        } else {
-                            KettuStrings.tf(
-                                "Remote access settings, device pairing, and device management can only be changed on %@.",
+                            ),
+                            icon = KettuIcon.Lock,
+                            tone = "neutral",
+                        )
+                    } else {
+                        Text(
+                            text = KettuStrings.tf(
+                                "Changes apply on %@ right away and appear on all your devices.",
                                 displayHostName,
-                            )
-                        },
-                        icon = KettuIcon.Lock,
-                        tone = "neutral",
-                    )
+                            ),
+                            style = KettuType.facts,
+                            color = colors.ink3,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
                 }
 
-                // Relays section: read-only indicators for official and own relays, plus writable official relay regions.
+                // Relays section: read-only indicators for official and own relays, D3 offline-device warning, and automatic regions.
                 if (isDualRelay && cfg != null) {
+                    val offlineRelayWarning = if (st != null) {
+                        evaluateRelayDisableWarning(
+                            target = RelayDisableWarning.Target.OFFICIAL,
+                            officialEnabled = officialOn,
+                            ownEnabled = ownOn,
+                            status = st,
+                            excludingDeviceId = thisDeviceId,
+                        )
+                    } else {
+                        null
+                    }
                     item {
                         val keptOwn = cfg.remote.ownRelay
                         KettuSectionHeader(title = KettuStrings.t("Relays"))
                         Spacer(Modifier.height(4.dp))
                         KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             Box(modifier = Modifier.padding(14.dp)) {
-                                HostReadOnlyStatusRow(
-                                    title = KettuStrings.t("Use official Kettu relay"),
-                                    subtitle = if (officialOn && st?.relay is RelayReport.SignedOut) {
-                                        KettuStrings.tf("%@ is signed out of Kettu", displayHostName)
-                                    } else {
-                                        KettuStrings.t("Run by Kettu, with your Kettu account.")
-                                    },
-                                    on = officialOn,
-                                )
+                                val officialSub = if (officialOn && st?.relay is RelayReport.SignedOut) {
+                                    KettuStrings.tf("%@ is signed out of Kettu", displayHostName)
+                                } else {
+                                    KettuStrings.t("Run by Kettu, with your Kettu account.")
+                                }
+                                if (isOwner) {
+                                    HostSwitchRow(
+                                        title = KettuStrings.t("Use official Kettu relay"),
+                                        subtitle = officialSub,
+                                        checked = officialOn,
+                                        enabled = !busy,
+                                        onCheckedChange = { next ->
+                                            if (!next && isUsingOfficialRelay) {
+                                                askTurnOffOfficialRelay(ownWillRemainOn = ownOn)
+                                            } else {
+                                                updateSettings(HostSettingsPatch().relay(next))
+                                            }
+                                        },
+                                    )
+                                } else {
+                                    HostReadOnlyStatusRow(
+                                        title = KettuStrings.t("Use official Kettu relay"),
+                                        subtitle = officialSub,
+                                        on = officialOn,
+                                    )
+                                }
                             }
                             HostCardDivider(startIndent = 0.dp)
                             Box(modifier = Modifier.padding(14.dp)) {
-                                HostReadOnlyStatusRow(
-                                    title = KettuStrings.t("Use your own relay"),
-                                    subtitle = keptOwn?.let { OwnRelay.name(it.url) }
-                                        ?: KettuStrings.t("One you run on your own server. No account needed."),
-                                    on = ownOn,
-                                )
+                                val ownSub = keptOwn?.let { OwnRelay.name(it.url) }
+                                    ?: KettuStrings.t("One you run on your own server. No account needed.")
+                                if (isOwner) {
+                                    HostSwitchRow(
+                                        title = KettuStrings.t("Use your own relay"),
+                                        subtitle = ownSub,
+                                        checked = ownOn,
+                                        enabled = !busy,
+                                        onCheckedChange = { next ->
+                                            if (next && keptOwn == null) {
+                                                showOwnRelaySheet = true
+                                            } else if (!next && isUsingOwnRelay) {
+                                                askTurnOffOwnRelay(officialWillRemainOn = officialOn)
+                                            } else {
+                                                updateSettings(HostSettingsPatch().ownRelayEnabled(next))
+                                            }
+                                        },
+                                    )
+                                } else {
+                                    HostReadOnlyStatusRow(
+                                        title = KettuStrings.t("Use your own relay"),
+                                        subtitle = ownSub,
+                                        on = ownOn,
+                                    )
+                                }
+                            }
+                            if (isOwner) {
+                                HostCardDivider(startIndent = 0.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !busy) { showOwnRelaySheet = true }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (keptOwn == null) {
+                                            KettuStrings.t("Set up your own relay…")
+                                        } else {
+                                            KettuStrings.t("Configure your own relay…")
+                                        },
+                                        style = KettuType.rowTitle,
+                                        color = colors.primaryInk,
+                                    )
+                                    KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
+                                }
                             }
                         }
                         if (officialOn && ownOn) {
@@ -1505,6 +2464,27 @@ private fun HostRemoteAccessPage(
                                 color = colors.ink3,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
+                            if (offlineRelayWarning != null) {
+                                Spacer(Modifier.height(10.dp))
+                                val deviceNames = offlineRelayWarning.offlineDevices.take(3).joinToString(", ") { it.name }
+                                val remainingCount = (offlineRelayWarning.offlineDevices.size - 3).coerceAtLeast(0)
+                                val displayList = if (remainingCount > 0) {
+                                    "$deviceNames +$remainingCount"
+                                } else {
+                                    deviceNames
+                                }
+                                HostBanner(
+                                    title = KettuStrings.t("Offline paired devices"),
+                                    text = KettuStrings.tf(
+                                        "%lld paired devices are currently offline (%@). Turning off either relay on %@ before they reconnect may prevent them from reaching this computer remotely.",
+                                        offlineRelayWarning.offlineDevices.size,
+                                        displayList,
+                                        displayHostName,
+                                    ),
+                                    icon = KettuIcon.Alert,
+                                    tone = "warn",
+                                )
+                            }
                         } else if (!officialOn && !ownOn) {
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -1518,22 +2498,50 @@ private fun HostRemoteAccessPage(
 
                     if (officialOn && (st?.relay is RelayReport.On || st?.relay is RelayReport.SignedOut)) {
                         item {
-                            KettuSectionHeader(title = KettuStrings.t("Regions"))
+                            val canMeasure = st.relay is RelayReport.On && details?.relayMeasure != false
+                            KettuSectionHeader(
+                                title = KettuStrings.t("Automatic regions"),
+                                trailing = if (canMeasure) {
+                                    {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = !measuringRelays && !busy) { triggerMeasureRelays() }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            if (measuringRelays) {
+                                                DotMatrix(size = 13.dp, color = colors.control)
+                                            } else {
+                                                KettuIconView(icon = KettuIcon.Refresh, size = 14.dp, tint = colors.control)
+                                            }
+                                            Text(
+                                                text = if (measuringRelays) KettuStrings.t("Testing…") else KettuStrings.t("Test"),
+                                                style = KettuType.buttonSmall.copy(fontSize = 13.sp),
+                                                color = colors.control,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
                             Spacer(Modifier.height(4.dp))
-                            OfficialRelayRegionsCard(
+                            AutomaticRelayRegionsCard(
                                 relay = st.relay,
-                                selectedRegions = cfg.remote.relayRegions,
-                                canSelect = details?.relayMeasure != false,
                                 busy = busy,
                                 regionSnapshot = regionSnapshot,
                                 relayMain = app.regions.main,
                                 onRetry = ::retryHostRelay,
-                                onSelectRegions = { next -> updateSettings(HostSettingsPatch().relayRegions(next)) },
                             )
                             if (st.relay is RelayReport.On) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = KettuStrings.t("Signed in to each at once; a device uses whichever joins first."),
+                                    text = KettuStrings.tf(
+                                        "Automatically connects to the main relay, the fastest regions for %@, and regions preferred by your paired devices.",
+                                        displayHostName,
+                                    ),
                                     style = KettuType.facts,
                                     color = colors.ink3,
                                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -1593,28 +2601,77 @@ private fun HostRemoteAccessPage(
                         Spacer(Modifier.height(4.dp))
                         KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             if (supportsOwnRelay) {
-                                val (modeLabel, modeSubtitle) = when (currentChoice) {
-                                    HostSettings.RelayChoice.KETTU -> KettuStrings.t("Kettu relay") to
-                                        KettuStrings.t("Run by Kettu, with your Kettu account.")
-                                    HostSettings.RelayChoice.OWN -> KettuStrings.t("Your own relay") to
-                                        KettuStrings.t("A kettu-relay you run yourself. No Kettu account needed.")
-                                    HostSettings.RelayChoice.OFF -> KettuStrings.t("No relay") to
-                                        KettuStrings.t("Direct connections over your own network, VPN, or SSH only.")
-                                }
                                 Box(modifier = Modifier.padding(14.dp)) {
-                                    HostReadOnlyValueRow(
-                                        title = KettuStrings.t("Relay mode"),
-                                        subtitle = modeSubtitle,
-                                        value = modeLabel,
-                                    )
+                                    if (isOwner) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(text = KettuStrings.t("Relay mode"), style = KettuType.rowTitle, color = colors.ink)
+                                            KettuSegmentedControl(
+                                                options = listOf(
+                                                    HostSettings.RelayChoice.KETTU to KettuStrings.t("Kettu relay"),
+                                                    HostSettings.RelayChoice.OWN to KettuStrings.t("Your own relay"),
+                                                    HostSettings.RelayChoice.OFF to KettuStrings.t("No relay"),
+                                                ),
+                                                selected = currentChoice,
+                                                onSelect = { next ->
+                                                    if (next == currentChoice) return@KettuSegmentedControl
+                                                    when {
+                                                        next == HostSettings.RelayChoice.OWN && cfg?.remote?.ownRelay == null -> {
+                                                            showOwnRelaySheet = true
+                                                        }
+                                                        next == HostSettings.RelayChoice.OFF && isUsingOfficialRelay -> {
+                                                            askTurnOffOfficialRelay(ownWillRemainOn = false, legacyOff = true)
+                                                        }
+                                                        currentChoice == HostSettings.RelayChoice.OWN && isUsingOwnRelay -> {
+                                                            askTurnOffOwnRelay(
+                                                                officialWillRemainOn = next == HostSettings.RelayChoice.KETTU,
+                                                                legacyChoice = next,
+                                                            )
+                                                        }
+                                                        else -> updateSettings(HostSettingsPatch().relay(next))
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    } else {
+                                        val (modeLabel, modeSubtitle) = when (currentChoice) {
+                                            HostSettings.RelayChoice.KETTU -> KettuStrings.t("Kettu relay") to
+                                                KettuStrings.t("Run by Kettu, with your Kettu account.")
+                                            HostSettings.RelayChoice.OWN -> KettuStrings.t("Your own relay") to
+                                                KettuStrings.t("A kettu-relay you run yourself. No Kettu account needed.")
+                                            HostSettings.RelayChoice.OFF -> KettuStrings.t("No relay") to
+                                                KettuStrings.t("Direct connections over your own network, VPN, or SSH only.")
+                                        }
+                                        HostReadOnlyValueRow(
+                                            title = KettuStrings.t("Relay mode"),
+                                            subtitle = modeSubtitle,
+                                            value = modeLabel,
+                                        )
+                                    }
                                 }
                             } else if (cfg != null) {
                                 Box(modifier = Modifier.padding(14.dp)) {
-                                    HostReadOnlyStatusRow(
-                                        title = KettuStrings.t("Use the Kettu relay"),
-                                        subtitle = KettuStrings.t("Run by Kettu, with your Kettu account."),
-                                        on = cfg.remote.relay,
-                                    )
+                                    if (isOwner) {
+                                        HostSwitchRow(
+                                            title = KettuStrings.t("Use the Kettu relay"),
+                                            subtitle = KettuStrings.t("Run by Kettu, with your Kettu account."),
+                                            checked = cfg.remote.relay,
+                                            enabled = !busy,
+                                            onCheckedChange = { next ->
+                                                if (!next && isUsingOfficialRelay) {
+                                                    askTurnOffOfficialRelay(ownWillRemainOn = false)
+                                                } else {
+                                                    updateSettings(HostSettingsPatch().relay(next))
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        HostReadOnlyStatusRow(
+                                            title = KettuStrings.t("Use the Kettu relay"),
+                                            subtitle = KettuStrings.t("Run by Kettu, with your Kettu account."),
+                                            on = cfg.remote.relay,
+                                        )
+                                    }
                                 }
                             }
 
@@ -1658,15 +2715,15 @@ private fun HostRemoteAccessPage(
                                 }
                             } else if (currentChoice == HostSettings.RelayChoice.KETTU) {
                                 HostCardDivider(startIndent = 0.dp)
-                                OfficialRelayRegionsContent(
+                                AutomaticRelayRegionsContent(
                                     relay = st?.relay,
-                                    selectedRegions = cfg?.remote?.relayRegions,
-                                    canSelect = cfg != null && details?.relayMeasure != false,
                                     busy = busy,
                                     regionSnapshot = regionSnapshot,
                                     relayMain = app.regions.main,
                                     onRetry = ::retryHostRelay,
-                                    onSelectRegions = { next -> updateSettings(HostSettingsPatch().relayRegions(next)) },
+                                    canMeasure = details?.relayMeasure != false,
+                                    measuring = measuringRelays,
+                                    onMeasure = ::triggerMeasureRelays,
                                     modifier = Modifier.padding(14.dp),
                                 )
                             }
@@ -1674,42 +2731,96 @@ private fun HostRemoteAccessPage(
                     }
                 }
 
-                // Direct LAN connections: read-only status indicators plus live listener status and retry.
+                // Direct LAN connections: owner-editable toggles/port/addresses with disconnect confirmation.
                 item {
                     KettuSectionHeader(title = KettuStrings.t("Direct connections"))
                     Spacer(Modifier.height(4.dp))
                     KettuCard(modifier = Modifier.fillMaxWidth()) {
                         if (cfg != null) {
-                            val directHeldOn = if (isDualRelay) {
-                                !(cfg.remote.kettuRelayEnabled || cfg.remote.isOwnRelayEnabled) && cfg.remote.direct.enabled
+                            val directCanTurnOff = if (isDualRelay) {
+                                cfg.remote.kettuRelayEnabled || cfg.remote.isOwnRelayEnabled
                             } else {
-                                st?.relay !is RelayReport.On && cfg.remote.direct.enabled
+                                st?.relay is RelayReport.On
                             }
-                            HostReadOnlyStatusRow(
-                                title = KettuStrings.t("Allow direct LAN connections"),
-                                subtitle = if (directHeldOn) {
-                                    KettuStrings.t("Stays on while no relay is active so devices can still reach this computer.")
-                                } else {
-                                    KettuStrings.t("Fastest connection when phone and computer share a network")
-                                },
-                                on = cfg.remote.direct.enabled,
-                            )
+                            val directHeldOn = !directCanTurnOff && cfg.remote.direct.enabled
+                            val directSub = if (directHeldOn) {
+                                KettuStrings.t("Stays on while no relay is active so devices can still reach this computer.")
+                            } else {
+                                KettuStrings.t("Fastest connection when phone and computer share a network")
+                            }
+                            if (isOwner && directCanTurnOff) {
+                                HostSwitchRow(
+                                    title = KettuStrings.t("Allow direct LAN connections"),
+                                    subtitle = directSub,
+                                    checked = cfg.remote.direct.enabled,
+                                    enabled = !busy,
+                                    onCheckedChange = { next ->
+                                        if (!next && isUsingDirect) {
+                                            askTurnOffDirect()
+                                        } else {
+                                            updateSettings(HostSettingsPatch().directEnabled(next))
+                                        }
+                                    },
+                                )
+                            } else {
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("Allow direct LAN connections"),
+                                    subtitle = directSub,
+                                    on = cfg.remote.direct.enabled,
+                                )
+                            }
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            HostReadOnlyStatusRow(
-                                title = KettuStrings.t("LAN HTTP web client"),
-                                subtitle = KettuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
-                                on = cfg.remote.direct.web,
-                            )
+                            if (isOwner) {
+                                HostSwitchRow(
+                                    title = KettuStrings.t("LAN HTTP web client"),
+                                    subtitle = KettuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
+                                    checked = cfg.remote.direct.web,
+                                    enabled = !busy && (!directCanTurnOff || cfg.remote.direct.enabled),
+                                    onCheckedChange = { next -> updateSettings(HostSettingsPatch().directWeb(next)) },
+                                )
+                            } else {
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("LAN HTTP web client"),
+                                    subtitle = KettuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
+                                    on = cfg.remote.direct.web,
+                                )
+                            }
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            HostReadOnlyValueRow(
-                                title = KettuStrings.t("Port"),
-                                value = cfg.remote.direct.port?.toString() ?: KettuStrings.t("Automatic"),
-                                mono = cfg.remote.direct.port != null,
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (isOwner) {
+                                            Modifier.clickable(enabled = !busy) {
+                                                portDraft = cfg.remote.direct.port?.toString().orEmpty()
+                                                showEditPortDialog = true
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Port"),
+                                    style = KettuType.rowTitle,
+                                    color = colors.ink,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = cfg.remote.direct.port?.toString() ?: KettuStrings.t("Automatic"),
+                                    style = if (cfg.remote.direct.port != null) KettuType.code else KettuType.facts,
+                                    color = colors.ink2,
+                                )
+                                if (isOwner) {
+                                    KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
+                                }
+                            }
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
@@ -1783,16 +2894,37 @@ private fun HostRemoteAccessPage(
                             }
                         }
 
-                        // Read-only list of custom direct addresses configured on the host.
+                        // Editable list of custom direct addresses configured on the host.
                         if (cfg != null) {
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = KettuStrings.t("Extra direct addresses (VPN / Tailscale)"),
-                                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink2,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Extra direct addresses (VPN / Tailscale)"),
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink2,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isOwner) {
+                                    KettuButton(
+                                        text = KettuStrings.t("Add"),
+                                        icon = KettuIcon.Plus,
+                                        style = KettuButtonStyle.Subtle,
+                                        compact = true,
+                                        enabled = !busy,
+                                        onClick = {
+                                            addressHostDraft = ""
+                                            addressPortDraft = (cfg.remote.direct.port ?: (st?.direct as? DirectStatus.Listening)?.port ?: 8877).toString()
+                                            showAddAddressDialog = true
+                                        },
+                                    )
+                                }
+                            }
                             if (cfg.remote.direct.addresses.isEmpty()) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(
@@ -1803,12 +2935,32 @@ private fun HostRemoteAccessPage(
                             } else {
                                 Spacer(Modifier.height(6.dp))
                                 cfg.remote.direct.addresses.forEach { extra ->
-                                    Text(
-                                        text = "${extra.host}:${extra.port}",
-                                        style = KettuType.code,
-                                        color = colors.ink,
-                                        modifier = Modifier.padding(vertical = 2.dp),
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "${extra.host}:${extra.port}",
+                                            style = KettuType.code,
+                                            color = colors.ink,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isOwner) {
+                                            KettuButton(
+                                                text = KettuStrings.t("Remove"),
+                                                style = KettuButtonStyle.Ghost,
+                                                compact = true,
+                                                enabled = !busy,
+                                                onClick = {
+                                                    val next = cfg.remote.direct.addresses.filterNot { it.key == extra.key }
+                                                    updateSettings(HostSettingsPatch().directAddresses(next))
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1837,11 +2989,7 @@ private fun HostRemoteAccessPage(
                                 if (idx > 0) HostCardDivider()
                                 val isOnline = device.id in onlineSet
                                 val isCurrent = thisDeviceId != null && device.id == thisDeviceId
-                                val devIcon = when (device.kind) {
-                                    "ios", "android" -> KettuIcon.Phone
-                                    "web" -> KettuIcon.Web
-                                    else -> KettuIcon.Computer
-                                }
+                                val devIcon = pairedDeviceIcon(device.kind)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1887,7 +3035,12 @@ private fun HostRemoteAccessPage(
                                             }
                                         }
                                         val sub = buildList {
-                                            device.model.takeIf { it.isNotBlank() }?.let { add(it) }
+                                            val modelText = device.model.trim()
+                                            if (modelText.isNotEmpty()) {
+                                                add(modelText)
+                                            } else {
+                                                add(pairedDeviceKindLabel(device.kind))
+                                            }
                                             if (isOnline) {
                                                 if (isCurrent) {
                                                     val via = hostUi.displayReachLabel(regionSnapshot, app.regions.main)
@@ -1912,36 +3065,346 @@ private fun HostRemoteAccessPage(
                                 }
                             }
                         }
+                        if (isOwner) {
+                            HostCardDivider(startIndent = 0.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !busy) { showAddDeviceSheet = true }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                KettuIconView(icon = KettuIcon.Plus, size = 18.dp, tint = colors.primaryInk)
+                                Text(
+                                    text = KettuStrings.t("Add a device…"),
+                                    style = KettuType.rowTitle,
+                                    color = colors.primaryInk,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (isDaemon) {
-                            KettuStrings.tf(
-                                "To add or remove other devices, run kettu pair or manage devices on %@.",
-                                displayHostName,
-                            )
-                        } else {
-                            KettuStrings.tf(
-                                "To add or remove other devices, open Settings › Remote access on %@.",
-                                displayHostName,
-                            )
-                        },
+                        text = KettuStrings.t("A device that doesn't connect for 90 days is removed automatically."),
                         style = KettuType.facts,
                         color = colors.ink3,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
+
+                if (details?.remoteDataControl == true && cfg != null) {
+                    item {
+                        KettuSectionHeader(title = KettuStrings.t("Port tunnels"))
+                        Spacer(Modifier.height(4.dp))
+                        KettuCard(modifier = Modifier.fillMaxWidth()) {
+                            val tunnelsAllowed = forwards?.allowed ?: (cfg.remote.allowUserForwards ?: true)
+                            val lanAllowed = forwards?.allowLan ?: (cfg.remote.allowLanForwards ?: false)
+                            val confirmInbox = inbox?.requireConfirm ?: (cfg.remote.inbox?.requireConfirm ?: false)
+                            if (isOwner) {
+                                HostSwitchRow(
+                                    title = KettuStrings.t("Allow loopback port forwarding"),
+                                    subtitle = KettuStrings.tf("Paired devices can tunnel localhost ports on %@.", displayHostName),
+                                    checked = tunnelsAllowed,
+                                    enabled = !busy,
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowUserForwards(on)) },
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                HostSwitchRow(
+                                    title = KettuStrings.t("Allow LAN port forwarding"),
+                                    subtitle = KettuStrings.tf("Also allow forwarding private LAN targets reachable from %@.", displayHostName),
+                                    checked = lanAllowed,
+                                    enabled = !busy && tunnelsAllowed,
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowLanForwards(on)) },
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                HostSwitchRow(
+                                    title = KettuStrings.t("Confirm incoming files"),
+                                    subtitle = KettuStrings.tf("Ask before saving files pushed to %@'s inbox.", displayHostName),
+                                    checked = confirmInbox,
+                                    enabled = !busy,
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().inboxRequireConfirm(on)) },
+                                )
+                            } else {
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("Allow loopback port forwarding"),
+                                    on = tunnelsAllowed,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("Allow LAN port forwarding"),
+                                    on = lanAllowed,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("Confirm incoming files"),
+                                    on = confirmInbox,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KettuButton(
+                                    text = KettuStrings.t("Scan listening ports"),
+                                    icon = KettuIcon.Network,
+                                    style = KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    enabled = !busy && tunnelsAllowed,
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            runCatching { discoveredPorts = host.client.listLoopbackPorts() }
+                                                .onFailure { error = it.message }
+                                            busy = false
+                                        }
+                                    },
+                                )
+                                val activeCount = forwards?.activeTunnels?.size ?: 0
+                                if (isOwner && activeCount > 0) {
+                                    KettuButton(
+                                        text = KettuStrings.tf("Disconnect all tunnels (%lld)", activeCount),
+                                        style = KettuButtonStyle.Danger,
+                                        compact = true,
+                                        enabled = !busy,
+                                        onClick = {
+                                            scope.launch {
+                                                busy = true
+                                                runCatching {
+                                                    host.client.disconnectAllForwards()
+                                                    forwards = host.client.forwardsStatus()
+                                                }.onFailure { error = it.message }
+                                                busy = false
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            if (discoveredPorts.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                discoveredPorts.forEach { p ->
+                                    val label = p.process ?: p.label ?: p.address
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${p.address}:${p.port}",
+                                            style = KettuType.code,
+                                            color = colors.ink,
+                                        )
+                                        Text(
+                                            text = label,
+                                            style = KettuType.facts,
+                                            color = colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            inbox?.dir?.takeIf { it.isNotBlank() }?.let { dir ->
+                                Spacer(Modifier.height(8.dp))
+                                HostCardDivider(startIndent = 0.dp)
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "${KettuStrings.t("Inbox folder")}: $dir",
+                                    style = KettuType.code,
+                                    color = colors.ink3,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Reset Remote Access danger card (owner only, guarded by safety confirmation).
+                if (isOwner && details?.remoteReset != false) {
+                    item {
+                        KettuSectionHeader(title = KettuStrings.t("Danger zone"))
+                        Spacer(Modifier.height(4.dp))
+                        KettuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
+                            Text(
+                                text = KettuStrings.tf(
+                                    "Disconnects every paired device, including this phone, and gives %@ a new identity key.",
+                                    displayHostName,
+                                ),
+                                style = KettuType.facts,
+                                color = colors.ink2,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            KettuButton(
+                                text = KettuStrings.t("Reset remote access…"),
+                                icon = KettuIcon.Trash,
+                                style = KettuButtonStyle.Danger,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy,
+                                onClick = { askResetRemoteAccess(st) },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
-    // Paired device detail sheet (rename, 30-day activity, and self-removal only).
+    // Mandatory disconnect safety confirmation dialog (D2).
+    pendingConfirm?.let { confirm ->
+        AlertDialog(
+            onDismissRequest = { pendingConfirm = null },
+            containerColor = colors.card,
+            title = { Text(confirm.title, style = KettuType.navTitle, color = colors.ink) },
+            text = { Text(confirm.message, style = KettuType.facts, color = colors.ink2) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingConfirm = null
+                        confirm.onConfirm()
+                    },
+                ) { Text(confirm.confirmLabel, color = colors.dangerStrong) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirm = null }) {
+                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+        )
+    }
+
+    // Edit direct port dialog.
+    if (showEditPortDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditPortDialog = false },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Direct port"), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = KettuStrings.tf(
+                            "Choose a TCP port from 1024 to 65535 for direct connections on %@.",
+                            displayHostName,
+                        ),
+                        style = KettuType.facts,
+                        color = colors.ink2,
+                    )
+                    HostTextField(
+                        value = portDraft,
+                        onValueChange = { portDraft = it.filter(Char::isDigit).take(5) },
+                        placeholder = "1024 – 65535",
+                        mono = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val port = portDraft.trim().toIntOrNull()
+                        if (port == null || port !in 1024..65535) {
+                            error = KettuStrings.t("Enter a port between 1024 and 65535.")
+                        } else {
+                            showEditPortDialog = false
+                            updateSettings(HostSettingsPatch().directPort(port))
+                        }
+                    },
+                ) { Text(KettuStrings.t("Save"), color = colors.control) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditPortDialog = false }) {
+                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+        )
+    }
+
+    // Add extra direct address dialog.
+    if (showAddAddressDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddAddressDialog = false },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Add direct address"), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HostTextField(
+                        value = addressHostDraft,
+                        onValueChange = { addressHostDraft = it },
+                        placeholder = KettuStrings.t("Hostname or IP (e.g. 100.64.0.10)"),
+                        mono = true,
+                    )
+                    HostTextField(
+                        value = addressPortDraft,
+                        onValueChange = { addressPortDraft = it.filter(Char::isDigit).take(5) },
+                        placeholder = KettuStrings.t("Port (1 – 65535)"),
+                        mono = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val h = addressHostDraft.trim()
+                        val p = addressPortDraft.trim().toIntOrNull()
+                        if (h.isEmpty() || p == null || p !in 1..65535) {
+                            error = KettuStrings.t("Enter a valid hostname and port.")
+                        } else {
+                            showAddAddressDialog = false
+                            val current = settings?.remote?.direct?.addresses.orEmpty()
+                            val nextAddr = DirectAddress(h, p)
+                            if (current.none { it.key == nextAddr.key }) {
+                                updateSettings(HostSettingsPatch().directAddresses(current + nextAddr))
+                            }
+                        }
+                    },
+                ) { Text(KettuStrings.t("Add"), color = colors.control) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddAddressDialog = false }) {
+                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+        )
+    }
+
+    // Own relay configuration sheet.
+    if (showOwnRelaySheet) {
+        OwnRelayConfigSheet(
+            host = host,
+            hostName = displayHostName,
+            initialUrl = settings?.remote?.ownRelay?.url.orEmpty(),
+            initialPin = settings?.remote?.ownRelay?.pin.orEmpty(),
+            onDismiss = { showOwnRelaySheet = false },
+            onSaved = {
+                showOwnRelaySheet = false
+                app.showToast(KettuStrings.t("Own relay updated"))
+                scope.launch { reload() }
+            },
+        )
+    }
+
+    // Owner host-side Add a device pairing sheet.
+    if (showAddDeviceSheet) {
+        HostAddDeviceSheet(
+            app = app,
+            host = host,
+            hostName = displayHostName,
+            isDaemon = isDaemon,
+            onDismiss = { showAddDeviceSheet = false },
+            onDeviceAdded = {
+                showAddDeviceSheet = false
+                scope.launch { reload() }
+            },
+        )
+    }
+
+    // Paired device detail sheet (rename, 30-day activity, owner & self-removal).
     selectedDevice?.let { device ->
         PairedDeviceSheet(
             host = host,
             hostName = displayHostName,
             isDaemon = isDaemon,
+            isOwner = isOwner,
             device = device,
             isThisDevice = thisDeviceId != null && device.id == thisDeviceId,
             onDismiss = { selectedDevice = null },
@@ -1953,213 +3416,470 @@ private fun HostRemoteAccessPage(
     }
 }
 
-/** Card wrapper for official relay status, retry, and writable region selection (`remote.relayRegions`). */
+/** Bottom sheet for owners to configure and verify their own relay on this computer (`remote.useOwnRelay`). */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OfficialRelayRegionsCard(
+private fun OwnRelayConfigSheet(
+    host: HostModel,
+    hostName: String,
+    initialUrl: String,
+    initialPin: String,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val colors = Palette.colors
+    val scope = rememberCoroutineScope()
+    var url by remember { mutableStateOf(initialUrl) }
+    var accessKey by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf(initialPin) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.desk,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(text = KettuStrings.t("Your own relay"), style = KettuType.navTitle, color = colors.ink)
+            Text(
+                text = KettuStrings.tf("Connect %@ to a kettu-relay server you run yourself.", hostName),
+                style = KettuType.facts,
+                color = colors.ink3,
+            )
+            if (!error.isNullOrBlank()) {
+                HostBanner(text = error!!, tone = "danger")
+            }
+            HostTextField(
+                value = url,
+                onValueChange = { url = it },
+                placeholder = "https://relay.example.com",
+                mono = true,
+            )
+            HostTextField(
+                value = accessKey,
+                onValueChange = { accessKey = it },
+                placeholder = KettuStrings.t("Access key (blank keeps saved key)"),
+                mono = true,
+                secret = true,
+            )
+            HostTextField(
+                value = pin,
+                onValueChange = { pin = it },
+                placeholder = KettuStrings.t("TLS certificate pin (optional)"),
+                mono = true,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KettuButton(
+                    text = KettuStrings.t("Cancel"),
+                    style = KettuButtonStyle.Ghost,
+                    enabled = !saving,
+                    onClick = onDismiss,
+                )
+                Spacer(Modifier.width(8.dp))
+                KettuButton(
+                    text = if (saving) KettuStrings.t("Checking…") else KettuStrings.t("Save"),
+                    enabled = !saving && url.trim().isNotEmpty(),
+                    onClick = {
+                        saving = true
+                        error = null
+                        scope.launch {
+                            runCatching {
+                                host.client.useOwnRelay(
+                                    url = url.trim(),
+                                    key = accessKey.trim().ifBlank { null },
+                                    pin = pin.trim().ifBlank { null },
+                                )
+                            }.onSuccess { result ->
+                                when (result) {
+                                    is OwnRelayCheck.Ok -> onSaved()
+                                    is OwnRelayCheck.Failed -> {
+                                        error = when (result.problem) {
+                                            OwnRelayProblem.ADDRESS, OwnRelayProblem.KETTU, OwnRelayProblem.HTTP ->
+                                                KettuStrings.t("Enter a valid relay URL.")
+                                            OwnRelayProblem.KEY, OwnRelayProblem.NO_ACCESS_KEY ->
+                                                KettuStrings.t("Enter the relay access key.")
+                                            OwnRelayProblem.UNREACHABLE ->
+                                                KettuStrings.t("Could not reach the relay server.")
+                                            OwnRelayProblem.KEY_REFUSED ->
+                                                KettuStrings.t("The relay refused the access key.")
+                                            OwnRelayProblem.CERTIFICATE ->
+                                                KettuStrings.t("The server certificate does not match the pin.")
+                                            OwnRelayProblem.NOT_KETTU, OwnRelayProblem.PROTOCOL ->
+                                                KettuStrings.t("That address is not a Kettu relay.")
+                                            OwnRelayProblem.OTHER ->
+                                                KettuStrings.t("Could not verify your relay.")
+                                        }
+                                    }
+                                }
+                            }.onFailure {
+                                error = it.message ?: KettuStrings.t("Could not configure your own relay.")
+                            }
+                            saving = false
+                        }
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** Bottom sheet for owners to generate a pairing link and approve a connecting device (`remote.pair`). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HostAddDeviceSheet(
+    app: AppModel,
+    host: HostModel,
+    hostName: String,
+    isDaemon: Boolean,
+    onDismiss: () -> Unit,
+    onDeviceAdded: () -> Unit,
+) {
+    val colors = Palette.colors
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var codeId by remember { mutableStateOf<Int?>(null) }
+    var pairingState by remember { mutableStateOf<HostPairing?>(null) }
+    var deviceNameDraft by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(host.id) {
+        loading = true
+        error = null
+        runCatching {
+            val id = host.client.openPairing()
+            if (id == null) {
+                error = KettuStrings.t("Remote access must be on before pairing a new device.")
+            } else {
+                codeId = id
+            }
+        }.onFailure { err ->
+            error = if (err.message?.contains("forbidden", ignoreCase = true) == true) {
+                if (isDaemon) {
+                    KettuStrings.tf("Run kettu pair on %@ to pair another device.", hostName)
+                } else {
+                    KettuStrings.tf("Open Settings › Remote access on %@ to pair another device.", hostName)
+                }
+            } else {
+                err.message ?: KettuStrings.t("Could not start pairing")
+            }
+        }
+        loading = false
+    }
+
+    LaunchedEffect(host.id, codeId) {
+        val activeId = codeId ?: return@LaunchedEffect
+        host.channel.events.collect { raw ->
+            val obj = raw.payload as? JsonObject ?: return@collect
+            val ev = HostAdminEvent.fromJson(obj) as? HostAdminEvent.Pairing ?: return@collect
+            if (ev.codeId != activeId) return@collect
+            pairingState = ev.pairing
+            when (val st = ev.pairing) {
+                is HostPairing.Confirm -> {
+                    if (deviceNameDraft.isBlank()) deviceNameDraft = st.device.name
+                }
+                is HostPairing.Added -> {
+                    app.showToast(KettuStrings.tf("%@ added", st.device.name))
+                    onDeviceAdded()
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    DisposableEffect(codeId) {
+        val idToClose = codeId
+        onDispose {
+            if (idToClose != null) {
+                scope.launch { runCatching { host.client.closePairing(idToClose) } }
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.desk,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(text = KettuStrings.t("Add a device"), style = KettuType.navTitle, color = colors.ink)
+            if (!error.isNullOrBlank()) {
+                HostBanner(text = error!!, tone = "danger")
+            } else if (loading) {
+                HostLoadingCard(KettuStrings.t("Opening pairing code…"))
+            } else {
+                when (val st = pairingState) {
+                    is HostPairing.Waiting -> {
+                        Text(
+                            text = KettuStrings.tf("Copy this one-time link to pair another device with %@.", hostName),
+                            style = KettuType.facts,
+                            color = colors.ink2,
+                        )
+                        KettuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
+                            SelectionContainer {
+                                Text(text = st.link, style = KettuType.code, color = colors.ink)
+                            }
+                        }
+                        KettuButton(
+                            text = KettuStrings.t("Copy pairing link"),
+                            icon = KettuIcon.Copy,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                clipboard.setText(AnnotatedString(st.link))
+                                app.showToast(KettuStrings.t("Copied"))
+                            },
+                        )
+                    }
+                    is HostPairing.Confirm -> {
+                        Text(
+                            text = KettuStrings.tf("%@ wants to connect to %@.", st.device.name, hostName),
+                            style = KettuType.rowTitle,
+                            color = colors.ink,
+                        )
+                        st.code?.let { code ->
+                            KettuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.primaryBg) {
+                                Text(
+                                    text = KettuStrings.t("Verification code"),
+                                    style = KettuType.facts,
+                                    color = colors.primaryInk,
+                                )
+                                Text(
+                                    text = "${code.take(3)} ${code.drop(3)}",
+                                    style = KettuType.code.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                                    color = colors.primaryInk,
+                                )
+                            }
+                        }
+                        HostTextField(
+                            value = deviceNameDraft,
+                            onValueChange = { deviceNameDraft = it },
+                            placeholder = KettuStrings.t("Device name"),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            KettuButton(
+                                text = KettuStrings.t("Decline"),
+                                style = KettuButtonStyle.Subtle,
+                                modifier = Modifier.weight(1f),
+                                enabled = !busy,
+                                onClick = {
+                                    val id = codeId ?: return@KettuButton
+                                    busy = true
+                                    scope.launch {
+                                        runCatching { host.client.answerPairing(id, add = false, name = deviceNameDraft.trim().ifBlank { st.device.name }) }
+                                            .onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                            )
+                            KettuButton(
+                                text = KettuStrings.t("Approve"),
+                                modifier = Modifier.weight(1f),
+                                enabled = !busy,
+                                onClick = {
+                                    val id = codeId ?: return@KettuButton
+                                    busy = true
+                                    scope.launch {
+                                        runCatching { host.client.answerPairing(id, add = true, name = deviceNameDraft.trim().ifBlank { st.device.name }) }
+                                            .onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    is HostPairing.Void -> {
+                        HostBanner(
+                            text = KettuStrings.tf("Pairing ended (%@).", st.reason),
+                            tone = "neutral",
+                        )
+                    }
+                    else -> {
+                        HostLoadingCard(KettuStrings.t("Waiting for pairing link…"))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** Read-only card wrapper for automatic official relay regions managed by the host (D2). */
+@Composable
+private fun AutomaticRelayRegionsCard(
     relay: RelayReport?,
-    selectedRegions: List<String>?,
-    canSelect: Boolean,
     busy: Boolean,
     regionSnapshot: RelayRegionService.Snapshot,
     relayMain: String,
     onRetry: () -> Unit,
-    onSelectRegions: (List<String>?) -> Unit,
 ) {
     KettuCard(modifier = Modifier.fillMaxWidth()) {
-        OfficialRelayRegionsContent(
+        AutomaticRelayRegionsContent(
             relay = relay,
-            selectedRegions = selectedRegions,
-            canSelect = canSelect,
             busy = busy,
             regionSnapshot = regionSnapshot,
             relayMain = relayMain,
             onRetry = onRetry,
-            onSelectRegions = onSelectRegions,
         )
     }
 }
 
-/** Renders official relay connection state, retry action, and automatic/manual region selector. */
+/**
+ * Renders read-only automatic official relay regions with localized names, live connection dots,
+ * host-reported RTT latency pills, optional probe trigger (`remote.measureRelays`), and retry
+ * action when disconnected. Never exposes raw official hostnames, bare IPs, or raw region IDs.
+ */
 @Composable
-private fun OfficialRelayRegionsContent(
+private fun AutomaticRelayRegionsContent(
     relay: RelayReport?,
-    selectedRegions: List<String>?,
-    canSelect: Boolean,
     busy: Boolean,
     regionSnapshot: RelayRegionService.Snapshot,
     relayMain: String,
     onRetry: () -> Unit,
-    onSelectRegions: (List<String>?) -> Unit,
+    canMeasure: Boolean = false,
+    measuring: Boolean = false,
+    onMeasure: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (relay) {
             is RelayReport.On -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = KettuStrings.tf("Relay state: %@", localizedRelayState(relay.summary)),
-                        style = KettuType.facts,
-                        color = if (relay.summary == "connected") colors.success else colors.warning,
-                    )
-                    KettuButton(
-                        text = KettuStrings.t("Retry relay"),
-                        style = KettuButtonStyle.Subtle,
-                        compact = true,
-                        enabled = !busy,
-                        onClick = onRetry,
-                    )
+                val showHeaderRow = relay.summary != "connected" || (canMeasure && onMeasure != null)
+                if (showHeaderRow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (relay.summary == "connected") {
+                                KettuStrings.t("Automatic regions")
+                            } else {
+                                KettuStrings.tf("Relay state: %@", localizedRelayState(relay.summary))
+                            },
+                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = if (relay.summary == "connected") colors.ink2 else colors.warning,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (canMeasure && onMeasure != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !measuring && !busy, onClick = onMeasure)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (measuring) {
+                                        DotMatrix(size = 13.dp, color = colors.control)
+                                    } else {
+                                        KettuIconView(icon = KettuIcon.Refresh, size = 14.dp, tint = colors.control)
+                                    }
+                                    Text(
+                                        text = if (measuring) KettuStrings.t("Testing…") else KettuStrings.t("Test"),
+                                        style = KettuType.buttonSmall.copy(fontSize = 13.sp),
+                                        color = colors.control,
+                                    )
+                                }
+                            }
+                            if (relay.summary != "connected") {
+                                KettuButton(
+                                    text = KettuStrings.t("Retry relay"),
+                                    style = KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    enabled = !busy,
+                                    onClick = onRetry,
+                                )
+                            }
+                        }
+                    }
                 }
 
-                val nodes: List<RelayRegionStatus> = relay.available.ifEmpty { relay.relays }
-                val mainNode = nodes.firstOrNull { it.id.equals("main", ignoreCase = true) }
-                val regionalNodes = nodes.filterNot { it.id.equals("main", ignoreCase = true) }
-                val selectable = canSelect && regionalNodes.isNotEmpty()
-                val isAutomatic = selectedRegions.isNullOrEmpty()
-                val maxManual = (Relay.MAX_REGIONS - 1).coerceAtLeast(1)
-
-                if (selectable) {
-                    HostCardDivider(startIndent = 0.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !busy && !isAutomatic) { onSelectRegions(null) }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = KettuStrings.t("Automatic"),
-                                style = KettuType.rowTitle,
-                                color = colors.ink,
-                            )
-                            Text(
-                                text = KettuStrings.t("Pick the fastest regions automatically"),
-                                style = KettuType.facts,
-                                color = colors.ink3,
-                            )
+                val activeNodes = relay.relays.ifEmpty { relay.available }
+                if (activeNodes.isEmpty()) {
+                    Text(
+                        text = KettuStrings.t("Selecting fastest official regions automatically…"),
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                    )
+                } else {
+                    activeNodes.forEachIndexed { idx, region ->
+                        if (idx > 0 || showHeaderRow) {
+                            HostCardDivider(startIndent = 0.dp)
                         }
-                        if (isAutomatic) {
-                            KettuIconView(icon = KettuIcon.Check, size = 18.dp, tint = colors.control)
-                        }
-                    }
-
-                    if (mainNode != null) {
-                        HostCardDivider(startIndent = 0.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = KettuStrings.t("Main relay"),
-                                    style = KettuType.rowTitle,
-                                    color = colors.ink,
-                                )
-                                val mainSub = buildList {
-                                    add(KettuStrings.t("Always on"))
-                                    mainNode.rtt?.let { add("$it ms") }
-                                }.joinToString(" · ")
-                                Text(text = mainSub, style = KettuType.facts, color = colors.ink3)
-                            }
-                            KettuTag(
-                                text = localizedRelayState(mainNode.connection.state),
-                                color = if (mainNode.connection.state == "connected") colors.success else colors.warning,
-                                background = if (mainNode.connection.state == "connected") colors.successTint else colors.warningTint,
-                            )
-                        }
-                    }
-
-                    val activeById = relay.relays.associateBy { it.id }
-                    regionalNodes.forEach { region ->
-                        HostCardDivider(startIndent = 0.dp)
-                        val liveConn = activeById[region.id]?.connection ?: region.connection
                         val regionLabel = RelayDisplay.resolveRemoteAccessRegionName(
                             region = region,
                             snapshot = regionSnapshot,
                             main = relayMain,
                         )
-                        val currentSelected = selectedRegions.orEmpty()
-                        val checked = !isAutomatic && region.id in currentSelected
-                        val atLimit = !isAutomatic && !checked && currentSelected.size >= maxManual
+                        val isConnected = region.connection.state == "connected"
+                        val isConnecting = region.connection.state == "connecting" || region.connection.state == "reconnecting"
+                        val dotColor = when {
+                            isConnected -> colors.success
+                            isConnecting -> colors.warning
+                            else -> colors.ink3
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .alpha(if (atLimit) 0.5f else 1f)
-                                .clickable(enabled = !busy && !atLimit) {
-                                    val next: List<String>? = when {
-                                        isAutomatic -> listOf(region.id)
-                                        region.id in currentSelected -> currentSelected.filterNot { it == region.id }.ifEmpty { null }
-                                        currentSelected.size >= maxManual -> currentSelected
-                                        else -> currentSelected + region.id
-                                    }
-                                    if (next != selectedRegions) onSelectRegions(next)
-                                }
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = regionLabel,
-                                    style = KettuType.rowTitle,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                region.rtt?.let { rtt ->
-                                    Text(text = "$rtt ms", style = KettuType.facts, color = colors.ink3)
-                                }
-                            }
-                            if (liveConn.state != "off") {
-                                KettuTag(
-                                    text = localizedRelayState(liveConn.state),
-                                    color = if (liveConn.state == "connected") colors.success else colors.warning,
-                                    background = if (liveConn.state == "connected") colors.successTint else colors.warningTint,
-                                )
-                            }
-                            if (checked) {
-                                KettuIconView(icon = KettuIcon.Check, size = 18.dp, tint = colors.control)
-                            }
-                        }
-                    }
-                } else if (nodes.isNotEmpty()) {
-                    nodes.forEach { region ->
-                        val regionLabel = RelayDisplay.resolveRemoteAccessRegionName(
-                            region = region,
-                            snapshot = regionSnapshot,
-                            main = relayMain,
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
                             Text(
                                 text = regionLabel,
-                                style = KettuType.facts.copy(fontSize = 14.sp),
+                                style = KettuType.rowTitle,
                                 color = colors.ink,
                                 modifier = Modifier.weight(1f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            KettuTag(
-                                text = localizedRelayState(region.connection.state),
-                                color = if (region.connection.state == "connected") colors.success else colors.warning,
-                                background = if (region.connection.state == "connected") colors.successTint else colors.warningTint,
-                            )
+                            val rtt = region.rtt
+                            if (isConnected && rtt != null) {
+                                KettuTag(
+                                    text = "$rtt ms",
+                                    color = if (rtt < 80) colors.success else colors.ink2,
+                                    background = if (rtt < 80) colors.successTint else colors.subtle,
+                                )
+                            } else {
+                                KettuTag(
+                                    text = localizedRelayState(region.connection.state),
+                                    color = if (isConnected) colors.success else colors.warning,
+                                    background = if (isConnected) colors.successTint else colors.warningTint,
+                                )
+                            }
                         }
                     }
                 }
@@ -2187,6 +3907,7 @@ private fun PairedDeviceSheet(
     host: HostModel,
     hostName: String,
     isDaemon: Boolean,
+    isOwner: Boolean = false,
     device: PairedDevice,
     isThisDevice: Boolean,
     onDismiss: () -> Unit,
@@ -2223,7 +3944,9 @@ private fun PairedDeviceSheet(
             Text(text = device.name, style = KettuType.navTitle, color = colors.ink)
             Text(
                 text = buildList {
-                    add(device.platform)
+                    val platformLabel = formatDevicePlatformLabel(device.platform, device.kind)
+                        .ifBlank { pairedDeviceKindLabel(device.kind) }
+                    if (platformLabel.isNotBlank()) add(platformLabel)
                     device.model.takeIf { it.isNotBlank() }?.let { add(it) }
                     if (device.addedAt > 0) add(KettuStrings.tf("Added %@", formatRelativeMs(device.addedAt)))
                 }.joinToString(" · "),
@@ -2305,10 +4028,10 @@ private fun PairedDeviceSheet(
                 }
             }
 
-            // A paired device may only remove itself; removing other devices is host-only.
-            if (isThisDevice) {
+            // Owner may remove any paired device; non-owner may only remove itself.
+            if (isThisDevice || isOwner) {
                 KettuButton(
-                    text = KettuStrings.t("Remove this device"),
+                    text = if (isThisDevice) KettuStrings.t("Remove this device") else KettuStrings.t("Remove device"),
                     icon = KettuIcon.Trash,
                     style = KettuButtonStyle.Danger,
                     modifier = Modifier.fillMaxWidth(),
@@ -2330,14 +4053,18 @@ private fun PairedDeviceSheet(
         }
     }
 
-    if (confirmRemove && isThisDevice) {
+    if (confirmRemove && (isThisDevice || isOwner)) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
             containerColor = colors.card,
             title = { Text(KettuStrings.tf("Remove %@?", device.name), style = KettuType.navTitle, color = colors.ink) },
             text = {
                 Text(
-                    text = KettuStrings.t("This device will immediately lose remote access to this computer."),
+                    text = if (isThisDevice) {
+                        KettuStrings.t("This device will immediately lose remote access to this computer.")
+                    } else {
+                        KettuStrings.tf("%@ will lose remote access to %@ right away.", device.name, hostName)
+                    },
                     style = KettuType.facts,
                     color = colors.ink2,
                 )
@@ -2365,6 +4092,22 @@ private fun PairedDeviceSheet(
             },
         )
     }
+}
+
+/** Resolves the device icon for a paired device kind, including HarmonyOS mobile clients. */
+internal fun pairedDeviceIcon(kind: String): KettuIcon = when (kind.lowercase(Locale.ROOT)) {
+    "ios", "android", "harmonyos" -> KettuIcon.Phone
+    "web" -> KettuIcon.Web
+    else -> KettuIcon.Computer
+}
+
+/** Resolves the display label for a paired device kind, including HarmonyOS. */
+internal fun pairedDeviceKindLabel(kind: String): String = when (kind.lowercase(Locale.ROOT)) {
+    "ios" -> "iOS"
+    "android" -> "Android"
+    "harmonyos" -> "HarmonyOS"
+    "web" -> "Web"
+    else -> KettuStrings.t("Desktop")
 }
 
 /** Read-only status row for an active owner-hosted relay, keeping Retry for failed links. */
@@ -2422,7 +4165,7 @@ private fun OwnRelayStatusRow(
                 )
                 if (report.pinned) {
                     KettuTag(
-                        text = KettuStrings.t("Pinned"),
+                        text = KettuStrings.t("Certificate pinned"),
                         color = colors.ink2,
                         background = colors.subtle,
                     )
@@ -2438,13 +4181,15 @@ private fun OwnRelayStatusRow(
                         .clip(CircleShape)
                         .background(dotColor),
                 )
-                Text(
-                    text = statusLine,
-                    style = KettuType.facts,
-                    color = if (dotColor == colors.ok) colors.ink3 else dotColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                SelectionContainer {
+                    Text(
+                        text = statusLine,
+                        style = KettuType.facts,
+                        color = if (dotColor == colors.ok) colors.ink3 else dotColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         if (showRetry) {
@@ -2578,6 +4323,7 @@ private fun HostUpdatesPage(
         HostPageTopBar(
             title = KettuStrings.t("Updates"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 HostTopBarIconButton(
@@ -2929,11 +4675,7 @@ private fun HostUpdateCardHeader(
             }
         }
         if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = colors.control,
-            )
+            DotMatrix(size = 16.dp, color = colors.control)
         }
     }
 }
@@ -3265,11 +5007,7 @@ private fun HostUpdateHostConfirmationSection(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(14.dp),
-            strokeWidth = 2.dp,
-            color = colors.att,
-        )
+        DotMatrix(size = 14.dp, color = colors.att)
         Text(
             text = KettuStrings.tf("Waiting for approval on %@…", hostName),
             style = KettuType.facts,
@@ -3686,6 +5424,7 @@ private fun HostMemoryPage(
             entries = when (target) {
                 MemoryScope.Global -> ov.global
                 is MemoryScope.Project -> host.client.memoryEntries(target)
+                is MemoryScope.Bot -> host.client.memoryEntries(target)
             }
         }.onFailure { error = memoryErrorText(it) }
         loading = false
@@ -3712,6 +5451,7 @@ private fun HostMemoryPage(
         HostPageTopBar(
             title = KettuStrings.t("Memory"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3930,10 +5670,11 @@ private fun MemoryScopeChip(label: String, selected: Boolean, onClick: () -> Uni
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MemoryEditorSheet(
+internal fun MemoryEditorSheet(
     host: HostModel,
     scope: MemoryScope,
     existing: MemoryEntry?,
+    initialEditMode: Boolean = false,
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
     onDeleted: () -> Unit,
@@ -3944,7 +5685,7 @@ private fun MemoryEditorSheet(
     var title by remember(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
     var description by remember(existing?.id) { mutableStateOf(existing?.description.orEmpty()) }
     var body by remember(existing?.id) { mutableStateOf(existing?.body.orEmpty()) }
-    var previewMode by remember(existing?.id) { mutableStateOf(existing != null) }
+    var previewMode by remember(existing?.id, initialEditMode) { mutableStateOf(existing != null && !initialEditMode) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -3974,7 +5715,7 @@ private fun MemoryEditorSheet(
                 )
                 if (existing != null) {
                     KettuSegmentedControl(
-                        options = listOf(true to KettuStrings.t("Read"), false to KettuStrings.t("Edit")),
+                        options = listOf(true to KettuStrings.t("Read (preview)"), false to KettuStrings.t("Edit")),
                         selected = previewMode,
                         onSelect = { previewMode = it },
                         modifier = Modifier.width(150.dp),
@@ -4265,6 +6006,7 @@ private fun HostSharingPage(
         loading = true
         error = null
         runCatching {
+            host.refreshCloudEnabled()
             status = host.client.sharingStatus()
             artifactMap = runCatching { host.client.artifacts().associateBy { it.id } }.getOrDefault(emptyMap())
         }.onFailure { error = it.message ?: KettuStrings.t("Could not load sharing status") }
@@ -4276,8 +6018,11 @@ private fun HostSharingPage(
     LaunchedEffect(host.id) {
         host.channel.events.collect { raw ->
             val obj = raw.payload as? JsonObject ?: return@collect
-            val ev = HostAdminEvent.fromJson(obj)
-            if (ev is HostAdminEvent.SharingChanged) status = ev.status
+            when (val ev = HostAdminEvent.fromJson(obj)) {
+                is HostAdminEvent.SharingChanged -> status = ev.status
+                is HostAdminEvent.SettingsChanged -> host.applyCloudEnabled(ev.settings.cloudEnabled)
+                else -> Unit
+            }
         }
     }
 
@@ -4290,6 +6035,7 @@ private fun HostSharingPage(
         HostPageTopBar(
             title = KettuStrings.t("Sharing"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 HostTopBarIconButton(
@@ -4313,63 +6059,66 @@ private fun HostSharingPage(
                 item { HostLoadingCard(KettuStrings.t("Loading sharing status…")) }
             } else {
                 val st = status
-                // Kettu 云分享状态与自动发布开关
-                item {
-                    KettuSectionHeader(title = KettuStrings.t("Kettu Cloud sharing"))
-                    Spacer(Modifier.height(4.dp))
-                    KettuCard(modifier = Modifier.fillMaxWidth()) {
-                        val acct = st?.kettu?.account
-                        if (acct == null) {
-                            Text(
-                                text = KettuStrings.t("Sign in to your Kettu account on this computer to publish shareable artifact links."),
-                                style = KettuType.facts,
-                                color = colors.ink3,
-                            )
-                        } else {
-                            Text(text = acct.email, style = KettuType.rowTitle, color = colors.ink)
-                            st.kettu.storage?.let { storage ->
-                                Spacer(Modifier.height(6.dp))
-                                val ratio = if (storage.limit > 0) (storage.used / storage.limit).toFloat().coerceIn(0f, 1f) else 0f
+                val cloudEnabled = hostUi.cloudEnabled
+                // Kettu Cloud sharing section (hidden when host cloud.enabled is false)
+                if (cloudEnabled) {
+                    item {
+                        KettuSectionHeader(title = KettuStrings.t("Kettu Cloud sharing"))
+                        Spacer(Modifier.height(4.dp))
+                        KettuCard(modifier = Modifier.fillMaxWidth()) {
+                            val acct = st?.kettu?.account
+                            if (acct == null) {
                                 Text(
-                                    text = "${formatByteSize(storage.used)} / ${formatByteSize(storage.limit)}",
+                                    text = KettuStrings.t("Sign in to your Kettu account on this computer to publish shareable artifact links."),
                                     style = KettuType.facts,
                                     color = colors.ink3,
                                 )
-                                Spacer(Modifier.height(4.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(colors.line),
-                                ) {
+                            } else {
+                                Text(text = acct.email, style = KettuType.rowTitle, color = colors.ink)
+                                st.kettu.storage?.let { storage ->
+                                    Spacer(Modifier.height(6.dp))
+                                    val ratio = if (storage.limit > 0) (storage.used / storage.limit).toFloat().coerceIn(0f, 1f) else 0f
+                                    Text(
+                                        text = "${formatByteSize(storage.used)} / ${formatByteSize(storage.limit)}",
+                                        style = KettuType.facts,
+                                        color = colors.ink3,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth(ratio)
+                                            .fillMaxWidth()
                                             .height(6.dp)
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(if (ratio > 0.9f) colors.dangerStrong else colors.control),
+                                            .background(colors.line),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(ratio)
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (ratio > 0.9f) colors.dangerStrong else colors.control),
+                                        )
+                                    }
+                                }
+                                st.auto?.let { auto ->
+                                    Spacer(Modifier.height(10.dp))
+                                    HostCardDivider(startIndent = 0.dp)
+                                    Spacer(Modifier.height(10.dp))
+                                    HostSwitchRow(
+                                        title = KettuStrings.t("Auto-publish new versions"),
+                                        subtitle = KettuStrings.t("Automatically update shared links when artifacts change"),
+                                        checked = auto.enabled,
+                                        enabled = !busy,
+                                        onCheckedChange = { on ->
+                                            busy = true
+                                            scope.launch {
+                                                runCatching { status = host.client.setAutoPublish(on) }
+                                                    .onFailure { error = it.message }
+                                                busy = false
+                                            }
+                                        },
                                     )
                                 }
-                            }
-                            st.auto?.let { auto ->
-                                Spacer(Modifier.height(10.dp))
-                                HostCardDivider(startIndent = 0.dp)
-                                Spacer(Modifier.height(10.dp))
-                                HostSwitchRow(
-                                    title = KettuStrings.t("Auto-publish new versions"),
-                                    subtitle = KettuStrings.t("Automatically update shared links when artifacts change"),
-                                    checked = auto.enabled,
-                                    enabled = !busy,
-                                    onCheckedChange = { on ->
-                                        busy = true
-                                        scope.launch {
-                                            runCatching { status = host.client.setAutoPublish(on) }
-                                                .onFailure { error = it.message }
-                                            busy = false
-                                        }
-                                    },
-                                )
                             }
                         }
                     }
@@ -4392,6 +6141,9 @@ private fun HostSharingPage(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             published.forEach { item ->
                                 val title = artifactMap[item.id]?.title ?: item.id
+                                val isKettuLockedByCloud = item.target == SharingTarget.KETTU && !cloudEnabled
+                                val itemChangeable = !item.otherAccount && !isKettuLockedByCloud &&
+                                    if (item.target == SharingTarget.KETTU) st?.kettu?.account != null else st?.cloudflare != null
                                 KettuCard(modifier = Modifier.fillMaxWidth()) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -4421,7 +6173,19 @@ private fun HostSharingPage(
                                         )
                                     }
 
-                                    if (!item.otherAccount) {
+                                    if (isKettuLockedByCloud) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = KettuStrings.tf(
+                                                "Kettu cloud is off on %@, so pages on Kettu cannot be changed here.",
+                                                hostUi.name,
+                                            ),
+                                            style = KettuType.tag,
+                                            color = colors.ink3,
+                                        )
+                                    }
+
+                                    if (itemChangeable && item.target == SharingTarget.KETTU) {
                                         Spacer(Modifier.height(10.dp))
                                         KettuSegmentedControl(
                                             options = listOf(
@@ -4456,17 +6220,19 @@ private fun HostSharingPage(
                                                 style = KettuType.code,
                                                 color = colors.ink,
                                             )
-                                            KettuButton(
-                                                text = KettuStrings.t("New code"),
-                                                style = KettuButtonStyle.Ghost,
-                                                compact = true,
-                                                onClick = {
-                                                    scope.launch {
-                                                        runCatching { status = host.client.newShareCode(item.id) }
-                                                            .onFailure { error = it.message }
-                                                    }
-                                                },
-                                            )
+                                            if (itemChangeable) {
+                                                KettuButton(
+                                                    text = KettuStrings.t("New code"),
+                                                    style = KettuButtonStyle.Ghost,
+                                                    compact = true,
+                                                    onClick = {
+                                                        scope.launch {
+                                                            runCatching { status = host.client.newShareCode(item.id) }
+                                                                .onFailure { error = it.message }
+                                                        }
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
 
@@ -4489,7 +6255,11 @@ private fun HostSharingPage(
                                             compact = true,
                                             onClick = {
                                                 scope.launch {
-                                                    val url = runCatching { host.client.openSharedLink(item.id) }.getOrDefault(item.url)
+                                                    val url = if (item.target == SharingTarget.KETTU && itemChangeable) {
+                                                        runCatching { host.client.openSharedLink(item.id) }.getOrDefault(item.url)
+                                                    } else {
+                                                        item.url
+                                                    }
                                                     confirmUrl = url
                                                 }
                                             },
@@ -4499,6 +6269,7 @@ private fun HostSharingPage(
                                             text = KettuStrings.t("Unpublish"),
                                             style = KettuButtonStyle.Danger,
                                             compact = true,
+                                            enabled = itemChangeable && host.isOnline,
                                             onClick = { confirmUnpublish = item },
                                         )
                                     }
@@ -4576,7 +6347,7 @@ private fun HostSharingPage(
     if (cfChoices.isNotEmpty()) {
         ModalBottomSheet(
             onDismissRequest = { cfChoices = emptyList() },
-            containerColor = colors.card,
+            containerColor = colors.desk,
         ) {
             Column(
                 modifier = Modifier
@@ -4586,29 +6357,37 @@ private fun HostSharingPage(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(text = KettuStrings.t("Choose Cloudflare account"), style = KettuType.navTitle, color = colors.ink)
-                cfChoices.forEach { acc ->
-                    KettuCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                cfChoices = emptyList()
-                                busy = true
-                                scope.launch {
-                                    runCatching { host.client.connectCloudflare(cfToken.trim(), acc.id) }
-                                        .onSuccess { res ->
-                                            if (res is CloudflareConnection.Connected) {
-                                                status = res.status
-                                                cfToken = ""
-                                                app.showToast(KettuStrings.t("Cloudflare connected"))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    cfChoices.forEach { acc ->
+                        KettuCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    cfChoices = emptyList()
+                                    busy = true
+                                    scope.launch {
+                                        runCatching { host.client.connectCloudflare(cfToken.trim(), acc.id) }
+                                            .onSuccess { res ->
+                                                if (res is CloudflareConnection.Connected) {
+                                                    status = res.status
+                                                    cfToken = ""
+                                                    app.showToast(KettuStrings.t("Cloudflare connected"))
+                                                }
                                             }
-                                        }
-                                        .onFailure { error = it.message }
-                                    busy = false
-                                }
-                            },
-                    ) {
-                        Text(text = acc.name, style = KettuType.rowTitle, color = colors.ink)
-                        acc.subdomain?.let { Text(text = "$it.workers.dev", style = KettuType.facts, color = colors.ink3) }
+                                            .onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                        ) {
+                            Text(text = acc.name, style = KettuType.rowTitle, color = colors.ink)
+                            acc.subdomain?.let { Text(text = "$it.workers.dev", style = KettuType.facts, color = colors.ink3) }
+                        }
                     }
                 }
             }
@@ -4681,20 +6460,32 @@ private fun HostSharingPage(
 private fun HostReportProblemPage(
     app: AppModel,
     host: HostModel,
+    recordedSpan: RecordedSpan? = null,
     onBack: () -> Unit,
 ) {
     val _lang = LocalLanguageVersion.current
+    val appState by app.state.collectAsState()
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
+    val saveOnly = appState.localMode || !hostUi.cloudEnabled
+
+    LaunchedEffect(host.id, host.isOnline) {
+        if (host.isOnline) host.refreshCloudEnabled()
+    }
+
     var description by remember { mutableStateOf("") }
-    var range by remember { mutableStateOf(ReportRange.HOUR) }
+    var range by remember(recordedSpan) {
+        mutableStateOf<ReportRange>(
+            recordedSpan?.let { ReportRange.Span(it.from, it.to) } ?: ReportRange.TODAY,
+        )
+    }
     var includeTitles by remember { mutableStateOf(false) }
     var includeMessages by remember { mutableStateOf(false) }
-    var includeVerbose by remember { mutableStateOf(false) }
+    var includeVerbose by remember(recordedSpan) { mutableStateOf(recordedSpan != null) }
     var includeDumps by remember { mutableStateOf(false) }
 
     var drafting by remember { mutableStateOf(false) }
@@ -4702,8 +6493,23 @@ private fun HostReportProblemPage(
     var submitting by remember { mutableStateOf(false) }
     var built by remember { mutableStateOf<DeviceReport?>(null) }
     var submitted by remember { mutableStateOf<SubmittedReport?>(null) }
+    var savedLocally by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
+
+    val saveZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        val pkg = built ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(pkg.zip)
+            } ?: error(KettuStrings.t("Could not open destination file"))
+            savedLocally = true
+            app.showToast(KettuStrings.t("Saved locally"))
+        }.onFailure { error = it.message }
+    }
 
     fun shareZipLocally(report: DeviceReport) {
         runCatching {
@@ -4729,6 +6535,7 @@ private fun HostReportProblemPage(
         HostPageTopBar(
             title = KettuStrings.t("Report a problem"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
         )
 
@@ -4826,12 +6633,16 @@ private fun HostReportProblemPage(
                 KettuSectionHeader(title = KettuStrings.t("Logs to include"))
                 Spacer(Modifier.height(4.dp))
                 KettuCard(modifier = Modifier.fillMaxWidth()) {
+                    val rangeOptions: List<Pair<ReportRange, String>> = buildList {
+                        if (recordedSpan != null) {
+                            add(ReportRange.Span(recordedSpan.from, recordedSpan.to) to KettuStrings.t("The recording"))
+                        }
+                        add(ReportRange.HOUR to KettuStrings.t("Last hour"))
+                        add(ReportRange.TODAY to KettuStrings.t("Today"))
+                        add(ReportRange.TWO_DAYS to KettuStrings.t("2 days"))
+                    }
                     KettuSegmentedControl(
-                        options = listOf(
-                            ReportRange.HOUR to KettuStrings.t("Last hour"),
-                            ReportRange.TODAY to KettuStrings.t("Today"),
-                            ReportRange.TWO_DAYS to KettuStrings.t("2 days"),
-                        ),
+                        options = rangeOptions,
                         selected = range,
                         onSelect = {
                             range = it
@@ -4839,6 +6650,21 @@ private fun HostReportProblemPage(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    val activeSpan = range as? ReportRange.Span
+                    if (activeSpan != null) {
+                        val timeLocale = if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+                        val timeFmt = remember(timeLocale) { DateFormat.getTimeInstance(DateFormat.SHORT, timeLocale) }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = KettuStrings.tf(
+                                "Recorded %@ – %@",
+                                timeFmt.format(Date(activeSpan.from.toLong())),
+                                timeFmt.format(Date(activeSpan.to.toLong())),
+                            ),
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     HostSwitchRow(
                         title = KettuStrings.t("Include session titles"),
@@ -4926,37 +6752,70 @@ private fun HostReportProblemPage(
                                 )
                             }
                         }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = if (saveOnly) {
+                                KettuStrings.tf(
+                                    "%@ in all. Kettu cloud is off, so the report is only saved or shared locally.",
+                                    formatByteSize(pkg.size.toDouble()),
+                                )
+                            } else {
+                                KettuStrings.tf(
+                                    "%@ in all. Sending uses %@'s Kettu account; sharing hands you the file.",
+                                    formatByteSize(pkg.size.toDouble()),
+                                    hostUi.name,
+                                )
+                            },
+                            style = KettuType.tag,
+                            color = colors.ink3,
+                        )
+                        if (savedLocally) {
+                            Spacer(Modifier.height(8.dp))
+                            HostBanner(
+                                text = KettuStrings.t("Saved locally. Attach the saved file to an issue if you want to share it."),
+                                tone = "ok",
+                            )
+                        }
                         Spacer(Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             KettuButton(
-                                text = KettuStrings.t("Share ZIP"),
+                                text = KettuStrings.t("Share the file"),
                                 icon = KettuIcon.Share,
                                 style = KettuButtonStyle.Subtle,
                                 modifier = Modifier.weight(1f),
                                 onClick = { shareZipLocally(pkg) },
                             )
-                            KettuButton(
-                                text = if (submitting) KettuStrings.t("Submitting…") else KettuStrings.t("Submit report"),
-                                icon = KettuIcon.Send,
-                                enabled = !submitting,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    submitting = true
-                                    error = null
-                                    scope.launch {
-                                        runCatching { host.client.submitReport(pkg.ref) }
-                                            .onSuccess {
-                                                submitted = it
-                                                app.showToast(KettuStrings.t("Report submitted"))
-                                            }
-                                            .onFailure { error = formatProblemReportFailure(it, hostUi.name) }
-                                        submitting = false
-                                    }
-                                },
-                            )
+                            if (saveOnly) {
+                                KettuButton(
+                                    text = KettuStrings.t("Save locally"),
+                                    icon = KettuIcon.Save,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { saveZipLauncher.launch("kettu-report.zip") },
+                                )
+                            } else {
+                                KettuButton(
+                                    text = if (submitting) KettuStrings.t("Submitting…") else KettuStrings.t("Send to Kettu"),
+                                    icon = KettuIcon.Send,
+                                    enabled = !submitting,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        submitting = true
+                                        error = null
+                                        scope.launch {
+                                            runCatching { host.client.submitReport(pkg.ref) }
+                                                .onSuccess {
+                                                    submitted = it
+                                                    app.showToast(KettuStrings.t("Report submitted"))
+                                                }
+                                                .onFailure { error = formatProblemReportFailure(it, hostUi.name) }
+                                            submitting = false
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -4991,31 +6850,47 @@ fun AgentDetailScreen(
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val haptics = rememberKettuHaptics()
+    // 邮箱复制完成态与重置协程任务
+    var emailCopied by remember(agentId) { mutableStateOf(false) }
+    var emailCopyJob by remember(agentId) { mutableStateOf<Job?>(null) }
 
-    var agent by remember { mutableStateOf<AgentStatus?>(hostUi.agents.firstOrNull { it.id == agentId }) }
-    var settings by remember { mutableStateOf<HostSettings?>(null) }
-    var compact by remember { mutableStateOf<AutoCompactSettings?>(null) }
-    var claude by remember { mutableStateOf<ClaudeSettings?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var agent by remember(host.id, agentId) { mutableStateOf<AgentStatus?>(hostUi.agents.firstOrNull { it.id == agentId }) }
+    var settings by remember(host.id, agentId) { mutableStateOf<HostSettings?>(null) }
+    var compact by remember(host.id, agentId) { mutableStateOf<AutoCompactSettings?>(null) }
+    var claude by remember(host.id, agentId) { mutableStateOf<ClaudeSettings?>(null) }
+    var loading by remember(host.id, agentId) { mutableStateOf(host.isOnline) }
+    var busy by remember(host.id, agentId) { mutableStateOf(false) }
+    var error by remember(host.id, agentId) { mutableStateOf<String?>(null) }
 
     // 表单草稿
-    var nameDraft by remember { mutableStateOf("") }
-    var binaryDraft by remember { mutableStateOf("") }
-    var apiKeyInput by remember { mutableStateOf("") }
-    var apiBaseUrlInput by remember { mutableStateOf("") }
-    var apiModelInput by remember { mutableStateOf("") }
-    var compactAllDraft by remember { mutableStateOf("") }
-    var providerKeyTarget by remember { mutableStateOf<AgentProvider?>(null) }
-    var providerKeyDraft by remember { mutableStateOf("") }
+    var nameDraft by remember(host.id, agentId) {
+        mutableStateOf(hostUi.agents.firstOrNull { it.id == agentId }?.name.orEmpty())
+    }
+    var binaryDraft by remember(host.id, agentId) { mutableStateOf("") }
+    var apiKeyInput by remember(host.id, agentId) { mutableStateOf("") }
+    var apiBaseUrlInput by remember(host.id, agentId) { mutableStateOf("") }
+    var apiModelInput by remember(host.id, agentId) { mutableStateOf("") }
+    var compactAllDraft by remember(host.id, agentId) { mutableStateOf("") }
+    var providerKeyTarget by remember(host.id, agentId) { mutableStateOf<AgentProvider?>(null) }
+    var providerKeyDraft by remember(host.id, agentId) { mutableStateOf("") }
 
-    // 危险确认弹窗
-    var confirmLogout by remember { mutableStateOf(false) }
-    var confirmRemove by remember { mutableStateOf(false) }
-    var removeTrashDir by remember { mutableStateOf(false) }
+    // Dangerous action confirmation & mode picker state.
+    var confirmLogout by remember(host.id, agentId) { mutableStateOf(false) }
+    var confirmRemove by remember(host.id, agentId) { mutableStateOf(false) }
+    var removeTrashDir by remember(host.id, agentId) { mutableStateOf(false) }
+    var showModeSheet by remember(host.id, agentId) { mutableStateOf(false) }
 
     suspend fun reload() {
+        val cached = host.state.value.agents.firstOrNull { it.id == agentId }
+        // 主机离线时直接展示本地缓存只读视图，避免误弹网络失败红框。
+        if (!host.isOnline) {
+            agent = cached
+            if (cached != null && nameDraft.isEmpty()) nameDraft = cached.name
+            loading = false
+            return
+        }
         loading = true
         error = null
         runCatching {
@@ -5038,7 +6913,7 @@ fun AgentDetailScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, agentId) { reload() }
+    LaunchedEffect(host.id, agentId, host.isOnline) { reload() }
 
     Column(
         modifier = Modifier
@@ -5049,6 +6924,7 @@ fun AgentDetailScreen(
         HostPageTopBar(
             title = agent?.name ?: agentId,
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 HostTopBarIconButton(
@@ -5109,7 +6985,7 @@ fun AgentDetailScreen(
                             }
                             KettuSwitch(
                                 checked = isEnabled,
-                                enabled = !busy,
+                                enabled = host.isOnline && !busy,
                                 onCheckedChange = { enable ->
                                     val curDisabled = settings?.disabledAgents.orEmpty().toMutableList()
                                     if (enable) curDisabled.remove(a.id)
@@ -5131,6 +7007,8 @@ fun AgentDetailScreen(
                         Spacer(Modifier.height(12.dp))
                         HostCardDivider(startIndent = 0.dp)
                         Spacer(Modifier.height(12.dp))
+                        val cleanedName = normalizedAgentName(nameDraft)
+                        val nameTooLong = isAgentNameTooLong(nameDraft)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -5140,58 +7018,71 @@ fun AgentDetailScreen(
                                 value = nameDraft,
                                 onValueChange = { nameDraft = it },
                                 placeholder = KettuStrings.t("Agent display name"),
+                                enabled = host.isOnline && !busy,
                                 modifier = Modifier.weight(1f),
                             )
                             KettuButton(
                                 text = KettuStrings.t("Save"),
                                 compact = true,
-                                enabled = !busy && nameDraft.trim().isNotEmpty() && nameDraft.trim() != a.name,
+                                enabled = host.isOnline && !busy && cleanedName != null && cleanedName != a.name,
                                 onClick = {
+                                    val nextName = cleanedName ?: return@KettuButton
                                     busy = true
+                                    error = null
                                     scope.launch {
                                         runCatching {
-                                            host.client.renameAgent(a.id, nameDraft.trim())
+                                            host.client.renameAgent(a.id, nextName)
                                             app.showToast(KettuStrings.t("Renamed"))
                                             host.refreshAll()
                                             reload()
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.message ?: KettuStrings.t("Couldn't change it") }
                                         busy = false
                                     }
                                 },
                             )
                         }
+                        if (nameTooLong) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = KettuStrings.t("At most 40 characters."),
+                                style = KettuType.facts,
+                                color = colors.dangerStrong,
+                            )
+                        }
 
-                        // 颜色点选择（AgentStatus.COLORS）
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(text = KettuStrings.t("Color accent"), style = KettuType.facts, color = colors.ink2)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AgentStatus.COLORS.forEach { colorName ->
-                                    val dot = agentColorValue(colorName) ?: colors.control
-                                    val picked = a.color == colorName
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(dot)
-                                            .border(
-                                                width = if (picked) 2.5.dp else 0.5.dp,
-                                                color = if (picked) colors.ink else Color.Transparent,
-                                                shape = CircleShape,
-                                            )
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching {
-                                                        host.client.setAgentColor(a.id, colorName)
-                                                        reload()
-                                                    }.onFailure { error = it.message }
-                                                }
-                                            },
-                                    )
+                        // 仅支持颜色标记的新增智能体（由宿主下发 color 字段）展示颜色点选择，避免默认智能体点击报错
+                        if (!a.color.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(text = KettuStrings.t("Color accent"), style = KettuType.facts, color = colors.ink2)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AgentStatus.COLORS.forEach { colorName ->
+                                        val dot = agentColorValue(colorName) ?: colors.control
+                                        val picked = a.color == colorName
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(dot)
+                                                .border(
+                                                    width = if (picked) 2.5.dp else 0.5.dp,
+                                                    color = if (picked) colors.ink else Color.Transparent,
+                                                    shape = CircleShape,
+                                                )
+                                                .clickable {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            host.client.setAgentColor(a.id, colorName)
+                                                            reload()
+                                                        }.onFailure { error = it.message }
+                                                    }
+                                                },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -5275,11 +7166,10 @@ fun AgentDetailScreen(
                                     style = KettuType.rowTitle,
                                     color = colors.ink,
                                 )
-                                val sub = buildList {
-                                    a.account?.email?.let { add(it) }
-                                    a.account?.tier?.let { add(it) }
-                                }.joinToString(" · ")
-                                if (sub.isNotEmpty()) Text(text = sub, style = KettuType.facts, color = colors.ink3)
+                                val tier = a.account?.tier?.trim()?.takeIf { it.isNotEmpty() }
+                                if (tier != null) {
+                                    Text(text = tier, style = KettuType.facts, color = colors.ink3)
+                                }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 KettuButton(
@@ -5306,6 +7196,137 @@ fun AgentDetailScreen(
                                         enabled = !busy,
                                         onClick = { confirmLogout = true },
                                     )
+                                }
+                            }
+                        }
+
+                        // 账号邮箱行：点击整行复制到剪贴板并展示图标与 Toast 反馈
+                        val accountEmail = a.account?.email?.trim()?.takeIf { it.isNotEmpty() }
+                        if (accountEmail != null) {
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        clipboard.setText(AnnotatedString(accountEmail))
+                                        haptics.confirm()
+                                        emailCopied = true
+                                        emailCopyJob?.cancel()
+                                        emailCopyJob = scope.launch {
+                                            delay(1_500L)
+                                            emailCopied = false
+                                        }
+                                        app.showToast(KettuStrings.t("Copied"))
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Email"),
+                                    style = KettuType.rowTitle,
+                                    color = colors.ink,
+                                )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                ) {
+                                    Text(
+                                        text = accountEmail,
+                                        style = KettuType.facts,
+                                        color = colors.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.MiddleEllipsis,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    KettuIconView(
+                                        icon = if (emailCopied) KettuIcon.Check else KettuIcon.Copy,
+                                        size = 14.dp,
+                                        tint = if (emailCopied) colors.success else colors.ink3,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Plan usage limits (active windows for this agent)
+                        if (a.limits.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = KettuStrings.t("Plan limits"),
+                                style = KettuType.rowTitle,
+                                color = colors.ink,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            val sortedLimits = a.limits.sortedWith(
+                                compareByDescending<PlanLimit> { it.state == PlanLimit.State.REACHED }
+                                    .thenByDescending { it.usedPercent ?: -1.0 },
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                sortedLimits.forEach { limit ->
+                                    val pct = (limit.usedPercent ?: 0.0).coerceIn(0.0, 100.0)
+                                    val barColor = when (limit.state) {
+                                        PlanLimit.State.REACHED -> colors.dangerStrong
+                                        PlanLimit.State.WARNING -> colors.warning
+                                        PlanLimit.State.OK -> colors.control
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = limit.label,
+                                                style = KettuType.facts,
+                                                color = colors.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = if (limit.usedPercent != null) "${pct.roundToInt()}%" else limit.state.rawValue,
+                                                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                                color = if (limit.state == PlanLimit.State.OK) colors.ink2 else barColor,
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(colors.line),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth((pct / 100.0).toFloat().coerceIn(0f, 1f))
+                                                    .height(6.dp)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(barColor),
+                                            )
+                                        }
+                                        limit.resetsAt?.let { resetsAt ->
+                                            val diffMs = (resetsAt - System.currentTimeMillis()).toLong()
+                                            if (diffMs > 0L) {
+                                                val hours = diffMs / 3_600_000L
+                                                val mins = (diffMs % 3_600_000L) / 60_000L
+                                                val resetText = if (hours >= 24L) {
+                                                    KettuStrings.tf("Resets in %lldd %lldh", hours / 24L, hours % 24L)
+                                                } else if (hours > 0L) {
+                                                    KettuStrings.tf("Resets in %lldh %lldm", hours, mins)
+                                                } else {
+                                                    KettuStrings.tf("Resets in %lldm", mins.coerceAtLeast(1L))
+                                                }
+                                                Text(text = resetText, style = KettuType.tag, color = colors.ink3)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -5482,6 +7503,86 @@ fun AgentDetailScreen(
                     }
                 }
 
+                // New sessions: default start mode & Kettu tools (1:1 parity with iOS AgentPage)
+                val supportsStartMode = harnessId.contains("claude", ignoreCase = true) ||
+                    harnessId.contains("codex", ignoreCase = true)
+                val modeChoices: List<ConfigOption.Choice> = hostUi.agentOptions
+                    .firstOrNull { it.agentId == a.id }
+                    ?.config
+                    ?.firstOrNull { it.category == ConfigOption.Category.MODE && it.isSelect }
+                    ?.choices
+                    .orEmpty()
+                val storedStartMode = settings?.startModes?.get(a.id)
+                val kettuOffList = settings?.mcp?.kettu?.off
+                if (supportsStartMode || kettuOffList != null) {
+                    item {
+                        KettuSectionHeader(title = KettuStrings.t("New sessions"))
+                        Spacer(Modifier.height(4.dp))
+                        KettuCard(modifier = Modifier.fillMaxWidth()) {
+                            if (supportsStartMode) {
+                                val modeLabel = if (storedStartMode == null) {
+                                    KettuStrings.tf("Follow %@", a.harnessName ?: a.name)
+                                } else {
+                                    modeChoices.firstOrNull { it.value == storedStartMode }?.name ?: storedStartMode
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = host.isOnline && settings != null && !busy) {
+                                            showModeSheet = true
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = KettuStrings.t("Mode for new sessions"),
+                                            style = KettuType.rowTitle,
+                                            color = colors.ink,
+                                        )
+                                        Text(
+                                            text = KettuStrings.t("The permission mode a new session starts in, whatever a project's own settings say."),
+                                            style = KettuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                    Text(
+                                        text = modeLabel,
+                                        style = KettuType.facts,
+                                        color = colors.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
+                                }
+                            }
+                            if (kettuOffList != null) {
+                                if (supportsStartMode) {
+                                    Spacer(Modifier.height(10.dp))
+                                    HostCardDivider(startIndent = 0.dp)
+                                    Spacer(Modifier.height(10.dp))
+                                }
+                                HostSwitchRow(
+                                    title = KettuStrings.t("Kettu tools"),
+                                    subtitle = KettuStrings.t("Plans, artifacts and sessions in its new sessions"),
+                                    checked = a.id !in kettuOffList,
+                                    enabled = host.isOnline && !busy,
+                                    onCheckedChange = { on ->
+                                        val nextOff = if (on) kettuOffList.filter { it != a.id } else (kettuOffList + a.id).distinct()
+                                        busy = true
+                                        scope.launch {
+                                            runCatching {
+                                                settings = host.client.updateHostSettings(HostSettingsPatch().kettuServerOff(nextOff))
+                                            }.onFailure { error = it.message }
+                                            busy = false
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 自动压缩设置（AutoCompactSettings）
                 compact?.let { ac ->
                     item {
@@ -5643,6 +7744,70 @@ fun AgentDetailScreen(
         }
     }
 
+    // Mode for new sessions picker sheet.
+    if (showModeSheet && agent != null) {
+        val a = agent!!
+        val modeChoices: List<ConfigOption.Choice> = hostUi.agentOptions
+            .firstOrNull { it.agentId == a.id }
+            ?.config
+            ?.firstOrNull { it.category == ConfigOption.Category.MODE && it.isSelect }
+            ?.choices
+            .orEmpty()
+        val currentMode = settings?.startModes?.get(a.id)
+        AlertDialog(
+            onDismissRequest = { showModeSheet = false },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Mode for new sessions"), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val entries: List<Pair<String?, String>> = listOf(
+                        null to KettuStrings.tf("Follow %@", a.harnessName ?: a.name),
+                    ) + modeChoices.map { it.value to it.name }
+                    entries.forEach { (value, label) ->
+                        val picked = currentMode == value
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (picked) colors.primaryBg else Color.Transparent)
+                                .clickable {
+                                    showModeSheet = false
+                                    busy = true
+                                    scope.launch {
+                                        runCatching {
+                                            settings = host.client.updateHostSettings(HostSettingsPatch().startMode(a.id, value))
+                                        }.onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = label,
+                                style = KettuType.rowTitle,
+                                color = if (picked) colors.primaryInk else colors.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (picked) {
+                                KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showModeSheet = false }) {
+                    Text(KettuStrings.t("Close"), color = colors.ink2)
+                }
+            },
+        )
+    }
+
     // 供应商设置 API Key 弹窗
     providerKeyTarget?.let { prov ->
         AlertDialog(
@@ -5785,6 +7950,8 @@ fun HostSettingsScreen(
     val scope = rememberCoroutineScope()
 
     var settings by remember { mutableStateOf<HostSettings?>(null) }
+    var details by remember { mutableStateOf<HostDetails?>(hostUi.hostDetails) }
+    var diagnostics by remember { mutableStateOf<HostDiagnosticsStatus?>(hostUi.diagnosticsStatus) }
     var lightAgents by remember { mutableStateOf<List<LightAgent>>(emptyList()) }
     var workflowCfg by remember { mutableStateOf<WorkflowSettings?>(null) }
     var usageCfg by remember { mutableStateOf<UsageStatus?>(null) }
@@ -5805,6 +7972,7 @@ fun HostSettingsScreen(
     // 危险确认弹窗
     var confirmClearUsage by remember { mutableStateOf(false) }
     var confirmRemoveAllSessions by remember { mutableStateOf(false) }
+    var showDefaultAgentDialog by remember { mutableStateOf(false) }
 
     suspend fun reload() {
         loading = true
@@ -5812,6 +7980,7 @@ fun HostSettingsScreen(
         runCatching {
             val cfg = host.client.hostSettings()
             settings = cfg
+            host.applyCloudEnabled(cfg.cloudEnabled)
             shellDraft = cfg.terminal.shellPath.orEmpty()
             worktreeRootDraft = cfg.git.worktreeRoot.orEmpty()
             (cfg.proxy as? HostSettings.Proxy.Custom)?.let {
@@ -5821,6 +7990,14 @@ fun HostSettingsScreen(
             (cfg.general.lightModel as? HostSettings.LightModel.Pinned)?.let {
                 pinnedAgentId = it.agentId
                 pinnedModel = it.model
+            }
+            val fetchedDetails = runCatching { host.client.hostDetails() }.getOrNull()
+            if (fetchedDetails != null) details = fetchedDetails
+            if (fetchedDetails?.diagnostics != false) {
+                runCatching { host.client.diagnosticsStatus() }.getOrNull()?.let { st ->
+                    diagnostics = st
+                    host.applyDiagnosticsStatus(st)
+                }
             }
             lightAgents = runCatching { host.client.lightAgents() }.getOrDefault(emptyList())
             workflowCfg = runCatching { host.client.workflowSettings() }.getOrNull()
@@ -5832,6 +8009,23 @@ fun HostSettingsScreen(
     }
 
     LaunchedEffect(host.id) { reload() }
+
+    LaunchedEffect(host.id) {
+        host.channel.events.collect { raw ->
+            val obj = raw.payload as? JsonObject ?: return@collect
+            when (val ev = HostAdminEvent.fromJson(obj)) {
+                is HostAdminEvent.SettingsChanged -> {
+                    settings = ev.settings
+                    host.applyCloudEnabled(ev.settings.cloudEnabled)
+                }
+                is HostAdminEvent.DiagnosticsChanged -> {
+                    diagnostics = ev.status
+                    host.applyDiagnosticsStatus(ev.status)
+                }
+                else -> Unit
+            }
+        }
+    }
 
     fun savePatch(patch: HostSettingsPatch, toast: String? = null) {
         busy = true
@@ -5854,6 +8048,7 @@ fun HostSettingsScreen(
         HostPageTopBar(
             title = KettuStrings.t("Host settings"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 HostTopBarIconButton(
@@ -5878,11 +8073,49 @@ fun HostSettingsScreen(
             } else if (settings != null) {
                 val cfg = settings!!
 
-                // 1. 常规（会话标题、轻量模型、空闲释放）
+                // 1. 常规（默认智能体、会话标题、建议下一条、轻量模型、空闲释放）
                 item {
                     KettuSectionHeader(title = KettuStrings.t("General"))
                     Spacer(Modifier.height(4.dp))
                     KettuCard(modifier = Modifier.fillMaxWidth()) {
+                        val setUpAgents = remember(hostUi.agents) {
+                            hostUi.agents.filter { it.disabled != true && it.listedInstalled }
+                        }
+                        if (setUpAgents.isNotEmpty()) {
+                            val selectedAgent = setUpAgents.firstOrNull { it.id == cfg.general.defaultAgent }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !busy) { showDefaultAgentDialog = true },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = KettuStrings.t("Default agent"),
+                                        style = KettuType.rowTitle,
+                                        color = colors.ink,
+                                    )
+                                    Text(
+                                        text = KettuStrings.tf("Pre-selected when starting a new session on %@.", hostUi.name),
+                                        style = KettuType.facts,
+                                        color = colors.ink3,
+                                    )
+                                }
+                                Text(
+                                    text = selectedAgent?.name ?: KettuStrings.t("Ask each time"),
+                                    style = KettuType.facts,
+                                    color = colors.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(12.dp))
+                        }
+
                         HostSwitchRow(
                             title = KettuStrings.t("Auto-generate session titles"),
                             subtitle = KettuStrings.t("Use a fast background model to name new sessions"),
@@ -5890,6 +8123,21 @@ fun HostSettingsScreen(
                             enabled = !busy,
                             onCheckedChange = { savePatch(HostSettingsPatch().sessionTitles(it)) },
                         )
+
+                        cfg.general.promptSuggestions?.let { suggestOn ->
+                            Spacer(Modifier.height(12.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(12.dp))
+                            HostSwitchRow(
+                                title = KettuStrings.t("Suggest the next message"),
+                                subtitle = KettuStrings.t(
+                                    "After a turn, the empty box shows what you might say next. Tap the end button or swipe right to use it; press Tab on a hardware keyboard.",
+                                ),
+                                checked = suggestOn,
+                                enabled = !busy,
+                                onCheckedChange = { savePatch(HostSettingsPatch().promptSuggestions(it)) },
+                            )
+                        }
 
                         cfg.general.lightModel?.let { lm ->
                             Spacer(Modifier.height(12.dp))
@@ -5905,9 +8153,9 @@ fun HostSettingsScreen(
                             }
                             KettuSegmentedControl(
                                 options = listOf(
-                                    "small" to KettuStrings.t("Small"),
+                                    "small" to KettuStrings.t("Small model"),
                                     "session" to KettuStrings.t("Session"),
-                                    "pinned" to KettuStrings.t("Pinned"),
+                                    "pinned" to KettuStrings.t("Pinned model"),
                                 ),
                                 selected = lmMode,
                                 onSelect = { picked ->
@@ -6119,15 +8367,28 @@ fun HostSettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                         HostNavRow(
-                            title = KettuStrings.t("Remote Access"),
+                            title = if (KettuStrings.isChinese()) "远程与中继" else "Remote & Relay",
                             icon = KettuIcon.Relay,
                             onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.RemoteAccess)) },
+                        )
+                        HostCardDivider()
+                        HostNavRow(
+                            title = if (KettuStrings.isChinese()) "云与同步" else "Cloud & Sync",
+                            icon = KettuIcon.Cloud,
+                            onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.CloudSync)) },
                         )
                         HostCardDivider()
                         HostNavRow(
                             title = KettuStrings.t("Sharing"),
                             icon = KettuIcon.Share,
                             onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Sharing)) },
+                        )
+                        HostCardDivider()
+                        HostNavRow(
+                            title = KettuStrings.t("Computer use"),
+                            icon = KettuIcon.Cursor,
+                            value = if (cfg.effectiveComputerUse.enabled) KettuStrings.t("On") else KettuStrings.t("Off"),
+                            onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.ComputerUse)) },
                         )
                     }
                 }
@@ -6366,16 +8627,36 @@ fun HostSettingsScreen(
                     }
                 }
 
+                // 7.5. Advanced Diagnostics & Debug Mode (1:1 parity with iOS HostDiagnosticsSections)
+                item {
+                    HostDiagnosticsSection(
+                        app = app,
+                        host = host,
+                        details = details ?: hostUi.hostDetails,
+                        settings = cfg,
+                        diagnostics = diagnostics ?: hostUi.diagnosticsStatus,
+                        onSettingsUpdated = { updated ->
+                            settings = updated
+                            host.applyCloudEnabled(updated.cloudEnabled)
+                        },
+                        onDiagnosticsUpdated = { updated -> diagnostics = updated },
+                        onError = { msg -> error = msg },
+                        onNavigate = onNavigate,
+                    )
+                }
+
                 // 8. 危险区：清空全部会话
                 item {
                     KettuSectionHeader(title = KettuStrings.t("Danger zone"))
                     Spacer(Modifier.height(4.dp))
                     KettuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
-                        Text(
-                            text = KettuStrings.t("Permanently remove every Kettu session record from this computer. Project files on disk are not touched."),
-                            style = KettuType.facts,
-                            color = colors.ink2,
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = KettuStrings.t("Permanently remove every Kettu session record from this computer. Project files on disk are not touched."),
+                                style = KettuType.facts,
+                                color = colors.ink2,
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                         KettuButton(
                             text = KettuStrings.t("Delete all sessions on this computer"),
@@ -6389,6 +8670,59 @@ fun HostSettingsScreen(
                 }
             }
         }
+    }
+
+    if (showDefaultAgentDialog && settings != null) {
+        val currentDefault = settings?.general?.defaultAgent
+        val choices = hostUi.agents.filter { it.disabled != true && it.listedInstalled }
+        AlertDialog(
+            onDismissRequest = { showDefaultAgentDialog = false },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Default agent"), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val entries: List<Pair<String?, String>> = listOf(null to KettuStrings.t("Ask each time")) +
+                        choices.map { it.id to it.name }
+                    entries.forEach { (id, label) ->
+                        val picked = currentDefault == id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (picked) colors.primaryBg else Color.Transparent)
+                                .clickable {
+                                    showDefaultAgentDialog = false
+                                    savePatch(HostSettingsPatch().defaultAgent(id))
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (id != null) {
+                                AgentMark(agentId = id, size = 18.dp)
+                            }
+                            Text(
+                                text = label,
+                                style = KettuType.rowTitle,
+                                color = if (picked) colors.primaryInk else colors.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (picked) {
+                                KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDefaultAgentDialog = false }) {
+                    Text(KettuStrings.t("Close"), color = colors.ink2)
+                }
+            },
+        )
     }
 
     if (confirmClearUsage) {
@@ -6521,6 +8855,7 @@ fun HostNotificationsScreen(
         HostPageTopBar(
             title = KettuStrings.t("Notifications"),
             subtitle = hostUi.name,
+            subtitlePlatform = hostUi.platform,
             onBack = onBack,
             trailing = {
                 HostTopBarIconButton(
@@ -6711,18 +9046,30 @@ fun HostNotificationsScreen(
 
                 // 静音策略与预览细节
                 item {
+                    val screenless = hostUi.hostDetails?.remoteSwitch == false
                     KettuSectionHeader(title = KettuStrings.t("Delivery & privacy"))
                     Spacer(Modifier.height(4.dp))
                     KettuCard(modifier = Modifier.fillMaxWidth()) {
-                        HostSwitchRow(
-                            title = KettuStrings.t("Only when away from computer"),
-                            subtitle = KettuStrings.t("Stay quiet on this phone while you are actively using Kettu on the computer"),
-                            checked = choices.onlyAway,
-                            enabled = !saving,
-                            onCheckedChange = { on ->
-                                applyUpdate(NotificationsUpdate(onlyAway = on), choices.copy(onlyAway = on))
-                            },
-                        )
+                        if (screenless) {
+                            Text(
+                                text = KettuStrings.tf(
+                                    "%@ runs without a screen, so it can't tell when you're away from it. It sends what you pick as it happens.",
+                                    hostUi.name,
+                                ),
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                            )
+                        } else {
+                            HostSwitchRow(
+                                title = KettuStrings.t("Only when away from computer"),
+                                subtitle = KettuStrings.t("Stay quiet on this phone while you are actively using Kettu on the computer"),
+                                checked = choices.onlyAway,
+                                enabled = !saving,
+                                onCheckedChange = { on ->
+                                    applyUpdate(NotificationsUpdate(onlyAway = on), choices.copy(onlyAway = on))
+                                },
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                         HostCardDivider(startIndent = 0.dp)
                         Spacer(Modifier.height(10.dp))
@@ -6738,7 +9085,7 @@ fun HostNotificationsScreen(
                     }
                 }
 
-                // 已静音的会话管理
+                // 已静音的会话管理（可见 Unmute 按钮，替代隐式滑动取消静音）
                 if (choices.muted.isNotEmpty()) {
                     item {
                         KettuSectionHeader(title = KettuStrings.t("Muted sessions"), count = choices.muted.size)
@@ -6750,23 +9097,39 @@ fun HostNotificationsScreen(
                                     HostCardDivider(startIndent = 0.dp)
                                     Spacer(Modifier.height(8.dp))
                                 }
-                                val title = host.sessionSummary(sid)?.title?.takeIf { it.isNotBlank() } ?: sid
+                                val summary = host.sessionSummary(sid)
+                                val title = summary?.title?.takeIf { it.isNotBlank() } ?: sid
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text(
-                                        text = title,
-                                        style = KettuType.facts,
-                                        color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    if (summary != null) {
+                                        AgentMark(agentId = summary.agentId, size = 18.dp)
+                                    } else {
+                                        KettuIconView(icon = KettuIcon.BellOff, size = 16.dp, tint = colors.ink3)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = title,
+                                            style = KettuType.facts,
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        summary?.projectPath?.takeIf { it.isNotBlank() }?.let { path ->
+                                            Text(
+                                                text = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { path },
+                                                style = KettuType.tag,
+                                                color = colors.ink3,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                     KettuButton(
                                         text = KettuStrings.t("Unmute"),
-                                        style = KettuButtonStyle.Ghost,
+                                        style = KettuButtonStyle.Subtle,
                                         compact = true,
                                         enabled = !saving,
                                         onClick = {
@@ -6789,7 +9152,7 @@ fun HostNotificationsScreen(
 // ============================================================================
 
 @Composable
-private fun HostSwitchRow(
+internal fun HostSwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -6873,14 +9236,14 @@ private fun HostReadOnlyValueRow(
 }
 
 @Composable
-private fun HostLoadingCard(text: String) {
+internal fun HostLoadingCard(text: String) {
     val colors = Palette.colors
     KettuCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.control)
+            DotMatrix(size = 15.dp, color = colors.control)
             Text(text = text, style = KettuType.facts, color = colors.ink2)
         }
     }
@@ -7007,4 +9370,50 @@ private fun localizedGitToolsSummary(gt: GitTools): String {
     }
     val ghAccount = gt.gh.account?.let { " ($it)" }.orEmpty()
     return "git: $gitState · gh: $ghState$ghAccount"
+}
+
+/** 主机远程访问页中「可被发现」只读行的展示信息。 */
+internal data class HostDiscoverableStatusDisplay(
+    val canDiscover: Boolean,
+    val title: String,
+    val subtitle: String,
+)
+
+/**
+ * 根据主机中继模式（双中继 / 旧单中继）与开关状态，计算「可被发现」只读状态行的启用状态与准确说明文案。
+ * 支持官方中继、自建中继以及双中继并行发现。
+ */
+internal fun resolveHostDiscoverableStatus(
+    isDualRelay: Boolean,
+    supportsOwnRelay: Boolean,
+    officialOn: Boolean,
+    ownOn: Boolean,
+    currentChoice: HostSettings.RelayChoice,
+): HostDiscoverableStatusDisplay {
+    val officialActive = when {
+        isDualRelay -> officialOn
+        supportsOwnRelay -> currentChoice == HostSettings.RelayChoice.KETTU
+        else -> officialOn
+    }
+    val ownActive = when {
+        isDualRelay -> ownOn
+        supportsOwnRelay -> currentChoice == HostSettings.RelayChoice.OWN
+        else -> false
+    }
+    val canDiscover = officialActive || ownActive
+    val (title, subtitle) = when {
+        officialActive && ownActive -> KettuStrings.t("Discoverable on relays") to
+            KettuStrings.t("Show this computer in Add a computer via your Kettu account or your own relay link.")
+        ownActive -> KettuStrings.t("Discoverable on your relay") to
+            KettuStrings.t("Show this computer in Add a computer on devices that have your relay link.")
+        officialActive -> KettuStrings.t("Discoverable on your account") to
+            KettuStrings.t("Show this computer in Add a computer on your other signed-in devices")
+        else -> KettuStrings.t("Discoverable on relays") to
+            KettuStrings.t("Turn on the Kettu relay or your own relay to make this computer discoverable.")
+    }
+    return HostDiscoverableStatusDisplay(
+        canDiscover = canDiscover,
+        title = title,
+        subtitle = subtitle,
+    )
 }

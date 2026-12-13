@@ -8,6 +8,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
+import sh.kettu.kit.account.DelegatedDaemon
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.bytes
@@ -18,12 +19,17 @@ import sh.kettu.kit.model.AutoCompactSettings
 import sh.kettu.kit.model.ClaudeSettingChange
 import sh.kettu.kit.model.ClaudeSettings
 import sh.kettu.kit.model.ClockRequest
+import sh.kettu.kit.model.ComputerUseStatus
 import sh.kettu.kit.model.ContextBreakdown
 import sh.kettu.kit.model.DeviceActivity
 import sh.kettu.kit.model.DeviceReport
+import sh.kettu.kit.model.DiagnosticsStopRecordingResult
+import sh.kettu.kit.model.DiscoveryRequestEvent
 import sh.kettu.kit.model.EnvironmentInfo
 import sh.kettu.kit.model.HarnessUninstall
 import sh.kettu.kit.model.HostDetails
+import sh.kettu.kit.model.HostDiagnosticsStatus
+import sh.kettu.kit.model.HostDrive
 import sh.kettu.kit.model.HostLoadWatch
 import sh.kettu.kit.model.HostSettings
 import sh.kettu.kit.model.HostSettingsPatch
@@ -49,6 +55,7 @@ import sh.kettu.kit.model.ReportNotSubmittedException
 import sh.kettu.kit.model.ReportOrigin
 import sh.kettu.kit.model.ReportRange
 import sh.kettu.kit.model.ResetSpendCode
+import sh.kettu.kit.model.SshVaultSnapshot
 import sh.kettu.kit.model.SubmittedReport
 import sh.kettu.kit.model.UpdateConfirmationAction
 import sh.kettu.kit.model.UsageScope
@@ -132,6 +139,75 @@ suspend fun HostClient.answerPairing(codeId: Int, add: Boolean, name: String) {
     })
 }
 
+/** Fetches the currently waiting same-account discovery request on the host, or null if none. */
+suspend fun HostClient.pendingDiscovery(): DiscoveryRequestEvent? {
+    val raw = channel.requestNull("remote.pendingDiscovery") ?: return null
+    if (raw is JsonNull) return null
+    return DiscoveryRequestEvent.fromJson(raw)
+}
+
+/**
+ * Approves or declines a same-account discovery pairing request on the host.
+ * Returns true when this answer counted, or false when the host replied `"gone"`.
+ */
+suspend fun HostClient.answerDiscovery(requestId: Int, add: Boolean, name: String): Boolean {
+    val raw = channel.request(
+        "remote.answerDiscovery",
+        buildJsonObject {
+            put("requestId", requestId)
+            put("add", add)
+            put("name", name)
+        },
+    )
+    val text = (raw as? JsonPrimitive)?.takeIf { it.isString }?.content
+    return text != "gone"
+}
+
+/** daemon 对 `account.attach` RPC 的处理结果。 */
+data class AccountAttachResult(
+    val status: Status,
+    val accountId: String?,
+    val clientId: String?,
+) {
+    enum class Status(val rawValue: String) {
+        ATTACHED("attached"),
+        ALREADY_SIGNED_IN("already_signed_in"),
+        OTHER_ACCOUNT("other_account"),
+        UNSUPPORTED("unsupported");
+
+        companion object {
+            fun fromRaw(raw: String?): Status? = entries.firstOrNull { it.rawValue == raw }
+        }
+    }
+}
+
+/** 经端到端加密通道为未登录的 daemon 挂载代签发账号凭证。 */
+suspend fun HostClient.accountAttach(delegated: DelegatedDaemon): AccountAttachResult {
+    val result = channel.request(
+        "account.attach",
+        buildJsonObject {
+            put(
+                "account",
+                buildJsonObject {
+                    put("id", delegated.account.id)
+                    put("email", delegated.account.email)
+                    put("name", delegated.account.name?.let { JsonPrimitive(it) } ?: JsonNull)
+                    put("avatarUrl", delegated.account.avatarUrl?.let { JsonPrimitive(it) } ?: JsonNull)
+                },
+            )
+            put("subscription", delegated.subscription)
+            put("refreshToken", delegated.refreshToken)
+        },
+    ) as? JsonObject
+    val status = AccountAttachResult.Status.fromRaw(result?.str("status"))
+        ?: throw HostRpcException("internal", "Invalid account.attach result")
+    return AccountAttachResult(
+        status = status,
+        accountId = result?.str("accountId"),
+        clientId = result?.str("clientId"),
+    )
+}
+
 suspend fun HostClient.renameDevice(id: String, name: String) {
     val result = channel.request("remote.renameDevice", buildJsonObject {
         put("id", id)
@@ -164,6 +240,11 @@ suspend fun HostClient.retryRelay() {
     send("remote.retryRelay")
 }
 
+/** Triggers a fresh latency probe across official relay regions on the host. */
+suspend fun HostClient.measureRelays() {
+    send("remote.measureRelays")
+}
+
 /** Host-only RPC: paired devices receive `forbidden` on current hosts. */
 suspend fun HostClient.useOwnRelay(url: String, key: String?, pin: String?): OwnRelayCheck {
     val result = channel.request("remote.useOwnRelay", buildJsonObject {
@@ -186,6 +267,9 @@ suspend fun HostClient.useOwnRelay(url: String, key: String?, pin: String?): Own
 // ----------------------------------------------------------------------------
 
 suspend fun HostClient.hostDetails(): HostDetails = call("host.info")
+
+/** Read-only computer use runtime status of the host (driver availability and system permissions). */
+suspend fun HostClient.computerStatus(): ComputerUseStatus = call("computer.status")
 
 suspend fun HostClient.updateStatus(): HostUpdateStatus = call("updates.status")
 
@@ -231,8 +315,40 @@ suspend fun HostClient.dismissUpdate() {
 suspend fun HostClient.completePath(typed: String): PathCompletion =
     call("paths.complete", buildJsonObject { put("path", typed) })
 
+/**
+ * The ready drive roots of a Windows host (`C:\`, `D:\`, ...) in letter order; other systems
+ * return an empty list. Older hosts without `paths.drives` throw `unknown_method`.
+ */
+suspend fun HostClient.listDrives(): List<String> = call("paths.drives")
+
+/** Convenience wrapper returning ready drive roots as [HostDrive] entries. */
+suspend fun HostClient.drives(): List<HostDrive> = listDrives().map(::HostDrive)
+
 suspend fun HostClient.removeAllSessions() {
     send("sessions.removeAll")
+}
+
+// ----------------------------------------------------------------------------
+// Diagnostics & Debug Mode
+// ----------------------------------------------------------------------------
+
+/** Current diagnostics state: active recording, debug mode status, and supported host actions. */
+suspend fun HostClient.diagnosticsStatus(): HostDiagnosticsStatus = call("diagnostics.status")
+
+/** Starts recording steps to reproduce on the host; desktop hosts only. */
+suspend fun HostClient.startDiagnosticsRecording(): HostDiagnosticsStatus = call("diagnostics.startRecording")
+
+/** Stops recording steps to reproduce on the host and returns the recorded span; desktop hosts only. */
+suspend fun HostClient.stopDiagnosticsRecording(): DiagnosticsStopRecordingResult = call("diagnostics.stopRecording")
+
+/** Deletes detailed record log files on the host; refused while detailed records are on. */
+suspend fun HostClient.clearVerboseRecords() {
+    send("diagnostics.clearVerbose")
+}
+
+/** Restarts the desktop app normally (leaving debug mode); never enables debug mode. */
+suspend fun HostClient.restartNormally() {
+    send("diagnostics.restartNormally")
 }
 
 suspend fun HostClient.buildReport(
@@ -243,7 +359,7 @@ suspend fun HostClient.buildReport(
 ): DeviceReport {
     val request = buildJsonObject {
         put("description", description)
-        put("range", buildJsonObject { put("kind", range.rawValue) })
+        put("range", range.toJson())
         put("extras", JsonArray(extras.map { JsonPrimitive(it.rawValue) }))
         put("context", context?.toJson() ?: JsonNull)
     }
@@ -541,4 +657,18 @@ suspend fun HostClient.watchLoad(): HostLoadWatch = call("host.load.watch")
 
 suspend fun HostClient.unwatchLoad() {
     send("host.load.unwatch")
+}
+
+// ----------------------------------------------------------------------------
+// Managed SSH Vault
+// ----------------------------------------------------------------------------
+
+/**
+ * Fetches the safe read-only snapshot of Kettu-managed SSH servers (`sshVault.get`).
+ * Degrades cleanly to [SshVaultSnapshot.EMPTY] on older hosts.
+ */
+suspend fun HostClient.sshVault(): SshVaultSnapshot = try {
+    call("sshVault.get")
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) SshVaultSnapshot.EMPTY else throw e
 }

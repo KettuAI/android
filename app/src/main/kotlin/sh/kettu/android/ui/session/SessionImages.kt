@@ -6,6 +6,7 @@ import androidx.core.graphics.scale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.HostModel
+import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.kit.client.blob
 import sh.kettu.kit.client.readAttachment
@@ -57,7 +58,7 @@ internal sealed class ConversationImage {
         override val mimeType: String get() = ref.mimeType
         override val title: String? get() = null
 
-        override fun previewBytes(): ByteArray? = decodeBase64Payload(ref.data)
+        override fun previewBytes(): ByteArray? = decodeInlineImagePayload(ref.data)
     }
 
     /** An image attached to a sent user message via [ContentRef.AttachmentRef]. */
@@ -107,8 +108,8 @@ internal fun Attachment.canOpenInImageViewer(): Boolean {
     if (!isImageAttachment()) return false
     if (!blob.isNullOrBlank()) return true
     if (decodeImageDataUrl(thumb) != null) return true
-    // Unsent or newly sent attachments without a blob hash yet can still be fetched via attachments.read.
-    return sent == null && id.isNotBlank()
+    // Attachments without a blob hash yet (sent or unsent) can still be fetched via attachments.read.
+    return id.isNotBlank()
 }
 
 /** Infers an image MIME type from a file name extension when none was provided. */
@@ -139,6 +140,12 @@ internal fun decodeImageDataUrl(dataUrl: String?): ByteArray? {
     if (!header.startsWith("image/") || !header.contains(";base64")) return null
     val payload = raw.substring(comma + 1)
     return decodeBase64Payload(payload)
+}
+
+/** Decodes either a `data:image/...;base64,...` data URL or raw Base64 image payload. */
+internal fun decodeInlineImagePayload(raw: String?): ByteArray? {
+    val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return decodeImageDataUrl(clean) ?: decodeBase64Payload(clean)
 }
 
 /** Decodes a standard or MIME-wrapped Base64 string into non-empty bytes, or null on failure. */
@@ -217,6 +224,7 @@ internal fun buildViewerGallery(
     val startIndex = match.coerceAtLeast(0)
     val viewerImages = shown.map { item ->
         ViewerImage(
+            id = item.stableKey,
             mimeType = item.mimeType,
             title = item.title,
             bytes = if (item.stableKey == picked.stableKey) preloadedFullBytes else null,
@@ -285,36 +293,53 @@ internal suspend fun loadConversationImageBytes(
     cache: SessionBlobCache = sessionBlobCache,
 ): ByteArray = when (image) {
     is ConversationImage.Inline -> {
-        val inline = image.ref.data
-        if (inline != null) {
-            withContext(Dispatchers.Default) {
-                decodeBase64Payload(inline) ?: throw IllegalStateException("Malformed image data")
-            }
+        val rawInline = image.ref.data?.trim()?.takeIf { it.isNotEmpty() }
+        val decodedInline = rawInline?.let {
+            withContext(Dispatchers.Default) { decodeInlineImagePayload(it) }
+        }
+        if (decodedInline != null) {
+            decodedInline
         } else {
             val hash = image.ref.blob?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("The picture has no content")
-            val key = imageBlobCacheKey(host.id, sessionId, hash)
-            cache.get(key) ?: host.client.blob(sessionId, hash).bytes.also { cache.put(key, it) }
+            if (hash != null) {
+                val key = imageBlobCacheKey(host.id, sessionId, hash)
+                cache.get(key) ?: host.client.blob(sessionId, hash).bytes.also { cache.put(key, it) }
+            } else if (rawInline != null) {
+                throw IllegalStateException(KettuStrings.t("Malformed image data"))
+            } else {
+                throw IllegalStateException(KettuStrings.t("The picture has no content"))
+            }
         }
     }
     is ConversationImage.Attached -> {
         val att = image.attachment
         val hash = att.blob?.takeIf { it.isNotBlank() }
+        val fallbackThumb = withContext(Dispatchers.Default) { decodeImageDataUrl(att.thumb) }
         if (hash != null) {
             val key = imageBlobCacheKey(host.id, sessionId, hash)
-            cache.get(key) ?: host.client.blob(sessionId, hash).bytes.also { cache.put(key, it) }
-        } else {
-            val fallbackThumb = withContext(Dispatchers.Default) { decodeImageDataUrl(att.thumb) }
-            if (att.id.isNotBlank() && att.sent == null) {
-                val key = attachmentReadCacheKey(host.id, att.id)
-                cache.get(key) ?: runCatching {
-                    host.client.readAttachment(att.id).bytes.also { cache.put(key, it) }
-                }.getOrElse { err ->
-                    fallbackThumb ?: throw err
+            cache.get(key) ?: runCatching {
+                host.client.blob(sessionId, hash).bytes.also { cache.put(key, it) }
+            }.getOrElse { blobErr ->
+                if (att.id.isNotBlank()) {
+                    val attKey = attachmentReadCacheKey(host.id, att.id)
+                    cache.get(attKey) ?: runCatching {
+                        host.client.readAttachment(att.id).bytes.also { cache.put(attKey, it) }
+                    }.getOrElse {
+                        fallbackThumb ?: throw blobErr
+                    }
+                } else {
+                    fallbackThumb ?: throw blobErr
                 }
-            } else {
-                fallbackThumb ?: throw IllegalStateException("The picture has no content")
             }
+        } else if (att.id.isNotBlank()) {
+            val key = attachmentReadCacheKey(host.id, att.id)
+            cache.get(key) ?: runCatching {
+                host.client.readAttachment(att.id).bytes.also { cache.put(key, it) }
+            }.getOrElse { err ->
+                fallbackThumb ?: throw err
+            }
+        } else {
+            fallbackThumb ?: throw IllegalStateException(KettuStrings.t("The picture has no content"))
         }
     }
 }

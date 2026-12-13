@@ -3,6 +3,7 @@ package sh.kettu.kit.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -179,15 +180,21 @@ class RemoteChannel private constructor(
         val backgroundResumeMs: Long = 300_000L,
         /** ack 聚合等待时间（20 毫秒）。 */
         val ackMs: Long = 20L,
-        /** 空闲状态心跳静默间隔（10 秒）。 */
+        /** Idle keepalive quiet interval (10s). */
         val quietMs: Long = 10_000L,
-        /** 空闲状态 ping 等待响应超时（5 秒）。 */
+        /** Idle keepalive ping response timeout (5s). */
         val answerMs: Long = 5_000L,
-        /** 有在途请求时的提前 ping 间隔（2 秒）。 */
+        /** Direct path waiting-for-request-answer quiet interval before ping (2s). */
         val waitingQuietMs: Long = 2_000L,
-        /** 有在途请求时 ping 等待响应超时（3 秒）。 */
+        /** Direct path waiting-for-request-answer ping response timeout (3s; 5s total). */
         val waitingAnswerMs: Long = 3_000L,
-        /** 主机容忍本端无声的上限（20 秒）；回前台超过该时长立即重连。 */
+        /** Relay waiting-for-request-answer quiet interval before ping (3s). */
+        val relayWaitingQuietMs: Long = 3_000L,
+        /** Relay waiting-for-request-answer delay after ping before non-destructive path compare (+2s; 5s total). */
+        val relayWaitingEarlyCompareMs: Long = 2_000L,
+        /** Relay waiting-for-request-answer ping response timeout before hard disconnect (+6s; 9s total). */
+        val relayWaitingAnswerMs: Long = 6_000L,
+        /** Host silence threshold (20s); returning to foreground past this closes the stale socket. */
         val hostSilenceMs: Long = 20_000L,
         /** 在中继建连或收到新地址/区域后触发选路测速的延迟（3 秒）。 */
         val compareAfterMs: Long = 3_000L,
@@ -206,7 +213,7 @@ class RemoteChannel private constructor(
     private data class ActiveSession(
         val transport: Transport,
         val channel: NoiseChannel,
-        val reach: HostReach,
+        var reach: HostReach,
         var version: Int = 1,
         var features: Set<String> = emptySet(),
         val handshakeMs: Long? = null,
@@ -256,9 +263,14 @@ class RemoteChannel private constructor(
     )
 
     private data class Candidate(
-        val key: String?,
+        val fallbackKey: String?,
         val open: suspend () -> Pair<Transport, HostReach>,
     )
+
+    private sealed class ProbeResult {
+        data class Opened(val route: OpenedRoute) : ProbeResult()
+        data class Failed(val reach: HostReach?) : ProbeResult()
+    }
 
     private class RefusedException : Exception()
     private class MissedException(
@@ -290,9 +302,16 @@ class RemoteChannel private constructor(
 
     private class ActiveDownload(
         val callId: Int,
-        val expectedSize: Int,
+        val expectedSize: Int?,
         val kind: DownloadKind = DownloadKind.Field,
         val buffer: ByteArrayOutputStream = ByteArrayOutputStream(),
+    )
+
+    /** Completed `response.stream` payload detached from `lock` for off-lock inflate and JSON parsing. */
+    private class PendingStreamDecode(
+        val callId: Int,
+        val raw: ByteArray,
+        val deflated: Boolean,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -305,6 +324,7 @@ class RemoteChannel private constructor(
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Connecting)
     private val _hostState = MutableStateFlow(initialHost)
     private val _reachState = MutableStateFlow<HostReach?>(null)
+    private val _welcomeState = MutableStateFlow<Welcome?>(null)
     // 桌面端 outbox 允许最多 1024 条排队 + 256 条在途回放；扩大缓冲避免突发流式补丁或重连回放时静默丢弃列表/状态消息
     private val _messages = MutableSharedFlow<ChannelMessage>(replay = 0, extraBufferCapacity = 4096)
     private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 4096)
@@ -320,6 +340,10 @@ class RemoteChannel private constructor(
     /** 当前连接路由方式流（直连 / 中继 / 未连通）。 */
     val reachState: StateFlow<HostReach?>
         get() = _reachState.asStateFlow()
+
+    /** 最近一次收到的主机 Welcome 快照（包含 daemon 元数据与能力列表）。 */
+    val welcomeState: StateFlow<Welcome?>
+        get() = _welcomeState.asStateFlow()
 
     /** 完整通道消息流（状态、事件、特性、设备名、终端权限、重同步等）。 */
     val messages: Flow<ChannelMessage>
@@ -376,6 +400,11 @@ class RemoteChannel private constructor(
     private var aliveDueMs: Long? = null
     private var pingedAtMs: Long? = null
     private var pingSentAtMs: Long? = null
+    private var pingAnswerLimitMs: Long? = null
+    private var pingEarlyCompareLimitMs: Long? = null
+    private var pingEarlyCompared: Boolean = false
+    private var waitingSinceMs: Long? = null
+    private var earlyCompareConnectionId: Int? = null
 
     private val calls = HashMap<Int, PendingCall>()
     private var nextCallId: Int = 1
@@ -493,9 +522,10 @@ class RemoteChannel private constructor(
         if (shouldStart) {
             val regions = relay?.regions
             if (regions != null) {
-                regionWatchJob = scope.launch {
-                    var lastPreference = regions.currentPreference()
+                var lastPreference = regions.currentPreferenceNow()
+                regionWatchJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     regions.changes().collect {
+                        refreshOnlineReach()
                         val nextPreference = regions.currentPreference()
                         sendPreference()
                         if (nextPreference != lastPreference) {
@@ -514,6 +544,9 @@ class RemoteChannel private constructor(
 
     override suspend fun request(method: String, params: JsonObject): JsonElement? =
         requestValue(method, params)
+
+    override suspend fun requestNull(method: String): JsonElement? =
+        requestValue(method, JsonNull)
 
     override suspend fun request(
         method: String,
@@ -727,7 +760,62 @@ class RemoteChannel private constructor(
         compareNow(failing = false)
     }
 
-    /** Handles local relay toggle changes; owner-hosted connections are left untouched. */
+    /** Updates this host's per-host relay route preference (auto, own, or official), persists it, and re-evaluates routes. */
+    fun setRelayRoutePreference(preference: HostRelayPreference) {
+        val changed = synchronized(lock) {
+            if (_host.relayRoutePreference == preference) {
+                false
+            } else {
+                _host = _host.copy(relayRoutePreference = preference)
+                _hostState.value = _host
+                keepLocked()
+                emitMessage(ChannelMessage.Host(_host))
+                true
+            }
+        }
+        if (changed) {
+            scope.launch {
+                val hasSession = synchronized(lock) { session != null }
+                if (hasSession) {
+                    onPreferenceChanged()
+                } else {
+                    synchronized(lock) {
+                        if (!stopped && !ended) {
+                            failures = 0
+                            interruptAttemptLocked()
+                            wakeLocked()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies updated official relay routing discovered for an offline or disconnected host,
+     * persists the update, and wakes the reconnect loop immediately.
+     * Returns true when the channel accepted the update (not stopped, not removed, and offline).
+     */
+    fun healOfflineRelay(relay: HostRelay, lastRelay: String? = null): Boolean {
+        val shouldRetry = synchronized(lock) {
+            if (stopped || _host.wasRemoved || session != null) return false
+            val relayChanged = _host.relay != relay
+            val nextLastRelay = lastRelay ?: if (relayChanged) null else _host.lastRelay
+            if (relayChanged || _host.lastRelay != nextLastRelay) {
+                _host = _host.copy(relay = relay, lastRelay = nextLastRelay)
+                _hostState.value = _host
+                keepLocked()
+                emitMessage(ChannelMessage.Host(_host))
+            }
+            true
+        }
+        if (shouldRetry) {
+            retry()
+        }
+        return shouldRetry
+    }
+
+    /** Handles local relay toggle and sign-out changes; owner-hosted connections are left untouched. */
     fun relayChanged() {
         var closeAsideConn: AsideConnection? = null
         var closeStandbyConn: AsideConnection? = null
@@ -735,7 +823,7 @@ class RemoteChannel private constructor(
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped || ended) return
-            if (relay?.allowed() != false) {
+            if (relay?.allowed() != false && relay?.isSignedIn() != false) {
                 // Re-enabling the relay mirrors a network transition: probe active or redial.
                 if (session == null) {
                     failures = 0
@@ -1067,11 +1155,28 @@ class RemoteChannel private constructor(
                         is Ending.Dropped, is Ending.Closing -> Unit
                     }
 
-                    // 连接断开：如果存在备用 standby 连接且可恢复会话，立即零握手提权接管！
-                    val keptAside: AsideConnection? = synchronized(lock) {
+                    // Record unexpected drops immediately (including on RelayRegionService) so
+                    // reconnects and standby fallbacks skip the just-dropped node.
+                    val droppedRelayOrigin: String? = synchronized(lock) {
                         if (ending is Ending.Dropped) {
-                            session?.reach?.let { times.failed(it.pathKey) }
+                            val reach = session?.reach
+                            if (reach != null) {
+                                times.failed(reach.pathKey)
+                                if (!stopped && reach is HostReach.Relay) reach.origin else null
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
                         }
+                    }
+                    if (droppedRelayOrigin != null) {
+                        relay?.regions?.failed(droppedRelayOrigin)
+                    }
+
+                    // If a standby connection is ready and the session can resume, promote it immediately.
+                    val keptAside: AsideConnection? = synchronized(lock) {
+                        if (stopped) return
                         if (ending is Ending.Dropped && resumeToken != null) {
                             val candidate = takeAsideLocked()
                             if (candidate != null) {
@@ -1217,8 +1322,14 @@ class RemoteChannel private constructor(
             val limit = if (p == null) timing.attemptMs else minOf(timing.attemptMs, maxOf(1L, pairingTimeLeftLocked()))
             val hostRelay = _host.relay
             val relayAccess = relay
-            val relayDisabled = hostRelay != null && relayAccess != null &&
-                !hostRelay.isOwn(relayAccess.main) && !relayAccess.allowed()
+            val routePref = if (p != null) HostRelayPreference.AUTO else _host.relayRoutePreference
+            val isOfficial: (String) -> Boolean = { origin ->
+                if (relayAccess != null) isOfficialOrigin(origin, relayAccess.main) else false
+            }
+            val own = if (relayAccess != null) hostRelay?.ownEndpoint(relayAccess.main, isOfficial) else null
+            val hasOfficialConfigured = hostRelay != null && relayAccess != null && !hostRelay.isOwn(relayAccess.main, isOfficial)
+            val officialEligible = hasOfficialConfigured && (routePref != HostRelayPreference.OWN || own == null)
+            val relayDisabled = officialEligible && !relayAccess.allowed()
             attemptInterrupted = false
             AttemptContext(
                 host = _host,
@@ -1251,9 +1362,10 @@ class RemoteChannel private constructor(
         }
 
         val handshakenFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val joinedRelayOrigin = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val settledRelay = java.util.concurrent.atomic.AtomicReference<Pair<RelayProblem?, ConnectionFailure?>?>(null)
         val sawRefused = java.util.concurrent.atomic.AtomicBoolean(false)
-        return try {
+        val attemptResult: AttemptResult = try {
             coroutineScope {
                 val work = async {
                     val key = deviceKey()
@@ -1276,6 +1388,7 @@ class RemoteChannel private constructor(
                         },
                     )
                     handshakenFlag.set(true)
+                    (opened.reach as? HostReach.Relay)?.let { joinedRelayOrigin.set(it.origin) }
                     try {
                         val channel = NoiseChannel(opened.ciphers)
                         val hello = helloMessage(
@@ -1353,8 +1466,9 @@ class RemoteChannel private constructor(
                 stopped to interrupted
             }
             if (wasStopped) throw e
-            if (wasInterrupted) return AttemptResult.Interrupted
-            if (handshakenFlag.get()) {
+            if (wasInterrupted) {
+                AttemptResult.Interrupted
+            } else if (handshakenFlag.get()) {
                 AttemptResult.Lost
             } else {
                 val settled = settledRelay.get()
@@ -1384,6 +1498,14 @@ class RemoteChannel private constructor(
                 }
             }
         }
+        if (attemptResult is AttemptResult.Lost && pairingSecret == null) {
+            val lostOrigin = joinedRelayOrigin.get()
+            if (lostOrigin != null) {
+                synchronized(lock) { times.failed("relay $lostOrigin") }
+                relay?.regions?.failed(lostOrigin)
+            }
+        }
+        return attemptResult
     }
 
     private data class AttemptContext(
@@ -1552,9 +1674,18 @@ class RemoteChannel private constructor(
     private fun buildRelayRouteLocked(excluding: String?): (suspend () -> Pair<Transport, HostReach>)? {
         val hostRelay = _host.relay ?: return null
         val access = relay ?: return null
-        val own = hostRelay.ownEndpoint(access.main)
-        val hasOfficial = !hostRelay.isOwn(access.main) && access.allowed()
-        if (!hasOfficial && (own == null || own.url == excluding)) return null
+        val isPairing = pairing != null
+        val routePref = if (isPairing) HostRelayPreference.AUTO else _host.relayRoutePreference
+        val isOfficial: (String) -> Boolean = { isOfficialOrigin(it, access.main) }
+        val own = hostRelay.ownEndpoint(access.main, isOfficial)
+        val hasOfficialConfigured = !hostRelay.isOwn(access.main, isOfficial)
+        val hasOfficial = hasOfficialConfigured &&
+            access.allowed() &&
+            (routePref != HostRelayPreference.OWN || own == null)
+        val allowOwn = own != null &&
+            own.url != excluding &&
+            (routePref != HostRelayPreference.OFFICIAL || !hasOfficialConfigured)
+        if (!hasOfficial && !allowOwn) return null
 
         val hostId = _host.id
         val timeoutMs = timing.attemptMs
@@ -1564,17 +1695,35 @@ class RemoteChannel private constructor(
         } else {
             emptyList()
         }
-        val officialSet = hostRelay.officialUrls(access.main).toSet()
+        val officialSet = hostRelay.officialUrls(access.main, isOfficial).toSet()
 
         return {
             val token: String? = if (hasOfficial) access.token(null) else null
             val allowOfficialWithToken = hasOfficial && token != null
 
-            if (hasOfficial && token == null && (own == null || own.url == excluding)) {
+            if (hasOfficial && token == null && !allowOwn) {
                 if (access.isSignedIn()) {
                     throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.TOKEN_REFRESH_FAILED)
                 }
                 throw MissedException(RelayProblem.SIGNED_OUT, null)
+            }
+
+            fun sortFallback(list: List<RelayEndpoint>): List<RelayEndpoint> {
+                if (list.size <= 1) return list
+                return synchronized(lock) {
+                    val at = nowMonotonicMs()
+                    list.withIndex().sortedWith { lhs, rhs ->
+                        val leftKey = "relay ${lhs.value.origin}"
+                        val rightKey = "relay ${rhs.value.origin}"
+                        val leftCooling = times.isCoolingDown(leftKey, at)
+                        val rightCooling = times.isCoolingDown(rightKey, at)
+                        if (leftCooling != rightCooling) return@sortedWith if (leftCooling) 1 else -1
+                        val leftPenalty = PathTimes.failurePenalty(times.recentFailureCount(leftKey, at))
+                        val rightPenalty = PathTimes.failurePenalty(times.recentFailureCount(rightKey, at))
+                        if (leftPenalty != rightPenalty) return@sortedWith leftPenalty.compareTo(rightPenalty)
+                        lhs.index.compareTo(rhs.index)
+                    }.map { it.value }
+                }
             }
 
             suspend fun resolveEndpoints(): List<RelayEndpoint> {
@@ -1584,17 +1733,27 @@ class RemoteChannel private constructor(
                         hostRelay = hostRelay,
                         includeOfficial = allowOfficialWithToken,
                         excluding = excluding,
+                        routePreference = routePref,
+                        includeFastestRegions = isPairing,
                     )
                     if (combined.isNotEmpty()) return combined
                 }
                 val fallback = ArrayList<RelayEndpoint>()
                 if (allowOfficialWithToken) {
-                    for (origin in officialNamed) fallback.add(RelayEndpoint(origin = origin))
+                    for (origin in officialNamed) {
+                        fallback.add(
+                            RelayEndpoint(
+                                origin = origin,
+                                pin = regions?.pinForOrigin(origin),
+                                penaltyMs = regions?.regionPenalty(origin) ?: 0,
+                            ),
+                        )
+                    }
                 }
-                if (own != null && own.url != excluding && fallback.none { it.origin == own.url }) {
+                if (allowOwn && fallback.none { it.origin == own.url }) {
                     fallback.add(RelayEndpoint(origin = own.url, pin = own.pin, sendsToken = false))
                 }
-                return fallback
+                return sortFallback(fallback)
             }
 
             var endpoints = resolveEndpoints()
@@ -1610,13 +1769,22 @@ class RemoteChannel private constructor(
                 staggerMs = access.staggerMs,
                 open = access.open,
                 attempted = { origin, attempt ->
-                    if (regions != null && !Relay.isOwn(origin, access.main)) {
-                        scope.launch { regions.dialed(origin, attempt) }
+                    val ep = relays.firstOrNull { it.origin == origin }
+                    val isOfficialAttempt = ep?.sendsToken ?: regions?.isOfficialOrigin(origin) ?: false
+                    if (attempt == RelayAttempt.UNREACHABLE) {
+                        synchronized(lock) { times.failed("relay $origin") }
+                        if (regions != null && !isOfficialAttempt) {
+                            scope.launch { regions.failed(origin) }
+                        }
+                    }
+                    if (regions != null && isOfficialAttempt) {
+                        scope.launch { regions.dialed(origin, attempt, official = true) }
                     }
                 },
             )
 
             var result = dial(endpoints, token)
+            var authRefreshSignedOut = false
             if (endpoints.any { it.sendsToken } &&
                 token != null &&
                 (result is RelayDialResult.Forbidden ||
@@ -1626,25 +1794,45 @@ class RemoteChannel private constructor(
                 if (fresh != null && fresh != token) {
                     endpoints = resolveEndpoints()
                     result = dial(endpoints, fresh)
+                } else if (fresh == null &&
+                    result is RelayDialResult.Refused &&
+                    result.refusal == RelayRefusal.UNAUTHORIZED &&
+                    !access.isSignedIn()
+                ) {
+                    authRefreshSignedOut = true
                 }
             }
             when (result) {
                 is RelayDialResult.Joined -> {
-                    val isOwnJoined =
+                    val joinedEndpoint = endpoints.firstOrNull { it.origin == result.relay }
+                    val isOwnJoined = if (joinedEndpoint != null) {
+                        !joinedEndpoint.sendsToken
+                    } else {
                         own?.url == result.relay &&
                             result.relay !in officialSet &&
+                            regions?.isOfficialOrigin(result.relay) != true &&
                             Relay.isOwn(result.relay, access.main)
-                    val regionName = if (isOwnJoined) {
-                        null
+                    }
+                    val reach = if (isOwnJoined) {
+                        HostReach.Relay(
+                            origin = result.relay,
+                            region = null,
+                            regionNames = emptyMap(),
+                            own = true,
+                        )
                     } else {
-                        regions?.name(result.relay) ?: Relay.region(result.relay, access.main)
+                        resolveOfficialRelayReach(
+                            origin = result.relay,
+                            main = access.main,
+                            regions = regions,
+                        )
                     }
                     val handoff = HandoffTransport(
                         RelayTransport(result.socket) {
-                            scope.launch { onRegionDrained(result.relay) }
+                            scope.launch { onRegionDrained(result.relay, isOwnJoined) }
                         },
                     )
-                    handoff to HostReach.Relay(origin = result.relay, region = regionName)
+                    handoff to reach
                 }
                 RelayDialResult.Offline -> throw MissedException(RelayProblem.HOST_OFFLINE, null)
                 RelayDialResult.Forbidden ->
@@ -1657,7 +1845,9 @@ class RemoteChannel private constructor(
                     throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.TLS_PIN_MISMATCH)
                 is RelayDialResult.Refused -> when (result.refusal) {
                     RelayRefusal.UNAUTHORIZED ->
-                        if (endpoints.any { it.sendsToken }) {
+                        if (authRefreshSignedOut) {
+                            throw MissedException(RelayProblem.SIGNED_OUT, null)
+                        } else if (endpoints.any { it.sendsToken }) {
                             throw MissedException(RelayProblem.WRONG_ACCOUNT, null)
                         } else {
                             throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.RELAY_UNREACHABLE)
@@ -1674,10 +1864,145 @@ class RemoteChannel private constructor(
         }
     }
 
+    private fun isOfficialOrigin(origin: String, main: String = relay?.main ?: Relay.MAIN): Boolean {
+        val normalized = Relay.origin(origin) ?: origin
+        return Relay.isTrusted(normalized, main) || relay?.regions?.isOfficialOrigin(normalized) == true
+    }
+
+    private suspend fun resolveOfficialRelayReach(
+        origin: String,
+        main: String,
+        regions: RelayRegionService?,
+    ): HostReach.Relay {
+        val normalizedOrigin = Relay.origin(origin) ?: origin
+        val normalizedMain = Relay.origin(main) ?: main
+        if (normalizedOrigin == normalizedMain) {
+            return HostReach.Relay(
+                origin = origin,
+                region = null,
+                regionNames = emptyMap(),
+                own = false,
+            )
+        }
+        val meta = regions?.regionMeta(origin)
+        val regionName = meta?.name ?: regions?.name(origin) ?: Relay.region(origin, main)
+        val regionNames = meta?.names ?: emptyMap()
+        return HostReach.Relay(
+            origin = origin,
+            region = regionName,
+            regionNames = regionNames,
+            own = false,
+        )
+    }
+
+    private suspend fun refreshOfficialRelayReach(
+        current: HostReach.Relay,
+        main: String,
+        regions: RelayRegionService?,
+    ): HostReach.Relay {
+        val normalizedOrigin = Relay.origin(current.origin) ?: current.origin
+        val normalizedMain = Relay.origin(main) ?: main
+        if (normalizedOrigin == normalizedMain) {
+            return current.copy(region = null, regionNames = emptyMap(), own = false)
+        }
+        val meta = regions?.regionMeta(current.origin)
+        val nextRegion = meta?.name ?: current.region ?: Relay.region(current.origin, main)
+        val nextNames = meta?.names ?: current.regionNames
+        return current.copy(
+            region = nextRegion,
+            regionNames = nextNames,
+            own = false,
+        )
+    }
+
+    /**
+     * Refreshes the active session's and aside connections' official relay reach metadata whenever
+     * [RelayRegionService] learns new or higher-serial verified region names.
+     */
+    private suspend fun refreshOnlineReach() {
+        val access = relay ?: return
+        val regions = access.regions ?: return
+        val (connId, activeRelay, currentAside, currentStandby) = synchronized(lock) {
+            if (stopped || ended) return
+            val sReach = (session?.reach as? HostReach.Relay)?.takeIf { onKettuRelay(it) }
+            val aEntry = aside?.let { conn ->
+                (conn.reach as? HostReach.Relay)?.takeIf { onKettuRelay(it) }?.let { conn to it }
+            }
+            val stEntry = standby?.let { conn ->
+                (conn.reach as? HostReach.Relay)?.takeIf { onKettuRelay(it) }?.let { conn to it }
+            }
+            Quad(connectionId, sReach, aEntry, stEntry)
+        }
+
+        val updatedActive = activeRelay?.let { refreshOfficialRelayReach(it, access.main, regions) }
+        val updatedAside = currentAside?.let { (conn, r) -> conn to refreshOfficialRelayReach(r, access.main, regions) }
+        val updatedStandby = currentStandby?.let { (conn, r) -> conn to refreshOfficialRelayReach(r, access.main, regions) }
+
+        synchronized(lock) {
+            if (stopped || ended || connectionId != connId) return
+            if (activeRelay != null && updatedActive != null && updatedActive != activeRelay) {
+                val active = session
+                if (active != null && active.reach == activeRelay) {
+                    active.reach = updatedActive
+                    sayReachLocked(updatedActive)
+                }
+            }
+            if (updatedAside != null && aside === updatedAside.first && updatedAside.first.reach == currentAside.second) {
+                updatedAside.first.reach = updatedAside.second
+            }
+            if (updatedStandby != null && standby === updatedStandby.first && updatedStandby.first.reach == currentStandby.second) {
+                updatedStandby.first.reach = updatedStandby.second
+            }
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    /**
+     * Classifies whether the actual [reach] uses an official Kettu relay (including bare-IP pinned
+     * official regions) rather than an owner-hosted relay. Inspects explicit [HostReach.Relay.own]
+     * first so disabling official relay or signing out disconnects bare-IP official sessions while
+     * leaving active own-relay sessions on dual-relay hosts untouched.
+     */
     private fun onKettuRelay(reach: HostReach?): Boolean {
         if (reach !is HostReach.Relay) return false
+        reach.own?.let { return !it }
         val main = relay?.main ?: Relay.MAIN
-        return _host.relay?.isOwn(main) != true
+        val normalizedOrigin = Relay.origin(reach.origin) ?: reach.origin
+        if (isOfficialOrigin(normalizedOrigin, main)) return true
+        val ownUrl = _host.relay?.ownEndpoint(main) { isOfficialOrigin(it, main) }?.url
+            ?.let { Relay.origin(it) ?: it }
+        if (ownUrl != null && normalizedOrigin == ownUrl) return false
+        if (!reach.region.isNullOrEmpty()) return true
+        val hostRelay = _host.relay
+        if (hostRelay != null && hostRelay.isOwn(main) { isOfficialOrigin(it, main) }) {
+            return false
+        }
+        return true
+    }
+
+    private suspend fun resolvePreferredOrigin(
+        svc: RelayRegionService?,
+        hostId: String,
+        hostRelay: HostRelay?,
+        includeOfficial: Boolean,
+        routePref: HostRelayPreference,
+        main: String,
+    ): String? {
+        if (hostRelay == null) return null
+        if (svc != null) {
+            return svc.preferredOrigin(
+                hostId = hostId,
+                hostRelay = hostRelay,
+                includeOfficial = includeOfficial,
+                routePreference = routePref,
+            )
+        }
+        return if (routePref == HostRelayPreference.OWN) {
+            hostRelay.ownEndpoint(main) { isOfficialOrigin(it, main) }?.url?.let { Relay.origin(it) ?: it }
+        } else {
+            null
+        }
     }
 
     // ==================== 智能选路、换路与 Standby ====================
@@ -1705,28 +2030,68 @@ class RemoteChannel private constructor(
         compareSoonLocked(delayMs)
     }
 
+    private data class CompareSnapshot(
+        val reach: HostReach,
+        val hostId: String,
+        val hostRelay: HostRelay?,
+        val svc: RelayRegionService?,
+        val includeOfficial: Boolean,
+        val routePref: HostRelayPreference,
+        val main: String,
+        val isEarlyCompare: Boolean = false,
+    )
+
     private suspend fun compareNow(failing: Boolean): Boolean {
-        val snapshot = synchronized(lock) {
+        val snap = synchronized(lock) {
             val active = session
-            if (stopped || ended || (!foreground && !failing) || comparing || holdsRequestsLocked() ||
+            val earlyCompare = earlyCompareConnectionId == connectionId && isPingPendingLocked()
+            if (stopped || ended || (!foreground && !failing && !earlyCompare) || comparing || holdsRequestsLocked() ||
                 active == null || resumeToken == null || active.version < RESUME_VERSION
             ) {
                 compareTimerJob = null
                 compareAtMs = null
                 return false
             }
-            Triple(active.reach, _host.relay, relay?.regions)
+            if (earlyCompareConnectionId == connectionId) earlyCompareConnectionId = null
+            val access = relay
+            val mainOrigin = access?.main ?: Relay.MAIN
+            val officialAllowed = access != null && access.allowed() && access.isSignedIn() &&
+                _host.relay?.isOwn(mainOrigin) { isOfficialOrigin(it, mainOrigin) } != true
+            CompareSnapshot(
+                reach = active.reach,
+                hostId = _host.id,
+                hostRelay = _host.relay,
+                svc = access?.regions,
+                includeOfficial = officialAllowed,
+                routePref = _host.relayRoutePreference,
+                main = mainOrigin,
+                isEarlyCompare = earlyCompare,
+            )
         }
-        val (reachSnap, hostRelaySnap, svcSnap) = snapshot
-        val prefSnap = svcSnap?.currentPreference() ?: RelayPreference.Automatic
-        val lockedOnPreferred = !failing && reachSnap.isRelay && svcSnap != null &&
-            svcSnap.matchesPreference(reachSnap, hostRelaySnap)
+        val suspect = failing || snap.isEarlyCompare
+        val preferredOrigin = if (suspect) {
+            null
+        } else {
+            resolvePreferredOrigin(
+                svc = snap.svc,
+                hostId = snap.hostId,
+                hostRelay = snap.hostRelay,
+                includeOfficial = snap.includeOfficial,
+                routePref = snap.routePref,
+                main = snap.main,
+            )
+        }
+        val currentRelayOrigin = (snap.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
+        val lockedOnPreferred = !suspect &&
+            snap.reach is HostReach.Relay &&
+            preferredOrigin != null &&
+            currentRelayOrigin == preferredOrigin
 
         val prep = synchronized(lock) {
             compareTimerJob = null
             compareAtMs = null
             val active = session
-            if (stopped || ended || (!foreground && !failing) || comparing || holdsRequestsLocked() ||
+            if (stopped || ended || (!foreground && !suspect) || comparing || holdsRequestsLocked() ||
                 active == null || resumeToken == null || active.version < RESUME_VERSION
             ) {
                 return false
@@ -1736,19 +2101,22 @@ class RemoteChannel private constructor(
             val candidates = ArrayList<Candidate>()
             for (addr in filterDirectAddresses(_host.addresses, cellularOnly)) {
                 if (addr.key != active.directAddress?.key) {
-                    candidates.add(Candidate(key = HostReach.Direct(addr).pathKey) { connect(addr) to HostReach.Direct(addr) })
+                    candidates.add(
+                        Candidate(fallbackKey = HostReach.Direct(addr).pathKey) {
+                            connect(addr) to HostReach.Direct(addr)
+                        },
+                    )
                 }
             }
             if (currentReach is HostReach.Relay) {
                 if (!lockedOnPreferred) {
                     val alt = buildRelayRouteLocked(excluding = currentReach.origin)
-                    if (alt != null) candidates.add(Candidate(key = null, open = alt))
+                    if (alt != null) candidates.add(Candidate(fallbackKey = null, open = alt))
                 }
             } else if (standby == null) {
                 val alt = buildRelayRouteLocked(excluding = null)
                 if (alt != null) {
-                    val last = _host.lastRelay ?: relay?.main ?: ""
-                    candidates.add(Candidate(key = "relay $last", open = alt))
+                    candidates.add(Candidate(fallbackKey = null, open = alt))
                 }
             }
             val keptStandby = standby?.takeIf { it.isStanding }
@@ -1761,59 +2129,104 @@ class RemoteChannel private constructor(
 
         var chosenOpened: OpenedRoute? = null
         var promoteStandby: AsideConnection? = null
+        var effectiveFailing = failing
         val toClose = ArrayList<Transport>()
         try {
             val probed = probeCandidates(prep.candidates, prep.hostKey, prep.deviceKey, timing.probeMs)
-            val preferredOpenedIndices = if (!failing && !lockedOnPreferred && prep.currentReach.isRelay && svcSnap != null) {
-                // Check which probed relay candidates satisfy the user's explicit node selection.
-                probed.mapIndexed { i, res ->
-                    if (res != null && svcSnap.matchesPreference(res.reach, hostRelaySnap)) i else -1
-                }.filter { it >= 0 }
-            } else {
-                emptyList()
+            val failedRelayOrigins = ArrayList<String>()
+            for (result in probed) {
+                if (result is ProbeResult.Failed) {
+                    (result.reach as? HostReach.Relay)?.let { failedRelayOrigins.add(it.origin) }
+                }
             }
-            val preferredIndexSet = preferredOpenedIndices.toSet()
+            for (origin in failedRelayOrigins) {
+                relay?.regions?.failed(origin)
+            }
+            val penalties = snap.svc?.regionPenalties() ?: emptyMap()
 
             synchronized(lock) {
                 comparing = false
                 val opened = ArrayList<OpenedRoute>()
                 val openedPreferredIdx = ArrayList<Int>()
+                val openedRouteAllowedIdx = ArrayList<Int>()
+                val ownUrlSnap = snap.hostRelay?.ownEndpoint(snap.main) { isOfficialOrigin(it, snap.main) }?.url
+                    ?.let { Relay.origin(it) ?: it }
+                effectiveFailing = failing || (snap.isEarlyCompare && isPingPendingLocked())
+                val currentDisallowedByRoutePref = !effectiveFailing &&
+                    prep.currentReach is HostReach.Relay &&
+                    when (snap.routePref) {
+                        HostRelayPreference.AUTO -> false
+                        HostRelayPreference.OWN -> ownUrlSnap != null && onKettuRelay(prep.currentReach)
+                        HostRelayPreference.OFFICIAL -> snap.includeOfficial && !onKettuRelay(prep.currentReach)
+                    }
                 for (i in prep.candidates.indices) {
-                    val res = probed[i]
-                    if (res != null) {
-                        times.sample(res.reach.pathKey, res.rttMs.toDouble())
-                        val outIdx = opened.size
-                        opened.add(res)
-                        if (i in preferredIndexSet) openedPreferredIdx.add(outIdx)
-                    } else {
-                        prep.candidates[i].key?.let { times.failed(it) }
+                    when (val res = probed[i]) {
+                        is ProbeResult.Opened -> {
+                            val route = res.route
+                            times.sample(route.reach.pathKey, route.rttMs.toDouble())
+                            val outIdx = opened.size
+                            opened.add(route)
+                            if (!effectiveFailing && !lockedOnPreferred && prep.currentReach.isRelay && preferredOrigin != null) {
+                                val origin = (route.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
+                                if (origin == preferredOrigin) openedPreferredIdx.add(outIdx)
+                            }
+                            if (currentDisallowedByRoutePref) {
+                                val allowed = when (snap.routePref) {
+                                    HostRelayPreference.OWN -> !route.reach.isRelay || !onKettuRelay(route.reach)
+                                    HostRelayPreference.OFFICIAL -> !route.reach.isRelay || onKettuRelay(route.reach)
+                                    HostRelayPreference.AUTO -> true
+                                }
+                                if (allowed) openedRouteAllowedIdx.add(outIdx)
+                            }
+                        }
+                        is ProbeResult.Failed -> {
+                            val failedKey = res.reach?.pathKey ?: prep.candidates[i].fallbackKey
+                            if (failedKey != null) times.failed(failedKey)
+                        }
                     }
                 }
                 if (stopped || connectionId != prep.fromConn || session == null || holdsRequestsLocked()) {
                     for (o in opened) toClose.add(o.transport)
                     return@synchronized
                 }
-                val currentPath = PathRef(prep.currentReach)
-                val keptPath = prep.keptStandby?.let { PathRef(it.reach) }
+                fun makePathRef(reach: HostReach): PathRef {
+                    if (reach !is HostReach.Relay || !onKettuRelay(reach)) return PathRef(reach)
+                    val normalized = Relay.origin(reach.origin) ?: reach.origin
+                    return PathRef(reach, penaltyMs = penalties[normalized] ?: 0)
+                }
+                val currentPath = makePathRef(prep.currentReach)
+                val keptPath = prep.keptStandby?.let { makePathRef(it.reach) }
                 val paths = ArrayList<PathRef>()
                 paths.add(currentPath)
                 if (keptPath != null) paths.add(keptPath)
-                for (o in opened) paths.add(PathRef(o.reach))
+                for (o in opened) paths.add(makePathRef(o.reach))
 
                 val ranked = times.rank(paths)
-                val best = if (failing) ranked.firstOrNull { it != currentPath } else ranked.firstOrNull()
-                val target = best?.takeIf { times.shouldMove(from = currentPath, to = it, failing = failing) }
+                val best = if (effectiveFailing) ranked.firstOrNull { it.key != currentPath.key } else ranked.firstOrNull()
+                val target = best?.takeIf { times.shouldMove(from = currentPath, to = it, failing = effectiveFailing) }
+                val directTargetIdx = if (target != null && !target.relay) {
+                    opened.indexOfFirst { it.reach.pathKey == target.key }
+                } else {
+                    -1
+                }
                 val chosenIdx: Int = when {
-                    openedPreferredIdx.isNotEmpty() -> openedPreferredIdx.first()
-                    !failing && prefSnap != RelayPreference.Automatic && prep.currentReach.isRelay ->
-                        target?.let { t -> opened.indexOfFirst { PathRef(it.reach) == t && !it.reach.isRelay } } ?: -1
+                    directTargetIdx >= 0 -> directTargetIdx
+                    !effectiveFailing && openedPreferredIdx.isNotEmpty() -> openedPreferredIdx.first()
+                    !effectiveFailing && currentDisallowedByRoutePref && openedRouteAllowedIdx.isNotEmpty() -> {
+                        val allowedPaths = openedRouteAllowedIdx.map { makePathRef(opened[it].reach) }
+                        val bestAllowed = times.rank(allowedPaths).firstOrNull()
+                        bestAllowed?.let { b -> openedRouteAllowedIdx.firstOrNull { opened[it].reach.pathKey == b.key } }
+                            ?: openedRouteAllowedIdx.first()
+                    }
+                    !effectiveFailing && lockedOnPreferred && prep.currentReach.isRelay ->
+                        target?.let { t -> opened.indexOfFirst { it.reach.pathKey == t.key && !it.reach.isRelay } } ?: -1
                     else ->
-                        target?.let { t -> opened.indexOfFirst { PathRef(it.reach) == t } } ?: -1
+                        target?.let { t -> opened.indexOfFirst { it.reach.pathKey == t.key } } ?: -1
                 }
                 for (i in opened.indices) {
                     if (i == chosenIdx) chosenOpened = opened[i] else toClose.add(opened[i].transport)
                 }
-                if (chosenOpened == null && target != null && target == keptPath) {
+                if (chosenOpened == null && target != null && target.key == keptPath?.key) {
                     promoteStandby = prep.keptStandby
                 }
             }
@@ -1823,9 +2236,23 @@ class RemoteChannel private constructor(
         }
 
         val targetRoute = chosenOpened
-        if (targetRoute != null) return moveToRoute(targetRoute, prep.fromConn)
+        if (targetRoute != null) {
+            val moved = moveToRoute(targetRoute, prep.fromConn)
+            if (moved && !failing && effectiveFailing) {
+                synchronized(lock) { times.failed(prep.currentReach.pathKey) }
+                (prep.currentReach as? HostReach.Relay)?.let { relay?.regions?.failed(it.origin) }
+            }
+            return moved
+        }
         val kept = promoteStandby
-        if (kept != null) return takeOverStandby(kept, prep.fromConn)
+        if (kept != null) {
+            val took = takeOverStandby(kept, prep.fromConn)
+            if (took && !failing && effectiveFailing) {
+                synchronized(lock) { times.failed(prep.currentReach.pathKey) }
+                (prep.currentReach as? HostReach.Relay)?.let { relay?.regions?.failed(it.origin) }
+            }
+            return took
+        }
         return false
     }
 
@@ -1843,23 +2270,43 @@ class RemoteChannel private constructor(
         hostKey: ByteArray,
         key: NoiseKeyPair,
         limitMs: Long,
-    ): List<OpenedRoute?> = coroutineScope {
-        val out = arrayOfNulls<OpenedRoute>(candidates.size)
-        val jobs = candidates.mapIndexed { idx, candidate ->
-            launch {
-                val opened = withTimeoutOrNull(limitMs) {
-                    try {
-                        val (tr, reach) = candidate.open()
-                        shake(tr, reach, hostKey, key, null)
-                    } catch (_: Throwable) {
-                        null
+    ): List<ProbeResult> {
+        val out = Array<ProbeResult>(candidates.size) { ProbeResult.Failed(null) }
+        try {
+            coroutineScope {
+                val jobs = candidates.mapIndexed { idx, candidate ->
+                    launch {
+                        val outcome = withTimeoutOrNull(limitMs) {
+                            var transport: Transport? = null
+                            var openedReach: HostReach? = null
+                            try {
+                                val (tr, reach) = candidate.open()
+                                transport = tr
+                                openedReach = reach
+                                ProbeResult.Opened(shake(tr, reach, hostKey, key, null))
+                            } catch (e: CancellationException) {
+                                transport?.close()
+                                throw e
+                            } catch (_: Throwable) {
+                                transport?.close()
+                                ProbeResult.Failed(openedReach)
+                            }
+                        } ?: ProbeResult.Failed(null)
+                        out[idx] = outcome
                     }
                 }
-                out[idx] = opened
+                for (j in jobs) j.join()
             }
+            return out.toList()
+        } catch (e: Throwable) {
+            // Close any probe transports that completed before cancellation interrupted the group.
+            for (result in out) {
+                if (result is ProbeResult.Opened) {
+                    result.route.transport.close()
+                }
+            }
+            throw e
         }
-        for (j in jobs) j.join()
-        out.toList()
     }
 
     private suspend fun moveToRoute(target: OpenedRoute, fromConn: Int): Boolean {
@@ -1891,7 +2338,7 @@ class RemoteChannel private constructor(
                 limitMs = timing.attemptMs,
             )
 
-            synchronized(lock) {
+            val movedOk = synchronized(lock) {
                 if (greeted == null || stopped || connectionId != fromConn || session == null) {
                     times.failed(target.reach.pathKey)
                     if (!stopped && connectionId == fromConn && session != null && standbys) {
@@ -1918,6 +2365,10 @@ class RemoteChannel private constructor(
                     true
                 }
             }
+            if (!movedOk) {
+                (target.reach as? HostReach.Relay)?.let { relay?.regions?.failed(it.origin) }
+            }
+            movedOk
         } finally {
             synchronized(lock) {
                 if (moving) endMovingLocked()
@@ -2010,14 +2461,36 @@ class RemoteChannel private constructor(
             t to receivedCount
         }
         val resume = ResumeRequest(token, recv)
-        val (transport, channel) = kept.promote(recv) ?: return null
+        val promoted = kept.promote(recv)
+        if (promoted == null) {
+            synchronized(lock) { times.failed(kept.reach.pathKey) }
+            (kept.reach as? HostReach.Relay)?.let { relay?.regions?.failed(it.origin) }
+            return null
+        }
+        val (transport, channel) = promoted
         val welcomed = awaitWelcome(transport, channel, timing.promoteMs)
         if (welcomed == null) {
             transport.close()
+            synchronized(lock) { times.failed(kept.reach.pathKey) }
+            (kept.reach as? HostReach.Relay)?.let { relay?.regions?.failed(it.origin) }
             return null
         }
+        val access = relay
+        val currentReach = kept.reach
+        val promotedReach = if (currentReach is HostReach.Relay) {
+            val isOfficial = synchronized(lock) { onKettuRelay(currentReach) }
+            if (isOfficial && access != null) {
+                refreshOfficialRelayReach(currentReach, access.main, access.regions).also {
+                    kept.reach = it
+                }
+            } else {
+                currentReach
+            }
+        } else {
+            currentReach
+        }
         return PendingMove(
-            session = ActiveSession(transport = transport, channel = welcomed.first, reach = kept.reach),
+            session = ActiveSession(transport = transport, channel = welcomed.first, reach = promotedReach),
             welcome = welcomed.second,
             resume = resume,
         )
@@ -2054,44 +2527,53 @@ class RemoteChannel private constructor(
         val (fromConn, route, keyPair) = prep
         try {
             val opened = withTimeoutOrNull(timing.attemptMs) {
+                var transport: Transport? = null
                 try {
                     val (tr, reach) = route()
+                    transport = tr
                     shake(tr, reach, keyPair.first, keyPair.second, null)
+                } catch (e: CancellationException) {
+                    transport?.close()
+                    throw e
                 } catch (_: Throwable) {
+                    transport?.close()
                     null
                 }
             } ?: return
 
-            var closeUnused = false
-            synchronized(lock) {
-                val handoff = opened.transport as? HandoffTransport
-                val token = resumeToken
-                if (stopped || connectionId != fromConn || session == null || standby != null || aside != null ||
-                    handoff == null || token == null
-                ) {
-                    closeUnused = true
-                    return@synchronized
-                }
-                val ch = NoiseChannel(opened.ciphers)
-                val hello = helloMessage(
-                    client = client,
-                    resume = ResumeRequest(token, receivedCount),
-                    regions = relay?.regions != null,
-                    standby = StandbyRequest.JOIN,
-                    toolOutputAppend = true,
-                    responseStream = true,
-                )
-                try {
-                    for (frame in ch.seal(NoiseChannel.Message.Json(hello))) {
-                        handoff.send(frame)
+            var handedOff = false
+            try {
+                synchronized(lock) {
+                    val handoff = opened.transport as? HandoffTransport
+                    val token = resumeToken
+                    if (stopped || connectionId != fromConn || session == null || standby != null || aside != null ||
+                        handoff == null || token == null
+                    ) {
+                        return@synchronized
                     }
-                    times.sample(opened.reach.pathKey, opened.rttMs.toDouble())
-                    standby = makeAsideLocked(handoff, ch, opened.reach)
-                } catch (_: Throwable) {
-                    closeUnused = true
+                    val ch = NoiseChannel(opened.ciphers)
+                    val hello = helloMessage(
+                        client = client,
+                        resume = ResumeRequest(token, receivedCount),
+                        regions = relay?.regions != null,
+                        standby = StandbyRequest.JOIN,
+                        toolOutputAppend = true,
+                        responseStream = true,
+                    )
+                    try {
+                        for (frame in ch.seal(NoiseChannel.Message.Json(hello))) {
+                            handoff.send(frame)
+                        }
+                        times.sample(opened.reach.pathKey, opened.rttMs.toDouble())
+                        standby = makeAsideLocked(handoff, ch, opened.reach)
+                        handedOff = true
+                    } catch (_: Throwable) {
+                        handedOff = false
+                    }
                 }
+            } finally {
+                if (!handedOff) opened.transport.close()
             }
-            if (closeUnused) opened.transport.close()
         } finally {
             synchronized(lock) { joiningStandby = false }
         }
@@ -2221,11 +2703,16 @@ class RemoteChannel private constructor(
             var ownRelayToForward: Pair<RelayRegionService, Pair<String, RelayOwnMessage>>? = null
             var asidesToCloseOnRelayMove: List<AsideConnection> = emptyList()
             var rejoinStandbyOnRelayMove = false
+            var pendingStreamDecode: PendingStreamDecode? = null
             val outcome: Ending? = synchronized(lock) {
                 if (movedTarget != null) return@synchronized Ending.Moved(frame)
                 val active = session
                 if (frame == null || active == null) return@synchronized Ending.Dropped
                 heardAtMs = nowMonotonicMs()
+                pingedAtMs = null
+                pingAnswerLimitMs = null
+                pingEarlyCompareLimitMs = null
+                pingEarlyCompared = false
                 fastProbeActive = false
                 val message = try {
                     active.channel.open(frame)
@@ -2284,7 +2771,9 @@ class RemoteChannel private constructor(
                                 }
                             }
                             "stream.end" -> {
-                                parseStreamId((value as? JsonObject)?.get("stream"))?.let { onStreamEndLocked(it) }
+                                parseStreamId((value as? JsonObject)?.get("stream"))?.let { sid ->
+                                    pendingStreamDecode = onStreamEndLocked(sid)
+                                }
                             }
                             "stream.cancel" -> {
                                 parseStreamId((value as? JsonObject)?.get("stream"))?.let {
@@ -2354,7 +2843,8 @@ class RemoteChannel private constructor(
                             "relay.own" -> {
                                 val mainOrigin = relay?.main ?: Relay.MAIN
                                 val parsed = RelayOwnMessage.fromJson(value, mainOrigin)
-                                if (parsed != null) {
+                                val isKnownOfficialOwn = parsed?.own?.url?.let { isOfficialOrigin(it, mainOrigin) } == true
+                                if (parsed != null && !isKnownOfficialOwn) {
                                     val curRelay = _host.relay
                                     if (curRelay != null && curRelay.own != parsed.own) {
                                         _host = _host.copy(relay = curRelay.copy(own = parsed.own))
@@ -2388,6 +2878,33 @@ class RemoteChannel private constructor(
                     }
                 }
             }
+            if (pendingStreamDecode != null) {
+                val decode = pendingStreamDecode!!
+                val parsed = runCatching {
+                    val jsonBytes = if (decode.deflated) {
+                        RawDeflate.inflate(decode.raw, NoiseChannel.MAX_MESSAGE)
+                    } else {
+                        decode.raw
+                    }
+                    val text = Charsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(jsonBytes))
+                        .toString()
+                    KettuJson.parseToJsonElement(text)
+                }.getOrNull()
+                synchronized(lock) {
+                    val call = calls[decode.callId]
+                    if (call != null) {
+                        val result = when {
+                            call.cancelled -> Result.failure(CancellationException("Request cancelled"))
+                            parsed == null -> Result.failure(brokenStreamError())
+                            else -> Result.success(parsed)
+                        }
+                        finishCallLocked(decode.callId, result)
+                    }
+                }
+            }
             for (a in asidesToCloseOnRelayMove) a.close()
             if (rejoinStandbyOnRelayMove) {
                 scope.launch { joinStandby() }
@@ -2404,19 +2921,60 @@ class RemoteChannel private constructor(
         }
     }
 
-    /** Re-evaluates active paths and standby links when user relay preference changes. */
+    /**
+     * Re-evaluates active paths and standby links when global or per-host relay preference changes.
+     * Direct connections only rotate their standby relay socket when the new per-host preferred
+     * origin is non-null and differs from the standby's origin (or when per-host route preference
+     * disallows the current standby route).
+     */
     private suspend fun onPreferenceChanged() {
-        val (svc, hostRelay) = synchronized(lock) {
+        val snap = synchronized(lock) {
             if (stopped || ended) return
-            relay?.regions to _host.relay
+            val access = relay
+            val mainOrigin = access?.main ?: Relay.MAIN
+            val officialAllowed = access != null && access.allowed() && access.isSignedIn() &&
+                _host.relay?.isOwn(mainOrigin) { isOfficialOrigin(it, mainOrigin) } != true
+            CompareSnapshot(
+                reach = session?.reach ?: HostReach.Missed(null),
+                hostId = _host.id,
+                hostRelay = _host.relay,
+                svc = access?.regions,
+                includeOfficial = officialAllowed,
+                routePref = _host.relayRoutePreference,
+                main = mainOrigin,
+            )
         }
-        val standbyToClose: AsideConnection? = synchronized(lock) { standby }
-        if (standbyToClose != null && svc != null && !svc.matchesPreference(standbyToClose.reach, hostRelay)) {
-            synchronized(lock) {
-                if (standby === standbyToClose) standby = null
+        val preferred = resolvePreferredOrigin(
+            svc = snap.svc,
+            hostId = snap.hostId,
+            hostRelay = snap.hostRelay,
+            includeOfficial = snap.includeOfficial,
+            routePref = snap.routePref,
+            main = snap.main,
+        )
+        val standbyToClose: AsideConnection? = synchronized(lock) {
+            val currentStandby = standby ?: return@synchronized null
+            val standbyOrigin = (currentStandby.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
+            val routeMismatch = when (snap.routePref) {
+                HostRelayPreference.AUTO -> false
+                HostRelayPreference.OWN -> {
+                    val ownUrl = snap.hostRelay?.ownEndpoint(snap.main) { isOfficialOrigin(it, snap.main) }?.url
+                        ?.let { Relay.origin(it) ?: it }
+                    ownUrl != null && standbyOrigin != ownUrl
+                }
+                HostRelayPreference.OFFICIAL -> {
+                    snap.includeOfficial && standbyOrigin != null && !onKettuRelay(currentStandby.reach)
+                }
             }
-            standbyToClose.close()
+            val shouldRotate = routeMismatch || (preferred != null && standbyOrigin != preferred)
+            if (shouldRotate) {
+                standby = null
+                currentStandby
+            } else {
+                null
+            }
         }
+        standbyToClose?.close()
         var shouldRejoin = false
         synchronized(lock) {
             val active = session ?: return
@@ -2446,11 +3004,15 @@ class RemoteChannel private constructor(
         }
     }
 
-    private suspend fun onRegionDrained(origin: String) {
-        relay?.regions?.drained(origin)
+    private suspend fun onRegionDrained(origin: String, isOwn: Boolean = false) {
+        if (isOwn) {
+            relay?.regions?.failed(origin)
+        } else {
+            relay?.regions?.drained(origin)
+        }
         val toClose = ArrayList<AsideConnection>()
         val isCurrentOnOrigin = synchronized(lock) {
-            times.failed(HostReach.Relay(origin, null).pathKey)
+            times.failed(HostReach.Relay(origin, null, own = isOwn).pathKey)
             for (kept in listOfNotNull(aside, standby)) {
                 val r = kept.reach as? HostReach.Relay
                 if (r?.origin == origin) toClose.add(kept)
@@ -2497,9 +3059,41 @@ class RemoteChannel private constructor(
         sendJsonLocked(ackMessage(receivedCount))
     }
 
+    private fun isPingPendingLocked(): Boolean {
+        val pinged = pingedAtMs ?: return false
+        return heardAtMs < pinged
+    }
+
+    private fun activeWaitingQuietMsLocked(active: ActiveSession): Long =
+        if (active.reach.isRelay) timing.relayWaitingQuietMs else timing.waitingQuietMs
+
+    private fun activeWaitingAnswerMsLocked(active: ActiveSession): Long =
+        if (active.reach.isRelay) timing.relayWaitingAnswerMs else timing.waitingAnswerMs
+
+    private fun activeEarlyCompareLimitMsLocked(
+        active: ActiveSession,
+        waiting: Boolean,
+        answerLimitMs: Long,
+    ): Long? {
+        if (!waiting || !active.reach.isRelay) return null
+        val early = timing.relayWaitingEarlyCompareMs
+        return if (early > 0L && early < answerLimitMs) early else null
+    }
+
+    private fun nextPingAtMsLocked(active: ActiveSession, waiting: Boolean): Long {
+        val idleAt = heardAtMs + timing.quietMs
+        if (!waiting) return idleAt
+        val base = waitingSinceMs?.let { maxOf(heardAtMs, it) } ?: heardAtMs
+        return minOf(idleAt, base + activeWaitingQuietMsLocked(active))
+    }
+
     private fun startKeepAliveLocked(connId: Int) {
         heardAtMs = nowMonotonicMs()
         pingedAtMs = null
+        pingAnswerLimitMs = null
+        pingEarlyCompareLimitMs = null
+        pingEarlyCompared = false
+        waitingSinceMs = null
         scheduleAliveLocked(connId, heardAtMs + timing.quietMs)
     }
 
@@ -2522,28 +3116,59 @@ class RemoteChannel private constructor(
     private fun checkAliveLocked(connId: Int, now: Long, late: Boolean): Long? {
         val active = session
         if (connectionId != connId || active == null) return null
-        val waiting = fastProbeActive || awaitsAnswerLocked()
-        val quietFor = if (waiting) timing.waitingQuietMs else timing.quietMs
-        val answerIn = if (waiting) timing.waitingAnswerMs else timing.answerMs
+        val waiting = awaitsAnswerLocked()
+        if (!waiting) waitingSinceMs = null
+        val fast = fastProbeActive
+        val answerIn = pingAnswerLimitMs ?: when {
+            fast -> timing.waitingAnswerMs
+            waiting -> activeWaitingAnswerMsLocked(active)
+            else -> timing.answerMs
+        }
         val pinged = pingedAtMs
         val next: Long = when {
             pinged != null && heardAtMs < pinged && !late -> {
-                if (now - pinged >= answerIn) {
+                val elapsed = now - pinged
+                if (elapsed >= answerIn) {
                     active.transport.close()
                     aliveDueMs = null
+                    pingAnswerLimitMs = null
+                    pingEarlyCompareLimitMs = null
+                    pingEarlyCompared = false
                     return null
                 }
-                pinged + answerIn
+                val earlyLimit = pingEarlyCompareLimitMs
+                if (earlyLimit != null && !pingEarlyCompared && elapsed >= earlyLimit) {
+                    pingEarlyCompared = true
+                    earlyCompareConnectionId = connId
+                    compareSoonLocked(0L)
+                }
+                if (earlyLimit != null && !pingEarlyCompared) {
+                    pinged + earlyLimit
+                } else {
+                    pinged + answerIn
+                }
             }
-            (now - heardAtMs) < quietFor && !late -> {
+            !late && now < nextPingAtMsLocked(active, waiting || fast) -> {
                 pingedAtMs = null
-                heardAtMs + quietFor
+                pingAnswerLimitMs = null
+                pingEarlyCompareLimitMs = null
+                pingEarlyCompared = false
+                nextPingAtMsLocked(active, waiting || fast)
             }
             else -> {
+                val limit = when {
+                    fast -> timing.waitingAnswerMs
+                    waiting -> activeWaitingAnswerMsLocked(active)
+                    else -> timing.answerMs
+                }
+                val early = if (fast) null else activeEarlyCompareLimitMsLocked(active, waiting, limit)
                 pingedAtMs = now
                 pingSentAtMs = now
+                pingAnswerLimitMs = limit
+                pingEarlyCompareLimitMs = early
+                pingEarlyCompared = false
                 sendJsonLocked(pingMessage())
-                now + answerIn
+                now + (early ?: limit)
             }
         }
         aliveDueMs = next
@@ -2554,29 +3179,41 @@ class RemoteChannel private constructor(
         val active = session ?: return
         val now = nowMonotonicMs()
         if (fast) fastProbeActive = true
-        val answerIn = if (fast || fastProbeActive || awaitsAnswerLocked()) timing.waitingAnswerMs else timing.answerMs
+        val waiting = awaitsAnswerLocked()
+        val limit = when {
+            fast || fastProbeActive -> timing.waitingAnswerMs
+            waiting -> activeWaitingAnswerMsLocked(active)
+            else -> timing.answerMs
+        }
+        val early = if (fast || fastProbeActive) null else activeEarlyCompareLimitMsLocked(active, waiting, limit)
         val existing = pingedAtMs
-        if (existing != null) {
-            if (heardAtMs < existing && (now - existing) >= answerIn) {
+        if (existing != null && heardAtMs < existing) {
+            if ((now - existing) >= limit) {
                 active.transport.close()
                 aliveDueMs = null
+                pingAnswerLimitMs = null
+                pingEarlyCompareLimitMs = null
+                pingEarlyCompared = false
                 return
             }
-            if (heardAtMs < existing) {
-                if (fast) {
-                    val tightenedDue = existing + answerIn
-                    val currentDue = aliveDueMs
-                    if (currentDue == null || tightenedDue < currentDue) {
-                        scheduleAliveLocked(connectionId, tightenedDue)
-                    }
+            if (fast) {
+                pingAnswerLimitMs = limit
+                pingEarlyCompareLimitMs = null
+                val tightenedDue = minOf(now + limit, existing + limit)
+                val currentDue = aliveDueMs
+                if (currentDue == null || tightenedDue < currentDue) {
+                    scheduleAliveLocked(connectionId, tightenedDue)
                 }
-                return
             }
+            return
         }
         pingedAtMs = now
         pingSentAtMs = now
+        pingAnswerLimitMs = limit
+        pingEarlyCompareLimitMs = early
+        pingEarlyCompared = false
         sendJsonLocked(pingMessage())
-        scheduleAliveLocked(connectionId, now + answerIn)
+        scheduleAliveLocked(connectionId, now + (early ?: limit))
     }
 
     private fun awaitsAnswerLocked(): Boolean =
@@ -2584,8 +3221,11 @@ class RemoteChannel private constructor(
 
     private fun expectAnswerLocked() {
         val active = session ?: return
-        if (active.version < KEEPALIVE_VERSION || pingedAtMs != null || !awaitsAnswerLocked()) return
-        val due = nowMonotonicMs() + timing.waitingQuietMs
+        if (active.version < KEEPALIVE_VERSION || !awaitsAnswerLocked()) return
+        val now = nowMonotonicMs()
+        if (waitingSinceMs == null) waitingSinceMs = now
+        if (isPingPendingLocked()) return
+        val due = nextPingAtMsLocked(active, waiting = true)
         val existing = aliveDueMs
         if (existing != null && existing <= due) return
         scheduleAliveLocked(connectionId, due)
@@ -2636,6 +3276,7 @@ class RemoteChannel private constructor(
         inFlightByWire.clear()
         uploadsByStream.clear()
         downloadsByStream.clear()
+        waitingSinceMs = null
         val lost = calls.values.filter { it.connectionId != null }.toList()
         for (call in lost) {
             calls.remove(call.id)
@@ -2862,7 +3503,8 @@ class RemoteChannel private constructor(
     private fun onStreamBytesLocked(stream: UInt, data: ByteArray) {
         val download = downloadsByStream[stream] ?: return
         download.buffer.write(data)
-        if (download.buffer.size() > download.expectedSize) {
+        val limit = download.expectedSize ?: MAX_UNKNOWN_STREAM_BYTES
+        if (download.buffer.size() > limit) {
             downloadsByStream.remove(stream)
             calls[download.callId]?.waitingStreams?.remove(stream)
             sendJsonLocked(streamCancelMessage(stream))
@@ -2870,39 +3512,28 @@ class RemoteChannel private constructor(
         }
     }
 
-    private fun onStreamEndLocked(stream: UInt) {
-        val download = downloadsByStream.remove(stream) ?: return
-        val call = calls[download.callId] ?: return
+    private fun onStreamEndLocked(stream: UInt): PendingStreamDecode? {
+        val download = downloadsByStream.remove(stream) ?: return null
+        val call = calls[download.callId] ?: return null
         call.waitingStreams.remove(stream)
-        if (download.buffer.size() != download.expectedSize) {
+        if (download.expectedSize != null && download.buffer.size() != download.expectedSize) {
             finishCallLocked(download.callId, Result.failure(brokenStreamError()))
-            return
+            return null
         }
-        when (val kind = download.kind) {
+        return when (val kind = download.kind) {
             DownloadKind.Field -> {
                 call.receivedStreams[stream] = download.buffer.toByteArray()
                 if (call.waitingStreams.isEmpty()) {
                     val filled = fillStreamRefs(call.pendingResult ?: JsonNull, call.receivedStreams)
                     finishCallLocked(download.callId, Result.success(filled))
                 }
+                null
             }
-            is DownloadKind.Response -> {
-                val parsed = runCatching {
-                    val raw = download.buffer.toByteArray()
-                    val jsonBytes = if (kind.deflated) RawDeflate.inflate(raw, NoiseChannel.MAX_MESSAGE) else raw
-                    val text = Charsets.UTF_8.newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(jsonBytes))
-                        .toString()
-                    KettuJson.parseToJsonElement(text)
-                }.getOrNull()
-                if (parsed == null) {
-                    finishCallLocked(download.callId, Result.failure(brokenStreamError()))
-                } else {
-                    finishCallLocked(download.callId, Result.success(parsed))
-                }
-            }
+            is DownloadKind.Response -> PendingStreamDecode(
+                callId = download.callId,
+                raw = download.buffer.toByteArray(),
+                deflated = kind.deflated,
+            )
         }
     }
 
@@ -2944,6 +3575,7 @@ class RemoteChannel private constructor(
                 sendJsonLocked(streamCancelMessage(sid))
             }
         }
+        if (!awaitsAnswerLocked()) waitingSinceMs = null
         if (result.isSuccess) {
             call.deferred.complete(result.getOrNull())
         } else {
@@ -2998,6 +3630,11 @@ class RemoteChannel private constructor(
         keepAliveJob = null
         aliveDueMs = null
         pingedAtMs = null
+        pingAnswerLimitMs = null
+        pingEarlyCompareLimitMs = null
+        pingEarlyCompared = false
+        waitingSinceMs = null
+        earlyCompareConnectionId = null
         ackTimerJob?.cancel()
         ackTimerJob = null
         unackedCount = 0
@@ -3056,10 +3693,21 @@ class RemoteChannel private constructor(
             },
         )
         _hostState.value = _host
+        _welcomeState.value = welcome
         if (welcome.deviceName != null) {
             emitMessage(ChannelMessage.DeviceName(welcome.deviceName))
         }
         keepLocked()
+    }
+
+    /** 在本端通过 `account.attach` 成功为 daemon 挂载账号后，同步更新本地主机与 Welcome 快照。 */
+    fun markDaemonAccountAttached(accountId: String) {
+        synchronized(lock) {
+            _host = _host.copy(accountId = accountId)
+            _hostState.value = _host
+            _welcomeState.value = _welcomeState.value?.copy(account = accountId)
+            keepLocked()
+        }
     }
 
     private fun rememberAddressesLocked(addresses: List<DirectAddress>, currentDirect: DirectAddress?) {
@@ -3260,15 +3908,18 @@ class RemoteChannel private constructor(
             return value.toUInt()
         }
 
-        private fun parseStreamRef(obj: JsonObject): Pair<UInt, Int>? {
-            if (obj.size != 2) return null
+        private const val MAX_UNKNOWN_STREAM_BYTES = 512 * 1024 * 1024
+
+        private fun parseStreamRef(obj: JsonObject): Pair<UInt, Int?>? {
+            if (obj.size != 1 && obj.size != 2) return null
             val stream = parseStreamId(obj["\$stream"]) ?: return null
+            if (obj.size == 1) return stream to null
             val size = obj["size"]?.primOrNull()?.takeIf { !it.isString }?.intOrNull ?: return null
             if (size < 0) return null
             return stream to size
         }
 
-        private fun findStreamRefs(element: JsonElement): List<Pair<UInt, Int>> = when (element) {
+        private fun findStreamRefs(element: JsonElement): List<Pair<UInt, Int?>> = when (element) {
             is JsonObject -> {
                 val ref = parseStreamRef(element)
                 if (ref != null) listOf(ref) else element.values.flatMap { findStreamRefs(it) }

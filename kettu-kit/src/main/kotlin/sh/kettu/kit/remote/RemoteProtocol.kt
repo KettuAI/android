@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import sh.kettu.kit.account.DaemonClientInfo
 import sh.kettu.kit.core.arr
 import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.int
@@ -36,6 +37,9 @@ const val KEEPALIVE_VERSION: Int = 3
 /** 主机侧设备名称最大长度（按 Unicode 标量数计算）。 */
 const val MAX_DEVICE_NAME: Int = 64
 
+/** 智能体自定义名称最大长度（按 Unicode 码点计数，与宿主 `AGENT_NAME_CHARS` 一致）。 */
+const val MAX_AGENT_NAME: Int = 40
+
 /** hello 扩展特性：通过 `sessions.blob` 按哈希拉取线程图片，避免快照携带大块图片字节。 */
 const val IMAGE_REFS_FEATURE: String = "image-refs"
 
@@ -56,6 +60,49 @@ const val STANDBY_FEATURE: String = "standby"
 
 /** welcome 扩展特性：主机支持通道二进制字节流传输。 */
 const val BYTES_FEATURE: String = "bytes"
+
+/** welcome 扩展特性：仅 daemon 主机声明，支持经加密通道接收 `account.attach` 代签发凭证。 */
+const val ACCOUNT_ATTACH_FEATURE: String = "account-attach"
+
+/** 仅 daemon 主机在 welcome 中附带的元数据，用于判定纯自建中继豁免与账号挂载。 */
+data class WelcomeDaemon(
+    val ownRelayOnly: Boolean,
+    val clientInfo: DaemonClientInfo,
+) {
+    companion object {
+        fun fromJson(json: JsonElement?): WelcomeDaemon? {
+            val obj = json as? JsonObject ?: return null
+            val ownRelayOnly = obj.bool("ownRelayOnly") ?: return null
+            val info = obj.obj("clientInfo") ?: return null
+            if (info.str("kind") != "daemon") return null
+            val name = info.str("name")?.takeIf { it.isNotEmpty() && it.length <= 100 } ?: return null
+            val os = info.str("os")?.takeIf { it.isNotEmpty() && it.length <= 64 } ?: return null
+            val arch = info.str("arch")?.takeIf { it.isNotEmpty() && it.length <= 64 } ?: return null
+            val versionElem = info["version"]
+            val version: String? = when (versionElem) {
+                null, kotlinx.serialization.json.JsonNull -> null
+                is JsonPrimitive -> if (versionElem.isString && versionElem.content.length in 1..64) versionElem.content else return null
+                else -> return null
+            }
+            val userElem = info["user"]
+            val user: String? = when (userElem) {
+                null, kotlinx.serialization.json.JsonNull -> null
+                is JsonPrimitive -> if (userElem.isString && userElem.content.length in 1..64) userElem.content else return null
+                else -> return null
+            }
+            return WelcomeDaemon(
+                ownRelayOnly = ownRelayOnly,
+                clientInfo = DaemonClientInfo(
+                    name = name,
+                    os = os,
+                    arch = arch,
+                    version = version,
+                    user = user,
+                ),
+            )
+        }
+    }
+}
 
 /** 单个二进制上传流的最大体积（20 MiB）。 */
 const val MAX_UPLOAD_BYTES: Int = 20 * 1024 * 1024
@@ -153,10 +200,12 @@ data class Welcome(
     val terminal: Boolean,
     val addresses: List<DirectAddress>,
     val relay: HostRelay?,
+    val deviceId: String? = null,
     val deviceName: String?,
     val resume: String?,
     val resumed: Int?,
     val account: String? = null,
+    val daemon: WelcomeDaemon? = null,
 ) {
     companion object {
         /** 解析主机发来的 `welcome` JSON，不符合协议规范返回 null。 */
@@ -176,8 +225,11 @@ data class Welcome(
             val terminal = json.bool("terminal") ?: false
             val addresses = parseAddresses(json.obj("addresses") ?: (json as? JsonObject)?.get("addresses"))
             val relay = HostRelay.fromJson((json as? JsonObject)?.get("relay"))
-            val deviceName = json.obj("device")?.str("name")
+            val deviceObj = json.obj("device")
+            val deviceId = deviceObj?.str("id")?.takeIf { it.isNotEmpty() }
+            val deviceName = deviceObj?.str("name")
             val account = json.str("account")?.takeIf { isAccountId(it) }
+            val daemon = WelcomeDaemon.fromJson((json as? JsonObject)?.get("daemon"))
 
             val resumeToken: String?
             val resumedRequest: Int?
@@ -198,10 +250,12 @@ data class Welcome(
                 terminal = terminal,
                 addresses = addresses,
                 relay = relay,
+                deviceId = deviceId,
                 deviceName = deviceName,
                 resume = resumeToken,
                 resumed = resumedRequest,
                 account = account,
+                daemon = daemon,
             )
         }
 
@@ -348,6 +402,37 @@ fun normalizedDeviceName(text: String): String? {
         sb.appendCodePoint(cp)
     }
     return sb.toString()
+}
+
+/**
+ * 校验并规整智能体名称（与宿主 `agentName` 规则 1:1 对齐）：
+ * 剔除控制字符并去除首尾 JS 空白；为空或超过最大码点数时返回 null（不静默截断）。
+ */
+fun normalizedAgentName(text: String, maxLength: Int = MAX_AGENT_NAME): String? {
+    val trimmed = trimmedNonControlCodePoints(text)
+    if (trimmed.isEmpty() || trimmed.size > maxLength) return null
+    val sb = StringBuilder(trimmed.size)
+    for (cp in trimmed) {
+        sb.appendCodePoint(cp)
+    }
+    return sb.toString()
+}
+
+/** 判断智能体名称去除控制字符和首尾空白后是否超出最大字符数上限。 */
+fun isAgentNameTooLong(text: String, maxLength: Int = MAX_AGENT_NAME): Boolean =
+    trimmedNonControlCodePoints(text).size > maxLength
+
+private fun trimmedNonControlCodePoints(text: String): List<Int> {
+    val kept = ArrayList<Int>(text.length)
+    var i = 0
+    while (i < text.length) {
+        val cp = text.codePointAt(i)
+        i += Character.charCount(cp)
+        if (cp >= 0x20 && cp != 0x7f) {
+            kept.add(cp)
+        }
+    }
+    return trimJsSpace(kept)
 }
 
 private fun trimJsSpace(codePoints: List<Int>): List<Int> {

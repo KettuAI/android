@@ -1,5 +1,6 @@
 package sh.kettu.android.theme
 
+import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.LinearGradient
@@ -107,6 +108,15 @@ fun KettuAppIcon.previewDrawableRes(): Int = when (this) {
     KettuAppIcon.OrangeFlat -> R.drawable.app_icon_preview_orange_flat
     KettuAppIcon.InkSheets -> R.drawable.app_icon_preview_ink_sheets
     KettuAppIcon.PaperSheets -> R.drawable.app_icon_preview_paper_sheets
+    KettuAppIcon.OrigamiKettu -> R.drawable.app_icon_preview_origami_kettu
+    KettuAppIcon.OrigamiWarm -> R.drawable.app_icon_preview_origami_warm
+    KettuAppIcon.OrigamiOrange -> R.drawable.app_icon_preview_origami_orange
+    KettuAppIcon.OrigamiInk -> R.drawable.app_icon_preview_origami_ink
+    KettuAppIcon.OrigamiPaper -> R.drawable.app_icon_preview_origami_paper
+    KettuAppIcon.OrigamiNight -> R.drawable.app_icon_preview_origami_night
+    KettuAppIcon.OrigamiSage -> R.drawable.app_icon_preview_origami_sage
+    KettuAppIcon.OrigamiIndigo -> R.drawable.app_icon_preview_origami_indigo
+    KettuAppIcon.OrigamiRose -> R.drawable.app_icon_preview_origami_rose
 }
 
 /**
@@ -186,19 +196,21 @@ fun HostSystemIcon(
         return
     }
     val path = remember(key) { HostVectorPaths.of(key) }
+    val matrix = remember { Matrix() }
+    val paint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+    }
     val pad = if (key == "Windows") 3.2f else 2.4f
     val argb = tint.toArgb()
     Canvas(modifier = modifier.size(size)) {
         val vbW = 24f + 2f * pad
         val scale = min(this.size.width, this.size.height) / vbW
-        val matrix = Matrix().apply {
-            postTranslate(pad, pad)
-            postScale(scale, scale)
-        }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = argb
-        }
+        matrix.reset()
+        matrix.postTranslate(pad, pad)
+        matrix.postScale(scale, scale)
+        paint.color = argb
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             native.save()
@@ -233,7 +245,7 @@ private object HostVectorPaths {
  * 规范化 SVG 路径中 `a`/`A` 椭圆弧命令的紧凑标志位（如 `00`、`01`、`10`、`11` 后紧贴坐标），
  * 解决 AndroidX `PathParser` 不支持无分隔弧线标志导致越界或解析失败的问题。
  */
-private fun normalizeSvgArcFlags(d: String): String {
+internal fun normalizeSvgArcFlags(d: String): String {
     if (!d.contains('a') && !d.contains('A')) return d
     val out = StringBuilder(d.length + 24)
     val n = d.length
@@ -327,7 +339,7 @@ private fun normalizeSvgArcFlags(d: String): String {
     return out.toString()
 }
 
-private fun parseSvgPathSafe(d: String): Path = runCatching {
+internal fun parseSvgPathSafe(d: String): Path = runCatching {
     PathParser.createPathFromPathData(normalizeSvgArcFlags(d))
 }.getOrNull() ?: Path()
 
@@ -385,9 +397,13 @@ data class MarkArt(
     val mono: List<MarkLayer>,
 )
 
-private val agentMarkCache = ConcurrentHashMap<String, ImageBitmap>()
+private class CachedAgentMark(val bitmap: Bitmap) {
+    val imageBitmap: ImageBitmap by lazy(LazyThreadSafetyMode.PUBLICATION) { bitmap.asImageBitmap() }
+}
 
-/** 将 SVG [a,b,c,d,e,f] 仿射矩阵转换为 Android Matrix。 */
+private val agentMarkCache = ConcurrentHashMap<String, CachedAgentMark>()
+
+/** Converts an SVG [a,b,c,d,e,f] affine matrix into an Android [Matrix]. */
 private fun svgMatrix(m: FloatArray?): Matrix {
     val matrix = Matrix()
     if (m != null && m.size == 6) {
@@ -396,15 +412,31 @@ private fun svgMatrix(m: FloatArray?): Matrix {
     return matrix
 }
 
-/** 离屏光栅化并缓存 Agent 标志，避免列表滚动时每帧执行渐变/模糊/裁切绘制。 */
-private fun rasterizeAgentMark(
+/**
+ * Offscreen-rasterizes and caches an official bundled harness vector mark from [AgentMarkArt].
+ * Returns null if the harness has no bundled vector mark.
+ */
+fun rasterizeAgentMarkBitmap(
+    agentId: String,
+    pxSize: Int,
+    isDark: Boolean,
+    mono: Boolean,
+    inkArgb: Int,
+): Bitmap? {
+    val harness = agentId.substringBefore("~")
+    val art = AgentMarkArt.of(harness) ?: return null
+    return rasterizeAgentMarkCached(harness, art, pxSize, isDark, mono, inkArgb).bitmap
+}
+
+/** Offscreen-rasterizes and caches an agent mark in a single shared cache for Compose and notifications. */
+private fun rasterizeAgentMarkCached(
     harness: String,
     art: MarkArt,
     pxSize: Int,
     isDark: Boolean,
     mono: Boolean,
     inkArgb: Int,
-): ImageBitmap {
+): CachedAgentMark {
     val key = "$harness|$pxSize|$isDark|$mono|${if (mono) inkArgb else 0}"
     return agentMarkCache.getOrPut(key) {
         val safePx = max(8, pxSize)
@@ -506,9 +538,18 @@ private fun rasterizeAgentMark(
             canvas.drawPath(path, paint)
             canvas.restore()
         }
-        bitmap.asImageBitmap()
+        CachedAgentMark(bitmap)
     }
 }
+
+private fun rasterizeAgentMark(
+    harness: String,
+    art: MarkArt,
+    pxSize: Int,
+    isDark: Boolean,
+    mono: Boolean,
+    inkArgb: Int,
+): ImageBitmap = rasterizeAgentMarkCached(harness, art, pxSize, isDark, mono, inkArgb).imageBitmap
 
 /** 绘制 Agent 品牌标志（全量 40+ harness 1:1 复刻桌面端与 iOS 端，缺失时回退首字母方块）。 */
 @Composable

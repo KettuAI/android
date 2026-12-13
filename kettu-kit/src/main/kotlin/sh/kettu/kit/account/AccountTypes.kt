@@ -77,7 +77,8 @@ data class AccountProfile(
 data class AccountPlan(
     val id: String,
     val name: String,
-    val maxDevices: Int,
+    /** Null when an active quota grant lifts the device limit. */
+    val maxDevices: Int?,
     val storageBytes: Long,
 )
 
@@ -199,9 +200,14 @@ data class AccountReading(
             if (obj == null) return null
             val id = obj.str("id")?.takeIf { it.isNotEmpty() } ?: return null
             val name = obj.str("name")?.takeIf { it.isNotEmpty() } ?: return null
-            val devices = nonNegativeCount(obj["maxDevices"]) ?: return null
+            val rawDevices = obj["maxDevices"] ?: return null
+            val devices: Int? = if (rawDevices is JsonNull) {
+                null
+            } else {
+                nonNegativeCount(rawDevices)?.toInt() ?: return null
+            }
             val storage = nonNegativeCount(obj["storageBytes"]) ?: return null
-            return AccountPlan(id = id, name = name, maxDevices = devices.toInt(), storageBytes = storage)
+            return AccountPlan(id = id, name = name, maxDevices = devices, storageBytes = storage)
         }
 
         private fun parseUsage(obj: JsonObject?): AccountUsage? {
@@ -222,12 +228,14 @@ data class AccountClient(
     val version: String?,
     val lastUsedAtMs: Long?,
     val current: Boolean,
+    val arch: String? = null,
 ) {
     enum class Kind(val rawValue: String) {
         DESKTOP("desktop"),
         DAEMON("daemon"),
         IOS("ios"),
         ANDROID("android"),
+        HARMONYOS("harmonyos"),
         WEB("web");
 
         companion object {
@@ -249,9 +257,10 @@ data class AccountClient(
                 kind = Kind.fromRawValue(json.str("kind")),
                 name = name,
                 os = json.str("os") ?: "",
-                version = json.str("version"),
+                version = json.str("version")?.takeIf { it.isNotEmpty() },
                 lastUsedAtMs = json.str("lastUsedAt")?.let { parseIso8601Ms(it) },
                 current = json.bool("current") == true,
+                arch = json.str("arch")?.takeIf { it.isNotEmpty() },
             )
         }
 
@@ -296,13 +305,55 @@ data class TokenSet(
     val accessExpiresAtMs: Long,
 )
 
-/** 账号服务返回的结构化业务错误（携带稳定错误码、HTTP 状态码与可选 reason）。 */
+/** 账号服务返回的结构化业务错误（携带稳定错误码、HTTP 状态码与可选 reason / 设备限额详情）。 */
 class AccountServiceException(
     val code: String,
     override val message: String,
     val status: Int,
     val reason: String? = null,
+    val devices: Int? = null,
+    val maxDevices: Int? = null,
 ) : Exception(message)
+
+/** 代签发 daemon 凭证的请求模式：`NEW` 严格校验设备额度，`EXISTING` 用于存量已配对设备平滑补登。 */
+enum class DaemonDelegationMode(val rawValue: String) {
+    NEW("new"),
+    EXISTING("existing"),
+}
+
+/** daemon 随 Welcome 上报的客户端元数据，用于云端代签发独立设备凭证。 */
+data class DaemonClientInfo(
+    val name: String,
+    val os: String,
+    val arch: String,
+    val version: String?,
+    val user: String? = null,
+) {
+    /** 转为代签发接口所需的 `client_info` JSON 对象。 */
+    fun toJson(): JsonObject {
+        val entries = LinkedHashMap<String, JsonElement>()
+        entries["kind"] = JsonPrimitive("daemon")
+        entries["name"] = JsonPrimitive(name.trim().take(100).ifEmpty { "unknown" })
+        entries["os"] = JsonPrimitive(os.trim().take(40).ifEmpty { "unknown" })
+        entries["arch"] = JsonPrimitive(arch.trim().take(40).ifEmpty { "unknown" })
+        entries["version"] = version?.take(40)?.let { JsonPrimitive(it) } ?: JsonNull
+        val trimmedUser = user?.trim()?.take(40)
+        if (!trimmedUser.isNullOrEmpty()) {
+            entries["user"] = JsonPrimitive(trimmedUser)
+        }
+        return JsonObject(entries)
+    }
+}
+
+/** 云端为 daemon 代签发的独立凭证与账号快照（`POST /api/v1/me/clients/daemon`）。 */
+data class DelegatedDaemon(
+    val familyId: String,
+    val accessToken: String,
+    val refreshToken: String,
+    val accessExpiresAtMs: Long,
+    val account: AccountProfile,
+    val subscription: String,
+)
 
 /** 账号服务网络不可达或请求超时异常。 */
 class AccountNetworkException(
@@ -315,6 +366,63 @@ class AccountNotSignedInException : Exception("当前未登录 Kettu 账号")
 
 /** 用户主动取消了网页登录流程。 */
 class SignInCancelledException : Exception("用户取消了登录")
+
+/**
+ * 发送给 `PATCH /api/v1/me/clients/current` 的客户端元数据更新补丁（所有字段均为可选，仅发送规范化后非空的字段）。
+ */
+data class CurrentClientPatch(
+    val name: String? = null,
+    val version: String? = null,
+    val os: String? = null,
+    val arch: String? = null,
+    val deviceId: String? = null,
+)
+
+/**
+ * 客户端元数据字段规范化工具，严格对齐账号服务端 `PATCH /api/v1/me/clients/current` 校验约束：
+ * - 去除首尾空白、控制字符与双向覆盖字符（BiDi override / isolate）；
+ * - 按 UTF-16 代码单元截断且不拆分代理对（`name` 上限 64，`version`/`os`/`arch` 上限 40）；
+ * - `deviceId` 需满足 16..64 位 ASCII 字母/数字/连字符/下划线。
+ */
+object AccountClientMetadata {
+    const val MAX_PATCH_NAME: Int = 64
+    const val MAX_FIELD: Int = 40
+
+    private val DEVICE_ID_REGEX = Regex("^[A-Za-z0-9_-]{16,64}$")
+
+    /** 规范化客户端展示名；剔除非法字符后若为空则返回 null。 */
+    fun normalizeClientName(name: String?): String? = normalizeText(name, MAX_PATCH_NAME)
+
+    /** 规范化短元数据字段（`version` / `os` / `arch`）；剔除非法字符后若为空则返回 null。 */
+    fun normalizeClientField(value: String?): String? = normalizeText(value, MAX_FIELD)
+
+    /** 校验并规范化安装级 `deviceId`；缺失或格式不合法时返回 null。 */
+    fun normalizeDeviceId(value: String?): String? {
+        val trimmed = value?.trim() ?: return null
+        return trimmed.takeIf { DEVICE_ID_REGEX.matches(it) }
+    }
+
+    private fun isDisallowedCodePoint(cp: Int): Boolean =
+        Character.getType(cp) == Character.CONTROL.toInt() ||
+            cp in 0x202A..0x202E ||
+            cp in 0x2066..0x2069
+
+    private fun normalizeText(raw: String?, maxUtf16Length: Int): String? {
+        val trimmed = raw?.trim() ?: return null
+        if (trimmed.isEmpty()) return null
+        val sb = StringBuilder(minOf(trimmed.length, maxUtf16Length))
+        var i = 0
+        while (i < trimmed.length) {
+            val cp = trimmed.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            i += charCount
+            if (isDisallowedCodePoint(cp)) continue
+            if (sb.length + charCount > maxUtf16Length) break
+            sb.appendCodePoint(cp)
+        }
+        return sb.toString().trim().takeIf { it.isNotEmpty() }
+    }
+}
 
 /**
  * 账号设备管理页面展示的本机客户端信息，按服务端字段长度限制自动裁剪。

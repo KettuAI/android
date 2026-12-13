@@ -264,16 +264,33 @@ object BiometricHelper {
     }
 }
 
-/** 6 款品牌应用图标枚举及动态切换器（对应 iOS AppIcon 切换）。 */
-enum class KettuAppIcon(val key: String, val label: String, val aliasName: String) {
+/** Selectable launcher app icon variants across the Classic and Origami sets. */
+enum class KettuAppIcon(
+    val key: String,
+    val label: String,
+    val aliasName: String,
+    val isOrigami: Boolean = false,
+) {
     Default("kettu", "Kettu", "sh.kettu.android.launcher.DefaultIcon"),
     Ink("ink", "Ink", "sh.kettu.android.launcher.InkIcon"),
     Paper("paper", "Paper", "sh.kettu.android.launcher.PaperIcon"),
     OrangeFlat("orange-flat", "Orange Flat", "sh.kettu.android.launcher.OrangeFlatIcon"),
     InkSheets("ink-sheets", "Ink Sheets", "sh.kettu.android.launcher.InkSheetsIcon"),
-    PaperSheets("paper-sheets", "Paper Sheets", "sh.kettu.android.launcher.PaperSheetsIcon");
+    PaperSheets("paper-sheets", "Paper Sheets", "sh.kettu.android.launcher.PaperSheetsIcon"),
+    OrigamiKettu("origami-kettu", "Origami Kettu", "sh.kettu.android.launcher.OrigamiKettuIcon", true),
+    OrigamiWarm("origami-warm", "Origami Warm", "sh.kettu.android.launcher.OrigamiWarmIcon", true),
+    OrigamiOrange("origami-orange", "Origami Orange", "sh.kettu.android.launcher.OrigamiOrangeIcon", true),
+    OrigamiInk("origami-ink", "Origami Ink", "sh.kettu.android.launcher.OrigamiInkIcon", true),
+    OrigamiPaper("origami-paper", "Origami Paper", "sh.kettu.android.launcher.OrigamiPaperIcon", true),
+    OrigamiNight("origami-night", "Origami Night", "sh.kettu.android.launcher.OrigamiNightIcon", true),
+    OrigamiSage("origami-sage", "Origami Sage", "sh.kettu.android.launcher.OrigamiSageIcon", true),
+    OrigamiIndigo("origami-indigo", "Origami Indigo", "sh.kettu.android.launcher.OrigamiIndigoIcon", true),
+    OrigamiRose("origami-rose", "Origami Rose", "sh.kettu.android.launcher.OrigamiRoseIcon", true);
 
     companion object {
+        val classicEntries: List<KettuAppIcon> = entries.filterNot { it.isOrigami }
+        val origamiEntries: List<KettuAppIcon> = entries.filter { it.isOrigami }
+
         fun fromKey(key: String?): KettuAppIcon = entries.firstOrNull { it.key == key } ?: Default
     }
 }
@@ -302,7 +319,15 @@ object AppIconSwitcher {
                 PackageManager.DONT_KILL_APP,
             )
         }
+        AppShortcutsController.refreshForActiveLauncherIcon(context)
     }
+}
+
+/** Visual privacy cover state matching iOS `AppLock.Cover`. */
+enum class AppLockCover {
+    CLEAR,
+    BLURRED,
+    LOCKED,
 }
 
 /**
@@ -331,6 +356,14 @@ class AppLockController(context: Context) {
 
     private val _obscured = MutableStateFlow(false)
     val obscured: StateFlow<Boolean> = _obscured.asStateFlow()
+
+    /** Current visual cover state (`LOCKED` takes precedence over multitasking `BLURRED`). */
+    val cover: AppLockCover
+        get() = when {
+            _locked.value -> AppLockCover.LOCKED
+            _obscured.value -> AppLockCover.BLURRED
+            else -> AppLockCover.CLEAR
+        }
 
     private var leftForegroundAtMs: Long = 0L
     private var authenticatingInternal = false
@@ -389,10 +422,22 @@ class AppLockController(context: Context) {
     }
 
     fun verifySensitiveAction(activity: FragmentActivity, title: String, onVerified: () -> Unit) {
-        authenticatingInternal = true
-        BiometricHelper.authenticate(activity, title) { ok ->
-            authenticatingInternal = false
+        confirmSensitiveAction(activity = activity, title = title) { ok ->
             if (ok) onVerified()
+        }
+    }
+
+    /** Prompts biometric or device credential authentication and delivers both approval and cancellation. */
+    fun confirmSensitiveAction(
+        activity: FragmentActivity,
+        title: String,
+        subtitle: String? = null,
+        onResult: (Boolean) -> Unit,
+    ) {
+        authenticatingInternal = true
+        BiometricHelper.authenticate(activity, title, subtitle) { ok ->
+            authenticatingInternal = false
+            onResult(ok)
         }
     }
 
@@ -499,12 +544,14 @@ class CrashReports(context: Context) {
         includeLog: Boolean = true,
         includeCrash: Boolean = false,
         deviceFacts: Map<String, String> = defaultDeviceFacts(),
+        screenshots: List<DiagnosticScreenshot> = emptyList(),
     ): ByteArray = packDiagnosticBundle(
         deviceFacts = deviceFacts,
         logFile = logFile,
         crashFile = crashFile,
         includeLog = includeLog,
         includeCrash = includeCrash,
+        screenshots = screenshots,
     )
 
     companion object {
@@ -528,7 +575,8 @@ class CrashReports(context: Context) {
 /**
  * Packs an Android diagnostic report archive in memory.
  * Always writes `device.json` so the ZIP begins with a local file header (`PK\x03\x04`)
- * and passes `/api/v1/reports` validation even when no log or crash file exists yet.
+ * and passes `/api/v1/reports` validation even when no log, crash, or screenshot exists.
+ * Screenshots are written under `screenshots/screenshot-<n>.<ext>` (at most 4, each `<= 2 MB`).
  */
 internal fun packDiagnosticBundle(
     deviceFacts: Map<String, String>,
@@ -536,7 +584,17 @@ internal fun packDiagnosticBundle(
     crashFile: File?,
     includeLog: Boolean,
     includeCrash: Boolean,
+    screenshots: List<DiagnosticScreenshot> = emptyList(),
 ): ByteArray {
+    val validScreenshots = screenshots
+        .filter { it.bytes.isNotEmpty() }
+        .take(MAX_REPORT_SCREENSHOTS)
+    for (shot in validScreenshots) {
+        require(shot.bytes.size <= MAX_REPORT_SCREENSHOT_BYTES) {
+            "Screenshot attachment exceeds $MAX_REPORT_SCREENSHOT_BYTES bytes (${shot.bytes.size})"
+        }
+    }
+
     val out = ByteArrayOutputStream()
     ZipOutputStream(out).use { zos ->
         val deviceJson = buildJsonObject {
@@ -556,6 +614,11 @@ internal fun packDiagnosticBundle(
         if (includeCrash && crashFile != null && crashFile.exists()) {
             zos.putNextEntry(ZipEntry("crash.txt"))
             zos.write(crashFile.readBytes())
+            zos.closeEntry()
+        }
+        validScreenshots.forEachIndexed { index, shot ->
+            zos.putNextEntry(ZipEntry(reportScreenshotEntryPath(index, shot.fileExtension)))
+            zos.write(shot.bytes)
             zos.closeEntry()
         }
     }

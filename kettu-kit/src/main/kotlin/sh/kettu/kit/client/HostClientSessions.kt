@@ -12,16 +12,29 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.binaryUploadRef
 import sh.kettu.kit.core.bytes
 import sh.kettu.kit.core.bool
+import sh.kettu.kit.core.double
+import sh.kettu.kit.core.int
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.BotGrantLevel
+import sh.kettu.kit.model.BotHostProjectMode
+import sh.kettu.kit.model.BotSshAccessDecision
+import sh.kettu.kit.model.BotSshGrantLevel
+import sh.kettu.kit.model.BotTargetAccessDecision
 import sh.kettu.kit.model.ContextEstimates
 import sh.kettu.kit.model.ControlAskEntry
 import sh.kettu.kit.model.ConversationSearch
+import sh.kettu.kit.model.DecisionAnswerKind
+import sh.kettu.kit.model.DecisionAnswerResult
+import sh.kettu.kit.model.DecisionUndoResult
+import sh.kettu.kit.model.DelegateAgentsResult
+import sh.kettu.kit.model.ForkWorktreeMode
 import sh.kettu.kit.model.FormValue
 import sh.kettu.kit.model.GitHubStarState
 import sh.kettu.kit.model.HostRequestEntry
@@ -35,16 +48,23 @@ import sh.kettu.kit.model.OutlineEntry
 import sh.kettu.kit.model.OutlineTitle
 import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.ProjectHooksEntry
+import sh.kettu.kit.model.RemoteDelegationRecord
 import sh.kettu.kit.model.RunningWork
 import sh.kettu.kit.model.ScreenClaims
 import sh.kettu.kit.model.ScreenRequest
+import sh.kettu.kit.model.SessionBranchesResult
 import sh.kettu.kit.model.SessionFind
 import sh.kettu.kit.model.SessionOutputs
 import sh.kettu.kit.model.SessionSnapshot
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SettingsChangeEntry
 import sh.kettu.kit.model.SideChatAgent
+import sh.kettu.kit.model.SshAccessDecision
+import sh.kettu.kit.model.SshAccessLease
+import sh.kettu.kit.model.SshExecDecision
+import sh.kettu.kit.model.SshRolloutDecision
 import sh.kettu.kit.model.SurfaceAccessEntry
+import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.WorktreeInspection
 import java.util.UUID
 
@@ -114,6 +134,113 @@ suspend fun HostClient.idleRelease(): IdleReleaseState = call("sessions.idleRele
 
 suspend fun HostClient.contextEstimates(sessionId: String): ContextEstimates? =
     callNullable("sessions.contextEstimates", buildJsonObject { put("sessionId", sessionId) })
+
+// ----------------------------------------------------------------------------
+// Visual decisions, native branches, worktree fork, auto-continue & delegation
+// ----------------------------------------------------------------------------
+
+/** Answers a visual decision card (`pick`, `revise`, or `none`) via `decisions.answer`. */
+suspend fun HostClient.answerDecision(
+    sessionId: String,
+    entryId: String,
+    kind: DecisionAnswerKind,
+    optionId: String? = null,
+    note: String? = null,
+): DecisionAnswerResult = call(
+    "decisions.answer",
+    buildJsonObject {
+        put("sessionId", sessionId)
+        put("entryId", entryId)
+        put("kind", kind.rawValue)
+        if (!optionId.isNullOrBlank()) put("optionId", optionId)
+        if (!note.isNullOrBlank()) put("note", note)
+    },
+)
+
+/** Undoes the latest decision answer within the grace window via `decisions.undo`. */
+suspend fun HostClient.undoDecision(sessionId: String, entryId: String): DecisionUndoResult =
+    call(
+        "decisions.undo",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+        },
+    )
+
+/** Reads the native conversation branch tree inside a single session (`sessions.branches`). */
+suspend fun HostClient.branches(sessionId: String): SessionBranchesResult =
+    call("sessions.branches", buildJsonObject { put("sessionId", sessionId) })
+
+/** Switches the session's active native branch (`sessions.switchBranch`). */
+suspend fun HostClient.switchBranch(sessionId: String, branchId: String): SessionBranchesResult =
+    call(
+        "sessions.switchBranch",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("branchId", branchId)
+        },
+    )
+
+/** Forks a session up to an optional reply entry, optionally choosing a new or shared worktree (`sessions.fork`). */
+suspend fun HostClient.forkSession(
+    sessionId: String,
+    entryId: String? = null,
+    worktree: ForkWorktreeMode? = null,
+): SessionSummary = call(
+    "sessions.fork",
+    buildJsonObject {
+        put("sessionId", sessionId)
+        if (!entryId.isNullOrBlank()) put("entryId", entryId)
+        if (worktree != null) put("worktree", worktree.rawValue)
+    },
+)
+
+/** Cancels a scheduled auto-continue after a rate limit resets (`sessions.cancelContinue`). */
+suspend fun HostClient.cancelContinue(sessionId: String) {
+    send("sessions.cancelContinue", buildJsonObject { put("sessionId", sessionId) })
+}
+
+/** Reads `lastTurn.continuesAt` for a rate-limited session directly from `sessions.list` JSON. */
+suspend fun HostClient.sessionContinuesAt(sessionId: String): Double? {
+    val raw = channel.request("sessions.list") as? JsonArray ?: return null
+    for (item in raw) {
+        val obj = item as? JsonObject ?: continue
+        if (obj.str("id") == sessionId) {
+            return (obj["lastTurn"] as? JsonObject)?.double("continuesAt")
+        }
+    }
+    return null
+}
+
+/** Lists agents on this host eligible for manual task delegation (`sessions.delegateAgents`). */
+suspend fun HostClient.delegateAgents(sessionId: String): DelegateAgentsResult =
+    call("sessions.delegateAgents", buildJsonObject { put("sessionId", sessionId) })
+
+/** Spawns a delegated child session under [sessionId] on the same host (`sessions.delegate`). */
+suspend fun HostClient.delegate(
+    sessionId: String,
+    agentId: String,
+    content: List<UserContent>,
+    mode: String? = null,
+    title: String? = null,
+    language: String? = null,
+): SessionSummary = call(
+    "sessions.delegate",
+    buildJsonObject {
+        put("sessionId", sessionId)
+        put("agentId", agentId)
+        put("content", ModelJson.encodeToJsonElement(content))
+        if (!mode.isNullOrBlank()) put("mode", mode)
+        if (!title.isNullOrBlank()) put("title", title)
+        if (!language.isNullOrBlank()) put("language", language)
+    },
+)
+
+/** Records a cross-host delegation notice or report in the origin session (`sessions.recordRemoteDelegation`). */
+suspend fun HostClient.recordRemoteDelegation(record: RemoteDelegationRecord): String? {
+    val result = channel.request("sessions.recordRemoteDelegation", record.toJson()) as? JsonObject
+    return result?.str("entryId")
+}
 
 // ----------------------------------------------------------------------------
 // 对话中各类交互卡片的回答（除基础权限外）
@@ -222,6 +349,22 @@ suspend fun HostClient.declineComputerSetup(sessionId: String, entryId: String) 
     })
 }
 
+/** Declines a blocking `request_file_access` permission card from a paired client. */
+suspend fun HostClient.declineFileAccess(sessionId: String, entryId: String) {
+    send("fileAccess.decline", buildJsonObject {
+        put("sessionId", sessionId)
+        put("entryId", entryId)
+    })
+}
+
+/** Dismisses a non-blocking turn-end file access fallback hint card. */
+suspend fun HostClient.dismissFileAccessFallback(sessionId: String, entryId: String) {
+    send("fileAccess.dismissFallback", buildJsonObject {
+        put("sessionId", sessionId)
+        put("entryId", entryId)
+    })
+}
+
 suspend fun HostClient.answerBrowserOrigin(
     sessionId: String,
     entryId: String,
@@ -251,6 +394,136 @@ suspend fun HostClient.answerSettingsChange(
         put("entryId", entryId)
         put("decision", decision.rawValue)
     })
+}
+
+/** Answers an in-session Bot target access card (`sessions.answerBotTargetAccess`). */
+suspend fun HostClient.answerBotTargetAccess(
+    sessionId: String,
+    entryId: String,
+    decision: BotTargetAccessDecision,
+    projectMode: BotHostProjectMode? = null,
+    projectPaths: List<String>? = null,
+    level: BotGrantLevel? = null,
+    registerProject: Boolean? = null,
+) {
+    send(
+        "sessions.answerBotTargetAccess",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("decision", decision.rawValue)
+            if (projectMode != null) put("projectMode", projectMode.rawValue)
+            if (projectPaths != null) {
+                put("projectPaths", JsonArray(projectPaths.map { JsonPrimitive(it) }))
+            }
+            if (level != null) put("level", level.rawValue)
+            if (registerProject == true) put("registerProject", true)
+        },
+    )
+}
+
+/** Answers an in-session Bot managed SSH access card (`sessions.answerBotSshAccess`). */
+suspend fun HostClient.answerBotSshAccess(
+    sessionId: String,
+    entryId: String,
+    decision: BotSshAccessDecision,
+    level: BotSshGrantLevel? = null,
+) {
+    send(
+        "sessions.answerBotSshAccess",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("decision", decision.rawValue)
+            if (level != null) put("level", level.rawValue)
+        },
+    )
+}
+
+/** 响应普通会话中的托管 SSH 访问租约申请卡片（`sessions.answerSshAccess`）。 */
+suspend fun HostClient.answerSshAccess(
+    sessionId: String,
+    entryId: String,
+    decision: SshAccessDecision,
+    durationMinutes: Int? = null,
+) {
+    send(
+        "sessions.answerSshAccess",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("decision", decision.rawValue)
+            // 拒绝决策按协议不携带 durationMinutes 字段
+            if (decision != SshAccessDecision.DENY && durationMinutes != null) {
+                put("durationMinutes", durationMinutes)
+            }
+        },
+    )
+}
+
+/** 响应普通会话中的托管 SSH 命令执行审批卡片（`sessions.answerSshExec`）。 */
+suspend fun HostClient.answerSshExec(
+    sessionId: String,
+    entryId: String,
+    decision: SshExecDecision,
+    canary: Boolean? = null,
+    canaryAlias: String? = null,
+) {
+    send(
+        "sessions.answerSshExec",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("decision", decision.rawValue)
+            // 取消决策按协议不携带试跑相关字段
+            if (decision == SshExecDecision.RUN) {
+                if (canary != null) put("canary", canary)
+                if (!canaryAlias.isNullOrBlank()) put("canaryAlias", canaryAlias)
+            }
+        },
+    )
+}
+
+/** 响应托管 SSH 试跑完成后的全量执行确认卡片（`sessions.answerSshRollout`）。 */
+suspend fun HostClient.answerSshRollout(
+    sessionId: String,
+    entryId: String,
+    decision: SshRolloutDecision,
+) {
+    send(
+        "sessions.answerSshRollout",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("decision", decision.rawValue)
+        },
+    )
+}
+
+/**
+ * 拉取主机上活跃的托管 SSH 访问租约列表（`ssh.listLeases`）。
+ * 若旧版主机尚未实现该接口，安全降级为空列表。
+ */
+suspend fun HostClient.listSshLeases(sessionId: String? = null): List<SshAccessLease> = try {
+    val params = buildJsonObject {
+        if (sessionId != null) put("sessionId", sessionId)
+    }
+    call("ssh.listLeases", params)
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) emptyList() else throw e
+}
+
+/** 撤销单条或全部活跃的托管 SSH 访问租约（`ssh.revokeLease`），返回实际撤销数量。 */
+suspend fun HostClient.revokeSshLease(
+    leaseId: String? = null,
+    all: Boolean? = null,
+): Int {
+    val params = buildJsonObject {
+        if (leaseId != null) put("leaseId", leaseId)
+        if (all != null) put("all", all)
+    }
+    val result = channel.request("ssh.revokeLease", params) as? JsonObject
+    return result?.int("revoked") ?: 0
 }
 
 suspend fun HostClient.undoSettingsChange(sessionId: String, entryId: String) {

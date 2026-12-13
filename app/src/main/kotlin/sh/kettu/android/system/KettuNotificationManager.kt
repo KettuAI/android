@@ -10,13 +10,19 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import sh.kettu.android.R
+import sh.kettu.android.app.KettuApplication
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
+import sh.kettu.android.theme.ThemeSoundManager
+import sh.kettu.kit.model.KettuNotificationSoundScenario
+import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.push.HostAttention
@@ -28,7 +34,10 @@ import java.util.concurrent.ConcurrentHashMap
  * - 授权请求通知带「允许一次」与「拒绝」锁屏快捷按钮
  * - 当存在待处理请求时展示持续性的 Live Updates 进度通知
  */
-class KettuNotificationManager(private val context: Context) {
+class KettuNotificationManager(
+    private val context: Context,
+    private val soundManager: ThemeSoundManager? = null,
+) {
 
     companion object {
         const val CHANNEL_ATTENTION = "kettu_attention"
@@ -37,13 +46,50 @@ class KettuNotificationManager(private val context: Context) {
 
         const val ACTION_ALLOW_ONCE = "sh.kettu.android.action.ALLOW_ONCE"
         const val ACTION_DENY = "sh.kettu.android.action.DENY"
+        const val ACTION_QUESTION_REPLY = "sh.kettu.android.action.QUESTION_REPLY"
+        const val ACTION_QUESTION_CHOICE = "sh.kettu.android.action.QUESTION_CHOICE"
+        const val KEY_QUESTION_REPLY_TEXT = "kettu_question_reply_text"
         const val EXTRA_HOST_ID = "host_id"
         const val EXTRA_SESSION_ID = "session_id"
         const val EXTRA_REQUEST_ID = "request_id"
         const val EXTRA_OPTION_ID = "option_id"
+        const val EXTRA_CHOICE_INDEX = "choice_index"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
+        const val EXTRA_DISCOVERY_HOST_ID = "discovery_host_id"
+        const val EXTRA_DISCOVERY_REQUEST_ID = "discovery_request_id"
 
         private const val LIVE_NOTIFICATION_ID = 90001
+
+        /** 计算指定会话独立通知的稳定 ID，便于快捷操作后精准撤回。 */
+        fun sessionNotificationId(hostId: String, sessionId: String): Int =
+            "$hostId:$sessionId".hashCode()
+
+        /** 构造通知栏 / 流体云展开卡上的「允许一次 / 拒绝」广播 PendingIntent。 */
+        fun quickActionPendingIntent(
+            context: Context,
+            action: String,
+            hostId: String,
+            sessionId: String,
+            requestId: String,
+            optionId: String?,
+            notifId: Int,
+            requestCode: Int,
+        ): PendingIntent {
+            val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+                this.action = action
+                putExtra(EXTRA_HOST_ID, hostId)
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                putExtra(EXTRA_REQUEST_ID, requestId)
+                if (optionId != null) putExtra(EXTRA_OPTION_ID, optionId)
+                putExtra(EXTRA_NOTIFICATION_ID, notifId)
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
 
         /** Opens a session of a computer in Kettu. */
         fun sessionIntent(context: Context, hostId: String, sessionId: String): Intent =
@@ -51,6 +97,14 @@ class KettuNotificationManager(private val context: Context) {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
+            }
+
+        /** Opens Kettu and prioritizes the pending discovery pairing sheet for [hostId]. */
+        fun discoveryIntent(context: Context, hostId: String, requestId: Int? = null): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_DISCOVERY_HOST_ID, hostId)
+                if (requestId != null) putExtra(EXTRA_DISCOVERY_REQUEST_ID, requestId)
             }
     }
 
@@ -60,12 +114,17 @@ class KettuNotificationManager(private val context: Context) {
     private val shown = ConcurrentHashMap<String, Shown>()
     private var waitingSince = 0L
 
+    /** Optional hook invoked when notifications or Live Updates are disabled. */
+    @Volatile
+    var onCancelLiveUpdates: (() -> Unit)? = null
+
     /** Settings > Allow notifications, which every notification of Kettu's follows. */
     var enabled: Boolean
         get() = prefs.getBoolean("notificationsEnabled", true)
         set(value) {
             prefs.edit().putBoolean("notificationsEnabled", value).apply()
             if (!value) {
+                onCancelLiveUpdates?.invoke()
                 KettuKeepAliveService.stop(context)
                 shown.clear()
                 NotificationManagerCompat.from(context).cancelAll()
@@ -78,7 +137,13 @@ class KettuNotificationManager(private val context: Context) {
 
     var liveUpdatesEnabled: Boolean
         get() = prefs.getBoolean("liveUpdatesEnabled", true)
-        set(value) = prefs.edit().putBoolean("liveUpdatesEnabled", value).apply()
+        set(value) {
+            prefs.edit().putBoolean("liveUpdatesEnabled", value).apply()
+            if (!value) {
+                cancelLegacyLiveWaiting()
+                onCancelLiveUpdates?.invoke()
+            }
+        }
 
     /** 是否在有运行中会话或待处理请求且退入后台时按需保持加密长连接。 */
     var keepAliveInBackgroundEnabled: Boolean
@@ -90,7 +155,7 @@ class KettuNotificationManager(private val context: Context) {
             }
         }
 
-    /** 创建通知渠道（Android 8.0+）。 */
+    /** Registers notification channels, isolating the API 36+ promoted channel from the legacy channel. */
     fun ensureChannels() {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val attention = NotificationChannel(
@@ -108,16 +173,83 @@ class KettuNotificationManager(private val context: Context) {
         ).apply {
             description = KettuStrings.t("Finished turns and errors")
         }
-        val live = NotificationChannel(
-            CHANNEL_LIVE,
-            KettuStrings.t("Live updates"),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = KettuStrings.t("Ongoing requests waiting for your answer")
-            setShowBadge(false)
+        val channels = ArrayList<NotificationChannel>(3).apply {
+            add(attention)
+            add(updates)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+                add(
+                    NotificationChannel(
+                        CHANNEL_LIVE,
+                        KettuStrings.t("Live updates"),
+                        NotificationManager.IMPORTANCE_LOW,
+                    ).apply {
+                        description = KettuStrings.t("Ongoing requests waiting for your answer")
+                        setShowBadge(false)
+                    },
+                )
+            }
         }
-        nm.createNotificationChannels(listOf(attention, updates, live))
+        nm.createNotificationChannels(channels)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            LiveUpdatesController.ensureChannel(context)
+        }
         KettuKeepAliveService.ensureChannel(context)
+    }
+
+    /**
+     * Resolves the notification channel ID for [scenario], creating a themed sound channel when
+     * the active theme supplies a custom audio cue and falling back to [defaultChannelId] otherwise.
+     */
+    private fun resolveChannelForScenario(
+        defaultChannelId: String,
+        channelTitle: String,
+        channelDescription: String,
+        importance: Int,
+        scenario: KettuNotificationSoundScenario,
+    ): String {
+        val soundInfo = soundManager?.notificationSoundFor(scenario) ?: return defaultChannelId
+        val (soundUri, tag) = soundInfo
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return defaultChannelId
+        val themedChannelId = "${defaultChannelId}_$tag"
+        if (nm.getNotificationChannel(themedChannelId) == null) {
+            // Prune outdated themed channels for this base channel so settings stay tidy.
+            val prefix = "${defaultChannelId}_kettu-theme-"
+            runCatching {
+                nm.notificationChannels
+                    .filter { it.id.startsWith(prefix) && it.id != themedChannelId }
+                    .forEach { nm.deleteNotificationChannel(it.id) }
+            }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val channel = NotificationChannel(themedChannelId, channelTitle, importance).apply {
+                description = channelDescription
+                setSound(soundUri, attrs)
+                if (importance >= NotificationManager.IMPORTANCE_HIGH) {
+                    enableVibration(true)
+                }
+            }
+            runCatching { nm.createNotificationChannel(channel) }.onFailure {
+                return defaultChannelId
+            }
+        }
+        return themedChannelId
+    }
+
+    /** Returns true on Android 16 (API 36) and later where Promoted Live Updates are supported. */
+    fun supportsPromotedLiveUpdates(): Boolean = LiveUpdatesController.supportsPromotedLiveUpdates()
+
+    /** 检测当前设备的 ColorOS / OxygenOS / realme UI 流体云环境。 */
+    fun oemLiveEnvironment(): OemLiveEnvironment = OemLiveUpdates.detect()
+
+    /** Checks whether Android currently allows promoted live update notifications for Kettu. */
+    fun canPostPromotedNotifications(): Boolean = LiveUpdatesController.canPostPromotedNotifications(context)
+
+    /** Cancels any legacy (API <= 35) waiting Live Update banner. */
+    fun cancelLegacyLiveWaiting() {
+        waitingSince = 0L
+        runCatching { NotificationManagerCompat.from(context).cancel(LIVE_NOTIFICATION_ID) }
     }
 
     fun hasPermission(): Boolean {
@@ -129,9 +261,13 @@ class KettuNotificationManager(private val context: Context) {
     }
 
     /**
-     * A request that waits for the user. Its buttons answer the request the host offered to allow
-     * once; allowing needs an unlocked phone, and is left to the app when the notification hides
-     * what it allows or allowing must be verified first.
+     * A request that waits for the user.
+     * - For permission approvals, buttons follow Android system order: **Deny** first, then
+     *   **Allow once** (requiring unlock). Destructive or biometric-gated approvals withhold Allow
+     *   once and offer **Deny** + **Open**.
+     * - For single non-multi-select questions (either via [questionSpec] or inferred from an
+     *   `Asks:` summary when no permission allow-once is present), exposes concise option names as
+     *   action buttons plus an inline `RemoteInput` text reply that works without unlocking.
      */
     fun showApprovalNotification(
         hostId: String,
@@ -142,7 +278,25 @@ class KettuNotificationManager(private val context: Context) {
         allowOnce: HostAttention.AllowOnce?,
         details: Boolean = true,
         requireBiometricForAllow: Boolean = false,
+        isDestructive: Boolean = false,
+        denyRequestId: String? = allowOnce?.requestId,
+        agentName: String? = null,
+        questionSpec: QuestionNotificationSpec? = null,
     ) {
+        val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
+        if (resolvedDenyId != null) {
+            PendingWidgetApprovalCache.put(
+                CachedPendingApproval(
+                    hostId = hostId,
+                    sessionId = sessionId,
+                    requestId = resolvedDenyId,
+                    allowOptionId = if (isDestructive) null else allowOnce?.optionId,
+                    summary = summary.trim(),
+                    isDestructive = isDestructive,
+                    requireBiometricForAllow = requireBiometricForAllow,
+                ),
+            )
+        }
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
@@ -155,10 +309,18 @@ class KettuNotificationManager(private val context: Context) {
 
         val showsDetails = details && showLockScreenDetails
         val waiting = KettuStrings.t("Waiting for your answer")
-        val title = if (showsDetails) "$sessionTitle · $hostName" else hostName
+        val title = if (showsDetails) sessionTitle.ifBlank { hostName } else hostName
         val body = if (showsDetails) summary else waiting
+        val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+        val attentionChannelId = resolveChannelForScenario(
+            defaultChannelId = CHANNEL_ATTENTION,
+            channelTitle = KettuStrings.t("Needs your answer"),
+            channelDescription = KettuStrings.t("Permission approvals, questions, and plan reviews"),
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            scenario = KettuNotificationSoundScenario.APPROVAL,
+        )
+        val builder = NotificationCompat.Builder(context, attentionChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(title)
             .setContentText(body)
@@ -167,24 +329,152 @@ class KettuNotificationManager(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(contentPi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, hostName, waiting, contentPi))
+            .setPublicVersion(lockScreenVersion(attentionChannelId, hostName, waiting, contentPi))
+            .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
-        if (allowOnce != null) {
-            if (showsDetails && !requireBiometricForAllow) {
-                val allowPi = actionPendingIntent(
-                    ACTION_ALLOW_ONCE, hostId, sessionId, allowOnce.requestId, allowOnce.optionId, notifId, 1,
-                )
-                builder.addAction(
-                    NotificationCompat.Action.Builder(0, KettuStrings.t("Allow once"), allowPi)
-                        .setAuthenticationRequired(true)
-                        .build(),
-                )
+        val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
+            NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, summary)
+        } else {
+            null
+        }
+
+        if (effectiveQuestion != null) {
+            applyQuestionActions(
+                builder = builder,
+                hostId = hostId,
+                sessionId = sessionId,
+                spec = effectiveQuestion,
+                showsDetails = showsDetails,
+                isDestructive = isDestructive,
+                notifId = notifId,
+                contentPi = contentPi,
+            )
+        } else {
+            val permSpec = NotificationReplySupport.resolvePermissionActions(
+                allowOnce = allowOnce,
+                denyRequestId = resolvedDenyId,
+                showsDetails = showsDetails,
+                isDestructive = isDestructive,
+                requireBiometricForAllow = requireBiometricForAllow,
+            )
+            for (actionKind in permSpec.orderedActions) {
+                when (actionKind) {
+                    PermissionActionKind.DENY -> {
+                        val reqId = permSpec.denyRequestId ?: continue
+                        val denyPi = actionPendingIntent(ACTION_DENY, hostId, sessionId, reqId, null, notifId, 2)
+                        builder.addAction(
+                            NotificationCompat.Action.Builder(0, KettuStrings.t("Deny"), denyPi)
+                                .setAuthenticationRequired(false)
+                                .build(),
+                        )
+                    }
+                    PermissionActionKind.ALLOW_ONCE -> {
+                        val allow = permSpec.allowOnce ?: continue
+                        val allowPi = actionPendingIntent(
+                            ACTION_ALLOW_ONCE, hostId, sessionId, allow.requestId, allow.optionId, notifId, 1,
+                        )
+                        builder.addAction(
+                            NotificationCompat.Action.Builder(0, KettuStrings.t("Allow once"), allowPi)
+                                .setAuthenticationRequired(true)
+                                .build(),
+                        )
+                    }
+                    PermissionActionKind.OPEN -> {
+                        builder.addAction(0, KettuStrings.t("Open"), contentPi)
+                    }
+                }
             }
-            val denyPi = actionPendingIntent(ACTION_DENY, hostId, sessionId, allowOnce.requestId, null, notifId, 2)
-            builder.addAction(0, KettuStrings.t("Deny"), denyPi)
         }
 
         post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build())
+    }
+
+    /**
+     * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
+     * text reply action so the user can answer directly from the lock screen or shade without unlocking.
+     */
+    fun showQuestionNotification(
+        hostId: String,
+        hostName: String,
+        sessionId: String,
+        sessionTitle: String,
+        summary: String,
+        spec: QuestionNotificationSpec,
+        details: Boolean = true,
+        agentName: String? = null,
+    ) {
+        showApprovalNotification(
+            hostId = hostId,
+            hostName = hostName,
+            sessionId = sessionId,
+            sessionTitle = sessionTitle,
+            summary = summary,
+            allowOnce = null,
+            details = details,
+            requireBiometricForAllow = false,
+            isDestructive = false,
+            denyRequestId = spec.requestId,
+            agentName = agentName,
+            questionSpec = spec,
+        )
+    }
+
+    private fun applyQuestionActions(
+        builder: NotificationCompat.Builder,
+        hostId: String,
+        sessionId: String,
+        spec: QuestionNotificationSpec,
+        showsDetails: Boolean,
+        isDestructive: Boolean,
+        notifId: Int,
+        contentPi: PendingIntent,
+    ) {
+        val actionsSpec = NotificationReplySupport.resolveQuestionActions(
+            spec = spec,
+            showsDetails = showsDetails,
+            isDestructive = isDestructive,
+        )
+        actionsSpec.optionActions.forEachIndexed { idx, option ->
+            val choicePi = questionChoicePendingIntent(
+                hostId = hostId,
+                sessionId = sessionId,
+                requestId = spec.requestId,
+                choiceIndex = option.index,
+                notifId = notifId,
+                salt = 10 + idx,
+            )
+            builder.addAction(
+                NotificationCompat.Action.Builder(0, option.label, choicePi)
+                    .setAuthenticationRequired(false)
+                    .setShowsUserInterface(false)
+                    .build(),
+            )
+        }
+        if (actionsSpec.showTextReply) {
+            val remoteInput = RemoteInput.Builder(KEY_QUESTION_REPLY_TEXT)
+                .setLabel(KettuStrings.t("Type an answer…"))
+                .setAllowFreeFormInput(true)
+                .build()
+            val replyPi = questionReplyPendingIntent(
+                hostId = hostId,
+                sessionId = sessionId,
+                requestId = spec.requestId,
+                notifId = notifId,
+                salt = 20,
+            )
+            builder.addAction(
+                NotificationCompat.Action.Builder(0, KettuStrings.t("Reply"), replyPi)
+                    .addRemoteInput(remoteInput)
+                    .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                    .setAllowGeneratedReplies(false)
+                    .setAuthenticationRequired(false)
+                    .setShowsUserInterface(false)
+                    .build(),
+            )
+        }
+        if (actionsSpec.showOpenAction) {
+            builder.addAction(0, KettuStrings.t("Open"), contentPi)
+        }
     }
 
     /** An answer from a notification that did not get through: it opens the request and offers no answers. */
@@ -220,6 +510,7 @@ class KettuNotificationManager(private val context: Context) {
         body: String,
         kind: HostAttention.Kind,
         details: Boolean = true,
+        agentName: String? = null,
     ) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
@@ -232,9 +523,17 @@ class KettuNotificationManager(private val context: Context) {
         )
         val showsDetails = details && showLockScreenDetails
         val activity = KettuStrings.t("Activity on your computer")
-        val finalTitle = if (showsDetails) "$title · $hostName" else hostName
+        val finalTitle = if (showsDetails) title.ifBlank { hostName } else hostName
         val finalBody = if (showsDetails) body else activity
-        val notif = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+        val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
+        val updatesChannelId = resolveChannelForScenario(
+            defaultChannelId = CHANNEL_UPDATES,
+            channelTitle = KettuStrings.t("Session updates"),
+            channelDescription = KettuStrings.t("Finished turns and errors"),
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            scenario = ThemeSoundManager.scenarioFor(kind),
+        )
+        val notif = NotificationCompat.Builder(context, updatesChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(finalTitle)
             .setContentText(finalBody)
@@ -242,7 +541,8 @@ class KettuNotificationManager(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(lockScreenVersion(CHANNEL_UPDATES, hostName, activity, pi))
+            .setPublicVersion(lockScreenVersion(updatesChannelId, hostName, activity, pi))
+            .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
             .build()
         post(hostId, sessionId, kind, notif)
     }
@@ -268,10 +568,61 @@ class KettuNotificationManager(private val context: Context) {
     /** 撤回指定会话已处理的通知。 */
     fun cancelForSession(hostId: String, sessionId: String) {
         shown.remove(key(hostId, sessionId))
+        PendingWidgetApprovalCache.remove(hostId, sessionId)
         NotificationManagerCompat.from(context).cancel(notificationId(hostId, sessionId))
     }
 
-    /** 更新或结束常驻 Live Updates 通知（对应 iOS 灵动岛等待授权状态）。 */
+    /** Posts a high-priority notification for a same-account discovery pairing request. */
+    fun showDiscoveryRequestNotification(
+        hostId: String,
+        hostName: String,
+        requestId: Int,
+        deviceName: String,
+    ) {
+        if (!enabled || !hasPermission()) return
+        ensureChannels()
+        val notifId = discoveryNotificationId(hostId, requestId)
+        val contentPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            discoveryIntent(context, hostId, requestId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val genericTitle = hostName
+        val genericBody = KettuStrings.t("A new device wants to connect")
+        val title = if (showLockScreenDetails) {
+            KettuStrings.tf("%@ wants to connect to %@", deviceName, hostName)
+        } else {
+            genericTitle
+        }
+        val body = if (showLockScreenDetails) {
+            KettuStrings.t("Open Kettu to check the code and approve")
+        } else {
+            genericBody
+        }
+        val notif = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(contentPi)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, genericTitle, genericBody, contentPi))
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(notifId, notif) }
+    }
+
+    /** Withdraws the notification for a resolved or expired discovery request. */
+    fun cancelDiscoveryRequest(hostId: String, requestId: Int) {
+        NotificationManagerCompat.from(context).cancel(discoveryNotificationId(hostId, requestId))
+    }
+
+    private fun discoveryNotificationId(hostId: String, requestId: Int): Int =
+        "discovery:$hostId:$requestId".hashCode()
+
+    /** Updates or cancels the legacy (API <= 35) ongoing waiting notification aligned with Home counts. */
     fun updateLiveWaiting(
         waitingCount: Int,
         latestHostId: String? = null,
@@ -279,6 +630,8 @@ class KettuNotificationManager(private val context: Context) {
         latestSessionId: String? = null,
         latestSessionTitle: String? = null,
         latestSummary: String? = null,
+        details: Boolean = true,
+        requireBiometricForAllow: Boolean = false,
     ) {
         val nm = NotificationManagerCompat.from(context)
         if (!enabled || !liveUpdatesEnabled || waitingCount <= 0 || !hasPermission()) {
@@ -289,10 +642,17 @@ class KettuNotificationManager(private val context: Context) {
         ensureChannels()
         // The timer counts from when requests started waiting, not from each update.
         if (waitingSince == 0L) waitingSince = System.currentTimeMillis()
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (latestHostId != null) putExtra(EXTRA_HOST_ID, latestHostId)
-            if (latestSessionId != null) putExtra(EXTRA_SESSION_ID, latestSessionId)
+        val openIntent = if (waitingCount > 1) {
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+            }
+        } else {
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (latestHostId != null) putExtra(EXTRA_HOST_ID, latestHostId)
+                if (latestSessionId != null) putExtra(EXTRA_SESSION_ID, latestSessionId)
+            }
         }
         val pi = PendingIntent.getActivity(
             context,
@@ -300,18 +660,25 @@ class KettuNotificationManager(private val context: Context) {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val title = if (waitingCount == 1) {
-            KettuStrings.t("1 request waiting")
-        } else {
-            KettuStrings.tf("%lld requests waiting", waitingCount)
-        }
+        val title = NotificationReplySupport.formatWaitingCountHeadline(
+            count = waitingCount,
+            singleText = KettuStrings.t("1 needs you"),
+            pluralFormatter = { KettuStrings.tf("%lld need you", it) },
+        )
         val tapToAnswer = KettuStrings.t("Tap to answer in Kettu")
-        val body = if (showLockScreenDetails && !latestSummary.isNullOrBlank()) {
-            listOfNotNull(latestSessionTitle, latestHostName, latestSummary).joinToString(" · ")
+        val showsDetails = details && showLockScreenDetails
+        val cached = if (latestHostId != null && latestSessionId != null) {
+            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
+        } else {
+            null
+        }
+        val detailSummary = cached?.summary?.takeIf { it.isNotBlank() } ?: latestSummary?.takeIf { it.isNotBlank() }
+        val body = if (showsDetails && detailSummary != null) {
+            listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, detailSummary).joinToString(" · ")
         } else {
             tapToAnswer
         }
-        val notif = NotificationCompat.Builder(context, CHANNEL_LIVE)
+        val builder = NotificationCompat.Builder(context, CHANNEL_LIVE)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(title)
             .setContentText(body)
@@ -323,13 +690,56 @@ class KettuNotificationManager(private val context: Context) {
             .setContentIntent(pi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(CHANNEL_LIVE, title, tapToAnswer, pi, since = waitingSince))
-            .build()
-        runCatching { nm.notify(LIVE_NOTIFICATION_ID, notif) }
+            .apply {
+                if (showsDetails && !latestHostName.isNullOrBlank()) {
+                    setSubText(latestHostName)
+                }
+            }
+
+        if (showsDetails && cached != null && latestHostId != null && latestSessionId != null) {
+            val allowOnce = cached.allowOptionId?.let { HostAttention.AllowOnce(cached.requestId, it) }
+            val effectiveBiometric = requireBiometricForAllow || cached.requireBiometricForAllow
+            val permSpec = NotificationReplySupport.resolvePermissionActions(
+                allowOnce = allowOnce,
+                denyRequestId = cached.requestId,
+                showsDetails = true,
+                isDestructive = cached.isDestructive,
+                requireBiometricForAllow = effectiveBiometric,
+            )
+            for (kind in permSpec.orderedActions) {
+                when (kind) {
+                    PermissionActionKind.DENY -> {
+                        val reqId = permSpec.denyRequestId ?: continue
+                        val denyPi = actionPendingIntent(ACTION_DENY, latestHostId, latestSessionId, reqId, null, LIVE_NOTIFICATION_ID, 2)
+                        builder.addAction(
+                            NotificationCompat.Action.Builder(0, KettuStrings.t("Deny"), denyPi)
+                                .setAuthenticationRequired(false)
+                                .build(),
+                        )
+                    }
+                    PermissionActionKind.ALLOW_ONCE -> {
+                        val allow = permSpec.allowOnce ?: continue
+                        val allowPi = actionPendingIntent(
+                            ACTION_ALLOW_ONCE, latestHostId, latestSessionId, allow.requestId, allow.optionId, LIVE_NOTIFICATION_ID, 1,
+                        )
+                        builder.addAction(
+                            NotificationCompat.Action.Builder(0, KettuStrings.t("Allow once"), allowPi)
+                                .setAuthenticationRequired(true)
+                                .build(),
+                        )
+                    }
+                    PermissionActionKind.OPEN -> {
+                        builder.addAction(0, KettuStrings.t("Open"), pi)
+                    }
+                }
+            }
+        }
+        runCatching { nm.notify(LIVE_NOTIFICATION_ID, builder.build()) }
     }
 
     private fun key(hostId: String, sessionId: String) = "$hostId:$sessionId"
 
-    private fun notificationId(hostId: String, sessionId: String) = key(hostId, sessionId).hashCode()
+    private fun notificationId(hostId: String, sessionId: String) = sessionNotificationId(hostId, sessionId)
 
     private fun post(hostId: String, sessionId: String, kind: HostAttention.Kind, notification: Notification) {
         shown[key(hostId, sessionId)] = Shown(kind)
@@ -351,6 +761,12 @@ class KettuNotificationManager(private val context: Context) {
             .setContentIntent(contentIntent)
             .apply { if (since != null) setWhen(since).setShowWhen(true).setUsesChronometer(true) }
             .build()
+
+    private fun buildHeaderSubText(agentName: String?, hostName: String): String? =
+        listOfNotNull(
+            agentName?.trim()?.takeIf { it.isNotEmpty() },
+            hostName.trim().takeIf { it.isNotEmpty() },
+        ).joinToString(" · ").ifBlank { null }
 
     private fun actionPendingIntent(
         action: String,
@@ -376,18 +792,90 @@ class KettuNotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
+
+    private fun questionChoicePendingIntent(
+        hostId: String,
+        sessionId: String,
+        requestId: String,
+        choiceIndex: Int,
+        notifId: Int,
+        salt: Int,
+    ): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_QUESTION_CHOICE
+            putExtra(EXTRA_HOST_ID, hostId)
+            putExtra(EXTRA_SESSION_ID, sessionId)
+            putExtra(EXTRA_REQUEST_ID, requestId)
+            putExtra(EXTRA_CHOICE_INDEX, choiceIndex)
+            putExtra(EXTRA_NOTIFICATION_ID, notifId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notifId * 31 + salt,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    /**
+     * Explicit broadcast PendingIntent using [PendingIntent.FLAG_MUTABLE] on API 31+ so Android
+     * attaches the user's [RemoteInput] inline reply text to the delivered intent.
+     */
+    private fun questionReplyPendingIntent(
+        hostId: String,
+        sessionId: String,
+        requestId: String,
+        notifId: Int,
+        salt: Int,
+    ): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_QUESTION_REPLY
+            putExtra(EXTRA_HOST_ID, hostId)
+            putExtra(EXTRA_SESSION_ID, sessionId)
+            putExtra(EXTRA_REQUEST_ID, requestId)
+            putExtra(EXTRA_NOTIFICATION_ID, notifId)
+        }
+        val mutability = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else {
+            0
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notifId * 31 + salt,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or mutability,
+        )
+    }
 }
 
-/** 处理通知栏快捷操作广播，委托给全局应用桥接回调发送授权结果。 */
+/** Handles notification quick actions (Deny, Allow once, question choice, inline RemoteInput reply, and dismiss). */
 class NotificationActionReceiver : BroadcastReceiver() {
     companion object {
         @Volatile
         var onQuickAnswer: (
             (hostId: String, sessionId: String, requestId: String, optionId: String?, allow: Boolean) -> Unit
         )? = null
+
+        @Volatile
+        var onQuestionAnswer: (
+            (hostId: String, sessionId: String, requestId: String, answer: QuestionAnswer) -> Unit
+        )? = null
+
+        @Volatile
+        var onLiveUpdateDismissed: ((key: String?) -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == LiveUpdatesController.ACTION_LIVE_UPDATE_DISMISSED) {
+            // Detach keep-alive and cancel the card immediately so "Got it" always clears the card.
+            KettuKeepAliveService.detachIfUsing(LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID)
+            runCatching {
+                NotificationManagerCompat.from(context).cancel(LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID)
+            }
+            onLiveUpdateDismissed?.invoke(intent.getStringExtra(LiveUpdatesController.EXTRA_DISMISSED_KEY))
+            return
+        }
         if (intent.action == KettuKeepAliveService.ACTION_STOP_BROADCAST) {
             KettuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(KettuKeepAliveService.NOTIFICATION_ID) }
@@ -397,6 +885,25 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID) ?: return
         val requestId = intent.getStringExtra(KettuNotificationManager.EXTRA_REQUEST_ID) ?: return
         val notifId = intent.getIntExtra(KettuNotificationManager.EXTRA_NOTIFICATION_ID, 0)
+
+        when (intent.action) {
+            KettuNotificationManager.ACTION_QUESTION_REPLY -> {
+                val results = RemoteInput.getResultsFromIntent(intent)
+                val rawText = results?.getCharSequence(KettuNotificationManager.KEY_QUESTION_REPLY_TEXT)
+                val answer = NotificationReplySupport.parseQuestionTextReply(rawText) ?: return
+                dismissNotificationAfterAction(context, hostId, sessionId, notifId)
+                dispatchQuestionAnswer(context, hostId, sessionId, requestId, answer)
+                return
+            }
+            KettuNotificationManager.ACTION_QUESTION_CHOICE -> {
+                val choiceIndex = intent.getIntExtra(KettuNotificationManager.EXTRA_CHOICE_INDEX, -1)
+                val answer = NotificationReplySupport.parseQuestionChoiceReply(choiceIndex) ?: return
+                dismissNotificationAfterAction(context, hostId, sessionId, notifId)
+                dispatchQuestionAnswer(context, hostId, sessionId, requestId, answer)
+                return
+            }
+        }
+
         val allow = intent.action == KettuNotificationManager.ACTION_ALLOW_ONCE
         // Android 12 and later unlock the phone before an allow is sent; earlier versions open the session.
         if (allow && Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
@@ -407,13 +914,71 @@ class NotificationActionReceiver : BroadcastReceiver() {
             )
             return
         }
-        NotificationManagerCompat.from(context).cancel(notifId)
-        onQuickAnswer?.invoke(
-            hostId,
-            sessionId,
-            requestId,
-            intent.getStringExtra(KettuNotificationManager.EXTRA_OPTION_ID),
-            allow,
+        dismissNotificationAfterAction(context, hostId, sessionId, notifId)
+        val callback = onQuickAnswer
+        if (callback != null) {
+            callback.invoke(
+                hostId,
+                sessionId,
+                requestId,
+                intent.getStringExtra(KettuNotificationManager.EXTRA_OPTION_ID),
+                allow,
+            )
+        } else {
+            val app = (context.applicationContext as? KettuApplication)?.appModel
+            app?.hostById(hostId)?.answerFromNotification(
+                sessionId = sessionId,
+                requestId = requestId,
+                allowOptionId = intent.getStringExtra(KettuNotificationManager.EXTRA_OPTION_ID),
+                allow = allow,
+            )
+        }
+    }
+
+    private fun dismissNotificationAfterAction(
+        context: Context,
+        hostId: String,
+        sessionId: String,
+        notifId: Int,
+    ) {
+        PendingWidgetApprovalCache.remove(hostId, sessionId)
+        // Avoid cancelling the promoted Live Update card directly so single-island keep-alive stays intact.
+        if (notifId == LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID || notifId == 0) {
+            NotificationManagerCompat.from(context).cancel(
+                KettuNotificationManager.sessionNotificationId(hostId, sessionId),
+            )
+        } else {
+            NotificationManagerCompat.from(context).cancel(notifId)
+        }
+    }
+
+    private fun dispatchQuestionAnswer(
+        context: Context,
+        hostId: String,
+        sessionId: String,
+        requestId: String,
+        answer: QuestionAnswer,
+    ) {
+        val hook = onQuestionAnswer
+        if (hook != null) {
+            hook.invoke(hostId, sessionId, requestId, answer)
+            return
+        }
+        val app = (context.applicationContext as? KettuApplication)?.appModel ?: return
+        val host = app.hostById(hostId) ?: return
+        val computerName = host.state.value.name
+        host.answers.send(
+            sessionId = sessionId,
+            requestId = requestId,
+            allows = false,
+            call = { it.respondToQuestions(sessionId, requestId, listOf(answer)) },
+            onFailed = {
+                app.notifications.showAnswerNotSent(
+                    hostId = hostId,
+                    sessionId = sessionId,
+                    text = KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName),
+                )
+            },
         )
     }
 }

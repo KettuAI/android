@@ -1,11 +1,6 @@
 package sh.kettu.android.ui.usage
+import sh.kettu.android.ui.common.topSafeInsetPadding
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,6 +12,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,29 +23,34 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +67,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.async
@@ -82,15 +86,25 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.ConcentricLimitRings
 import sh.kettu.android.ui.common.ConnectionStatusDot
+import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
+import sh.kettu.android.ui.common.LocalTopBarScrollReporter
+import sh.kettu.android.ui.common.LocalUsageTopBarRefreshState
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
+import sh.kettu.android.ui.common.rememberKettuHaptics
+import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.kit.client.refreshLimits
 import sh.kettu.kit.client.spendReset
 import sh.kettu.kit.client.syncUsage
@@ -108,19 +122,23 @@ import sh.kettu.kit.model.ClockRequest
 import sh.kettu.kit.model.DayRange
 import sh.kettu.kit.model.DayTotal
 import sh.kettu.kit.model.DayUsage
+import sh.kettu.kit.model.HostPlanSnapshot
 import sh.kettu.kit.model.HourUsage
+import sh.kettu.kit.model.HourlyUsageSnapshot
 import sh.kettu.kit.model.ModelUsage
 import sh.kettu.kit.model.PlanLimit
+import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.PlanLimitLevel
-import sh.kettu.kit.model.PlanReadings
 import sh.kettu.kit.model.ProjectUsage
 import sh.kettu.kit.model.ProviderBalance
 import sh.kettu.kit.model.ResetSpendCode
 import sh.kettu.kit.model.TokenParts
 import sh.kettu.kit.model.TrendBar
+import sh.kettu.kit.model.TrendSeries
 import sh.kettu.kit.model.TrendUnit
 import sh.kettu.kit.model.UsageCalendar
 import sh.kettu.kit.model.UsageMetric
+import sh.kettu.kit.model.UsagePageSnapshot
 import sh.kettu.kit.model.UsagePreset
 import sh.kettu.kit.model.UsageRange
 import sh.kettu.kit.model.UsageScope
@@ -130,12 +148,18 @@ import sh.kettu.kit.model.UsageSummary
 import sh.kettu.kit.model.UsageTotal
 import sh.kettu.kit.model.cardGroups
 import sh.kettu.kit.model.cardWindows
+import sh.kettu.kit.model.hasMultiWindowModelGroups
+import sh.kettu.kit.model.hasTimedBasePool
 import sh.kettu.kit.model.isStale
 import sh.kettu.kit.model.listedAgents
+import sh.kettu.kit.model.mergeUsagePageSnapshots
+import sh.kettu.kit.model.offlineCachedUsagePage
 import sh.kettu.kit.model.planName
-import sh.kettu.kit.model.planTier
 import sh.kettu.kit.model.resetsSoon
+import sh.kettu.kit.model.summarizePlanLimitSources
+import sh.kettu.kit.model.tightest
 import sh.kettu.kit.model.total
+import sh.kettu.kit.model.usesModelGroupPresentation
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -144,11 +168,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 // ============================================================================
 // 跨主机套餐限额卡片聚合模型（1:1 对照 UsageLimits.swift）
@@ -159,6 +185,8 @@ private data class PlanCardHostRef(
     val hostName: String,
     val platform: String?,
     val agentId: String,
+    val agentName: String,
+    val harnessName: String?,
     val isOnline: Boolean,
 )
 
@@ -174,195 +202,104 @@ private data class PlanCardItem(
     val readAt: Double?,
     val primaryHostId: String,
     val hosts: List<PlanCardHostRef>,
+    val isProvider: Boolean = false,
 ) {
     val balanceTotal: BalanceTotal? get() = balances.total
 }
 
-/** 跨筛选主机收集并归并套餐限额卡片（同订阅账号合并为一张卡，使用全网最新采集的完整窗口组）。 */
+/** 跨筛选主机收集并归并套餐限额卡片（复用共享 `summarizePlanLimitSources`，与设置页预览严格同源）。 */
 private fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
-    val readings = PlanReadings(hosts.map { it.id to it.state.value.agents })
-    val byKey = LinkedHashMap<String, PlanCardItem>()
-
-    for (host in hosts) {
-        val hState = host.state.value
-        val listed = hState.agents.listedAgents()
-        for (agent in listed) {
-            val accKey = agent.accountKey
-            val resolvedLimits = readings.limitsOf(agent)
-            val resolvedResets = AccountResets.from(agent, host.id)
-            val resolvedBalances = agent.balances.orEmpty().ifEmpty { agent.balance?.balances.orEmpty() }
-
-            // 1. 常规 Agent（带限额、余额或 Reset Credits）
-            if (resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
-                val cardKey = if (accKey != null) "account:$accKey" else "agent:${host.id}:${agent.id}"
-                val hostRef = PlanCardHostRef(
-                    hostId = host.id,
-                    hostName = hState.name,
-                    platform = hState.platform,
-                    agentId = agent.id,
-                    isOnline = host.isOnline,
-                )
-                val existing = byKey[cardKey]
-                if (existing != null) {
-                    val mergedHosts = if (existing.hosts.any { it.hostId == host.id && it.agentId == agent.id }) {
-                        existing.hosts
-                    } else {
-                        existing.hosts + hostRef
+    val hostsById = hosts.associateBy { it.id }
+    val sources = summarizePlanLimitSources(
+        hosts = hosts.map { HostPlanSnapshot(hostId = it.id, agents = it.state.value.agents) },
+    )
+    return sources.map { source ->
+        PlanCardItem(
+            cardKey = source.cardKey,
+            agentId = source.agentId,
+            title = source.title,
+            subtitle = source.subtitle,
+            planTier = source.planTier,
+            limits = source.limits,
+            balances = source.balances,
+            resets = source.resets,
+            readAt = source.readAt,
+            primaryHostId = source.primaryHostId,
+            isProvider = source.cardKey.startsWith("provider:"),
+            hosts = source.hostAgentRefs.mapNotNull { (hostId, agentId) ->
+                val host = hostsById[hostId] ?: return@mapNotNull null
+                val hState = host.state.value
+                val agentStatus = hState.agents.firstOrNull { it.id == agentId }
+                val harnessKey = agentStatus?.harnessId ?: agentId.substringBefore('~')
+                // 优先取该智能体自身上报的 harnessName，避免默认智能体改名后丢失原 Harness 名称。
+                val harnessName = agentStatus?.harnessName
+                    ?: hState.agents.firstOrNull { (it.harnessId ?: it.id.substringBefore('~')) == harnessKey }?.harnessName
+                    ?: hosts.firstNotNullOfOrNull { candidate ->
+                        candidate.state.value.agents.firstOrNull {
+                            (it.harnessId ?: it.id.substringBefore('~')) == harnessKey
+                        }?.harnessName
                     }
-                    val newerRead = maxOf(existing.readAt ?: 0.0, agent.limitsReadAt ?: 0.0)
-                    val primary = readings.reading(accKey.orEmpty())?.hostId ?: existing.primaryHostId
-                    byKey[cardKey] = existing.copy(
-                        limits = if (resolvedLimits.isNotEmpty()) resolvedLimits else existing.limits,
-                        balances = existing.balances.ifEmpty { resolvedBalances },
-                        resets = AccountResets.newer(existing.resets, resolvedResets),
-                        readAt = newerRead.takeIf { it > 0.0 },
-                        primaryHostId = primary,
-                        hosts = mergedHosts,
-                    )
-                } else {
-                    val reading = accKey?.let { readings.reading(it) }
-                    byKey[cardKey] = PlanCardItem(
-                        cardKey = cardKey,
-                        agentId = reading?.agentId ?: agent.id,
-                        title = agent.name,
-                        subtitle = agent.account?.email ?: agent.account?.label?.takeIf { it != agent.name },
-                        planTier = agent.account?.planTier ?: agent.account?.tier,
-                        limits = resolvedLimits,
-                        balances = resolvedBalances,
-                        resets = resolvedResets,
-                        readAt = reading?.readAt ?: agent.limitsReadAt,
-                        primaryHostId = reading?.hostId ?: host.id,
-                        hosts = listOf(hostRef),
-                    )
-                }
-            }
-
-            // 2. OpenCode 等多供应商 Agent 下的单个供应商限额与余额
-            for (provider in agent.providers.orEmpty()) {
-                val usage = provider.usage ?: continue
-                if (usage.state != "ready") continue
-                if (usage.limits.isEmpty() && usage.balances.isEmpty()) continue
-                val pKey = "provider:${host.id}:${agent.id}:${provider.id}"
-                val hostRef = PlanCardHostRef(
+                    ?: hState.agents.firstOrNull { it.id == harnessKey }?.name
+                PlanCardHostRef(
                     hostId = host.id,
                     hostName = hState.name,
                     platform = hState.platform,
-                    agentId = agent.id,
+                    agentId = agentId,
+                    agentName = agentStatus?.name ?: agentId,
+                    harnessName = harnessName,
                     isOnline = host.isOnline,
                 )
-                byKey[pKey] = PlanCardItem(
-                    cardKey = pKey,
-                    agentId = agent.id,
-                    title = provider.name,
-                    subtitle = provider.activeAccount?.label ?: agent.name,
-                    planTier = null,
-                    limits = usage.limits,
-                    balances = usage.balances,
-                    resets = null,
-                    readAt = usage.observedAt.takeIf { it > 0.0 },
-                    primaryHostId = host.id,
-                    hosts = listOf(hostRef),
-                )
-            }
-        }
+            },
+        )
+    }
+}
+
+/** Per-host cached usage snapshot & filter persistence across tab switches and offline fallback. */
+private data class SavedHostUsage(
+    val page: UsagePageSnapshot,
+    val status: UsageStatus?,
+    val readAtMs: Double,
+)
+
+private data class CachedTodayTotal(
+    val dayMs: Double,
+    val total: UsageTotal,
+)
+
+private object UsageSessionCache {
+    val saved: MutableMap<String, SavedHostUsage> = mutableMapOf()
+    val todayKept: MutableMap<String, CachedTodayTotal> = mutableMapOf()
+    var keptRange: UsageRange = UsageRange.Days(1)
+    var keptAgent: String? = null
+    var keptScope: UsageScope = UsageScope.COMPUTER
+    var keptMetric: UsageMetric = UsageMetric.TOKENS
+
+    fun todayTotal(hostId: String, todayMs: Double): UsageTotal? {
+        val kept = todayKept[hostId] ?: return null
+        return if (kept.dayMs == todayMs) kept.total else null
     }
 
-    return byKey.values.toList()
-}
-
-/** 合并多台主机的 UsageSummary（客户端按日、按小时、按模型、按项目叠加）。 */
-private fun mergeUsageSummaries(summaries: List<UsageSummary>): UsageSummary {
-    if (summaries.isEmpty()) return UsageSummary()
-    if (summaries.size == 1) return summaries.first()
-
-    val daysMap = LinkedHashMap<Pair<Int, String>, TokenParts>()
-    val clockMap = LinkedHashMap<Pair<Int, String>, TokenParts>()
-    val modelsMap = LinkedHashMap<Pair<String, String>, TokenParts>()
-    val projectsMap = LinkedHashMap<Triple<String, String?, Boolean>, TokenParts>()
-    val sources = LinkedHashMap<String, UsageSource>()
-    val agents = LinkedHashSet<String>()
-    var first: Double? = null
-    var pricesAsOf = ""
-
-    for (s in summaries) {
-        for (d in s.days) {
-            val k = d.day to d.agentId
-            daysMap[k] = (daysMap[k] ?: TokenParts()) + d.parts
+    fun offlineSnapshotForHosts(hosts: List<HostModel>, requestedRange: UsageRange, cal: UsageCalendar): UsagePageSnapshot? {
+        val pages = hosts.mapNotNull { host ->
+            saved[host.id]?.page?.let { cached -> offlineCachedUsagePage(cached, requestedRange) }
         }
-        for (h in s.clock) {
-            val k = h.hour to h.agentId
-            clockMap[k] = (clockMap[k] ?: TokenParts()) + h.parts
-        }
-        for (m in s.models) {
-            val k = m.agentId to m.model
-            modelsMap[k] = (modelsMap[k] ?: TokenParts()) + m.parts
-        }
-        for (p in s.projects) {
-            val k = Triple(p.agentId, p.project, p.scratch)
-            projectsMap[k] = (projectsMap[k] ?: TokenParts()) + p.parts
-        }
-        sources.putAll(s.sources)
-        agents.addAll(s.agents)
-        val sf = s.first
-        if (sf != null && (first == null || sf < first!!)) {
-            first = sf
-        }
-        if (s.pricesAsOf > pricesAsOf) pricesAsOf = s.pricesAsOf
+        return mergeUsagePageSnapshots(pages, cal)
     }
 
-    return UsageSummary(
-        days = daysMap.map { (k, v) -> DayUsage(day = k.first, agentId = k.second, parts = v) },
-        clock = clockMap.map { (k, v) -> HourUsage(hour = k.first, agentId = k.second, parts = v) },
-        models = modelsMap.map { (k, v) -> ModelUsage(agentId = k.first, model = k.second, parts = v) },
-        projects = projectsMap.map { (k, v) ->
-            ProjectUsage(agentId = k.first, project = k.second, scratch = k.third, parts = v)
-        },
-        sources = sources,
-        first = first,
-        agents = agents.toList(),
-        pricesAsOf = pricesAsOf,
-    )
+    fun offlineStatusesForHosts(hosts: List<HostModel>): List<UsageStatus> =
+        hosts.mapNotNull { saved[it.id]?.status }
 }
 
-/** 合并多台主机的 UsageTotal。 */
-private fun mergeUsageTotals(totals: List<UsageTotal>): UsageTotal {
-    if (totals.isEmpty()) return UsageTotal()
-    val byAgent = LinkedHashMap<String, Int>()
-    var total = 0
-    var requests = 0
-    var turns = 0
-    var cost: Double? = null
-    var unpriced = 0
-    var saved = 0.0
-    for (t in totals) {
-        total += t.total
-        requests += t.requests
-        turns += t.turns
-        if (t.cost != null) cost = (cost ?: 0.0) + t.cost!!
-        unpriced += t.unpricedTokens
-        saved += t.cacheSaved
-        for ((k, v) in t.byAgent) {
-            byAgent[k] = (byAgent[k] ?: 0) + v
-        }
-    }
-    return UsageTotal(
-        total = total,
-        byAgent = byAgent,
-        requests = requests,
-        turns = turns,
-        cost = cost,
-        unpricedTokens = unpriced,
-        cacheSaved = saved,
-    )
-}
-
-/** 顶部时间范围分段枚举（7D / 30D / 90D / Year / Custom）。 */
-private enum class UsageRangeSegment {
-    D7, D30, D90, YEAR, CUSTOM
-}
+private data class HostUsageFetchResult(
+    val hostId: String,
+    val page: UsagePageSnapshot?,
+    val todayTotal: UsageTotal?,
+    val status: UsageStatus?,
+    val error: String?,
+)
 
 // ============================================================================
-// 1. Usage 主页（Plan Limits + 时间筛选 + 概览 + 趋势柱图 + 明细排行 + 时段 + 热力图）
+// 1. Usage Tab Screen (Hello + Plan Limits + 6-Segment Range Bar + Overview + Trend + Breakdown + Time of Day + Heatmap)
 // ============================================================================
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -380,7 +317,7 @@ fun UsageTabScreen(
     val scope = rememberCoroutineScope()
     val cal = remember { UsageCalendar() }
 
-    // 筛选状态：主机、Agent、口径、时间范围、趋势指标
+    // Filter state: computer, agent, scope, time range, metric (persisted across visits)
     var localHostFilter by remember(hostIdFilter) { mutableStateOf(hostIdFilter) }
     val effectiveHostId = hostIdFilter ?: localHostFilter ?: appState.hostFilter
     val allHosts = appState.hosts
@@ -388,22 +325,29 @@ fun UsageTabScreen(
         if (effectiveHostId == null) allHosts else allHosts.filter { it.id == effectiveHostId }
     }
 
-    var selectedAgentFilter by remember { mutableStateOf<String?>(null) }
-    var usageScope by remember { mutableStateOf(UsageScope.COMPUTER) }
-    var usageRange by remember { mutableStateOf<UsageRange>(UsageRange.Days(30)) }
-    var metric by remember { mutableStateOf(UsageMetric.COST) }
+    var selectedAgentFilter by remember { mutableStateOf(UsageSessionCache.keptAgent) }
+    var usageScope by remember { mutableStateOf(UsageSessionCache.keptScope) }
+    var usageRange by remember { mutableStateOf(UsageSessionCache.keptRange) }
+    var metric by remember { mutableStateOf(UsageSessionCache.keptMetric) }
 
-    // 远端汇总数据状态
-    var summary by remember { mutableStateOf(UsageSummary()) }
-    var rangeTotal by remember { mutableStateOf(UsageTotal()) }
-    var heatSummary by remember { mutableStateOf(UsageSummary()) }
+    // Sync filter state back into session cache so returning to Usage preserves selections
+    SideEffect {
+        UsageSessionCache.keptRange = usageRange
+        UsageSessionCache.keptAgent = selectedAgentFilter
+        UsageSessionCache.keptScope = usageScope
+        UsageSessionCache.keptMetric = metric
+    }
+
+    // Atomic usage snapshot state (always keeps starts aligned with summary.days indices)
+    var pageSnapshot by remember { mutableStateOf<UsagePageSnapshot?>(null) }
     var statuses by remember { mutableStateOf<List<UsageStatus>>(emptyList()) }
+    var todayByHost by remember { mutableStateOf<Map<String, CachedTodayTotal>>(UsageSessionCache.todayKept.toMap()) }
     var loading by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
-    // 图表交互状态
+    // Interactive chart state
     var hiddenAgents by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTrendIndex by remember { mutableStateOf<Int?>(null) }
     var selectedHour by remember { mutableStateOf<Int?>(null) }
@@ -411,12 +355,12 @@ fun UsageTabScreen(
     var expandModels by remember { mutableStateOf(false) }
     var expandProjects by remember { mutableStateOf(false) }
 
-    // 弹窗状态
+    // Sheet state
     var showCustomRangeSheet by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var activeResetCard by remember { mutableStateOf<PlanCardItem?>(null) }
 
-    // 实时时间（每分钟微更新倒计时）
+    // Live clock ticking every 60s for countdowns and day rollover
     var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -426,20 +370,14 @@ fun UsageTabScreen(
     }
 
     val todayMs = remember(nowMs) { cal.day(nowMs) }
-    val activeDayRange = remember(usageRange, todayMs, summary.first) {
-        cal.range(usageRange, todayMs, summary.first)
-    }
-    val rangeStarts = remember(activeDayRange) {
-        if (cal.isOneDay(activeDayRange)) cal.hourStarts(activeDayRange) else cal.dayStarts(activeDayRange)
-    }
-    val heatRange = remember(todayMs) { cal.heatmapRange(todayMs) }
-    val heatStarts = remember(heatRange) { cal.dayStarts(heatRange) }
 
-    // 监听每台目标主机的状态流以实时更新套餐限额卡片
+    // Observe each target host's state stream for live plan limits and connectivity changes
     val hostStatesKey = targetHosts.map { it.state.collectAsState().value }
     val planCards = remember(targetHosts, hostStatesKey) { buildPlanCards(targetHosts) }
+    val anyOnline = targetHosts.any { it.isOnline }
+    val offlineHosts = remember(targetHosts, hostStatesKey) { targetHosts.filter { !it.isOnline } }
 
-    // 订阅 usage.changed / usage.status 事件自动刷新
+    // Subscribe to usage.changed / usage.status events for automatic refreshes
     targetHosts.forEach { host ->
         LaunchedEffect(host.id) {
             host.channel.events.collect { ev ->
@@ -450,89 +388,220 @@ fun UsageTabScreen(
         }
     }
 
-    // 并发拉取筛选内所有在线主机的 usageSummary、usageTotal、heatmap summary 与 usageStatus
+    // Fetch online hosts with 2-pass All-range expansion & 53-week unified starts, or safely re-slice cache offline
     val onlineKey = targetHosts.joinToString(",") { "${it.id}:${it.isOnline}" }
-    LaunchedEffect(onlineKey, usageRange, usageScope, reloadNonce) {
-        val onlineHosts = targetHosts.filter { it.isOnline }
-        if (onlineHosts.isEmpty()) {
-            loading = false
-            return@LaunchedEffect
-        }
-        loading = true
-        loadError = null
+    LaunchedEffect(onlineKey, usageRange, usageScope, todayMs, reloadNonce) {
         selectedTrendIndex = null
         selectedHour = null
 
-        val clockR = cal.clockRange(activeDayRange)
-        val clockReq = ClockRequest(
-            from = clockR.from,
-            to = clockR.to,
-            zones = cal.clockZones(clockR.from, clockR.to),
-        )
+        val onlineHosts = targetHosts.filter { it.isOnline }
+        if (onlineHosts.isEmpty()) {
+            // Never present yesterday's cached figures as "Today" when all computers are offline.
+            val effectiveRange = if (usageRange == UsageRange.Days(1)) {
+                usageRange = UsageRange.Days(7)
+                UsageRange.Days(7)
+            } else {
+                usageRange
+            }
+            pageSnapshot = UsageSessionCache.offlineSnapshotForHosts(targetHosts, effectiveRange, cal)
+            statuses = UsageSessionCache.offlineStatusesForHosts(targetHosts)
+            loadError = null
+            loading = false
+            return@LaunchedEffect
+        }
 
-        val results = coroutineScope {
-            onlineHosts.map { host ->
-                async {
-                    val sumRes = runCatching {
+        // Show cached snapshot immediately if available while online refresh runs
+        if (pageSnapshot == null) {
+            pageSnapshot = UsageSessionCache.offlineSnapshotForHosts(targetHosts, usageRange, cal)
+            statuses = UsageSessionCache.offlineStatusesForHosts(targetHosts)
+        }
+        loading = true
+        loadError = null
+
+        suspend fun fetchHostPage(host: HostModel, seedFirst: Double?): HostUsageFetchResult {
+            var first = seedFirst
+            var finalPage: UsagePageSnapshot? = null
+            var lastErr: String? = null
+            val heat = cal.heatmapRange(todayMs)
+
+            for (pass in 0 until 2) {
+                val resolvedRange = cal.range(usageRange, todayMs, first)
+                val fullSpan = DayRange(
+                    from = min(resolvedRange.from, heat.from),
+                    to = max(resolvedRange.to, heat.to),
+                )
+                val starts = cal.dayStarts(fullSpan)
+                val clockR = cal.clockRange(resolvedRange)
+                val clockReq = ClockRequest(
+                    from = clockR.from,
+                    to = clockR.to,
+                    zones = cal.clockZones(clockR.from, clockR.to),
+                )
+                val sumRes = runCatching {
+                    host.client.usageSummary(
+                        dayStarts = starts,
+                        from = resolvedRange.from,
+                        to = resolvedRange.to,
+                        scope = usageScope,
+                        clock = clockReq,
+                    )
+                }
+                val sum = sumRes.getOrNull()
+                if (sum == null) {
+                    lastErr = sumRes.exceptionOrNull()?.message
+                    break
+                }
+                val knownFirst = listOfNotNull(first, sum.first)
+                    .filter { it.isFinite() && it > 0.0 }
+                    .minOrNull()
+                if (pass == 0 && cal.range(usageRange, todayMs, knownFirst).from != resolvedRange.from) {
+                    first = knownFirst
+                    continue
+                }
+                val hourlySnap = if (cal.isOneDay(resolvedRange)) {
+                    val hStarts = cal.hourStarts(resolvedRange)
+                    runCatching {
                         host.client.usageSummary(
-                            dayStarts = rangeStarts,
-                            from = activeDayRange.from,
-                            to = activeDayRange.to,
-                            scope = usageScope,
-                            clock = clockReq,
-                        )
-                    }
-                    val totRes = runCatching {
-                        host.client.usageTotal(from = activeDayRange.from, to = activeDayRange.to)
-                    }
-                    val heatRes = runCatching {
-                        host.client.usageSummary(
-                            dayStarts = heatStarts,
-                            from = heatRange.from,
-                            to = heatRange.to,
+                            dayStarts = hStarts,
+                            from = resolvedRange.from,
+                            to = resolvedRange.to,
                             scope = usageScope,
                             clock = null,
                         )
-                    }
-                    val statusRes = runCatching { host.client.usageStatus() }
-                    Quadruple(sumRes, totRes, heatRes, statusRes)
+                    }.getOrNull()?.let { HourlyUsageSnapshot(starts = hStarts, summary = it) }
+                } else {
+                    null
                 }
-            }.awaitAll()
+                finalPage = UsagePageSnapshot(
+                    calendar = cal,
+                    todayMs = todayMs,
+                    starts = starts,
+                    range = resolvedRange,
+                    summary = sum,
+                    hourly = hourlySnap,
+                    clockRange = clockR,
+                )
+                lastErr = null
+                break
+            }
+
+            val todayTot = runCatching {
+                host.client.usageTotal(from = todayMs, to = cal.addDays(1, todayMs))
+            }.getOrNull()
+            val statusVal = runCatching { host.client.usageStatus() }.getOrNull()
+            return HostUsageFetchResult(
+                hostId = host.id,
+                page = finalPage,
+                todayTotal = todayTot,
+                status = statusVal,
+                error = lastErr,
+            )
         }
 
-        val okSummaries = results.mapNotNull { it.first.getOrNull() }
-        val okTotals = results.mapNotNull { it.second.getOrNull() }
-        val okHeats = results.mapNotNull { it.third.getOrNull() }
-        val okStatuses = results.mapNotNull { it.fourth.getOrNull() }
+        val seedFirst = targetHosts.mapNotNull { UsageSessionCache.saved[it.id]?.page?.summary?.first }
+            .filter { it.isFinite() && it > 0.0 }
+            .minOrNull()
 
-        if (okSummaries.isEmpty() && results.isNotEmpty()) {
-            loadError = results.firstNotNullOfOrNull { it.first.exceptionOrNull()?.message }
-                ?: trU(isZh, "Could not load usage data", "无法加载用量统计")
+        val initialResults = coroutineScope {
+            onlineHosts.map { host -> async { fetchHostPage(host, seedFirst) } }.awaitAll()
+        }
+
+        // Catch-up pass for All time when multiple hosts report different earliest history dates
+        val globalEarliest = initialResults.mapNotNull { it.page?.summary?.first }
+            .filter { it.isFinite() && it > 0.0 }
+            .minOrNull()
+        val finalResults = if (usageRange == UsageRange.All && globalEarliest != null) {
+            val wantedFrom = cal.range(UsageRange.All, todayMs, globalEarliest).from
+            coroutineScope {
+                initialResults.map { res ->
+                    val host = onlineHosts.firstOrNull { it.id == res.hostId }
+                    if (host != null && res.page != null && res.page.range.from > wantedFrom) {
+                        async { fetchHostPage(host, globalEarliest) }
+                    } else {
+                        async { res }
+                    }
+                }.awaitAll()
+            }
         } else {
-            summary = mergeUsageSummaries(okSummaries)
-            rangeTotal = mergeUsageTotals(okTotals)
-            heatSummary = mergeUsageSummaries(okHeats)
-            statuses = okStatuses
+            initialResults
+        }
+
+        val nowReadMs = System.currentTimeMillis().toDouble()
+        val onlinePagesById = mutableMapOf<String, UsagePageSnapshot>()
+        val collectedStatuses = mutableListOf<UsageStatus>()
+        var anyOnlineSuccess = false
+
+        for (res in finalResults) {
+            if (res.page != null) {
+                anyOnlineSuccess = true
+                onlinePagesById[res.hostId] = res.page
+                UsageSessionCache.saved[res.hostId] = SavedHostUsage(
+                    page = res.page,
+                    status = res.status ?: UsageSessionCache.saved[res.hostId]?.status,
+                    readAtMs = nowReadMs,
+                )
+            }
+            if (res.todayTotal != null) {
+                UsageSessionCache.todayKept[res.hostId] = CachedTodayTotal(todayMs, res.todayTotal)
+            }
+            if (res.status != null) {
+                collectedStatuses.add(res.status)
+            }
+        }
+        todayByHost = UsageSessionCache.todayKept.toMap()
+
+        // Include cached snapshots from offline hosts that are part of the current filter
+        val mergedInputs = mutableListOf<UsagePageSnapshot>()
+        for (host in targetHosts) {
+            val livePage = onlinePagesById[host.id]
+            if (livePage != null) {
+                mergedInputs.add(livePage)
+            } else if (!host.isOnline) {
+                UsageSessionCache.saved[host.id]?.page?.let { cached ->
+                    mergedInputs.add(offlineCachedUsagePage(cached, usageRange))
+                }
+                UsageSessionCache.saved[host.id]?.status?.let { collectedStatuses.add(it) }
+            }
+        }
+
+        if (!anyOnlineSuccess && finalResults.isNotEmpty()) {
+            loadError = finalResults.firstNotNullOfOrNull { it.error }
+                ?: KettuStrings.t("Could not load usage data")
+            if (mergedInputs.isNotEmpty()) {
+                pageSnapshot = mergeUsagePageSnapshots(mergedInputs, cal)
+            }
+        } else {
+            pageSnapshot = mergeUsagePageSnapshots(mergedInputs, cal)
+            statuses = collectedStatuses
         }
         loading = false
     }
 
-    // 整理衍生图表数据
-    val dayTotals = remember(summary, rangeStarts, selectedAgentFilter) {
-        cal.dayTotals(summary, rangeStarts, selectedAgentFilter)
+    // Derived chart data computed strictly from the atomic pageSnapshot
+    val activeSnapshot = pageSnapshot
+    val summary = activeSnapshot?.summary ?: UsageSummary()
+    val activeDayRange = remember(activeSnapshot, usageRange, todayMs) {
+        activeSnapshot?.range ?: cal.range(usageRange, todayMs, null)
     }
-    val figures = remember(dayTotals, activeDayRange, metric, usageScope) {
-        cal.figures(dayTotals, activeDayRange, metric, usageScope)
+    val allDayTotals = remember(activeSnapshot, selectedAgentFilter) {
+        activeSnapshot?.dayTotals(selectedAgentFilter).orEmpty()
+    }
+    val figures = remember(allDayTotals, activeDayRange, metric, usageScope) {
+        cal.figures(allDayTotals, activeDayRange, metric, usageScope)
     }
     val isOneDay = remember(activeDayRange) { cal.isOneDay(activeDayRange) }
-    val trendSeries = remember(dayTotals, activeDayRange, rangeStarts, metric, usageScope, isOneDay) {
-        if (isOneDay) {
-            sh.kettu.kit.model.TrendSeries(
+    val hourlyTotals = remember(activeSnapshot, selectedAgentFilter) {
+        activeSnapshot?.hourTotals(selectedAgentFilter)
+    }
+    val trendSeries = remember(allDayTotals, activeSnapshot, hourlyTotals, activeDayRange, metric, usageScope, isOneDay) {
+        val hourlySnap = activeSnapshot?.hourly
+        if (isOneDay && hourlySnap != null && hourlyTotals != null) {
+            TrendSeries(
                 unit = TrendUnit.HOUR,
-                bars = cal.hourBars(dayTotals, rangeStarts, metric, usageScope),
+                bars = cal.hourBars(hourlyTotals, hourlySnap.starts, metric, usageScope),
             )
         } else {
-            cal.trend(dayTotals, activeDayRange, metric, usageScope)
+            cal.trend(allDayTotals, activeDayRange, metric, usageScope)
         }
     }
     val agentOrder = remember(summary, hostStatesKey) {
@@ -562,30 +631,41 @@ fun UsageTabScreen(
         UsageCalendar.hourValues(summary.clock, selectedAgentFilter, metric, usageScope)
     }
     val busiestHours = remember(hourValues) { UsageCalendar.busiestHours(hourValues, 9) }
-    val heatDayTotals = remember(heatSummary, heatStarts, selectedAgentFilter) {
-        cal.dayTotals(heatSummary, heatStarts, selectedAgentFilter)
+
+    // 53-week heatmap sliced directly from the unified snapshot's daily array
+    val heatRange = remember(activeSnapshot, todayMs) {
+        cal.heatmapRange(activeSnapshot?.todayMs ?: todayMs)
+    }
+    val heatDayTotals = remember(allDayTotals, heatRange) {
+        allDayTotals.filter { it.day >= heatRange.from && it.day < heatRange.to }
     }
     val heatLevels = remember(heatDayTotals, metric, usageScope) {
-        UsageCalendar.heatLevels(heatDayTotals.map { metric.value(it.parts, usageScope) ?: it.total.toDouble() })
+        computeHeatLevels(heatDayTotals, metric, usageScope)
     }
-    val streaks = remember(heatDayTotals, heatRange, todayMs) {
-        cal.streaks(heatDayTotals, heatRange, todayMs)
+    val streaks = remember(heatDayTotals, heatRange, activeSnapshot, todayMs) {
+        cal.streaks(heatDayTotals, heatRange, activeSnapshot?.todayMs ?: todayMs)
     }
     val busiestWeekday = remember(heatDayTotals, heatRange, metric, usageScope) {
         cal.busiestWeekday(heatDayTotals, heatRange, metric, usageScope)
     }
-
-    val activeSegment = when (usageRange) {
-        UsageRange.Days(7) -> UsageRangeSegment.D7
-        UsageRange.Days(30) -> UsageRangeSegment.D30
-        UsageRange.Days(90) -> UsageRangeSegment.D90
-        UsageRange.Days(365) -> UsageRangeSegment.YEAR
-        else -> UsageRangeSegment.CUSTOM
+    val usedDaysSet = remember(activeSnapshot) {
+        activeSnapshot?.dayTotals(null)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
     }
 
+    val fromComputer = statuses.any { it.fromComputer }
     val activeFilterCount = (if (selectedAgentFilter != null) 1 else 0) +
-        (if (usageScope == UsageScope.KETTU) 1 else 0) +
+        (if (usageScope == UsageScope.KETTU && fromComputer) 1 else 0) +
+        (if (metric != UsageMetric.TOKENS) 1 else 0) +
         (if (hostIdFilter == null && effectiveHostId != null) 1 else 0)
+
+    val onlineTodayTotals = remember(targetHosts, hostStatesKey, todayByHost, todayMs) {
+        targetHosts.filter { it.isOnline }.mapNotNull { host ->
+            todayByHost[host.id]?.takeIf { it.dayMs == todayMs }?.total
+        }
+    }
+    val todayTokenSum = remember(onlineTodayTotals) {
+        onlineTodayTotals.sumOf { it.total }
+    }
 
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
@@ -611,100 +691,141 @@ fun UsageTabScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.desk)
-            .then(if (onBack != null) Modifier.statusBarsPadding() else Modifier),
-    ) {
-        // 顶部标题栏
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.app)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (onBack != null) {
+    val topBarOverlayPad = if (onBack == null) LocalTopBarOverlayPadding.current else 0.dp
+    val reportTopBarScrolled = if (onBack == null) LocalTopBarScrollReporter.current else null
+    val topBarRefresh = if (onBack == null) LocalUsageTopBarRefreshState.current else null
+    val isPrimaryPhoneTab = onBack == null && topBarRefresh != null
+    val canManualSync = !syncing && targetHosts.any { it.isOnline }
+    val latestTriggerSync by rememberUpdatedState(::triggerManualSync)
+    val registeredRefreshAction = remember { { latestTriggerSync() } }
+
+    if (topBarRefresh != null) {
+        SideEffect {
+            topBarRefresh.busy = syncing
+            topBarRefresh.enabled = canManualSync
+            topBarRefresh.onRefresh = registeredRefreshAction
+        }
+        DisposableEffect(topBarRefresh) {
+            onDispose {
+                if (topBarRefresh.onRefresh === registeredRefreshAction) {
+                    topBarRefresh.busy = false
+                    topBarRefresh.enabled = false
+                    topBarRefresh.onRefresh = null
+                }
+            }
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val listScrolled by rememberLazyListScrolledState(listState)
+    LaunchedEffect(allHosts.isNotEmpty(), listScrolled, reportTopBarScrolled) {
+        reportTopBarScrolled?.invoke(allHosts.isNotEmpty() && listScrolled)
+    }
+
+    val usageSubtitle = buildUsageSubtitle(
+        hosts = targetHosts,
+        effectiveHostId = effectiveHostId,
+        agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
+        scope = usageScope,
+        isZh = isZh,
+    )
+
+    val standaloneHeaderBlock: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.app)
+                    .padding(
+                        start = if (onBack != null) 8.dp else 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = 10.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onBack != null) {
+                    KettuGlassIconButton(
+                        icon = KettuIcon.Back,
+                        contentDescription = KettuStrings.t("Back"),
+                        onClick = onBack,
+                        hazeState = null,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = KettuStrings.t("Usage"),
+                        style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
+                        color = colors.ink,
+                    )
+                    if (usageSubtitle.isNotBlank()) {
+                        Text(
+                            text = usageSubtitle,
+                            style = KettuType.facts.tabular,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                // Filter button
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (activeFilterCount > 0) colors.primaryBg else colors.subtle)
+                        .clickable { showFilterSheet = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(
+                        KettuIcon.Filter,
+                        size = 17.dp,
+                        tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
+                    )
+                }
+
+                // Manual sync button (for pushed secondary route or tablet layout)
                 Box(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
                         .background(colors.subtle)
-                        .clickable(onClick = onBack),
+                        .clickable(enabled = canManualSync) { triggerManualSync() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    KettuIconView(KettuIcon.Back, size = 18.dp, tint = colors.ink)
+                    if (syncing) {
+                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                    } else {
+                        KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
+                    }
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = KettuStrings.t("Usage"),
-                    style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
-                    color = colors.ink,
-                )
-                val subtitleText = buildUsageSubtitle(
-                    hosts = targetHosts,
-                    effectiveHostId = effectiveHostId,
-                    agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
-                    scope = usageScope,
-                    isZh = isZh,
-                )
-                if (subtitleText.isNotBlank()) {
-                    Text(
-                        text = subtitleText,
-                        style = KettuType.facts,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            // 筛选按钮
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (activeFilterCount > 0) colors.primaryBg else colors.subtle)
-                    .clickable { showFilterSheet = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(
-                    KettuIcon.Filter,
-                    size = 17.dp,
-                    tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
-                )
-            }
-
-            // 手动同步按钮
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(colors.subtle)
-                    .clickable(enabled = !syncing && targetHosts.any { it.isOnline }) { triggerManualSync() },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (syncing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.control,
-                    )
-                } else {
-                    KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
-                }
-            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.app)
+            .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier),
+    ) {
+        if (!isPrimaryPhoneTab) {
+            standaloneHeaderBlock()
+        }
 
         if (allHosts.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(24.dp),
+                    .padding(
+                        top = if (isPrimaryPhoneTab) topBarOverlayPad + 24.dp else 24.dp,
+                        start = 24.dp,
+                        end = 24.dp,
+                        bottom = if (isPrimaryPhoneTab) 112.dp else 24.dp,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 KettuCard(modifier = Modifier.fillMaxWidth()) {
@@ -737,22 +858,54 @@ fun UsageTabScreen(
                 }
             }
         } else {
+            val requestBarHeightDp by app.requests.state.collectSliceAsState { it.barHeightDp }
+            val closedBottomSafe = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
+            val bottomClearance = if (isPrimaryPhoneTab) {
+                86.dp + closedBottomSafe + requestBarHeightDp.dp + 12.dp
+            } else {
+                28.dp + closedBottomSafe
+            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(
+                    top = if (isPrimaryPhoneTab) topBarOverlayPad + 8.dp else 12.dp,
+                    bottom = bottomClearance,
+                ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // 1. 顶部 Plan Limits 套餐限额区
+                // 0. Usage greeting (today's tokens / offline notice + tightest plan limit) & offline host lines
+                item(key = "usage_tab_intro") {
+                    UsageHelloHeader(
+                        anyOnline = anyOnline,
+                        hasTodayTotals = onlineTodayTotals.isNotEmpty(),
+                        todayTokens = todayTokenSum,
+                        planCards = planCards,
+                        nowMs = nowMs,
+                        displayMode = appState.planLimitDisplayMode,
+                        offlineHosts = offlineHosts,
+                        isZh = isZh,
+                    )
+                }
+
+                // 1. Plan limits section (with Used / Left switch and last-read timestamp)
                 if (planCards.isNotEmpty()) {
                     item(key = "plan_limits_section") {
+                        val latestPlanRead = remember(planCards) { planCards.mapNotNull { it.readAt }.maxOrNull() }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            KettuSectionHeader(
-                                title = trU(isZh, "Plan limits", "套餐限额"),
+                            PlanLimitsHeaderRow(
+                                title = KettuStrings.t("Plan limits"),
                                 count = planCards.size,
+                                subtitle = latestPlanRead?.let {
+                                    KettuStrings.tf("Read %@", formatUsageClockShort(it))
+                                },
+                                displayMode = appState.planLimitDisplayMode,
+                                onSelectDisplayMode = { app.setPlanLimitDisplayMode(it) },
                             )
                             PlanLimitsGrid(
                                 cards = planCards,
                                 nowMs = nowMs,
+                                displayMode = appState.planLimitDisplayMode,
                                 isZh = isZh,
                                 onOpenCard = { card ->
                                     onNavigate(AppRoute.PlanLimits(card.primaryHostId, card.cardKey))
@@ -763,83 +916,100 @@ fun UsageTabScreen(
                     }
                 }
 
-                // 2. 时间范围分段条（7D / 30D / 90D / Year / Custom）+ 当前区间标签
-                item(key = "range_controls") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        KettuSegmentedControl(
-                            options = listOf(
-                                UsageRangeSegment.D7 to "7D",
-                                UsageRangeSegment.D30 to "30D",
-                                UsageRangeSegment.D90 to "90D",
-                                UsageRangeSegment.YEAR to trU(isZh, "Year", "全年"),
-                                UsageRangeSegment.CUSTOM to trU(isZh, "Custom", "自定义"),
-                            ),
-                            selected = activeSegment,
-                            onSelect = { seg ->
-                                when (seg) {
-                                    UsageRangeSegment.D7 -> usageRange = UsageRange.Days(7)
-                                    UsageRangeSegment.D30 -> usageRange = UsageRange.Days(30)
-                                    UsageRangeSegment.D90 -> usageRange = UsageRange.Days(90)
-                                    UsageRangeSegment.YEAR -> usageRange = UsageRange.Days(365)
-                                    UsageRangeSegment.CUSTOM -> showCustomRangeSheet = true
-                                }
-                            },
-                        )
-
-                        // 显示自定义或当前生效日期区间（点按可打开自定义弹窗）
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                // 2. Full-width 6-segment range bar (Today · 7d · 30d · 90d · 1y · All) + calendar + filter
+                if (activeSnapshot != null || anyOnline) {
+                    item(key = "range_controls") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            UsageSixSegmentRangeRow(
+                                selectedRange = usageRange,
+                                activeFilterCount = activeFilterCount,
+                                onSelectRange = { picked -> usageRange = picked },
+                                onOpenRangeSheet = { showCustomRangeSheet = true },
+                                onOpenFilterSheet = { showFilterSheet = true },
+                            )
+
+                            // Compact filter summary & sync status line
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { showCustomRangeSheet = true }
-                                    .padding(vertical = 2.dp),
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                KettuIconView(KettuIcon.Calendar, size = 14.dp, tint = colors.control)
+                                val filterLine = remember(
+                                    selectedAgentFilter,
+                                    agentNameMap,
+                                    usageScope,
+                                    fromComputer,
+                                    metric,
+                                    usageRange,
+                                    activeDayRange,
+                                    isZh,
+                                ) {
+                                    val parts = mutableListOf<String>()
+                                    parts.add(
+                                        selectedAgentFilter?.let { agentNameMap[it] ?: it }
+                                            ?: KettuStrings.t("All agents"),
+                                    )
+                                    if (fromComputer) {
+                                        parts.add(
+                                            if (usageScope == UsageScope.COMPUTER) {
+                                                KettuStrings.t("This computer")
+                                            } else {
+                                                KettuStrings.t("Only Kettu")
+                                            },
+                                        )
+                                    }
+                                    parts.add(formatUsageMetricName(metric, usageScope))
+                                    if (usageRange !in UsageRange.segments) {
+                                        parts.add(formatDayRangeLabel(activeDayRange, isZh))
+                                    }
+                                    parts.joinToString(" · ")
+                                }
                                 Text(
-                                    text = formatDayRangeLabel(activeDayRange, isZh),
-                                    style = KettuType.facts,
-                                    color = colors.ink2,
-                                )
-                            }
-                            val scanning = statuses.firstOrNull { it.scanning != null }?.scanning
-                            val lastSynced = statuses.mapNotNull { it.syncedAt }.maxOrNull()
-                            if (scanning != null) {
-                                Text(
-                                    text = trU(
-                                        isZh,
-                                        "Scanning ${scanning.doneFiles}/${scanning.files}…",
-                                        "正在扫描日志 ${scanning.doneFiles}/${scanning.files}…",
-                                    ),
-                                    style = KettuType.facts,
-                                    color = colors.control,
-                                )
-                            } else if (lastSynced != null) {
-                                Text(
-                                    text = trU(
-                                        isZh,
-                                        "Synced ${formatUsageClockShort(lastSynced)}",
-                                        "同步于 ${formatUsageClockShort(lastSynced)}",
-                                    ),
-                                    style = KettuType.facts,
+                                    text = filterLine,
+                                    style = KettuType.facts.tabular,
                                     color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                val scanning = statuses.firstOrNull { it.scanning != null }?.scanning
+                                val lastSynced = statuses.mapNotNull { it.syncedAt }.maxOrNull()
+                                if (scanning != null) {
+                                    Text(
+                                        text = KettuStrings.tf(
+                                            "Scanning %lld/%lld…",
+                                            scanning.doneFiles,
+                                            scanning.files,
+                                        ),
+                                        style = KettuType.facts.tabular,
+                                        color = colors.control,
+                                    )
+                                } else if (lastSynced != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        KettuIconView(KettuIcon.Refresh, size = 12.dp, tint = colors.ink3)
+                                        Text(
+                                            text = KettuStrings.tf("Synced %@", formatUsageClockShort(lastSynced)),
+                                            style = KettuType.facts.tabular,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // 拉取错误提示条
+                // Error banner
                 if (loadError != null) {
                     item(key = "usage_error") {
                         KettuCard(
@@ -854,14 +1024,15 @@ fun UsageTabScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 KettuIconView(KettuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
+                                SelectionContainer(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = loadError.orEmpty(),
+                                        style = KettuType.facts,
+                                        color = colors.danger,
+                                    )
+                                }
                                 Text(
-                                    text = loadError.orEmpty(),
-                                    style = KettuType.facts,
-                                    color = colors.danger,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = trU(isZh, "Retry", "重试"),
+                                    text = KettuStrings.t("Try again"),
                                     style = KettuType.buttonSmall,
                                     color = colors.control,
                                     modifier = Modifier.clickable { reloadNonce++ },
@@ -871,45 +1042,116 @@ fun UsageTabScreen(
                     }
                 }
 
-                // 3. 概览四指标卡片 + 五类 Token 比例构成色条
-                item(key = "overview_figures") {
-                    OverviewMetricsCard(
-                        figures = figures,
-                        rangeTotal = rangeTotal,
-                        scope = usageScope,
-                        loading = loading && figures.tokens == 0,
-                        isZh = isZh,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
+                if (activeSnapshot != null || anyOnline) {
+                    // 3. Overview metrics card and token composition bar
+                    item(key = "overview_figures") {
+                        OverviewMetricsCard(
+                            figures = figures,
+                            hasAgentFilter = selectedAgentFilter != null,
+                            scope = usageScope,
+                            loading = loading && figures.tokens == 0L,
+                            isZh = isZh,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
 
-                // 4. 可触摸交互的自定义 Canvas 堆叠柱状趋势图
-                item(key = "trend_chart") {
-                    InteractiveTrendChartCard(
-                        bars = trendSeries.bars,
-                        unit = trendSeries.unit,
-                        seriesAgents = seriesAgents,
-                        agentNameMap = agentNameMap,
-                        hiddenAgents = hiddenAgents,
-                        onToggleAgent = { id ->
-                            hiddenAgents = if (id in hiddenAgents) hiddenAgents - id else hiddenAgents + id
-                        },
-                        metric = metric,
-                        onSelectMetric = { metric = it },
-                        scope = usageScope,
-                        selectedIndex = selectedTrendIndex,
-                        onSelectIndex = { selectedTrendIndex = it },
-                        figures = figures,
-                        isZh = isZh,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
+                    // 4. Interactive stacked trend chart
+                    item(key = "trend_chart") {
+                        InteractiveTrendChartCard(
+                            bars = trendSeries.bars,
+                            unit = trendSeries.unit,
+                            seriesAgents = seriesAgents,
+                            agentNameMap = agentNameMap,
+                            hiddenAgents = hiddenAgents,
+                            onToggleAgent = { id ->
+                                hiddenAgents = if (id in hiddenAgents) hiddenAgents - id else hiddenAgents + id
+                            },
+                            metric = metric,
+                            onSelectMetric = { metric = it },
+                            scope = usageScope,
+                            selectedIndex = selectedTrendIndex,
+                            onSelectIndex = { selectedTrendIndex = it },
+                            figures = figures,
+                            isZh = isZh,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
 
-                // 5. 按 Agent 明细排行（带自定义 Canvas 环形占比图）
-                if (agentRows.isNotEmpty()) {
-                    item(key = "breakdown_agents") {
-                        AgentBreakdownCard(
-                            rows = agentRows,
+                    // 5. Breakdown by agent with donut chart
+                    if (agentRows.isNotEmpty()) {
+                        item(key = "breakdown_agents") {
+                            AgentBreakdownCard(
+                                rows = agentRows,
+                                agentNameMap = agentNameMap,
+                                metric = metric,
+                                scope = usageScope,
+                                hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
+                                isZh = isZh,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+
+                    // 6. Breakdown by model
+                    if (modelRows.isNotEmpty()) {
+                        item(key = "breakdown_models") {
+                            RankedBreakdownCard(
+                                title = trU(isZh, "Models", "模型分布"),
+                                rows = modelRows,
+                                expanded = expandModels,
+                                onToggleExpand = { expandModels = !expandModels },
+                                metric = metric,
+                                scope = usageScope,
+                                hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
+                                isZh = isZh,
+                                emptyName = KettuStrings.t("Unknown model"),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+
+                    // 7. Breakdown by project
+                    if (projectRows.isNotEmpty()) {
+                        item(key = "breakdown_projects") {
+                            RankedBreakdownCard(
+                                title = trU(isZh, "Projects", "项目分布"),
+                                rows = projectRows,
+                                expanded = expandProjects,
+                                onToggleExpand = { expandProjects = !expandProjects },
+                                metric = metric,
+                                scope = usageScope,
+                                hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
+                                isZh = isZh,
+                                emptyName = KettuStrings.t("No project"),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+
+                    // 8. Time-of-day distribution chart
+                    item(key = "time_of_day") {
+                        TimeOfDayChartCard(
+                            values = hourValues,
+                            busiest = busiestHours,
+                            selectedHour = selectedHour,
+                            onSelectHour = { selectedHour = it },
+                            metric = metric,
+                            scope = usageScope,
+                            hasUsageTokens = figures.tokens > 0L,
+                            isZh = isZh,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+
+                    // 9. Year activity heatmap
+                    item(key = "heatmap") {
+                        YearActivityHeatmapCard(
+                            days = heatDayTotals,
+                            levels = heatLevels,
+                            streaks = streaks,
+                            busiestWeekday = busiestWeekday,
+                            selectedDay = selectedHeatDay,
+                            onSelectDay = { selectedHeatDay = it },
                             agentNameMap = agentNameMap,
                             metric = metric,
                             scope = usageScope,
@@ -917,80 +1159,42 @@ fun UsageTabScreen(
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
-                }
 
-                // 6. 按模型明细排行
-                if (modelRows.isNotEmpty()) {
-                    item(key = "breakdown_models") {
-                        RankedBreakdownCard(
-                            title = trU(isZh, "Models", "模型分布"),
-                            rows = modelRows,
-                            expanded = expandModels,
-                            onToggleExpand = { expandModels = !expandModels },
-                            metric = metric,
-                            scope = usageScope,
-                            isZh = isZh,
-                            emptyName = trU(isZh, "Unknown model", "未知模型"),
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
+                    // 10. Estimated API pricing footnote in cost mode
+                    if (metric == UsageMetric.COST && (figures.tokens > 0L || agentRows.isNotEmpty())) {
+                        item(key = "cost_estimate_footnote") {
+                            val note = if (summary.pricesAsOf.isNotBlank()) {
+                                KettuStrings.tf(
+                                    "Costs are estimates at API prices of %@; on a subscription they are not what you pay.",
+                                    summary.pricesAsOf,
+                                )
+                            } else {
+                                KettuStrings.t("Cost is estimated at API prices.")
+                            }
+                            Text(
+                                text = note,
+                                style = KettuType.tag,
+                                color = colors.ink3,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp),
+                            )
+                        }
                     }
-                }
-
-                // 7. 按项目明细排行
-                if (projectRows.isNotEmpty()) {
-                    item(key = "breakdown_projects") {
-                        RankedBreakdownCard(
-                            title = trU(isZh, "Projects", "项目分布"),
-                            rows = projectRows,
-                            expanded = expandProjects,
-                            onToggleExpand = { expandProjects = !expandProjects },
-                            metric = metric,
-                            scope = usageScope,
-                            isZh = isZh,
-                            emptyName = trU(isZh, "No project", "无项目"),
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                    }
-                }
-
-                // 8. 24 小时活跃时段分布柱图
-                item(key = "time_of_day") {
-                    TimeOfDayChartCard(
-                        values = hourValues,
-                        busiest = busiestHours,
-                        selectedHour = selectedHour,
-                        onSelectHour = { selectedHour = it },
-                        metric = metric,
-                        scope = usageScope,
-                        isZh = isZh,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-
-                // 9. 全年 53 周 × 7 天四档活跃度热力图
-                item(key = "heatmap") {
-                    YearActivityHeatmapCard(
-                        days = heatDayTotals,
-                        levels = heatLevels,
-                        streaks = streaks,
-                        busiestWeekday = busiestWeekday,
-                        selectedDay = selectedHeatDay,
-                        onSelectDay = { selectedHeatDay = it },
-                        agentNameMap = agentNameMap,
-                        isZh = isZh,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
                 }
             }
         }
     }
 
-    // 自定义日期区间弹窗
+    // Time range sheet (Yesterday, This week, Last week, This month, Last month, This year + custom calendar)
     if (showCustomRangeSheet) {
         CustomDateRangeSheet(
             cal = cal,
             todayMs = todayMs,
             currentRange = activeDayRange,
+            activeUsageRange = usageRange,
+            firstUsageMs = summary.first,
+            usedDays = usedDaysSet,
             isZh = isZh,
             onApply = { chosen ->
                 usageRange = chosen
@@ -1044,13 +1248,349 @@ fun UsageTabScreen(
 }
 
 // ============================================================================
-// Plan Limits 网格与单张卡片
+// Usage Greeting, 6-Segment Range Row & Plan Limits
 // ============================================================================
+
+@Composable
+private fun UsageHelloHeader(
+    anyOnline: Boolean,
+    hasTodayTotals: Boolean,
+    todayTokens: Long,
+    planCards: List<PlanCardItem>,
+    nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
+    offlineHosts: List<HostModel>,
+    isZh: Boolean,
+) {
+    val colors = Palette.colors
+    val headlineText = when {
+        !anyOnline -> KettuStrings.t("No computer is online")
+        !hasTodayTotals -> KettuStrings.t("Reading today's usage…")
+        todayTokens == 0L -> KettuStrings.t("Nothing used today")
+        else -> KettuStrings.tf("%@ tokens today", formatCompactNumber(todayTokens.toDouble()))
+    }
+    val headlineMuted = !anyOnline || !hasTodayTotals
+
+    val fullest = remember(planCards, nowMs) {
+        val weekMs = 7.0 * 86_400_000.0
+        fun pick(selector: (PlanCardItem) -> CardWindow?): Pair<PlanCardItem, CardWindow>? =
+            planCards.mapNotNull { c -> selector(c)?.let { c to it } }
+                .maxWithOrNull { a, b ->
+                    if (a.second.reached != b.second.reached) {
+                        if (a.second.reached) 1 else -1
+                    } else {
+                        a.second.percent.compareTo(b.second.percent)
+                    }
+                }
+        pick { it.limits.tightest(nowMs, weekMs) } ?: pick { it.limits.tightest(nowMs) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = headlineText,
+            style = KettuType.hello,
+            color = if (headlineMuted) colors.ink3 else colors.ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (fullest != null) {
+            val (card, window) = fullest
+            val shownPct = window.shownPercent(displayMode)
+            val prefix = if (displayMode == PlanLimitDisplayMode.LEFT) {
+                KettuStrings.tf("Plan limit hello left", card.title)
+            } else {
+                KettuStrings.tf("%@ is at", card.title)
+            }
+            val periodLabel = shortWindowLabel(window.limit, isZh)
+            val suffix = if (displayMode == PlanLimitDisplayMode.LEFT) {
+                trU(isZh, "$shownPct% left ($periodLabel)", "$periodLabel $shownPct%")
+            } else {
+                trU(isZh, "$shownPct% of $periodLabel", "$periodLabel $shownPct%")
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                AgentMark(agentId = card.agentId, size = 16.dp)
+                Text(
+                    text = prefix,
+                    style = KettuType.facts,
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ConcentricLimitRings(
+                    ratios = listOf(window.percent / 100f),
+                    size = 15.dp,
+                    strokeWidth = 2.dp,
+                    showRemaining = displayMode.showsRemaining,
+                )
+                Text(
+                    text = suffix,
+                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        offlineHosts.forEach { host ->
+            val hState by host.state.collectAsState()
+            val saved = UsageSessionCache.saved[host.id]
+            val note = if (saved != null) {
+                trU(
+                    isZh,
+                    "is offline · as read ${formatUsageClockShort(saved.readAtMs)}",
+                    "已离线 · 缓存于 ${formatUsageClockShort(saved.readAtMs)}",
+                )
+            } else {
+                KettuStrings.t("is offline · its usage shows once it is back")
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                HostSystemIcon(system = hState.platform, size = 13.dp, tint = colors.ink3)
+                Text(
+                    text = hState.name,
+                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink2,
+                    maxLines = 1,
+                )
+                Text(
+                    text = note,
+                    style = KettuType.facts.tabular,
+                    color = colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanLimitsHeaderRow(
+    title: String,
+    count: Int?,
+    subtitle: String?,
+    displayMode: PlanLimitDisplayMode,
+    onSelectDisplayMode: (PlanLimitDisplayMode) -> Unit,
+) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = if (count != null) "$title  $count" else title,
+                style = KettuType.section.tabular,
+                color = colors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = KettuType.tag.tabular,
+                    color = colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        PlanLimitDisplaySwitch(
+            mode = displayMode,
+            onSelect = onSelectDisplayMode,
+        )
+    }
+}
+
+/**
+ * Full-width 6-segment range bar (`Today · 7d · 30d · 90d · 1y · All`) with balanced slot weights
+ * so neither English nor Chinese labels wrap or crowd, paired with Calendar and Filter buttons.
+ */
+@Composable
+private fun UsageSixSegmentRangeRow(
+    selectedRange: UsageRange,
+    activeFilterCount: Int,
+    onSelectRange: (UsageRange) -> Unit,
+    onOpenRangeSheet: () -> Unit,
+    onOpenFilterSheet: () -> Unit,
+) {
+    val colors = Palette.colors
+    val haptics = rememberKettuHaptics()
+    val segments = UsageRange.segments
+    val isOtherRange = selectedRange !in segments
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // 6-segment equal/balanced bar
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.subtle)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(1.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            segments.forEach { range ->
+                val selected = !isOtherRange && selectedRange == range
+                val weight = when (range) {
+                    UsageRange.Days(1) -> 1.24f
+                    UsageRange.Days(30), UsageRange.Days(90) -> 1.0f
+                    else -> 0.92f
+                }
+                val label = usageRangeShortLabel(range)
+                Box(
+                    modifier = Modifier
+                        .weight(weight)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(9.dp))
+                        .then(
+                            if (selected) {
+                                Modifier
+                                    .background(colors.card, RoundedCornerShape(9.dp))
+                                    .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(9.dp))
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable {
+                            if (selectedRange != range) {
+                                haptics.segmentTick()
+                                onSelectRange(range)
+                            }
+                        }
+                        .padding(horizontal = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = KettuType.tag.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ).tabular,
+                        color = if (selected) colors.ink else colors.ink2,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                    )
+                }
+            }
+        }
+
+        // Calendar (Time range sheet) button
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isOtherRange) colors.primaryBg else colors.subtle)
+                .clickable(onClick = onOpenRangeSheet),
+            contentAlignment = Alignment.Center,
+        ) {
+            KettuIconView(
+                icon = KettuIcon.Calendar,
+                size = 18.dp,
+                tint = if (isOtherRange) colors.primaryInk else colors.ink2,
+            )
+        }
+
+        // Filter button with numeric badge
+        Box(modifier = Modifier.size(40.dp)) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (activeFilterCount > 0) colors.primaryBg else colors.subtle)
+                    .clickable(onClick = onOpenFilterSheet),
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = KettuIcon.Filter,
+                    size = 18.dp,
+                    tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
+                )
+            }
+            if (activeFilterCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-3).dp)
+                        .widthIn(min = 17.dp)
+                        .height(17.dp)
+                        .clip(CircleShape)
+                        .background(colors.control)
+                        .border(1.5.dp, colors.app, CircleShape)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = activeFilterCount.toString(),
+                        style = KettuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold).tabular,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun usageRangeShortLabel(range: UsageRange): String = when (range) {
+    UsageRange.Days(1) -> KettuStrings.t("Today")
+    UsageRange.Days(365) -> KettuStrings.t("1y")
+    is UsageRange.Days -> KettuStrings.tf("%lldd", range.count)
+    UsageRange.All -> KettuStrings.t("All")
+    is UsageRange.Custom -> KettuStrings.t("Custom")
+}
+
+private fun formatUsageMetricName(metric: UsageMetric, scope: UsageScope): String = when (metric.kind(scope)) {
+    UsageMetric.Kind.TOKENS -> KettuStrings.t("Tokens")
+    UsageMetric.Kind.REQUESTS -> KettuStrings.t("Requests")
+    UsageMetric.Kind.TURNS -> KettuStrings.t("Turns")
+    UsageMetric.Kind.COST -> KettuStrings.t("Cost")
+}
+
+/** Compact Used / Left segmented toggle synced globally via AppModel. */
+@Composable
+private fun PlanLimitDisplaySwitch(
+    mode: PlanLimitDisplayMode,
+    onSelect: (PlanLimitDisplayMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    KettuSegmentedControl(
+        options = listOf(
+            PlanLimitDisplayMode.USED to KettuStrings.t("Plan limit display: Used"),
+            PlanLimitDisplayMode.LEFT to KettuStrings.t("Plan limit display: Left"),
+        ),
+        selected = mode,
+        onSelect = onSelect,
+        modifier = modifier.width(124.dp),
+    )
+}
 
 @Composable
 private fun PlanLimitsGrid(
     cards: List<PlanCardItem>,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isZh: Boolean,
     onOpenCard: (PlanCardItem) -> Unit,
     onOpenResets: (PlanCardItem) -> Unit,
@@ -1066,7 +1606,7 @@ private fun PlanLimitsGrid(
         val pairable = mutableListOf<PlanCardItem>()
         cards.forEach { c ->
             val groups = c.limits.cardGroups(nowMs)
-            if (cards.size == 1 || groups.size > 1) {
+            if (shouldPlanCardSpanFullWidth(groups, cards.size)) {
                 fullWidth.add(c)
             } else {
                 pairable.add(c)
@@ -1078,6 +1618,7 @@ private fun PlanLimitsGrid(
             PlanLimitCardView(
                 card = card,
                 nowMs = nowMs,
+                displayMode = displayMode,
                 isWide = true,
                 isZh = isZh,
                 onClick = { onOpenCard(card) },
@@ -1092,6 +1633,7 @@ private fun PlanLimitsGrid(
                 PlanLimitCardView(
                     card = rowItems.first(),
                     nowMs = nowMs,
+                    displayMode = displayMode,
                     isWide = true,
                     isZh = isZh,
                     onClick = { onOpenCard(rowItems.first()) },
@@ -1107,6 +1649,7 @@ private fun PlanLimitsGrid(
                         PlanLimitCardView(
                             card = item,
                             nowMs = nowMs,
+                            displayMode = displayMode,
                             isWide = false,
                             isZh = isZh,
                             onClick = { onOpenCard(item) },
@@ -1124,6 +1667,7 @@ private fun PlanLimitsGrid(
 private fun PlanLimitCardView(
     card: PlanCardItem,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isWide: Boolean,
     isZh: Boolean,
     onClick: () -> Unit,
@@ -1132,20 +1676,18 @@ private fun PlanLimitCardView(
 ) {
     val colors = Palette.colors
     val groups = remember(card.limits, nowMs) { card.limits.cardGroups(nowMs) }
-    val primaryGroup = groups.firstOrNull()
-    val extraGroups = groups.drop(1)
-    val ratios = remember(primaryGroup) {
-        primaryGroup?.windows?.map { it.percent / 100f }.orEmpty()
+    val bodyLayout = remember(groups, isWide, isZh) {
+        buildPlanLimitCardBodyLayout(groups = groups, isWide = isWide, isZh = isZh)
     }
     val hasReached = remember(groups) { groups.any { g -> g.windows.any { it.reached } } }
 
     KettuCard(
         modifier = modifier.clickable(onClick = onClick),
-        borderColor = if (hasReached) colors.dangerBorder else colors.line,
+        borderColor = if (hasReached) colors.dangerBorder else Color.Unspecified,
         padding = PaddingValues(12.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // 卡片头部：AgentMark + 账号名 + 套餐等级胶囊
+            // Card header: AgentMark + account title + plan tier badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1180,10 +1722,75 @@ private fun PlanLimitCardView(
                 }
             }
 
-            // 中部限额环与窗口行
-            if (primaryGroup != null) {
-                if (isWide && extraGroups.isNotEmpty()) {
-                    // 通栏多模型分组：左半主套餐 + 右半单模型窗口
+            // Middle section: limit rings and window rows
+            when (bodyLayout) {
+                PlanLimitCardBodyLayout.Empty -> Unit
+                is PlanLimitCardBodyLayout.ModelGroups -> {
+                    if (bodyLayout.twoColumnRows) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            bodyLayout.sections.chunked(2).forEachIndexed { rowIdx, rowSections ->
+                                if (rowIdx > 0) {
+                                    HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    PlanCardModelGroupCell(
+                                        section = rowSections[0],
+                                        nowMs = nowMs,
+                                        displayMode = displayMode,
+                                        isZh = isZh,
+                                        ringSize = 38.dp,
+                                        ringStroke = 3.8.dp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (rowSections.size > 1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(0.5.dp)
+                                                .fillMaxHeight()
+                                                .background(colors.line),
+                                        )
+                                        PlanCardModelGroupCell(
+                                            section = rowSections[1],
+                                            nowMs = nowMs,
+                                            displayMode = displayMode,
+                                            isZh = isZh,
+                                            ringSize = 38.dp,
+                                            ringStroke = 3.8.dp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    } else {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            bodyLayout.sections.forEachIndexed { idx, section ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                                }
+                                PlanCardModelGroupCell(
+                                    section = section,
+                                    nowMs = nowMs,
+                                    displayMode = displayMode,
+                                    isZh = isZh,
+                                    ringSize = if (isWide) 42.dp else 34.dp,
+                                    ringStroke = if (isWide) 4.2.dp else 3.4.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+                is PlanLimitCardBodyLayout.BasePoolWithExtras -> {
+                    // Wide card with a plan-wide base pool on the left and per-model slices on the right
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1194,13 +1801,18 @@ private fun PlanLimitCardView(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ConcentricLimitRings(ratios = ratios, size = 44.dp, strokeWidth = 4.5.dp)
+                            ConcentricLimitRings(
+                                ratios = bodyLayout.primaryRatios,
+                                size = 44.dp,
+                                strokeWidth = 4.5.dp,
+                                showRemaining = displayMode.showsRemaining,
+                            )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                primaryGroup.windows.forEach { w ->
-                                    CompactWindowLine(w, nowMs, isZh)
+                                bodyLayout.primaryGroup.windows.forEach { w ->
+                                    CompactWindowLine(w, nowMs, displayMode, isZh)
                                 }
                             }
                         }
@@ -1214,30 +1826,32 @@ private fun PlanLimitCardView(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            extraGroups.take(2).forEach { grp ->
+                            bodyLayout.extraGroups.forEach { grp ->
                                 grp.windows.take(2).forEach { w ->
-                                    CompactWindowLine(w, nowMs, isZh, prefix = grp.scope)
+                                    CompactWindowLine(w, nowMs, displayMode, isZh, prefix = grp.scope)
                                 }
                             }
                         }
                     }
-                } else {
+                }
+                is PlanLimitCardBodyLayout.SinglePool -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         ConcentricLimitRings(
-                            ratios = ratios,
+                            ratios = bodyLayout.primaryRatios,
                             size = if (isWide) 46.dp else 38.dp,
                             strokeWidth = if (isWide) 4.5.dp else 3.8.dp,
+                            showRemaining = displayMode.showsRemaining,
                         )
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            primaryGroup.windows.take(2).forEach { w ->
-                                CompactWindowLine(w, nowMs, isZh)
+                            bodyLayout.visibleWindows.forEach { w ->
+                                CompactWindowLine(w, nowMs, displayMode, isZh)
                             }
                         }
                     }
@@ -1258,7 +1872,7 @@ private fun PlanLimitCardView(
                     )
                     Text(
                         text = formatCurrency(bal.amount, bal.currency),
-                        style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
                         color = colors.ink,
                     )
                 }
@@ -1288,7 +1902,7 @@ private fun PlanLimitCardView(
                             } else {
                                 trU(isZh, "Reset credits", "重置额度")
                             },
-                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
                             color = colors.primaryInk,
                         )
                     }
@@ -1299,10 +1913,173 @@ private fun PlanLimitCardView(
     }
 }
 
+internal data class PlanCardGroupSection(
+    val heading: String,
+    val windows: List<CardWindow>,
+    val ratios: List<Float>,
+)
+
+internal sealed interface PlanLimitCardBodyLayout {
+    data object Empty : PlanLimitCardBodyLayout
+
+    /** Symmetrical per-model-group layout (e.g. Antigravity Gemini and Claude and GPT pools). */
+    data class ModelGroups(
+        val sections: List<PlanCardGroupSection>,
+        val twoColumnRows: Boolean,
+    ) : PlanLimitCardBodyLayout
+
+    /** Plan-wide base pool on the left with per-model slices on the right (e.g. Claude Code). */
+    data class BasePoolWithExtras(
+        val primaryGroup: CardGroup,
+        val primaryRatios: List<Float>,
+        val extraGroups: List<CardGroup>,
+    ) : PlanLimitCardBodyLayout
+
+    /** Single plan-wide pool (e.g. Codex or OpenCode) in wide or narrow card layout. */
+    data class SinglePool(
+        val primaryGroup: CardGroup,
+        val primaryRatios: List<Float>,
+        val visibleWindows: List<CardWindow>,
+    ) : PlanLimitCardBodyLayout
+}
+
+/**
+ * Returns true when a plan card should span the full row width rather than pair in a 2-column
+ * grid (single card, multiple scope groups, or any multi-window model group).
+ */
+internal fun shouldPlanCardSpanFullWidth(
+    groups: List<CardGroup>,
+    totalCardCount: Int,
+): Boolean = totalCardCount == 1 || groups.size > 1 || groups.hasMultiWindowModelGroups()
+
+/**
+ * Builds the layout model for [PlanLimitCardView] so multi-group model pools (such as Google
+ * Antigravity) render every model group in upstream order with its own heading, rings, and
+ * period lines (longest-first) in both wide and narrow layouts, while single base-pool accounts
+ * keep their existing primary-pool layout unchanged.
+ */
+internal fun buildPlanLimitCardBodyLayout(
+    groups: List<CardGroup>,
+    isWide: Boolean,
+    isZh: Boolean,
+): PlanLimitCardBodyLayout {
+    if (groups.isEmpty()) return PlanLimitCardBodyLayout.Empty
+    if (groups.usesModelGroupPresentation()) {
+        val hasBasePool = groups.hasTimedBasePool()
+        val sections = groups.map { group ->
+            val heading = group.scope ?: if (hasBasePool) {
+                trU(isZh, "All models", "所有模型")
+            } else {
+                trU(isZh, "Other", "其他")
+            }
+            PlanCardGroupSection(
+                heading = heading,
+                windows = group.windows,
+                ratios = group.windows.map { it.percent / 100f },
+            )
+        }
+        return PlanLimitCardBodyLayout.ModelGroups(
+            sections = sections,
+            twoColumnRows = isWide && sections.size > 1,
+        )
+    }
+
+    val primaryGroup = groups.first()
+    val extraGroups = groups.drop(1)
+    val primaryRatios = primaryGroup.windows.map { it.percent / 100f }
+    return if (isWide && extraGroups.isNotEmpty()) {
+        PlanLimitCardBodyLayout.BasePoolWithExtras(
+            primaryGroup = primaryGroup,
+            primaryRatios = primaryRatios,
+            extraGroups = extraGroups.take(2),
+        )
+    } else {
+        PlanLimitCardBodyLayout.SinglePool(
+            primaryGroup = primaryGroup,
+            primaryRatios = primaryRatios,
+            visibleWindows = primaryGroup.windows.take(2),
+        )
+    }
+}
+
+/**
+ * Computes hero concentric ring ratios for [PlanLimitsDetailScreen]: multi-group model pools show
+ * all windows in display order (matching the composer tray and desktop rings), while single
+ * base-pool accounts show the primary pool windows.
+ */
+internal fun planDetailHeroRatios(
+    limits: List<PlanLimit>,
+    groups: List<CardGroup>,
+    nowMs: Double,
+): List<Float> = if (groups.usesModelGroupPresentation()) {
+    limits.cardWindows(nowMs).map { it.percent / 100f }
+} else {
+    groups.firstOrNull()?.windows?.map { it.percent / 100f }.orEmpty()
+}
+
+/** Computes the section header title for a group in [PlanLimitsDetailScreen]. */
+internal fun planDetailGroupHeaderTitle(
+    group: CardGroup,
+    hasTimedBasePool: Boolean,
+    isZh: Boolean,
+): String = group.scope?.let {
+    trU(isZh, "$it limits", "$it 专属窗口")
+} ?: if (hasTimedBasePool) {
+    trU(isZh, "Usage windows", "限额窗口")
+} else {
+    trU(isZh, "Other limits", "其他限额")
+}
+
+@Composable
+private fun PlanCardModelGroupCell(
+    section: PlanCardGroupSection,
+    nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
+    isZh: Boolean,
+    ringSize: Dp,
+    ringStroke: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = section.heading,
+            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ConcentricLimitRings(
+                ratios = section.ratios,
+                size = ringSize,
+                strokeWidth = ringStroke,
+                showRemaining = displayMode.showsRemaining,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                section.windows.forEach { w ->
+                    CompactWindowLine(w, nowMs, displayMode, isZh)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CompactWindowLine(
     window: CardWindow,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isZh: Boolean,
     prefix: String? = null,
 ) {
@@ -1330,15 +2107,15 @@ private fun CompactWindowLine(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${window.percent}%",
-                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                text = window.formattedPercent(displayMode),
+                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
                 color = pctColor,
             )
         }
         if (!resetText.isNullOrBlank()) {
             Text(
                 text = resetText,
-                style = KettuType.tag.copy(fontSize = 10.sp),
+                style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                 color = colors.faint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1354,7 +2131,7 @@ private fun CompactWindowLine(
 @Composable
 private fun OverviewMetricsCard(
     figures: sh.kettu.kit.model.UsageFigures,
-    rangeTotal: UsageTotal,
+    hasAgentFilter: Boolean,
     scope: UsageScope,
     loading: Boolean,
     isZh: Boolean,
@@ -1362,12 +2139,21 @@ private fun OverviewMetricsCard(
 ) {
     val colors = Palette.colors
     val parts = figures.parts
-    val costVal = parts.cost ?: rangeTotal.cost
-    val cacheSaved = max(parts.cacheSaved, rangeTotal.cacheSaved)
-    val totalTokens = if (figures.tokens > 0) figures.tokens else rangeTotal.total
-    val turnsCount = max(parts.turns, rangeTotal.turns)
-    val reqsCount = max(parts.requests, rangeTotal.requests)
-    val cachePct = figures.cacheShare?.let { "${(it * 100.0).roundToInt()}%" } ?: "—"
+    val costVal = resolveOverviewCost(
+        partsCost = parts.cost,
+        figuresTokens = figures.tokens,
+        rangeTotalCost = null,
+        hasAgentFilter = hasAgentFilter,
+        scope = scope,
+    )
+    val cacheSaved = parts.cacheSaved
+    val totalTokens = figures.tokens
+    val turnsCount = parts.turns
+    val reqsCount = parts.requests
+    val cachePct = figures.cacheShare
+        ?.takeIf { it.isFinite() }
+        ?.let { "${(it.coerceIn(0.0, 1.0) * 100.0).roundToInt()}%" }
+        ?: "—"
 
     KettuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1377,7 +2163,7 @@ private fun OverviewMetricsCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.control)
+                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
                     Text(
                         text = trU(isZh, "Loading usage metrics…", "正在统计用量数据…"),
                         style = KettuType.facts,
@@ -1386,20 +2172,25 @@ private fun OverviewMetricsCard(
                 }
             }
 
-            // 2 × 2 指标格
+            // 2 x 2 metrics grid
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MetricTile(
-                    label = trU(isZh, "Total cost", "总费用"),
-                    value = costVal?.let { formatUsd(it) } ?: "—",
+                    label = KettuStrings.t("Cost estimate"),
+                    value = when {
+                        costVal != null -> formatUsd(costVal)
+                        totalTokens > 0L -> KettuStrings.t("Unpriced")
+                        else -> "—"
+                    },
                     sub = when {
+                        costVal == null -> null
                         cacheSaved >= 0.01 -> trU(isZh, "Saved ${formatUsd(cacheSaved)}", "缓存省 ${formatUsd(cacheSaved)}")
-                        parts.unpricedTokens > 0 -> trU(isZh, "Partly unpriced", "含未定价模型")
+                        parts.unpricedTokens > 0L -> trU(isZh, "Partly unpriced", "含未定价模型")
                         else -> null
                     },
-                    subColor = if (cacheSaved >= 0.01) colors.success else colors.ink3,
+                    subColor = if (costVal != null && cacheSaved >= 0.01) colors.success else colors.ink3,
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
@@ -1419,21 +2210,21 @@ private fun OverviewMetricsCard(
                 } else {
                     trU(isZh, "Sessions / Turns", "请求 / 轮次")
                 }
-                val activitySub = if (scope == UsageScope.COMPUTER && turnsCount > 0 && reqsCount > 0) {
+                val activitySub = if (scope == UsageScope.COMPUTER && turnsCount > 0L && reqsCount > 0L) {
                     trU(isZh, "$turnsCount turns · $reqsCount reqs", "$turnsCount 轮 · $reqsCount 次请求")
                 } else {
                     null
                 }
                 MetricTile(
                     label = activityLabel,
-                    value = formatInteger(activityVal),
+                    value = formatLongInteger(activityVal),
                     sub = activitySub,
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
                     label = trU(isZh, "Cache hit rate", "缓存命中率"),
                     value = cachePct,
-                    sub = if (parts.cacheRead > 0) {
+                    sub = if (parts.cacheRead > 0L) {
                         trU(isZh, "${formatCompactNumber(parts.cacheRead.toDouble())} read", "命中 ${formatCompactNumber(parts.cacheRead.toDouble())}")
                     } else {
                         null
@@ -1442,25 +2233,24 @@ private fun OverviewMetricsCard(
                 )
             }
 
-            // 五类 Token 比例构成条与图例
-            val totalForBar = parts.total
-            if (totalForBar > 0) {
+            // Five-color token composition bar and legend
+            val segments = listOf(
+                TokenSegment(KettuStrings.t("Cache read"), parts.cacheRead, colors.tokenParts[0]),
+                TokenSegment(KettuStrings.t("Cache write"), parts.cacheWrite, colors.tokenParts[1]),
+                TokenSegment(KettuStrings.t("Input"), parts.input, colors.tokenParts[2]),
+                TokenSegment(KettuStrings.t("Output"), parts.output, colors.tokenParts[3]),
+                TokenSegment(KettuStrings.t("Reasoning"), parts.reasoning, colors.tokenParts[4]),
+            ).filter { it.tokens > 0L }
+            val totalForBar = segments.sumOf { it.tokens }
+            if (totalForBar > 0L) {
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                val segments = listOf(
-                    TokenSegment(trU(isZh, "Input", "输入"), parts.input, colors.tokenParts[2]),
-                    TokenSegment(trU(isZh, "Cache read", "缓存读取"), parts.cacheRead, colors.chartSeries[0]),
-                    TokenSegment(trU(isZh, "Cache write", "缓存写入"), parts.cacheWrite, colors.chartSeries[2]),
-                    TokenSegment(trU(isZh, "Output", "输出"), parts.output, colors.chartSeries[1]),
-                    TokenSegment(trU(isZh, "Reasoning", "推理"), parts.reasoning, colors.chartSeries[3]),
-                ).filter { it.tokens > 0 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = trU(isZh, "Token composition", "Token 构成"),
+                        text = KettuStrings.t("Token composition"),
                         style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink2,
                     )
-                    // 五色比例条
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1470,7 +2260,10 @@ private fun OverviewMetricsCard(
                         horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                     ) {
                         segments.forEach { seg ->
-                            val weight = (seg.tokens.toFloat() / totalForBar.toFloat()).coerceAtLeast(0.015f)
+                            val weight = (seg.tokens.toDouble() / totalForBar.toDouble())
+                                .coerceIn(0.0, 1.0)
+                                .toFloat()
+                                .coerceAtLeast(0.015f)
                             Box(
                                 modifier = Modifier
                                     .weight(weight)
@@ -1479,14 +2272,13 @@ private fun OverviewMetricsCard(
                             )
                         }
                     }
-                    // 图例网格（每行 2 项清晰可读）
                     segments.chunked(2).forEach { pair ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             pair.forEach { seg ->
-                                val pct = (seg.tokens * 100.0 / totalForBar).roundToInt()
+                                val pct = ((seg.tokens.toDouble() / totalForBar.toDouble()).coerceIn(0.0, 1.0) * 100.0).roundToInt()
                                 Row(
                                     modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1508,7 +2300,7 @@ private fun OverviewMetricsCard(
                                     )
                                     Text(
                                         text = "${formatCompactNumber(seg.tokens.toDouble())} ($pct%)",
-                                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium).tabular,
                                         color = colors.ink3,
                                     )
                                 }
@@ -1524,7 +2316,7 @@ private fun OverviewMetricsCard(
 
 private data class TokenSegment(
     val label: String,
-    val tokens: Int,
+    val tokens: Long,
     val color: Color,
 )
 
@@ -1553,7 +2345,7 @@ private fun MetricTile(
         )
         Text(
             text = value,
-            style = KettuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
+            style = KettuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold).tabular,
             color = colors.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1561,7 +2353,7 @@ private fun MetricTile(
         if (!sub.isNullOrBlank()) {
             Text(
                 text = sub,
-                style = KettuType.tag,
+                style = KettuType.tag.tabular,
                 color = subColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1592,6 +2384,7 @@ private fun InteractiveTrendChartCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val haptics = rememberKettuHaptics()
     val visibleAgents = remember(seriesAgents, hiddenAgents) {
         seriesAgents.filterNot { it in hiddenAgents }
     }
@@ -1633,33 +2426,15 @@ private fun InteractiveTrendChartCard(
                     style = KettuType.rowTitle,
                     color = colors.ink,
                 )
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.subtle)
-                        .padding(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    listOf(
+                KettuSegmentedControl(
+                    options = listOf(
                         UsageMetric.COST to trU(isZh, "Cost", "费用"),
                         UsageMetric.TOKENS to "Tokens",
-                    ).forEach { (m, label) ->
-                        val active = metric == m
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (active) colors.raised else Color.Transparent)
-                                .clickable { onSelectMetric(m) }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                style = KettuType.tag.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                                color = if (active) colors.ink else colors.ink3,
-                            )
-                        }
-                    }
-                }
+                    ),
+                    selected = metric,
+                    onSelect = onSelectMetric,
+                    modifier = Modifier.width(136.dp),
+                )
             }
 
             // 顶部实时焦点读数栏（选中任意柱子时实时显示日期与各 Agent 细分数值）
@@ -1681,7 +2456,7 @@ private fun InteractiveTrendChartCard(
                     ) {
                         Text(
                             text = formatTrendBarDate(activeBar, unit, isZh),
-                            style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
                             color = colors.primaryInk,
                         )
                         Row(
@@ -1690,7 +2465,7 @@ private fun InteractiveTrendChartCard(
                         ) {
                             Text(
                                 text = formatMetricValue(activeSum, metric, scope),
-                                style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                                style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
                                 color = colors.ink,
                             )
                             Text(
@@ -1727,7 +2502,7 @@ private fun InteractiveTrendChartCard(
                                     )
                                     Text(
                                         text = "${agentNameMap[id] ?: id}: ${formatMetricValue(v, metric, scope)}",
-                                        style = KettuType.tag,
+                                        style = KettuType.tag.tabular,
                                         color = colors.ink2,
                                     )
                                 }
@@ -1736,24 +2511,35 @@ private fun InteractiveTrendChartCard(
                     }
                 }
             } else {
+                val showCostMetrics = metric != UsageMetric.COST || figures.priced
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    val avgText = figures.average?.let {
-                        trU(isZh, "Avg ${formatMetricValue(it, metric, scope)}/day", "日均 ${formatMetricValue(it, metric, scope)}")
-                    } ?: trU(isZh, "Touch or drag bars to inspect", "点击或滑动柱条查看每日明细")
-                    Text(text = avgText, style = KettuType.facts, color = colors.ink3)
-                    figures.peak?.let { pk ->
-                        Text(
-                            text = trU(
-                                isZh,
-                                "Peak ${formatMetricValue(pk.total, metric, scope)}",
-                                "峰值 ${formatMetricValue(pk.total, metric, scope)}",
-                            ),
-                            style = KettuType.facts,
-                            color = colors.ink2,
+                    val avgText = if (showCostMetrics && figures.average != null) {
+                        trU(
+                            isZh,
+                            "Avg ${formatMetricValue(figures.average!!, metric, scope)}/day",
+                            "日均 ${formatMetricValue(figures.average!!, metric, scope)}",
                         )
+                    } else if (metric == UsageMetric.COST && figures.tokens > 0 && !figures.priced) {
+                        KettuStrings.t("No cost in this range.")
+                    } else {
+                        trU(isZh, "Touch or drag bars to inspect", "点击或滑动柱条查看每日明细")
+                    }
+                    Text(text = avgText, style = KettuType.facts.tabular, color = colors.ink3)
+                    if (showCostMetrics) {
+                        figures.peak?.let { pk ->
+                            Text(
+                                text = trU(
+                                    isZh,
+                                    "Peak ${formatMetricValue(pk.total, metric, scope)}",
+                                    "峰值 ${formatMetricValue(pk.total, metric, scope)}",
+                                ),
+                                style = KettuType.facts.tabular,
+                                color = colors.ink2,
+                            )
+                        }
                     }
                 }
             }
@@ -1766,7 +2552,11 @@ private fun InteractiveTrendChartCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = trU(isZh, "No activity in this range", "所选时间范围内暂无用量记录"),
+                        text = if (metric == UsageMetric.COST && figures.tokens > 0) {
+                            KettuStrings.t("No cost in this range.")
+                        } else {
+                            trU(isZh, "No activity in this range", "所选时间范围内暂无用量记录")
+                        },
                         style = KettuType.facts,
                         color = colors.ink3,
                     )
@@ -1788,17 +2578,17 @@ private fun InteractiveTrendChartCard(
                     ) {
                         Text(
                             text = formatMetricValue(maxVal, metric, scope),
-                            style = KettuType.tag.copy(fontSize = 10.sp),
+                            style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )
                         Text(
                             text = formatMetricValue(maxVal / 2.0, metric, scope),
-                            style = KettuType.tag.copy(fontSize = 10.sp),
+                            style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )
                         Text(
                             text = "0",
-                            style = KettuType.tag.copy(fontSize = 10.sp),
+                            style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )
                     }
@@ -1811,15 +2601,27 @@ private fun InteractiveTrendChartCard(
                             .pointerInput(bars.size) {
                                 detectTapGestures { offset ->
                                     val idx = indexFromX(offset.x)
+                                    haptics.segmentTick()
                                     onSelectIndex(if (idx == selectedIndex) null else idx)
                                 }
                             }
                             .pointerInput(bars.size) {
+                                var lastDragIdx: Int? = null
                                 detectHorizontalDragGestures(
-                                    onDragStart = { offset -> onSelectIndex(indexFromX(offset.x)) },
+                                    onDragStart = { offset ->
+                                        val idx = indexFromX(offset.x)
+                                        lastDragIdx = idx
+                                        if (idx != null) haptics.segmentFrequentTick()
+                                        onSelectIndex(idx)
+                                    },
                                     onHorizontalDrag = { change, _ ->
                                         change.consume()
-                                        onSelectIndex(indexFromX(change.position.x))
+                                        val idx = indexFromX(change.position.x)
+                                        if (idx != lastDragIdx) {
+                                            lastDragIdx = idx
+                                            if (idx != null) haptics.segmentFrequentTick()
+                                            onSelectIndex(idx)
+                                        }
                                     },
                                 )
                             },
@@ -1844,7 +2646,7 @@ private fun InteractiveTrendChartCard(
                         }
 
                         val slotW = w / bars.size.toFloat()
-                        val barW = (slotW * 0.72f).coerceIn(2.dp.toPx(), 26.dp.toPx())
+                        val barW = min(slotW * 0.72f, 26.dp.toPx()).coerceAtLeast(1.dp.toPx())
                         val radius = CornerRadius(min(4.dp.toPx(), barW / 2f))
 
                         // 选中柱的垂直辅助线
@@ -1915,20 +2717,20 @@ private fun InteractiveTrendChartCard(
                 ) {
                     Text(
                         text = formatAxisTick(bars.first().from, unit, isZh),
-                        style = KettuType.tag.copy(fontSize = 10.sp),
+                        style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                         color = colors.faint,
                     )
                     if (bars.size >= 3) {
                         Text(
                             text = formatAxisTick(bars[bars.size / 2].from, unit, isZh),
-                            style = KettuType.tag.copy(fontSize = 10.sp),
+                            style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )
                     }
                     if (bars.size >= 2) {
                         Text(
                             text = formatAxisTick(bars.last().from, unit, isZh),
-                            style = KettuType.tag.copy(fontSize = 10.sp),
+                            style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )
                     }
@@ -1985,39 +2787,69 @@ private fun AgentBreakdownCard(
     agentNameMap: Map<String, String>,
     metric: UsageMetric,
     scope: UsageScope,
+    hasUnpricedTokens: Boolean,
     isZh: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val totalVal = remember(rows) { rows.sumOf { it.value ?: it.total.toDouble() }.coerceAtLeast(1e-6) }
+    val metrics = remember(rows, metric, scope, hasUnpricedTokens) {
+        computeBreakdownMetrics(
+            rows = rows,
+            metric = metric,
+            scope = scope,
+            hasUnpricedTokensInScope = hasUnpricedTokens,
+        )
+    }
+    val donutSlices = remember(metrics) { computeDonutSlices(metrics) }
 
     KettuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                text = trU(isZh, "By agent", "按 Agent 分布"),
-                style = KettuType.rowTitle,
-                color = colors.ink,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = trU(isZh, "By agent", "按 Agent 分布"),
+                    style = KettuType.rowTitle,
+                    color = colors.ink,
+                )
+                KettuTag(
+                    text = formatMetricBadgeLabel(metric, scope),
+                    color = colors.ink2,
+                    background = colors.subtle,
+                    borderColor = colors.line,
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // 自定义 Canvas 环形图
+                // Donut chart drawn strictly from priced, positive-value slices.
                 Canvas(modifier = Modifier.size(88.dp)) {
                     val strokeW = 13.dp.toPx()
                     val inset = strokeW / 2f
                     val arcSize = Size(size.width - strokeW, size.height - strokeW)
+                    drawArc(
+                        color = colors.subtle,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Butt),
+                    )
                     var startAngle = -90f
-                    rows.forEachIndexed { idx, row ->
-                        val v = row.value ?: row.total.toDouble()
-                        val sweep = ((v / totalVal) * 360.0).toFloat()
+                    val singleSlice = donutSlices.size == 1
+                    donutSlices.forEach { slice ->
+                        val sweep = slice.sweepDegrees
                         if (sweep > 0.5f) {
                             drawArc(
-                                color = colors.chartSeries[idx % colors.chartSeries.size],
+                                color = colors.chartSeries[slice.rowIndex % colors.chartSeries.size],
                                 startAngle = startAngle,
-                                sweepAngle = (sweep - 2f).coerceAtLeast(1f),
+                                sweepAngle = if (singleSlice) 360f else (sweep - 2f).coerceAtLeast(1f),
                                 useCenter = false,
                                 topLeft = Offset(inset, inset),
                                 size = arcSize,
@@ -2028,14 +2860,13 @@ private fun AgentBreakdownCard(
                     }
                 }
 
-                // 右侧排行明细行
+                // Breakdown rows ranked by the active metric.
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    rows.forEachIndexed { idx, row ->
-                        val v = row.value ?: row.total.toDouble()
-                        val ratio = (v / totalVal).toFloat().coerceIn(0f, 1f)
+                    metrics.entries.forEachIndexed { idx, entry ->
+                        val row = entry.row
                         val barColor = colors.chartSeries[idx % colors.chartSeries.size]
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(
@@ -2053,10 +2884,11 @@ private fun AgentBreakdownCard(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    text = row.value?.let { formatMetricValue(it, metric, scope) }
-                                        ?: formatCompactNumber(row.total.toDouble()),
-                                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.ink,
+                                    text = formatBreakdownPrimaryValue(entry, metric, scope),
+                                    style = KettuType.facts.copy(
+                                        fontWeight = if (entry.isUnpriced) FontWeight.Medium else FontWeight.SemiBold,
+                                    ).tabular,
+                                    color = if (entry.isUnpriced) colors.ink3 else colors.ink,
                                 )
                             }
                             Row(
@@ -2071,17 +2903,19 @@ private fun AgentBreakdownCard(
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(colors.subtle),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(ratio.coerceAtLeast(0.02f))
-                                            .fillMaxHeight()
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(barColor),
-                                    )
+                                    if (!entry.isUnpriced && entry.barRelativeToTotal > 0f) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(entry.barRelativeToTotal.coerceAtLeast(0.02f))
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(barColor),
+                                        )
+                                    }
                                 }
                                 Text(
-                                    text = "${(ratio * 100f).roundToInt()}% · ${formatCompactNumber(row.total.toDouble())}",
-                                    style = KettuType.tag,
+                                    text = formatBreakdownAgentMeta(entry, metrics.kind),
+                                    style = KettuType.tag.tabular,
                                     color = colors.ink3,
                                 )
                             }
@@ -2089,6 +2923,8 @@ private fun AgentBreakdownCard(
                     }
                 }
             }
+
+            BreakdownCoverageNotice(metrics = metrics)
         }
     }
 }
@@ -2101,15 +2937,22 @@ private fun RankedBreakdownCard(
     onToggleExpand: () -> Unit,
     metric: UsageMetric,
     scope: UsageScope,
+    hasUnpricedTokens: Boolean,
     isZh: Boolean,
     emptyName: String,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val folded = remember(rows) { UsageCalendar.fold(rows) }
-    val displayRows = if (expanded) rows else folded.rows
-    val totalVal = remember(rows) { rows.sumOf { it.value ?: it.total.toDouble() }.coerceAtLeast(1e-6) }
-    val maxVal = remember(rows) { rows.maxOfOrNull { it.value ?: it.total.toDouble() }?.coerceAtLeast(1e-6) ?: 1.0 }
+    val metrics = remember(rows, metric, scope, hasUnpricedTokens) {
+        computeBreakdownMetrics(
+            rows = rows,
+            metric = metric,
+            scope = scope,
+            hasUnpricedTokensInScope = hasUnpricedTokens,
+        )
+    }
+    val displayEntries = if (expanded) metrics.entries else metrics.entries.take(folded.rows.size)
 
     KettuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2120,16 +2963,14 @@ private fun RankedBreakdownCard(
             ) {
                 Text(text = title, style = KettuType.rowTitle, color = colors.ink)
                 Text(
-                    text = "${rows.size}",
-                    style = KettuType.facts,
+                    text = "${formatMetricBadgeLabel(metric, scope)} · ${rows.size}",
+                    style = KettuType.facts.tabular,
                     color = colors.ink3,
                 )
             }
 
-            displayRows.forEachIndexed { idx, row ->
-                val v = row.value ?: row.total.toDouble()
-                val barRatio = (v / maxVal).toFloat().coerceIn(0.02f, 1f)
-                val sharePct = ((v / totalVal) * 100.0).roundToInt()
+            displayEntries.forEachIndexed { idx, entry ->
+                val row = entry.row
                 val barColor = colors.share[idx % colors.share.size]
                 val displayLabel = row.name?.takeIf { it.isNotBlank() } ?: emptyName
 
@@ -2147,17 +2988,17 @@ private fun RankedBreakdownCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        val primaryText = row.value?.let { formatMetricValue(it, metric, scope) }
-                            ?: formatCompactNumber(row.total.toDouble())
                         Text(
-                            text = primaryText,
-                            style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.ink,
+                            text = formatBreakdownPrimaryValue(entry, metric, scope),
+                            style = KettuType.facts.copy(
+                                fontWeight = if (entry.isUnpriced) FontWeight.Medium else FontWeight.SemiBold,
+                            ).tabular,
+                            color = if (entry.isUnpriced) colors.ink3 else colors.ink,
                         )
-                        if (metric != UsageMetric.TOKENS) {
+                        if (metrics.kind != UsageMetric.Kind.TOKENS) {
                             Text(
-                                text = formatCompactNumber(row.total.toDouble()),
-                                style = KettuType.tag,
+                                text = KettuStrings.tf("%@ tokens", formatCompactNumber(row.total.toDouble())),
+                                style = KettuType.tag.tabular,
                                 color = colors.ink3,
                             )
                         }
@@ -2175,26 +3016,28 @@ private fun RankedBreakdownCard(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(colors.subtle),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(barRatio)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(barColor),
-                            )
+                            if (!entry.isUnpriced && entry.barRelativeToMax > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(entry.barRelativeToMax.coerceAtLeast(0.02f))
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(barColor),
+                                )
+                            }
                         }
                         Text(
-                            text = "$sharePct%",
-                            style = KettuType.tag,
+                            text = formatBreakdownShare(entry.share),
+                            style = KettuType.tag.tabular,
                             color = colors.ink3,
-                            modifier = Modifier.width(34.dp),
+                            modifier = Modifier.width(40.dp),
                             textAlign = TextAlign.End,
                         )
                     }
                 }
             }
 
-            // 其余折叠项与展开/收起按钮
+            // Folded remainder row and expand/collapse toggle.
             val rest = folded.rest
             if (rest != null) {
                 Row(
@@ -2212,20 +3055,39 @@ private fun RankedBreakdownCard(
                         } else {
                             trU(isZh, "Show ${rest.count} more", "展开其余 ${rest.count} 项")
                         },
-                        style = KettuType.buttonSmall,
+                        style = KettuType.buttonSmall.tabular,
                         color = colors.control,
                     )
                     if (!expanded) {
                         Text(
-                            text = rest.value?.let { formatMetricValue(it, metric, scope) }
-                                ?: formatCompactNumber(rest.total.toDouble()),
-                            style = KettuType.facts,
+                            text = formatBreakdownRestValue(rest, metric, scope),
+                            style = KettuType.facts.tabular,
                             color = colors.ink3,
                         )
                     }
                 }
             }
+
+            BreakdownCoverageNotice(metrics = metrics)
         }
+    }
+}
+
+@Composable
+private fun BreakdownCoverageNotice(metrics: BreakdownCardMetrics) {
+    val note = when {
+        metrics.hasNoCostData ->
+            KettuStrings.t("No pricing data for these items. Switch to Tokens to compare shares.")
+        metrics.hasPartialCostCoverage ->
+            KettuStrings.t("Shares reflect known estimated cost only; unpriced usage is excluded.")
+        else -> null
+    }
+    if (note != null) {
+        Text(
+            text = note,
+            style = KettuType.tag,
+            color = Palette.colors.ink3,
+        )
     }
 }
 
@@ -2241,6 +3103,7 @@ private fun TimeOfDayChartCard(
     onSelectHour: (Int?) -> Unit,
     metric: UsageMetric,
     scope: UsageScope,
+    hasUsageTokens: Boolean,
     isZh: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -2269,7 +3132,7 @@ private fun TimeOfDayChartCard(
                         val hStr = "%02d:00–%02d:00".format(Locale.US, selectedHour, (selectedHour + 1) % 24)
                         Text(
                             text = "$hStr · ${formatMetricValue(values[selectedHour], metric, scope)}",
-                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
                             color = colors.primaryInk,
                         )
                     } else if (busiest != null) {
@@ -2282,7 +3145,7 @@ private fun TimeOfDayChartCard(
                                 "Peak %02d:00–%02d:00 · $pct%%".format(Locale.US, startH, endH),
                                 "主力时段 %02d:00–%02d:00 · 占 $pct%%".format(Locale.US, startH, endH),
                             ),
-                            style = KettuType.facts,
+                            style = KettuType.facts.tabular,
                             color = colors.ink3,
                         )
                     }
@@ -2293,6 +3156,13 @@ private fun TimeOfDayChartCard(
                         style = KettuType.tag,
                         color = colors.control,
                         modifier = Modifier.clickable { onSelectHour(null) },
+                    )
+                } else {
+                    KettuTag(
+                        text = formatMetricBadgeLabel(metric, scope),
+                        color = colors.ink2,
+                        background = colors.subtle,
+                        borderColor = colors.line,
                     )
                 }
             }
@@ -2305,7 +3175,11 @@ private fun TimeOfDayChartCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = trU(isZh, "No hourly distribution yet", "暂无时段分布数据"),
+                        text = if (metric == UsageMetric.COST && hasUsageTokens) {
+                            KettuStrings.t("No cost in this range.")
+                        } else {
+                            trU(isZh, "No hourly distribution yet", "暂无时段分布数据")
+                        },
                         style = KettuType.facts,
                         color = colors.ink3,
                     )
@@ -2375,10 +3249,11 @@ private fun TimeOfDayChartCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    listOf("0h", "6h", "12h", "18h", "24h").forEach { tick ->
+                    val isZh = KettuStrings.isChinese()
+                    listOf(0, 6, 12, 18, 24).forEach { hour ->
                         Text(
-                            text = tick,
-                            style = KettuType.tag.copy(fontSize = 10.sp),
+                            text = if (isZh) "${hour}时" else "${hour}h",
+                            style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )
                     }
@@ -2401,6 +3276,8 @@ private fun YearActivityHeatmapCard(
     selectedDay: DayTotal?,
     onSelectDay: (DayTotal?) -> Unit,
     agentNameMap: Map<String, String>,
+    metric: UsageMetric,
+    scope: UsageScope,
     isZh: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -2473,7 +3350,7 @@ private fun YearActivityHeatmapCard(
                 ) {
                     Text(
                         text = trU(isZh, "Less", "少"),
-                        style = KettuType.tag.copy(fontSize = 10.sp),
+                        style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                         color = colors.faint,
                     )
                     colors.activity.forEach { swatch ->
@@ -2486,7 +3363,7 @@ private fun YearActivityHeatmapCard(
                     }
                     Text(
                         text = trU(isZh, "More", "多"),
-                        style = KettuType.tag.copy(fontSize = 10.sp),
+                        style = KettuType.tag.copy(fontSize = 10.sp).tabular,
                         color = colors.faint,
                     )
                 }
@@ -2511,7 +3388,7 @@ private fun YearActivityHeatmapCard(
                     ) {
                         Text(
                             text = dateLabel,
-                            style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
                             color = colors.primaryInk,
                         )
                         Text(
@@ -2521,14 +3398,19 @@ private fun YearActivityHeatmapCard(
                             modifier = Modifier.clickable { onSelectDay(null) },
                         )
                     }
-                    val costPart = selectedDay.parts.cost?.let { " · ${formatUsd(it)}" }.orEmpty()
+                    val costPart = when {
+                        selectedDay.parts.cost != null -> " · ${formatUsd(selectedDay.parts.cost!!)}"
+                        metric.kind(scope) == UsageMetric.Kind.COST && selectedDay.total > 0 ->
+                            " · ${KettuStrings.t("Unpriced")}"
+                        else -> ""
+                    }
                     Text(
                         text = if (selectedDay.total > 0) {
                             "${formatCompactNumber(selectedDay.total.toDouble())} tokens$costPart"
                         } else {
                             trU(isZh, "No recorded usage on this day", "当日无用量记录")
                         },
-                        style = KettuType.facts,
+                        style = KettuType.facts.tabular,
                         color = colors.ink,
                     )
                     if (selectedDay.byAgent.isNotEmpty()) {
@@ -2539,7 +3421,7 @@ private fun YearActivityHeatmapCard(
                             }
                         Text(
                             text = agentsLine,
-                            style = KettuType.tag,
+                            style = KettuType.tag.tabular,
                             color = colors.ink2,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -2590,7 +3472,7 @@ private fun YearActivityHeatmapCard(
                                 if (m.isNotEmpty()) {
                                     Text(
                                         text = m,
-                                        style = KettuType.tag.copy(fontSize = 9.sp),
+                                        style = KettuType.tag.copy(fontSize = 9.sp).tabular,
                                         color = colors.ink3,
                                         maxLines = 1,
                                     )
@@ -2633,13 +3515,13 @@ private fun YearActivityHeatmapCard(
             ) {
                 Text(
                     text = trU(isZh, "Current streak: ${streaks.current}d", "当前连续 ${streaks.current} 天"),
-                    style = KettuType.tag,
+                    style = KettuType.tag.tabular,
                     color = colors.ink2,
                 )
                 streaks.longest?.let { longest ->
                     Text(
                         text = trU(isZh, "Longest: ${longest.days}d", "最长 ${longest.days} 天"),
-                        style = KettuType.tag,
+                        style = KettuType.tag.tabular,
                         color = colors.ink3,
                     )
                 }
@@ -2651,7 +3533,7 @@ private fun YearActivityHeatmapCard(
                             "Peak $wdName (${(share * 100.0).roundToInt()}%)",
                             "最忙$wdName (${(share * 100.0).roundToInt()}%)",
                         ),
-                        style = KettuType.tag,
+                        style = KettuType.tag.tabular,
                         color = colors.ink3,
                     )
                 }
@@ -2675,6 +3557,7 @@ fun PlanLimitsDetailScreen(
     host: HostModel,
     cardKey: String,
     onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit = {},
 ) {
     val langVersion = LocalLanguageVersion.current
     val isZh = remember(langVersion) { KettuStrings.isChinese() }
@@ -2732,28 +3615,24 @@ fun PlanLimitsDetailScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.desk)
-            .statusBarsPadding(),
+            .background(colors.app)
+            .topSafeInsetPadding(),
     ) {
-        // 顶部栏
+        // Top bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.app)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(colors.subtle)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(KettuIcon.Back, size = 18.dp, tint = colors.ink)
-            }
+            KettuGlassIconButton(
+                icon = KettuIcon.Back,
+                contentDescription = KettuStrings.t("Back"),
+                onClick = onBack,
+                hazeState = null,
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = card?.title ?: trU(isZh, "Plan limits", "套餐限额"),
@@ -2777,6 +3656,7 @@ fun PlanLimitsDetailScreen(
                 icon = KettuIcon.Refresh,
                 style = KettuButtonStyle.Primary,
                 compact = true,
+                loading = refreshing,
                 enabled = !refreshing && host.isOnline,
                 onClick = { refreshLimitsNow() },
             )
@@ -2809,8 +3689,9 @@ fun PlanLimitsDetailScreen(
             }
         } else {
             val groups = remember(card.limits, nowMs) { card.limits.cardGroups(nowMs) }
-            val heroRatios = remember(groups) {
-                groups.firstOrNull()?.windows?.map { it.percent / 100f }.orEmpty()
+            val hasTimedBasePool = remember(groups) { groups.hasTimedBasePool() }
+            val heroRatios = remember(card.limits, groups, nowMs) {
+                planDetailHeroRatios(card.limits, groups, nowMs)
             }
 
             Column(
@@ -2833,7 +3714,12 @@ fun PlanLimitsDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         if (heroRatios.isNotEmpty()) {
-                            ConcentricLimitRings(ratios = heroRatios, size = 62.dp, strokeWidth = 5.5.dp)
+                            ConcentricLimitRings(
+                                ratios = heroRatios,
+                                size = 62.dp,
+                                strokeWidth = 5.5.dp,
+                                showRemaining = appState.planLimitDisplayMode.showsRemaining,
+                            )
                         } else {
                             AgentMark(card.agentId, size = 44.dp)
                         }
@@ -2870,7 +3756,7 @@ fun PlanLimitsDetailScreen(
                                         "Last read · ${formatExactDateTime(at, isZh)}",
                                         "上次读取 · ${formatExactDateTime(at, isZh)}",
                                     ),
-                                    style = KettuType.tag,
+                                    style = KettuType.tag.tabular,
                                     color = colors.ink3,
                                 )
                             }
@@ -2880,11 +3766,26 @@ fun PlanLimitsDetailScreen(
 
                 // 2. 完整限额窗口列表（按全套餐 / 单模型分组）
                 if (groups.isNotEmpty()) {
-                    groups.forEach { group ->
-                        val headerTitle = group.scope?.let {
-                            trU(isZh, "$it limits", "$it 专属窗口")
-                        } ?: trU(isZh, "Usage windows", "限额窗口")
-                        KettuSectionHeader(title = headerTitle, count = group.windows.size)
+                    groups.forEachIndexed { groupIdx, group ->
+                        val headerTitle = planDetailGroupHeaderTitle(
+                            group = group,
+                            hasTimedBasePool = hasTimedBasePool,
+                            isZh = isZh,
+                        )
+                        KettuSectionHeader(
+                            title = headerTitle,
+                            count = group.windows.size,
+                            trailing = if (groupIdx == 0) {
+                                {
+                                    PlanLimitDisplaySwitch(
+                                        mode = appState.planLimitDisplayMode,
+                                        onSelect = { app.setPlanLimitDisplayMode(it) },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        )
 
                         KettuCard(
                             modifier = Modifier
@@ -2896,11 +3797,26 @@ fun PlanLimitsDetailScreen(
                                     if (idx > 0) {
                                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     }
-                                    PlanWindowDetailRow(window = w, nowMs = nowMs, isZh = isZh)
+                                    PlanWindowDetailRow(
+                                        window = w,
+                                        nowMs = nowMs,
+                                        displayMode = appState.planLimitDisplayMode,
+                                        isZh = isZh,
+                                    )
                                 }
                             }
                         }
                     }
+                    Text(
+                        text = if (appState.planLimitDisplayMode == PlanLimitDisplayMode.LEFT) {
+                            KettuStrings.t("At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
+                        } else {
+                            KettuStrings.t("At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
+                        },
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
                 }
 
                 // 3. 余额明细（若有）
@@ -2925,7 +3841,7 @@ fun PlanLimitsDetailScreen(
                                     )
                                     Text(
                                         text = formatCurrency(total.amount, total.currency),
-                                        style = KettuType.navTitle,
+                                        style = KettuType.navTitle.tabular,
                                         color = colors.ink,
                                     )
                                 }
@@ -2940,7 +3856,7 @@ fun PlanLimitsDetailScreen(
                                     Text(text = bal.label, style = KettuType.facts, color = colors.ink2)
                                     Text(
                                         text = formatCurrency(bal.amount, bal.currency),
-                                        style = KettuType.buttonSmall,
+                                        style = KettuType.buttonSmall.tabular,
                                         color = colors.ink,
                                     )
                                 }
@@ -2970,7 +3886,7 @@ fun PlanLimitsDetailScreen(
                                         "${resets.count} credits available",
                                         "当前持有 ${resets.count} 次重置额度",
                                     ),
-                                    style = KettuType.rowTitle,
+                                    style = KettuType.rowTitle.tabular,
                                     color = colors.ink,
                                 )
                                 KettuButton(
@@ -2983,11 +3899,13 @@ fun PlanLimitsDetailScreen(
                             }
 
                             if (!resets.error.isNullOrBlank()) {
-                                Text(
-                                    text = resets.error!!,
-                                    style = KettuType.facts,
-                                    color = colors.danger,
-                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = resets.error!!,
+                                        style = KettuType.facts,
+                                        color = colors.danger,
+                                    )
+                                }
                             }
 
                             val each = resets.each.orEmpty()
@@ -3001,14 +3919,14 @@ fun PlanLimitsDetailScreen(
                                     ) {
                                         Text(
                                             text = trU(isZh, "Credit #${idx + 1}", "额度 #${idx + 1}"),
-                                            style = KettuType.facts,
+                                            style = KettuType.facts.tabular,
                                             color = colors.ink2,
                                         )
                                         Text(
                                             text = credit.until?.let {
                                                 trU(isZh, "Expires ${formatExactDateTime(it, isZh)}", "过期于 ${formatExactDateTime(it, isZh)}")
                                             } ?: trU(isZh, "No expiration", "永不过期"),
-                                            style = KettuType.facts,
+                                            style = KettuType.facts.tabular,
                                             color = colors.ink3,
                                         )
                                     }
@@ -3018,35 +3936,73 @@ fun PlanLimitsDetailScreen(
                     }
                 }
 
-                // 5. 多主机分布（Used on）
+                // 5. 多主机分布（Used on）：非 OpenCode 供应商卡支持点击直达对应主机的智能体详情页
                 if (card.hosts.isNotEmpty()) {
-                    KettuSectionHeader(title = trU(isZh, "Used on", "使用该账号的电脑"))
+                    KettuSectionHeader(title = trU(isZh, "Used on", "用在"))
                     KettuCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             card.hosts.forEachIndexed { idx, ref ->
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                                val canOpenAgent = !card.isProvider && app.hostById(ref.hostId) != null
+                                val agentNaming = if (!ref.harnessName.isNullOrBlank() && ref.harnessName != ref.agentName) {
+                                    "${ref.harnessName} · ${ref.agentName}"
+                                } else {
+                                    ref.harnessName?.takeIf { it.isNotBlank() } ?: ref.agentName
+                                }
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .then(
+                                            if (canOpenAgent) {
+                                                Modifier.clickable {
+                                                    onNavigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
+                                                }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     HostSystemIcon(system = ref.platform, size = 18.dp, tint = colors.ink2)
-                                    Text(
-                                        text = ref.hostName,
-                                        style = KettuType.rowTitle,
-                                        color = colors.ink,
+                                    Column(
                                         modifier = Modifier.weight(1f),
-                                    )
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                                    ) {
+                                        Text(
+                                            text = ref.hostName,
+                                            style = KettuType.rowTitle,
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = trU(isZh, "as $agentNaming", "作为 $agentNaming"),
+                                            style = KettuType.facts,
+                                            color = colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     val dotState = if (ref.isOnline) {
                                         sh.kettu.android.ui.common.HostLinkVisual.Online
                                     } else {
                                         sh.kettu.android.ui.common.HostLinkVisual.Offline
                                     }
                                     ConnectionStatusDot(dotState, size = 7.dp)
+                                    if (canOpenAgent) {
+                                        KettuIconView(
+                                            icon = KettuIcon.ChevronRight,
+                                            size = 16.dp,
+                                            tint = colors.faint,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3076,6 +4032,7 @@ fun PlanLimitsDetailScreen(
 private fun PlanWindowDetailRow(
     window: CardWindow,
     nowMs: Double,
+    displayMode: PlanLimitDisplayMode,
     isZh: Boolean,
 ) {
     val colors = Palette.colors
@@ -3089,7 +4046,7 @@ private fun PlanWindowDetailRow(
         PlanLimitLevel.WARN -> colors.planWarnText
         PlanLimitLevel.OK -> colors.ink
     }
-    val ratio = (window.percent / 100f).coerceIn(0f, 1f)
+    val ratio = window.shownShare(displayMode).toFloat().coerceIn(0f, 1f)
     val stale = window.limit.isStale(nowMs)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3117,8 +4074,8 @@ private fun PlanWindowDetailRow(
                 }
             }
             Text(
-                text = "${window.percent}%",
-                style = KettuType.mono.copy(fontWeight = FontWeight.SemiBold),
+                text = window.formattedPercent(displayMode),
+                style = KettuType.mono.copy(fontWeight = FontWeight.SemiBold).tabular,
                 color = pctTextColor,
             )
         }
@@ -3154,7 +4111,7 @@ private fun PlanWindowDetailRow(
             }
             Text(
                 text = resetLine,
-                style = KettuType.facts,
+                style = KettuType.facts.tabular,
                 color = colors.ink3,
             )
         }
@@ -3165,12 +4122,15 @@ private fun PlanWindowDetailRow(
 // 三个底部弹窗：自定义日期区间、筛选 Sheet、Reset Credits 消耗确认 Sheet
 // ============================================================================
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun CustomDateRangeSheet(
     cal: UsageCalendar,
     todayMs: Double,
     currentRange: DayRange,
+    activeUsageRange: UsageRange,
+    firstUsageMs: Double?,
+    usedDays: Set<Double>,
     isZh: Boolean,
     onApply: (UsageRange) -> Unit,
     onDismiss: () -> Unit,
@@ -3178,6 +4138,11 @@ private fun CustomDateRangeSheet(
     val colors = Palette.colors
     val zone = remember { ZoneId.systemDefault() }
     val todayDate = remember(todayMs) { Instant.ofEpochMilli(todayMs.toLong()).atZone(zone).toLocalDate() }
+    val firstDate = remember(firstUsageMs, todayDate) {
+        firstUsageMs?.takeIf { it.isFinite() && it > 0.0 }?.let {
+            Instant.ofEpochMilli(cal.day(it).toLong()).atZone(zone).toLocalDate()
+        }
+    }
     val initStart = remember(currentRange) { Instant.ofEpochMilli(currentRange.from.toLong()).atZone(zone).toLocalDate() }
     val initEnd = remember(currentRange) {
         val inclusive = cal.addDays(-1, currentRange.to)
@@ -3186,6 +4151,7 @@ private fun CustomDateRangeSheet(
 
     var startDate by remember { mutableStateOf(initStart) }
     var endDate by remember { mutableStateOf<LocalDate?>(initEnd) }
+    var pickingEnd by remember { mutableStateOf(false) }
     var displayMonth by remember { mutableStateOf(YearMonth.from(initEnd)) }
     val presets = remember(todayMs) { cal.presets(todayMs) }
 
@@ -3206,67 +4172,86 @@ private fun CustomDateRangeSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = trU(isZh, "Choose date range", "选择日期区间"),
+                text = KettuStrings.t("Time range"),
                 style = KettuType.navTitle,
                 color = colors.ink,
             )
 
-            // 快捷预设胶囊（今天 / 全部时间 / 昨天 / 本周 / 上周 / 本月 / 上月 / 今年）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Calendar period presets (Yesterday, This week, Last week, This month, Last month, This year)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SmallOptionPill(
-                    label = trU(isZh, "Today", "今天"),
-                    selected = false,
-                    onClick = { onApply(UsageRange.Days(1)) },
-                )
-                SmallOptionPill(
-                    label = trU(isZh, "All time", "全部时间"),
-                    selected = false,
-                    onClick = { onApply(UsageRange.All) },
-                )
                 presets.forEach { preset ->
                     val label = when (preset.period) {
-                        UsagePreset.Period.YESTERDAY -> trU(isZh, "Yesterday", "昨天")
-                        UsagePreset.Period.THIS_WEEK -> trU(isZh, "This week", "本周")
-                        UsagePreset.Period.LAST_WEEK -> trU(isZh, "Last week", "上周")
-                        UsagePreset.Period.THIS_MONTH -> trU(isZh, "This month", "本月")
-                        UsagePreset.Period.LAST_MONTH -> trU(isZh, "Last month", "上月")
-                        UsagePreset.Period.THIS_YEAR -> trU(isZh, "This year", "今年")
+                        UsagePreset.Period.YESTERDAY -> KettuStrings.t("Yesterday")
+                        UsagePreset.Period.THIS_WEEK -> KettuStrings.t("This week")
+                        UsagePreset.Period.LAST_WEEK -> KettuStrings.t("Last week")
+                        UsagePreset.Period.THIS_MONTH -> KettuStrings.t("This month")
+                        UsagePreset.Period.LAST_MONTH -> KettuStrings.t("Last month")
+                        UsagePreset.Period.THIS_YEAR -> KettuStrings.t("This year")
                     }
+                    val target = UsageRange.Custom(preset.from, preset.to)
                     SmallOptionPill(
                         label = label,
-                        selected = false,
-                        onClick = { onApply(UsageRange.Custom(preset.from, preset.to)) },
+                        selected = activeUsageRange == target,
+                        onClick = { onApply(target) },
                     )
                 }
             }
 
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
-            // 起止日期读数卡片
+            val effectiveEnd = endDate ?: startDate
+            val daySpan = java.time.temporal.ChronoUnit.DAYS.between(startDate, effectiveEnd).toInt() + 1
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = KettuStrings.t("Custom"),
+                    style = KettuType.section,
+                    color = colors.ink3,
+                )
+                Text(
+                    text = KettuStrings.tf("%lld days", daySpan),
+                    style = KettuType.facts.tabular,
+                    color = colors.ink3,
+                )
+            }
+
+            // Interactive Start / End readout fields
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 DateReadoutBox(
-                    label = trU(isZh, "Start date", "开始日期"),
+                    label = KettuStrings.t("Start"),
                     value = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
-                    highlighted = endDate != null,
-                    modifier = Modifier.weight(1f),
+                    highlighted = !pickingEnd,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            pickingEnd = false
+                            displayMonth = YearMonth.from(startDate)
+                        },
                 )
                 DateReadoutBox(
-                    label = trU(isZh, "End date", "结束日期"),
-                    value = (endDate ?: startDate).format(DateTimeFormatter.ISO_LOCAL_DATE),
-                    highlighted = endDate == null,
-                    modifier = Modifier.weight(1f),
+                    label = KettuStrings.t("End"),
+                    value = effectiveEnd.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                    highlighted = pickingEnd,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            pickingEnd = true
+                            displayMonth = YearMonth.from(effectiveEnd)
+                        },
                 )
             }
 
-            // 月份翻页栏（支持切年与切月）
+            // Month navigation header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -3282,7 +4267,7 @@ private fun CustomDateRangeSheet(
                 )
                 Text(
                     text = displayMonth.atDay(1).format(monthFmt),
-                    style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+                    style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold).tabular,
                     color = colors.ink,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3294,7 +4279,7 @@ private fun CustomDateRangeSheet(
                 }
             }
 
-            // 星期标题行
+            // Weekday header row
             val headers = if (isZh) {
                 listOf("一", "二", "三", "四", "五", "六", "日")
             } else {
@@ -3312,7 +4297,7 @@ private fun CustomDateRangeSheet(
                 }
             }
 
-            // 当月日期网格（点击依次选起点与终点）
+            // Month day grid with usage dots
             val firstOfMonth = displayMonth.atDay(1)
             val leadingBlank = (firstOfMonth.dayOfWeek.value - DayOfWeek.MONDAY.value + 7) % 7
             val daysInMonth = displayMonth.lengthOfMonth()
@@ -3326,19 +4311,19 @@ private fun CustomDateRangeSheet(
                             val cellIdx = r * 7 + c
                             val dayNum = cellIdx - leadingBlank + 1
                             if (dayNum !in 1..daysInMonth) {
-                                Spacer(Modifier.weight(1f).height(34.dp))
+                                Spacer(Modifier.weight(1f).height(38.dp))
                             } else {
                                 val d = displayMonth.atDay(dayNum)
-                                val disabled = d.isAfter(todayDate)
-                                val effectiveEnd = endDate ?: startDate
+                                val disabled = d.isAfter(todayDate) || (firstDate != null && d.isBefore(firstDate.withDayOfMonth(1)))
                                 val isStart = d == startDate
                                 val isEnd = d == effectiveEnd
                                 val inBetween = !d.isBefore(startDate) && !d.isAfter(effectiveEnd)
+                                val hasUsage = toStartOfDayMs(d) in usedDays
 
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(34.dp)
+                                        .height(38.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(
                                             when {
@@ -3348,16 +4333,18 @@ private fun CustomDateRangeSheet(
                                             },
                                         )
                                         .clickable(enabled = !disabled) {
-                                            if (endDate != null) {
-                                                startDate = d
-                                                endDate = null
-                                            } else {
+                                            if (pickingEnd) {
                                                 if (d.isBefore(startDate)) {
                                                     endDate = startDate
                                                     startDate = d
                                                 } else {
                                                     endDate = d
                                                 }
+                                                pickingEnd = false
+                                            } else {
+                                                startDate = d
+                                                endDate = null
+                                                pickingEnd = true
                                             }
                                         },
                                     contentAlignment = Alignment.Center,
@@ -3365,15 +4352,32 @@ private fun CustomDateRangeSheet(
                                     Text(
                                         text = dayNum.toString(),
                                         style = KettuType.facts.copy(
-                                            fontWeight = if (isStart || isEnd) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
+                                            fontWeight = if (isStart || isEnd || d == todayDate) FontWeight.SemiBold else FontWeight.Normal,
+                                        ).tabular,
                                         color = when {
                                             disabled -> colors.disabled
                                             isStart || isEnd -> Color.White
                                             inBetween -> colors.primaryInk
+                                            d == todayDate -> colors.control
                                             else -> colors.ink
                                         },
                                     )
+                                    if (hasUsage) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 4.dp)
+                                                .size(4.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        isStart || isEnd -> Color.White.copy(alpha = 0.8f)
+                                                        inBetween -> colors.primaryInk
+                                                        else -> colors.faint
+                                                    },
+                                                ),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3381,17 +4385,19 @@ private fun CustomDateRangeSheet(
                 }
             }
 
-            // 确认应用按钮
-            val finalEnd = endDate ?: startDate
+            Text(
+                text = KettuStrings.t("Days with a dot have usage. The first tap picks the start, the second the end."),
+                style = KettuType.tag,
+                color = colors.ink3,
+            )
+
+            // Apply button
+            val appliedRange = DayRange(from = toStartOfDayMs(startDate), to = cal.addDays(1, toStartOfDayMs(effectiveEnd)))
             KettuButton(
-                text = trU(
-                    isZh,
-                    "Apply (${startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)} – ${finalEnd.format(DateTimeFormatter.ISO_LOCAL_DATE)})",
-                    "应用区间（${startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)} 至 ${finalEnd.format(DateTimeFormatter.ISO_LOCAL_DATE)}）",
-                ),
-                style = KettuButtonStyle.InkFill,
+                text = KettuStrings.tf("Show %@", formatDayRangeLabel(appliedRange, isZh)),
+                style = KettuButtonStyle.Primary,
                 onClick = {
-                    onApply(UsageRange.Custom(toStartOfDayMs(startDate), toStartOfDayMs(finalEnd)))
+                    onApply(UsageRange.Custom(toStartOfDayMs(startDate), toStartOfDayMs(effectiveEnd)))
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -3420,7 +4426,7 @@ private fun DateReadoutBox(
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Text(text = label, style = KettuType.tag, color = colors.ink3)
-        Text(text = value, style = KettuType.mono.copy(fontSize = 13.sp), color = colors.ink)
+        Text(text = value, style = KettuType.mono.copy(fontSize = 13.sp).tabular, color = colors.ink)
     }
 }
 
@@ -3500,7 +4506,7 @@ private fun UsageFilterSheet(
                         if (!hostLocked) onSelectHost(null)
                         onSelectAgent(null)
                         onSelectScope(UsageScope.COMPUTER)
-                        onSelectMetric(UsageMetric.COST)
+                        onSelectMetric(UsageMetric.TOKENS)
                     },
                 )
             }
@@ -3607,6 +4613,7 @@ private fun ResetCreditsSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val haptics = rememberKettuHaptics()
     val scope = rememberCoroutineScope()
     val resets = card.resets ?: return
     val credits = resets.each.orEmpty()
@@ -3646,7 +4653,7 @@ private fun ResetCreditsSheet(
                             "${resets.count} credits remaining. Spending one resets your active rate limit window immediately.",
                             "剩余 ${resets.count} 次额度。消耗 1 次将立即重置当前已用速率限额窗口。",
                         ),
-                        style = KettuType.facts,
+                        style = KettuType.facts.tabular,
                         color = colors.ink3,
                     )
                 }
@@ -3666,14 +4673,14 @@ private fun ResetCreditsSheet(
                                     } else {
                                         trU(isZh, "Credit #${idx + 1}", "额度 #${idx + 1}")
                                     },
-                                    style = KettuType.facts.copy(fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal),
+                                    style = KettuType.facts.copy(fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal).tabular,
                                     color = colors.ink,
                                 )
                                 Text(
                                     text = c.until?.let {
                                         trU(isZh, "Expires ${formatExactDateTime(it, isZh)}", "过期于 ${formatExactDateTime(it, isZh)}")
                                     } ?: trU(isZh, "No expiration", "永不过期"),
-                                    style = KettuType.facts,
+                                    style = KettuType.facts.tabular,
                                     color = colors.ink3,
                                 )
                             }
@@ -3724,9 +4731,11 @@ private fun ResetCreditsSheet(
                                 when (code) {
                                     ResetSpendCode.RESET, ResetSpendCode.ALREADY_REDEEMED -> {
                                         requestId = UUID.randomUUID()
+                                        haptics.confirm()
                                         onSpent()
                                     }
                                     ResetSpendCode.NOTHING_TO_RESET -> {
+                                        haptics.reject()
                                         feedback = trU(
                                             isZh,
                                             "No active limit window needs resetting right now.",
@@ -3734,6 +4743,7 @@ private fun ResetCreditsSheet(
                                         )
                                     }
                                     ResetSpendCode.NO_CREDIT -> {
+                                        haptics.reject()
                                         feedback = trU(
                                             isZh,
                                             "This reset credit is no longer available.",
@@ -3741,6 +4751,7 @@ private fun ResetCreditsSheet(
                                         )
                                     }
                                     ResetSpendCode.OTHER -> {
+                                        haptics.reject()
                                         feedback = trU(
                                             isZh,
                                             "Reset could not be completed. Please try again.",
@@ -3749,6 +4760,7 @@ private fun ResetCreditsSheet(
                                     }
                                 }
                             }.onFailure { err ->
+                                haptics.reject()
                                 feedback = err.message ?: trU(isZh, "Request failed", "请求失败")
                             }
                             spending = false
@@ -3795,8 +4807,6 @@ private fun SmallOptionPill(
 // 数值、货币、日期与标签格式化工具
 // ============================================================================
 
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
-
 private fun trU(isZh: Boolean, en: String, zh: String): String = if (isZh) zh else en
 
 private fun buildUsageSubtitle(
@@ -3817,7 +4827,7 @@ private fun buildUsageSubtitle(
     return parts.joinToString(" · ")
 }
 
-private fun formatUsd(amount: Double): String = when {
+internal fun formatUsd(amount: Double): String = when {
     amount == 0.0 -> "$0.00"
     amount < 0.01 -> "<$0.01"
     amount < 100.0 -> "$%.2f".format(Locale.US, amount)
@@ -3835,28 +4845,42 @@ private fun formatCurrency(amount: Double, currency: String): String {
     }
 }
 
-private fun formatCompactNumber(n: Double): String = when {
-    n >= 1_000_000_000.0 -> "%.2fB".format(Locale.US, n / 1_000_000_000.0)
-    n >= 1_000_000.0 -> "%.1fM".format(Locale.US, n / 1_000_000.0)
-    n >= 10_000.0 -> "%.1fK".format(Locale.US, n / 1_000.0)
-    n >= 1_000.0 -> "%.2fK".format(Locale.US, n / 1_000.0)
-    else -> n.roundToInt().toString()
+internal fun formatCompactNumber(n: Double): String {
+    if (!n.isFinite()) return "0"
+    val sign = if (n < 0.0) "-" else ""
+    val absVal = abs(n)
+    return when {
+        absVal >= 1_000_000_000_000.0 -> "$sign%.2fT".format(Locale.US, absVal / 1_000_000_000_000.0)
+        absVal >= 1_000_000_000.0 -> "$sign%.2fB".format(Locale.US, absVal / 1_000_000_000.0)
+        absVal >= 1_000_000.0 -> "$sign%.1fM".format(Locale.US, absVal / 1_000_000.0)
+        absVal >= 10_000.0 -> "$sign%.1fK".format(Locale.US, absVal / 1_000.0)
+        absVal >= 1_000.0 -> "$sign%.2fK".format(Locale.US, absVal / 1_000.0)
+        else -> "$sign${absVal.roundToLong()}"
+    }
 }
 
-private fun formatInteger(n: Int): String = "%,d".format(Locale.US, n)
+internal fun formatInteger(n: Int): String = "%,d".format(Locale.US, n)
 
-private fun formatMetricValue(value: Double, metric: UsageMetric, scope: UsageScope): String =
+internal fun formatLongInteger(n: Long): String = "%,d".format(Locale.US, n)
+
+internal fun formatMetricValue(value: Double, metric: UsageMetric, scope: UsageScope): String =
     when (metric.kind(scope)) {
         UsageMetric.Kind.COST -> formatUsd(value)
         UsageMetric.Kind.TOKENS -> formatCompactNumber(value)
-        UsageMetric.Kind.REQUESTS, UsageMetric.Kind.TURNS -> formatInteger(value.roundToInt())
+        UsageMetric.Kind.REQUESTS, UsageMetric.Kind.TURNS -> formatLongInteger(value.roundToLong())
     }
 
-private fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when (limit.window) {
-    "five_hour", "rolling" -> trU(isZh, "5-hour", "5 小时")
-    "seven_day", "weekly" -> trU(isZh, "7-day", "7 天")
-    "monthly" -> trU(isZh, "Monthly", "月度")
-    "annual" -> trU(isZh, "Annual", "年度")
+internal fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when {
+    limit.window == "five_hour" || limit.window == "rolling" || limit.window.startsWith("five_hour_") ->
+        trU(isZh, "5-hour", "5 小时")
+    limit.window == "seven_day" || limit.window == "weekly" || limit.window.startsWith("seven_day_") ->
+        trU(isZh, "7-day", "7 天")
+    limit.window == "daily" || limit.window == "1_day" ->
+        trU(isZh, "Daily", "每日")
+    limit.window == "monthly" ->
+        trU(isZh, "Monthly", "月度")
+    limit.window == "annual" ->
+        trU(isZh, "Annual", "年度")
     else -> limit.label.substringBefore(" · ").ifBlank { limit.window }
 }
 

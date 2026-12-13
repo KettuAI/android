@@ -2,12 +2,14 @@ package sh.kettu.kit.model
 
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -17,18 +19,25 @@ import sh.kettu.kit.client.answerBotChange
 import sh.kettu.kit.client.archiveDoneBotRequests
 import sh.kettu.kit.client.bindBotChannel
 import sh.kettu.kit.client.botChannelsList
+import sh.kettu.kit.client.botTargets
 import sh.kettu.kit.client.bots
 import sh.kettu.kit.client.cancelBotRequest
 import sh.kettu.kit.client.configureBotChannel
+import sh.kettu.kit.client.createBot
+import sh.kettu.kit.client.deleteBot
 import sh.kettu.kit.client.detachBotSession
+import sh.kettu.kit.client.handoffToBot
 import sh.kettu.kit.client.readBotAvatar
 import sh.kettu.kit.client.retryPendingBotRequest
 import sh.kettu.kit.client.sendBotMain
 import sh.kettu.kit.client.setBotPaused
 import sh.kettu.kit.client.startBotChannelPairing
 import sh.kettu.kit.client.testBotChannel
+import sh.kettu.kit.client.updateBot
+import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.core.bool
+import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
 import java.io.File
 
@@ -49,9 +58,13 @@ class BotTypesTest {
             BotAvatarPreset.Sentinel to "penguin",
             BotAvatarPreset.Scribe to "bear",
             BotAvatarPreset.Courier to "rabbit",
-            BotAvatarPreset.Compass to "shiba",
-            BotAvatarPreset.Anvil to "cat",
-            BotAvatarPreset.Spark to "koala",
+            BotAvatarPreset.Compass to "lion",
+            BotAvatarPreset.Anvil to "elephant",
+            BotAvatarPreset.Spark to "whale",
+            BotAvatarPreset.Turtle to "turtle",
+            BotAvatarPreset.Snail to "snail",
+            BotAvatarPreset.Bat to "bat",
+            BotAvatarPreset.Lamb to "lamb",
             BotAvatarPreset.Other("future_preset") to "fox",
         )
         for ((preset, animal) in expectedAnimals) {
@@ -86,6 +99,125 @@ class BotTypesTest {
         assertEquals(
             BotAvatar.Preset(BotAvatarPreset.Other("phoenix"), BotAvatarPalette.FOX),
             unknown,
+        )
+    }
+
+    @Test
+    fun `ALL_PRESETS has twelve non-null entries even after subclass initialization`() {
+        // Touch subclass singletons and BotAvatar.DEFAULT first to exercise class-init ordering.
+        assertEquals(BotAvatar.Preset(BotAvatarPreset.Fox, BotAvatarPalette.FOX), BotAvatar.DEFAULT)
+        assertNotNull(BotAvatarPreset.Architect)
+
+        val rawList: List<Any?> = BotAvatarPreset.ALL_PRESETS
+        assertEquals(12, rawList.size)
+        assertTrue(rawList.all { it != null }, "ALL_PRESETS must never contain a null element: $rawList")
+        assertEquals(
+            listOf(
+                BotAvatarPreset.Whale,
+                BotAvatarPreset.Fox,
+                BotAvatarPreset.Elephant,
+                BotAvatarPreset.Penguin,
+                BotAvatarPreset.Rabbit,
+                BotAvatarPreset.Bear,
+                BotAvatarPreset.Owl,
+                BotAvatarPreset.Lion,
+                BotAvatarPreset.Turtle,
+                BotAvatarPreset.Snail,
+                BotAvatarPreset.Bat,
+                BotAvatarPreset.Lamb,
+            ),
+            BotAvatarPreset.ALL_PRESETS,
+        )
+    }
+
+    @Test
+    fun `decodes all twelve origami presets, all legacy presets, and null or malformed avatars`() {
+        val canonicalMapped = mapOf(
+            "whale" to (BotAvatarPreset.Whale to "whale"),
+            "fox" to (BotAvatarPreset.Fox to "fox"),
+            "elephant" to (BotAvatarPreset.Elephant to "elephant"),
+            "penguin" to (BotAvatarPreset.Penguin to "penguin"),
+            "rabbit" to (BotAvatarPreset.Rabbit to "rabbit"),
+            "bear" to (BotAvatarPreset.Bear to "bear"),
+            "owl" to (BotAvatarPreset.Owl to "owl"),
+            "lion" to (BotAvatarPreset.Lion to "lion"),
+            "turtle" to (BotAvatarPreset.Turtle to "turtle"),
+            "snail" to (BotAvatarPreset.Snail to "snail"),
+            "bat" to (BotAvatarPreset.Bat to "bat"),
+            "lamb" to (BotAvatarPreset.Lamb to "lamb"),
+        )
+        for ((id, expected) in canonicalMapped) {
+            val decoded = ModelJson.decodeFromString<BotAvatar>(
+                """{"kind":"preset","preset":"$id","palette":"sage"}""",
+            ) as BotAvatar.Preset
+            assertEquals(expected.first, decoded.preset, "preset '$id'")
+            assertEquals(expected.second, decoded.preset.animalName, "animalName for '$id'")
+            assertEquals(BotAvatarPalette.SAGE, decoded.palette)
+            val roundTripped = ModelJson.decodeFromString<BotAvatar>(ModelJson.encodeToString<BotAvatar>(decoded))
+            assertEquals(decoded, roundTripped)
+        }
+
+        // All 8 legacy preset IDs continue to decode identically.
+        val legacyMapped = mapOf(
+            "architect" to BotAvatarPreset.Architect,
+            "owl" to BotAvatarPreset.Owl,
+            "sentinel" to BotAvatarPreset.Sentinel,
+            "scribe" to BotAvatarPreset.Scribe,
+            "courier" to BotAvatarPreset.Courier,
+            "compass" to BotAvatarPreset.Compass,
+            "anvil" to BotAvatarPreset.Anvil,
+            "spark" to BotAvatarPreset.Spark,
+        )
+        for ((id, expected) in legacyMapped) {
+            assertEquals(expected, BotAvatarPreset.fromRaw(id))
+            val decoded = ModelJson.decodeFromString<BotAvatar>(
+                """{"kind":"preset","preset":"$id","palette":"fox"}""",
+            ) as BotAvatar.Preset
+            assertEquals(expected, decoded.preset)
+        }
+
+        // Trimmed / case-insensitive values normalize cleanly.
+        assertEquals(BotAvatarPreset.Fox, BotAvatarPreset.fromRaw(" Fox "))
+        assertEquals(BotAvatarPreset.Whale, BotAvatarPreset.fromRaw("WHALE"))
+        assertEquals(BotAvatarPreset.Turtle, BotAvatarPreset.fromRaw("  turtle  "))
+        assertEquals(BotAvatarPreset.Other("narwhal"), BotAvatarPreset.fromRaw("  narwhal  "))
+
+        // Missing, empty, whitespace, null, and non-string values always fall back to non-null Architect / FOX.
+        val fallbackPayloads = listOf(
+            """{"kind":"preset"}""",
+            """{"kind":"preset","preset":null,"palette":null}""",
+            """{"kind":"preset","preset":"","palette":""}""",
+            """{"kind":"preset","preset":"   ","palette":"   "}""",
+            """{"kind":"preset","preset":123,"palette":false}""",
+            """{}""",
+            """null""",
+            """"unexpected-string"""",
+        )
+        for (payload in fallbackPayloads) {
+            val decoded = ModelJson.decodeFromString<BotAvatar>(payload)
+            assertEquals(BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX), decoded, "payload=$payload")
+        }
+
+        // Direct serializer calls tolerate JSON null and non-string primitives.
+        assertEquals(BotAvatarPreset.Architect, ModelJson.decodeFromString<BotAvatarPreset>("null"))
+        assertEquals(BotAvatarPreset.Architect, ModelJson.decodeFromString<BotAvatarPreset>("42"))
+        assertEquals(BotAvatarPalette.FOX, ModelJson.decodeFromString<BotAvatarPalette>("null"))
+        assertEquals(BotAvatarPalette.FOX, ModelJson.decodeFromString<BotAvatarPalette>("42"))
+
+        // BotView with explicit null or missing avatar falls back to BotAvatar.DEFAULT.
+        val nullAvatarBot = ModelJson.decodeFromString<BotView>(
+            """{"id":"bot-null-avatar","name":"Null Avatar","handle":"nullav","avatar":null}""",
+        )
+        assertEquals(BotAvatar.DEFAULT, nullAvatarBot.avatar)
+
+        // Monogram and image avatars tolerate missing/malformed optional fields.
+        assertEquals(
+            BotAvatar.Monogram("B", BotAvatarPalette.FOX),
+            ModelJson.decodeFromString<BotAvatar>("""{"kind":"monogram","text":"   ","palette":null}"""),
+        )
+        assertEquals(
+            BotAvatar.Image("", null),
+            ModelJson.decodeFromString<BotAvatar>("""{"kind":"image","file":null,"crop":"bad"}"""),
         )
     }
 
@@ -712,5 +844,321 @@ class BotTypesTest {
         assertTrue(cache.bots.isEmpty())
         assertTrue(cache.botRequests.isEmpty())
         assertEquals(1, cache.botChannels.size)
+    }
+
+    @Test
+    fun `BotTargetRef, BotAuthorizedHost, BotDraft, and BotChanges encode host validator wire contract`() {
+        val localTarget = BotTargetRef(hostId = null, projectPath = "/work/kettu", projectName = null)
+        val localTargetJson = localTarget.toJsonObject()
+        assertTrue("hostId" in localTargetJson)
+        assertEquals(JsonNull, localTargetJson["hostId"])
+        assertEquals("/work/kettu", localTargetJson.str("projectPath"))
+        assertFalse("projectName" in localTargetJson)
+
+        val remoteTarget = BotTargetRef(hostId = "host-linux", projectPath = "/srv/app", projectName = "app")
+        val remoteTargetJson = ModelJson.parseToJsonElement(
+            ModelJson.encodeToString(BotTargetRef.serializer(), remoteTarget),
+        ) as JsonObject
+        assertEquals("host-linux", remoteTargetJson.str("hostId"))
+        assertEquals("app", remoteTargetJson.str("projectName"))
+
+        val authHost = BotAuthorizedHost(
+            hostId = null,
+            hostName = "MacBook Pro",
+            projectMode = BotHostProjectMode.SELECTED_PROJECTS,
+            projects = listOf(BotAuthorizedProject(path = "/work/kettu", name = "kettu")),
+        )
+        val authHostJson = authHost.toJsonObject()
+        assertTrue("hostId" in authHostJson)
+        assertEquals(JsonNull, authHostJson["hostId"])
+        assertEquals("selected_projects", authHostJson.str("projectMode"))
+
+        val draft = BotDraft(
+            name = "Release Helper",
+            handle = "release",
+            description = "Manages releases",
+            avatar = BotAvatar.Preset(BotAvatarPreset.Courier, BotAvatarPalette.ROSE),
+            agentId = "claude-code",
+            model = "claude-sonnet-4-6",
+            authorizedHosts = listOf(authHost),
+            targets = listOf(localTarget),
+            scope = PermissionScope(PermissionScope.Level.COMMANDS, web = true),
+            limits = BotLimits.STANDARD,
+            roleMarkdown = "# Release",
+        )
+        val draftJson = draft.toJsonObject()
+        assertEquals("Release Helper", draftJson.str("name"))
+        assertEquals("release", draftJson.str("handle"))
+        assertEquals("claude-code", draftJson.str("agentId"))
+        assertEquals("claude-sonnet-4-6", draftJson.str("model"))
+        assertEquals(1, (draftJson["targets"] as JsonArray).size)
+        assertEquals(JsonNull, ((draftJson["targets"] as JsonArray)[0] as JsonObject)["hostId"])
+        assertEquals(1, (draftJson["authorizedHosts"] as JsonArray).size)
+        // 验证默认 BotLimits.STANDARD 在显式编码后保留 4 个 JsonNull 字段
+        val draftLimitsJson = draftJson.obj("limits")
+        assertNotNull(draftLimitsJson)
+        assertEquals(
+            setOf("maxConcurrent", "maxDaily", "timeLimitMinutes", "maxUnattendedRounds"),
+            draftLimitsJson!!.keys,
+        )
+        assertEquals(JsonNull, draftLimitsJson["maxConcurrent"])
+        assertEquals(JsonNull, draftLimitsJson["maxDaily"])
+        assertEquals(JsonNull, draftLimitsJson["timeLimitMinutes"])
+        assertEquals(JsonNull, draftLimitsJson["maxUnattendedRounds"])
+
+        val clearChanges = BotChanges(
+            name = "Release Lead",
+            clearModel = true,
+            clearEffort = true,
+        )
+        val changesJson = clearChanges.toJsonObject()
+        assertEquals(setOf("name", "model", "effort"), changesJson.keys)
+        assertEquals("Release Lead", changesJson.str("name"))
+        assertEquals(JsonNull, changesJson["model"])
+        assertEquals(JsonNull, changesJson["effort"])
+    }
+
+    @Test
+    fun `HostClient bot CRUD and listTargets RPCs encode contract and handle unknown_method`() = runTest {
+        val channel = FixtureChannel()
+            .respondJson(
+                "bots.create",
+                """
+                {
+                  "id": "bot-new",
+                  "name": "QA Bot",
+                  "handle": "qa",
+                  "agentId": "claude-code",
+                  "authorizedHosts": [
+                    {"hostId": null, "hostName": "MacBook", "projectMode": "all_projects", "projects": []}
+                  ],
+                  "targetMode": "local",
+                  "unassignedTargetPolicy": "ask",
+                  "scope": {"level": "commands", "web": true}
+                }
+                """.trimIndent(),
+            )
+            .respondJson(
+                "bots.update",
+                """{"id":"bot-new","name":"QA Lead","handle":"qa","model":null,"paused":false}""",
+            )
+            .respondOk("bots.delete")
+            .respondJson(
+                "bots.listTargets",
+                """
+                {
+                  "targets": [
+                    {
+                      "hostId": null,
+                      "name": "MacBook Pro",
+                      "platform": "darwin",
+                      "online": true,
+                      "self": true,
+                      "projects": [{"path": "/Users/dev/Kettu", "name": "Kettu"}],
+                      "agents": [{"id": "claude-code", "name": "Claude", "ready": true, "mcp": true}]
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            )
+        val client = HostClient(channel)
+
+        val created = client.createBot(
+            BotDraft(
+                name = "QA Bot",
+                handle = "qa",
+                agentId = "claude-code",
+                targets = listOf(BotTargetRef(hostId = null, projectPath = "/Users/dev/Kettu", projectName = "Kettu")),
+            ),
+        )
+        assertEquals("bot-new", created.id)
+        assertEquals(BotTargetMode.Local, created.targetMode)
+        assertEquals(BotUnassignedTargetPolicy.Ask, created.unassignedTargetPolicy)
+        assertEquals(1, created.authorizedHosts?.size)
+        assertEquals("QA Bot", channel.lastRequest?.params?.str("name"))
+        assertEquals("qa", channel.lastRequest?.params?.str("handle"))
+
+        val updated = client.updateBot(
+            "bot-new",
+            BotChanges(name = "QA Lead", clearModel = true),
+        )
+        assertEquals("QA Lead", updated.name)
+        assertEquals("bot-new", channel.lastRequest?.params?.str("botId"))
+        assertEquals(JsonNull, channel.lastRequest?.params?.obj("changes")?.get("model"))
+
+        val targets = client.botTargets()
+        assertEquals(1, targets.size)
+        assertTrue(targets.single().isSelf)
+        assertEquals("/Users/dev/Kettu", targets.single().projects.single().path)
+
+        client.deleteBot("bot-new", keepSessions = false)
+        assertEquals("bot-new", channel.lastRequest?.params?.str("botId"))
+        assertEquals(false, channel.lastRequest?.params?.bool("keepSessions"))
+
+        // Older hosts: botTargets degrades to emptyList while CRUD RPCs throw HostRpcException for explicit UI errors.
+        val legacyChannel = FixtureChannel()
+            .fail("bots.listTargets", "method_not_found", "Unknown method")
+            .fail("bots.create", "unknown_method", "Unknown method: bots.create")
+            .fail("bots.update", "unknown_method", "Unknown method: bots.update")
+            .fail("bots.delete", "unknown_method", "Unknown method: bots.delete")
+        val legacyClient = HostClient(legacyChannel)
+
+        assertTrue(legacyClient.botTargets().isEmpty())
+        val createErr = assertThrows(HostRpcException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                legacyClient.createBot(BotDraft(name = "QA", handle = "qa"))
+            }
+        }
+        assertEquals("unknown_method", createErr.code)
+        val updateErr = assertThrows(HostRpcException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                legacyClient.updateBot("bot-1", BotChanges(name = "Renamed"))
+            }
+        }
+        assertEquals("unknown_method", updateErr.code)
+        val deleteErr = assertThrows(HostRpcException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                legacyClient.deleteBot("bot-1", keepSessions = true)
+            }
+        }
+        assertEquals("unknown_method", deleteErr.code)
+    }
+
+    @Test
+    fun `BotLimits defaults to unlimited and explicitly encodes JsonNull on wire`() {
+        // 默认标准配置四项限额全部为 null（无限制）
+        assertNull(BotLimits.STANDARD.maxConcurrent)
+        assertNull(BotLimits.STANDARD.maxDaily)
+        assertNull(BotLimits.STANDARD.timeLimitMinutes)
+        assertNull(BotLimits.STANDARD.maxUnattendedRounds)
+
+        // 用户将某几项从有限值改回无限制时，BotChanges 必须显式输出 JsonNull（不被 explicitNulls=false 丢弃）
+        val clearedChanges = BotChanges(
+            limits = BotLimits(
+                maxConcurrent = null,
+                maxDaily = 50,
+                timeLimitMinutes = null,
+                maxUnattendedRounds = 10,
+            ),
+        )
+        val wireObj = clearedChanges.toJsonObject()
+        val limitsObj = wireObj.obj("limits")
+        assertNotNull(limitsObj)
+        assertEquals(JsonNull, limitsObj!!["maxConcurrent"])
+        assertEquals("50", limitsObj["maxDaily"].toString())
+        assertEquals(JsonNull, limitsObj["timeLimitMinutes"])
+        assertEquals("10", limitsObj["maxUnattendedRounds"].toString())
+
+        val wireText = KettuJson.encodeToString(JsonObject.serializer(), wireObj)
+        assertTrue(wireText.contains(""""maxConcurrent":null"""), "wire payload must preserve explicit null: $wireText")
+        assertTrue(wireText.contains(""""timeLimitMinutes":null"""), "wire payload must preserve explicit null: $wireText")
+
+        // 反序列化兼容：全 null、空对象、部分设置、以及老宿主全整数
+        val decodedNulls = ModelJson.decodeFromString<BotLimits>(
+            """{"maxConcurrent":null,"maxDaily":null,"timeLimitMinutes":null,"maxUnattendedRounds":null}""",
+        )
+        assertEquals(BotLimits.STANDARD, decodedNulls)
+
+        val decodedEmpty = ModelJson.decodeFromString<BotLimits>("{}")
+        assertEquals(BotLimits.STANDARD, decodedEmpty)
+
+        val decodedMixed = ModelJson.decodeFromString<BotLimits>(
+            """{"maxConcurrent":4,"maxDaily":null,"timeLimitMinutes":60}""",
+        )
+        assertEquals(BotLimits(maxConcurrent = 4, maxDaily = null, timeLimitMinutes = 60, maxUnattendedRounds = null), decodedMixed)
+
+        // BotView 缺省 limits 字段时回退为全无限制
+        val decodedBot = ModelJson.decodeFromString<BotView>("""{"id":"b-unlim","name":"Helper","handle":"helper"}""")
+        assertEquals(BotLimits.STANDARD, decodedBot.limits)
+
+        // 示例模板全部默认为无限制
+        for (spec in BotExampleSpec.ALL) {
+            assertEquals(BotLimits.STANDARD, spec.limits, "Example ${spec.id} should default to unlimited limits")
+        }
+    }
+
+    @Test
+    fun `sendBotMain forwards BotChatStart and handoffToBot decodes BotHandoffResult`() = runTest {
+        val channel = FixtureChannel()
+            .respondJson(
+                "bots.sendMain",
+                """{"sessionId":"sess-main-2","bot":{"id":"bot-1","name":"Ops","handle":"ops","agentId":"claude-code"}}""",
+            )
+            .respondJson(
+                "bots.handoff",
+                """{"botSessionId":"sess-bot-9","entryId":"ent-handoff-1"}""",
+            )
+        val client = HostClient(channel)
+
+        val sent = client.sendBotMain(
+            botId = "bot-1",
+            text = "Run checks",
+            start = BotChatStart(
+                agentId = "codex",
+                model = "gpt-5.4",
+                effort = "high",
+                mode = "agent-full-access",
+            ),
+        )
+        assertEquals("sess-main-2", sent.sessionId)
+        val startObj = channel.lastRequest?.params?.obj("start")
+        assertNotNull(startObj)
+        assertEquals("codex", startObj!!.str("agentId"))
+        assertEquals("gpt-5.4", startObj.str("model"))
+        assertEquals("high", startObj.str("effort"))
+        assertEquals("agent-full-access", startObj.str("mode"))
+
+        val handoff = client.handoffToBot(
+            botId = "bot-1",
+            sessionId = "sess-user-1",
+            text = "Investigate flaky CI test",
+            contextSummary = "Android PR review",
+        )
+        assertEquals(BotHandoffResult(botSessionId = "sess-bot-9", entryId = "ent-handoff-1"), handoff)
+        assertEquals("bots.handoff", channel.lastRequest?.method)
+        assertEquals("bot-1", channel.lastRequest?.params?.str("botId"))
+        assertEquals("sess-user-1", channel.lastRequest?.params?.str("sessionId"))
+        assertEquals("Investigate flaky CI test", channel.lastRequest?.params?.str("text"))
+        assertEquals("Android PR review", channel.lastRequest?.params?.str("contextSummary"))
+    }
+
+    @Test
+    fun `BotHandoffMention parses leading handle, strips prefix, filters bots, and formats resources`() {
+        val ops = BotView(id = "b1", name = "Ops Runner", handle = "ops")
+        val qa = BotView(id = "b2", name = "QA Auditor", handle = "qa-bot")
+        val opsProd = BotView(id = "b3", name = "Ops Production", handle = "ops-prod")
+        val bots = listOf(ops, qa, opsProd)
+
+        // Parsing leading @handle (ASCII and full-width ＠)
+        val ascii = parseLeadingBotMention("@Ops check tests")
+        assertEquals(LeadingBotMention(handle = "ops", body = "check tests", hasDelimiter = true), ascii)
+        val fullWidth = parseLeadingBotMention("  ＠QA-Bot   review diff")
+        assertEquals(LeadingBotMention(handle = "qa-bot", body = "review diff", hasDelimiter = true), fullWidth)
+        val noDelim = parseLeadingBotMention("@ops")
+        assertEquals(LeadingBotMention(handle = "ops", body = "", hasDelimiter = false), noDelim)
+        assertNull(parseLeadingBotMention("hello @ops"))
+
+        // Banner matching requires delimiter so typing @ops while completing @ops-prod stays clean
+        assertNull(matchLeadingBotHandoff("@ops", bots, requireDelimiter = true))
+        val matchedBanner = matchLeadingBotHandoff("@ops run build", bots, requireDelimiter = true)
+        assertEquals(ops.id, matchedBanner?.bot?.id)
+        assertEquals("run build", matchedBanner?.body)
+        assertEquals(ops.id, matchLeadingBotHandoff("@ops", bots, requireDelimiter = false)?.bot?.id)
+
+        // Stripping preserves trailing message and inline @file tokens
+        assertEquals("check @src/Main.kt", stripLeadingBotMention("@ops check @src/Main.kt", "ops"))
+        assertEquals("review this", stripLeadingBotMention("  ＠QA-Bot   review this", "qa-bot"))
+        assertEquals("hello @ops", stripLeadingBotMention("hello @ops", "ops"))
+
+        // Filtering ranks handle prefix ahead of name/substring matches
+        val filtered = filterMentionBots(bots, "ops")
+        assertEquals(listOf("b1", "b3"), filtered.map { it.id })
+        assertEquals(listOf("b2"), filterMentionBots(bots, "auditor").map { it.id })
+
+        // Resource formatting appends deduplicated workspace paths
+        val formatted = formatBotHandoffResources("Check logs", listOf("app/build.gradle.kts", "app/build.gradle.kts", "docs/"))
+        assertTrue(formatted.startsWith("Check logs\n\nReferenced workspace resources:\n"))
+        assertTrue(formatted.contains("- File: `app/build.gradle.kts`"))
+        assertTrue(formatted.contains("- Folder: `docs/`"))
     }
 }

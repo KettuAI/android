@@ -16,17 +16,22 @@ import sh.kettu.kit.model.FileContent
 import sh.kettu.kit.model.FileDiff
 import sh.kettu.kit.model.FileList
 import sh.kettu.kit.model.FileSearch
+import sh.kettu.kit.model.FileWritten
 import sh.kettu.kit.model.GitStatus
 import sh.kettu.kit.model.GitTools
 import sh.kettu.kit.model.ImportableSessions
 import sh.kettu.kit.model.IssueLookup
+import sh.kettu.kit.model.MediaFile
 import sh.kettu.kit.model.MediaRead
+import sh.kettu.kit.model.MediaReferences
 import sh.kettu.kit.model.ModelJson
+import sh.kettu.kit.model.NoProject
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.ProjectWorktreeSettings
 import sh.kettu.kit.model.PullRequest
 import sh.kettu.kit.model.PullRequestDraft
+import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 
 // ============================================================================
@@ -64,8 +69,45 @@ suspend fun HostClient.updateProject(
 suspend fun HostClient.updateProjectIcon(path: String, icon: ProjectIcon?): Project =
     updateProject(path = path, icon = FieldPatch.Set(icon))
 
+/** The list whose order `projects.setSessionSort` sets. */
+sealed class SessionSortGroup {
+    data class Project(val path: String) : SessionSortGroup()
+    data object NoProject : SessionSortGroup()
+    data object Pinned : SessionSortGroup()
+}
+
 suspend fun HostClient.removeProject(path: String) {
     send("projects.remove", buildJsonObject { put("path", path) })
+}
+
+/** Places a project immediately before [before] on the same host, or last when [before] is null. */
+suspend fun HostClient.moveProject(path: String, before: String?) {
+    send("projects.move", buildJsonObject {
+        put("path", path)
+        put("before", before?.let { JsonPrimitive(it) } ?: JsonNull)
+    })
+}
+
+/** Fetches the No project group's sort orders and the Pinned group's sort orders. */
+suspend fun HostClient.noProject(): NoProject = call("projects.noProject")
+
+/** Sets how a project, No project, or Pinned group orders its sessions and tasks. */
+suspend fun HostClient.setSessionSort(
+    sort: SessionSort,
+    group: SessionSortGroup,
+    order: List<String>? = null,
+) {
+    send("projects.setSessionSort", buildJsonObject {
+        put("sort", sort.rawValue)
+        when (group) {
+            is SessionSortGroup.Project -> put("path", group.path)
+            SessionSortGroup.NoProject -> put("path", JsonNull)
+            SessionSortGroup.Pinned -> put("pinned", true)
+        }
+        if (order != null) {
+            put("order", JsonArray(order.map { JsonPrimitive(it) }))
+        }
+    })
 }
 
 suspend fun HostClient.worktreeSettings(path: String): ProjectWorktreeSettings =
@@ -286,6 +328,92 @@ suspend fun HostClient.readMedia(
     return MediaRead.fromJson(result)
 }
 
+/**
+ * Queries `media.read` across ordered path candidates ([MediaReferences.readCandidates]) so
+ * out-of-project media files match the host's thread-mention check regardless of percent-encoding.
+ */
+suspend fun HostClient.readMediaWithFallback(
+    projectPath: String,
+    path: String,
+    sessionId: String? = null,
+    offset: Int? = null,
+    length: Int? = null,
+): MediaRead {
+    val candidates = MediaReferences.readCandidates(path)
+    var bestFailure: MediaRead = MediaRead.NotFound
+    for ((index, candidate) in candidates.withIndex()) {
+        val read = readMedia(
+            projectPath = projectPath,
+            path = candidate,
+            sessionId = sessionId,
+            offset = offset,
+            length = length,
+        )
+        when (read) {
+            is MediaRead.Granted -> return read
+            MediaRead.NotFound -> bestFailure = MediaRead.NotFound
+            MediaRead.Forbidden -> if (index == 0) bestFailure = MediaRead.Forbidden
+            else -> return read
+        }
+    }
+    return bestFailure
+}
+
+/**
+ * Streams a remote media file (including session-authorized out-of-project media) into a local cache
+ * directory via `media.read`, returning `(file, mediaFile)` on success or throwing if denied/missing.
+ */
+suspend fun HostClient.downloadMediaToDir(
+    cacheRoot: java.io.File,
+    projectPath: String,
+    path: String,
+    sessionId: String? = null,
+    chunkSize: Int = 1024 * 1024,
+): Pair<java.io.File, MediaFile> {
+    val first = readMediaWithFallback(
+        projectPath = projectPath,
+        path = path,
+        sessionId = sessionId,
+        offset = 0,
+        length = chunkSize,
+    )
+    if (first !is MediaRead.Granted) {
+        val reason = when (first) {
+            MediaRead.NotFound -> "File not found"
+            MediaRead.Forbidden -> "Access denied"
+            MediaRead.NotMedia -> "Unsupported media type"
+            is MediaRead.Unsupported -> "Unsupported media response (${first.kind})"
+            is MediaRead.Granted -> ""
+        }
+        throw HostRpcException("media_read_failed", reason)
+    }
+    val media = first.media
+    val safeName = media.name.replace('/', '_').replace('\\', '_').ifBlank { "media" }
+    val outFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val dir = java.io.File(cacheRoot, "kettu-media-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        java.io.File(dir, safeName)
+    }
+    var received = first.bytes.size
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        java.io.FileOutputStream(outFile).use { fos ->
+            if (first.bytes.isNotEmpty()) fos.write(first.bytes)
+            while (received < media.size) {
+                val next = readMediaWithFallback(
+                    projectPath = projectPath,
+                    path = path,
+                    sessionId = sessionId,
+                    offset = received,
+                    length = chunkSize,
+                )
+                if (next !is MediaRead.Granted || next.bytes.isEmpty()) break
+                fos.write(next.bytes)
+                received += next.bytes.size
+            }
+        }
+    }
+    return outFile to media
+}
+
 suspend fun HostClient.createFile(projectPath: String, path: String, folder: Boolean) {
     send("files.create", buildJsonObject {
         put("projectPath", projectPath)
@@ -320,3 +448,32 @@ suspend fun HostClient.deleteFiles(
         if (permanently) put("permanently", true)
     })
 }
+
+/**
+ * Writes UTF-8 [text] to a project file via `files.write`.
+ *
+ * Pass the SHA-256 [version] obtained from `files.read` to detect concurrent edits on the host
+ * (the host rejects with `conflict` if the file changed), or pass `null` to overwrite anyway.
+ */
+suspend fun HostClient.writeFile(
+    projectPath: String,
+    path: String,
+    text: String,
+    version: String?,
+): FileWritten = call(
+    "files.write",
+    buildJsonObject {
+        put("projectPath", projectPath)
+        put("path", path)
+        put("text", text)
+        put("version", version?.let { JsonPrimitive(it) } ?: JsonNull)
+    },
+)
+
+/** True when `files.write` rejected the write because the file changed on disk since reading. */
+val HostRpcException.isFileConflict: Boolean
+    get() = code == "conflict"
+
+/** True when `files.delete` could not move a file to Trash (offering permanent delete fallback). */
+val HostRpcException.isTrashUnavailable: Boolean
+    get() = code == "unavailable"

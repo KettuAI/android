@@ -16,8 +16,8 @@ android {
         applicationId = "sh.kettu.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.0.15"
+        versionCode = 29
+        versionName = "0.0.29"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -67,6 +67,11 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
+}
+
+composeCompiler {
+    // 声明 :kettu-kit 跨模块纯不可变数据类稳定性，减少 Compose 编译器保守全量重组
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
 
 baselineProfile {
@@ -121,12 +126,14 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.core)
     implementation(libs.coil.compose)
+    implementation(libs.haze)
     implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.glance.material3)
 
     baselineProfile(project(":macrobenchmark"))
 
     testImplementation(libs.junit5.jupiter)
+    testImplementation(libs.kotlinx.coroutines.test)
     testRuntimeOnly(libs.junit5.platform.launcher)
 }
 

@@ -1,6 +1,7 @@
 package sh.kettu.android.app
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -10,27 +11,15 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -40,18 +29,20 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import sh.kettu.android.BuildConfig
 import sh.kettu.android.system.AppLockController
+import sh.kettu.android.system.AppShortcutsController
+import sh.kettu.android.system.KettuLockCoverScreen
 import sh.kettu.android.system.KettuNotificationManager
+import sh.kettu.android.system.LiveUpdatesController
+import sh.kettu.android.system.RecentsPrivacyBlurOverlay
 import sh.kettu.android.system.Traces
-import sh.kettu.android.theme.KettuBrandIcon
-import sh.kettu.android.theme.KettuIcon
-import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuTheme
-import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.SystemBarsFollowTheme
 import sh.kettu.android.ui.common.AppOrientationLock
 import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.settings.createSecureScreenObserver
+import sh.kettu.kit.model.ExternalShortcutDestination
+import sh.kettu.kit.push.PushNotice
 
 /**
  * Kettu Android 主 Activity。
@@ -59,9 +50,15 @@ import sh.kettu.android.ui.settings.createSecureScreenObserver
  */
 class MainActivity : AppCompatActivity() {
 
-    private companion object {
+    companion object {
         /** The saved instance state's key for the tab in front. */
-        const val SECTION = "section"
+        private const val SECTION = "section"
+
+        /** Deep-link extras used by Glance widgets and shortcuts. */
+        const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_OPEN_USAGE_HOST_ID = "open_usage_host_id"
+        const val EXTRA_OPEN_ROUTINES_HOST_ID = "open_routines_host_id"
+        const val EXTRA_OPEN_NEW_SESSION = "open_new_session"
     }
 
     private val appModel: AppModel
@@ -98,6 +95,7 @@ class MainActivity : AppCompatActivity() {
                 textSizeStep = ui.textSizeStep,
                 languageVersion = ui.languageVersion,
                 appIcon = ui.appIcon,
+                themeStore = appModel.themeStore,
             ) {
                 SystemBarsFollowTheme(this@MainActivity)
                 // The benches find views by their test tags.
@@ -144,6 +142,12 @@ class MainActivity : AppCompatActivity() {
         outState.putString(SECTION, appModel.state.value.section.name)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Re-evaluate portrait lock when unfolding/folding a foldable or resizing into tablet width.
+        AppOrientationLock.apply(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -163,11 +167,64 @@ class MainActivity : AppCompatActivity() {
         if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_bench_stream", false)) {
             appModel.playBenchTurn()
         }
-        intent.data?.let { appModel.handleIncomingUri(it) }
+        intent.data?.let { uri ->
+            if (appModel.handleShortcutUri(uri.toString())) return
+            appModel.handleIncomingUri(uri)
+            return
+        }
+        val shortcutId = intent.getStringExtra(AppShortcutsController.EXTRA_SHORTCUT_ID)
+        if (!shortcutId.isNullOrBlank() && appModel.handleShortcutUri(shortcutId)) {
+            return
+        }
+        val discoveryHostId = intent.getStringExtra(KettuNotificationManager.EXTRA_DISCOVERY_HOST_ID)
+        if (!discoveryHostId.isNullOrBlank()) {
+            appModel.openDiscoveryRequest(discoveryHostId)
+            return
+        }
+        val pushRaw = intent.getStringExtra(PushNotice.USER_INFO_KEY)
+        if (!pushRaw.isNullOrBlank()) {
+            val notice = PushNotice.fromUserInfo(mapOf(PushNotice.USER_INFO_KEY to pushRaw))
+            if (notice?.kind == PushNotice.Kind.DISCOVERY_REQUEST) {
+                appModel.openDiscoveryRequest(notice.host)
+                return
+            }
+        }
+        if (intent.getBooleanExtra(AppShortcutsController.EXTRA_OPEN_SEARCH, false)) {
+            appModel.openExternalShortcut(ExternalShortcutDestination.Search())
+            return
+        }
+        if (intent.getBooleanExtra(AppShortcutsController.EXTRA_OPEN_PAIRING, false)) {
+            appModel.openExternalShortcut(ExternalShortcutDestination.ScanPairingCode)
+            return
+        }
+        if (intent.getBooleanExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, false)) {
+            appModel.navigateTo(AppRoute.Overview)
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_NEW_SESSION, false)) {
+            val preferredHost = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID)?.takeIf { it.isNotBlank() }
+            appModel.navigateTo(AppRoute.NewSession(NewSessionTarget(hostId = preferredHost)))
+            return
+        }
+        if (intent.hasExtra(EXTRA_OPEN_USAGE_HOST_ID)) {
+            val usageHostId = intent.getStringExtra(EXTRA_OPEN_USAGE_HOST_ID)?.takeIf { it.isNotBlank() }
+            appModel.openExternalUsage(usageHostId)
+            return
+        }
+        if (intent.hasExtra(EXTRA_OPEN_ROUTINES_HOST_ID)) {
+            val routinesHostId = intent.getStringExtra(EXTRA_OPEN_ROUTINES_HOST_ID)?.takeIf { it.isNotBlank() }
+            appModel.openExternalRoutines(routinesHostId)
+            return
+        }
         val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID)
+        val taskId = intent.getStringExtra(EXTRA_TASK_ID)
+        if (!hostId.isNullOrBlank() && !taskId.isNullOrBlank()) {
+            appModel.openExternalTask(hostId, taskId)
+            return
+        }
         val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID)
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
-            appModel.navigateTo(AppRoute.Session(SessionRef(hostId, sessionId)))
+            appModel.openExternalSession(hostId, sessionId)
         }
     }
 }
@@ -204,12 +261,14 @@ internal fun AppLockGate(
             Box(modifier = Modifier.fillMaxSize().background(Palette.colors.app))
         }
 
+        RecentsPrivacyBlurOverlay(lock = lock)
+
         AnimatedVisibility(
             visible = locked,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
-            LockCoverScreen(
+            KettuLockCoverScreen(
                 onUnlock = { lock.unlock(activity, KettuStrings.t("Unlock Kettu")) },
             )
         }
@@ -221,52 +280,6 @@ internal fun AppLockGate(
                 lock.unlock(activity, KettuStrings.t("Unlock Kettu"))
             }
         }
-    }
-}
-
-/** 生物识别锁定遮罩页（对应 iOS LockCover.swift）。 */
-@Composable
-private fun LockCoverScreen(onUnlock: () -> Unit) {
-    val colors = Palette.colors
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            // Takes every touch, which would otherwise reach the content under the cover.
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
-                }
-            }
-            .background(colors.app.copy(alpha = 0.96f))
-            .padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Spacer(Modifier.weight(1f))
-        KettuBrandIcon(size = 64.dp)
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = KettuStrings.t("Kettu is locked"),
-            style = KettuType.navTitle,
-            color = colors.ink,
-        )
-        Spacer(Modifier.weight(1f))
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(onClick = onUnlock)
-                .padding(16.dp),
-        ) {
-            KettuIconView(icon = KettuIcon.Lock, size = 34.dp, tint = colors.control)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = KettuStrings.t("Tap to unlock"),
-                style = KettuType.facts,
-                color = colors.ink3,
-            )
-        }
-        Spacer(Modifier.height(24.dp))
     }
 }
 

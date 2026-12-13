@@ -13,6 +13,7 @@ import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.ModelJson
 import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.RoutineChange
+import sh.kettu.kit.model.RoutineChangeEntry
 import sh.kettu.kit.model.RoutineDraft
 import sh.kettu.kit.model.RoutineList
 import sh.kettu.kit.model.RoutineRun
@@ -167,6 +168,15 @@ suspend fun HostClient.pinWorkflowStep(
     put("pick", pick?.toWireJson() ?: JsonNull)
 })
 
+/** 切换本机库中单个 Workflow 的启停状态（关闭后新建会话与 Agent 建议自动跳过）。 */
+suspend fun HostClient.setWorkflowEnabled(
+    workflowId: String,
+    enabled: Boolean,
+): WorkflowEntry = call("workflows.setEnabled", buildJsonObject {
+    put("workflowId", workflowId)
+    put("enabled", enabled)
+})
+
 suspend fun HostClient.workflowSettings(): WorkflowSettings = call("workflows.settings")
 
 suspend fun HostClient.setWorkflowSettings(
@@ -232,7 +242,13 @@ suspend fun HostClient.runNow(routineId: String): RoutineRun =
 suspend fun HostClient.runs(routineId: String, before: Double? = null): RunPage =
     call("routines.runs", buildJsonObject {
         put("routineId", routineId)
-        if (before != null) put("before", before)
+        if (before != null) {
+            if (before.isFinite() && before % 1.0 == 0.0) {
+                put("before", before.toLong())
+            } else {
+                put("before", before)
+            }
+        }
     })
 
 suspend fun HostClient.markSeen(routineId: String) {
@@ -241,4 +257,20 @@ suspend fun HostClient.markSeen(routineId: String) {
 
 suspend fun HostClient.cancelRun(runId: String) {
     send("routines.cancelRun", buildJsonObject { put("runId", runId) })
+}
+
+/** Confirms or declines a routine creation, update, deletion, or run confirmation card. */
+suspend fun HostClient.answerRoutineChange(
+    sessionId: String,
+    entryId: String,
+    decision: RoutineChangeEntry.Decision,
+) {
+    send(
+        "routines.answerChange",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("decision", decision.rawValue)
+        },
+    )
 }
