@@ -113,6 +113,7 @@ import sh.kettu.android.ui.home.isWaitingUser
 import sh.kettu.android.ui.home.isWorking
 import sh.kettu.android.ui.home.projectDisplayName
 import sh.kettu.android.ui.home.toSegmentStates
+import sh.kettu.android.ui.main.LocalTabletOverviewSelect
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.android.ui.requests.NeedItemMark
 import sh.kettu.android.ui.requests.formatCompactRelativeMs
@@ -575,6 +576,16 @@ fun OverviewScreen(
                     }
                 }
             } else {
+                val tabletOverviewSelect = LocalTabletOverviewSelect.current
+                val openOverviewDetail: (OverviewWorkItem) -> Unit = { item ->
+                    val hostId = item.node.host.id
+                    val parentId = item.node.parentId
+                    if (tabletOverviewSelect != null) {
+                        tabletOverviewSelect(hostId, parentId)
+                    } else {
+                        onNavigate(AppRoute.OverviewDetail(hostId, parentId))
+                    }
+                }
                 when (mode) {
                     OverviewMode.Inbox -> OverviewInboxContent(
                         allWaitingEntries = scopedWaitingEntries,
@@ -611,9 +622,7 @@ fun OverviewScreen(
                         onToggleRunning = { inboxRunningExpanded = !inboxRunningExpanded },
                         onToggleStopped = { inboxStoppedExpanded = !inboxStoppedExpanded },
                         multipleHosts = multipleHosts,
-                        onOpenDetail = { item ->
-                            onNavigate(AppRoute.OverviewDetail(item.node.host.id, item.node.parentId))
-                        },
+                        onOpenDetail = openOverviewDetail,
                         onOpenWork = { item -> navigateToWork(item.node, onNavigate) },
                     )
                     OverviewMode.Flow -> OverviewFlowContent(
@@ -628,9 +637,7 @@ fun OverviewScreen(
                         multipleHosts = multipleHosts,
                         expandedCards = expandedFlowCards,
                         onToggleExpand = { id -> expandedFlowCards[id] = !(expandedFlowCards[id] ?: false) },
-                        onOpenDetail = { item ->
-                            onNavigate(AppRoute.OverviewDetail(item.node.host.id, item.node.parentId))
-                        },
+                        onOpenDetail = openOverviewDetail,
                         onOpenWork = { item -> navigateToWork(item.node, onNavigate) },
                         onNavigate = onNavigate,
                     )
@@ -639,9 +646,7 @@ fun OverviewScreen(
                         multipleHosts = multipleHosts,
                         selectedId = selectedTimelineId,
                         onSelect = { id -> selectedTimelineId = if (selectedTimelineId == id) null else id },
-                        onOpenDetail = { item ->
-                            onNavigate(AppRoute.OverviewDetail(item.node.host.id, item.node.parentId))
-                        },
+                        onOpenDetail = openOverviewDetail,
                         onOpenWork = { item -> navigateToWork(item.node, onNavigate) },
                     )
                 }

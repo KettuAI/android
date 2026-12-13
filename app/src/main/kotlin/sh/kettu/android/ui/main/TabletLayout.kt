@@ -2,8 +2,10 @@ package sh.kettu.android.ui.main
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.AppSection
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionPanelKind
@@ -142,9 +145,94 @@ fun resolveTabletLayoutMode(widthDp: Dp): TabletLayoutMode = when {
 fun resolveTabletSidebarWidth(showingYou: Boolean): Dp =
     if (showingYou) TABLET_YOU_SIDEBAR_WIDTH else TABLET_SIDEBAR_WIDTH
 
+/** Resolves the Medium-mode slide-over drawer width clamped safely within the available viewport. */
+fun resolveMediumSidebarWidth(availableWidth: Dp, showingYou: Boolean): Dp {
+    val preferred = resolveTabletSidebarWidth(showingYou)
+    val maxWidth = (availableWidth - TABLET_RAIL_WIDTH - 48.dp).coerceAtLeast(280.dp)
+    return minOf(preferred, maxWidth)
+}
+
+/** Resolves the Medium-mode floating Column 3 width clamped safely within the detail pane. */
+fun resolveFloatingColumn3Width(availableWidth: Dp): Dp {
+    val maxWidth = (availableWidth - TABLET_RAIL_WIDTH - 20.dp).coerceAtLeast(280.dp)
+    return minOf(TABLET_WORKBENCH_WIDTH, maxWidth)
+}
+
 /** Whether Column 3 should dock beside Column 2 rather than float over its trailing edge. */
 fun shouldDockTabletColumn3(mode: TabletLayoutMode, isFullScreenArtifact: Boolean): Boolean =
     mode == TabletLayoutMode.Wide && !isFullScreenArtifact
+
+/**
+ * Whether Column 1 sidebar should persistently dock beside Column 2.
+ * Docks only in [TabletLayoutMode.Wide] when expanded and showing the Sessions master-detail
+ * workspace or You settings list; Artifacts, Routines, and Usage render full-width beside the rail.
+ */
+fun shouldDockTabletSidebar(
+    mode: TabletLayoutMode,
+    sidebarOpenWide: Boolean,
+    selectedSection: AppSection,
+    showingYouSidebar: Boolean,
+    isFullScreenArtifact: Boolean = false,
+): Boolean = !isFullScreenArtifact &&
+    mode == TabletLayoutMode.Wide &&
+    sidebarOpenWide &&
+    (selectedSection == AppSection.Sessions || showingYouSidebar)
+
+/**
+ * Whether Column 2 renders the primary section screen directly when no detail route is open.
+ * - `Sessions`: renders directly whenever Column 1 sidebar is not docked (all of [TabletLayoutMode.Medium],
+ *   such as unfolded foldables and portrait tablets, plus [TabletLayoutMode.Wide] when collapsed).
+ * - `Artifacts` / `Routines` / `Usage`: always renders directly at full width beside the rail.
+ */
+fun shouldShowPrimaryInDetail(
+    hasDetailRoute: Boolean,
+    showsDockedSidebar: Boolean,
+    selectedSection: AppSection,
+): Boolean = !hasDetailRoute && (selectedSection != AppSection.Sessions || !showsDockedSidebar)
+
+/**
+ * Whether the rail sidebar toggle control is available for the current layout and navigation state.
+ * - [TabletLayoutMode.Wide]: available on `Sessions` and `You` to collapse/expand docked Column 1.
+ * - [TabletLayoutMode.Medium]: available while a detail route is open to slide over the session list.
+ */
+fun shouldShowTabletSidebarToggle(
+    mode: TabletLayoutMode,
+    hasDetailRoute: Boolean,
+    selectedSection: AppSection,
+    showingYouSidebar: Boolean,
+): Boolean = when (mode) {
+    TabletLayoutMode.Wide -> selectedSection == AppSection.Sessions || showingYouSidebar
+    TabletLayoutMode.Medium -> hasDetailRoute
+    TabletLayoutMode.Compact -> false
+}
+
+/**
+ * Computes the next detail back stack when an item is selected from the tablet Column 1 sidebar
+ * (either the docked Wide sidebar or the Medium slide-over drawer):
+ * - [AppRoute.NewSession] pushes on top so the centered modal sheet preserves the active detail route.
+ * - [AppRoute.You] pushes on top when opened from the Sessions sidebar so leaving You returns to it.
+ * - Selections made from the docked You settings sidebar keep [AppRoute.You] as the base and replace
+ *   the trailing settings sub-page instead of accumulating unbounded history.
+ * - Primary destinations from the Sessions sidebar replace the detail root cleanly.
+ */
+fun resolveTabletSidebarNavigationStack(
+    currentStack: List<AppRoute>,
+    route: AppRoute,
+    sidebarShowsYou: Boolean,
+): List<AppRoute> {
+    if (route is AppRoute.NewSession) {
+        return if (currentStack.lastOrNull() == route) currentStack else currentStack + route
+    }
+    if (sidebarShowsYou) {
+        val youIndex = currentStack.indexOfLast { it is AppRoute.You }
+        val base = if (youIndex >= 0) currentStack.take(youIndex + 1) else listOf(AppRoute.You)
+        return if (route is AppRoute.You) base else base + route
+    }
+    if (route is AppRoute.You) {
+        return if (currentStack.lastOrNull() == route) currentStack else currentStack + route
+    }
+    return listOf(route)
+}
 
 // ============================================================================
 // Column 3 Context, Shared State & CompositionLocals
@@ -366,6 +454,7 @@ fun TabletAdaptiveShell(
     onFindInSession: (() -> Unit)? = null,
     onSessionInfo: (() -> Unit)? = null,
     sidebarRequestBar: (@Composable () -> Unit)? = null,
+    primaryDetailContent: (@Composable () -> Unit)? = null,
     emptyDetailContent: (@Composable () -> Unit)? = null,
     workbenchGridContent: (@Composable (SessionRef, (SessionPanelKind) -> Unit) -> Unit)? = null,
     workbenchPanelContent: (@Composable (SessionRef, SessionPanelKind) -> Unit)? = null,
@@ -376,9 +465,43 @@ fun TabletAdaptiveShell(
     val mode = resolveTabletLayoutMode(availableWidth)
     val sidebarWidth = resolveTabletSidebarWidth(showingYouSidebar)
     val dockedColumn3 = shouldDockTabletColumn3(mode, isFullScreenArtifact)
+    val showsDockedSidebar = shouldDockTabletSidebar(
+        mode = mode,
+        sidebarOpenWide = workbenchState.sidebarOpenWide,
+        selectedSection = selectedSection,
+        showingYouSidebar = showingYouSidebar,
+        isFullScreenArtifact = isFullScreenArtifact,
+    )
+    val showsPrimaryInDetail = shouldShowPrimaryInDetail(
+        hasDetailRoute = hasDetailRoute,
+        showsDockedSidebar = showsDockedSidebar,
+        selectedSection = selectedSection,
+    )
+    val showSidebarToggle = shouldShowTabletSidebarToggle(
+        mode = mode,
+        hasDetailRoute = hasDetailRoute,
+        selectedSection = selectedSection,
+        showingYouSidebar = showingYouSidebar,
+    )
+    val isSidebarOpen = when (mode) {
+        TabletLayoutMode.Wide -> showsDockedSidebar
+        TabletLayoutMode.Medium -> hasDetailRoute && workbenchState.sidebarOpenMedium
+        TabletLayoutMode.Compact -> false
+    }
+    val mediumDrawerWidth = resolveMediumSidebarWidth(
+        availableWidth = availableWidth,
+        showingYou = showingYouSidebar && showsDockedSidebar,
+    )
+    val floatingColumn3Width = resolveFloatingColumn3Width(availableWidth)
 
     SideEffect {
         workbenchState.isDocked = dockedColumn3
+    }
+
+    LaunchedEffect(mode, hasDetailRoute) {
+        if (mode != TabletLayoutMode.Medium || !hasDetailRoute) {
+            workbenchState.sidebarOpenMedium = false
+        }
     }
 
     var lastContext by remember { mutableStateOf(column3Context) }
@@ -387,10 +510,18 @@ fun TabletAdaptiveShell(
         lastContext = column3Context
     }
 
-    val effectiveShortcutHandlers = remember(shortcutHandlers, workbenchState, mode) {
+    val sidebarToggleCallback: () -> Unit = remember(workbenchState, mode, showSidebarToggle) {
+        {
+            if (showSidebarToggle) {
+                workbenchState.toggleSidebar(mode)
+            }
+        }
+    }
+
+    val effectiveShortcutHandlers = remember(shortcutHandlers, workbenchState, sidebarToggleCallback) {
         shortcutHandlers?.copy(
             toggleSidebar = {
-                workbenchState.toggleSidebar(mode)
+                sidebarToggleCallback()
                 shortcutHandlers.toggleSidebar()
             },
             toggleHelp = {
@@ -406,10 +537,6 @@ fun TabletAdaptiveShell(
         } else {
             null
         }
-
-    val sidebarToggleCallback: () -> Unit = remember(workbenchState, mode) {
-        { workbenchState.toggleSidebar(mode) }
-    }
 
     val keyModifier = if (effectiveShortcutHandlers != null) {
         Modifier.kettuTabletKeyboardShortcuts(
@@ -439,6 +566,9 @@ fun TabletAdaptiveShell(
                 Row(modifier = Modifier.fillMaxSize()) {
                     TabletNavigationRail(
                         selectedSection = selectedSection,
+                        showSidebarToggle = showSidebarToggle,
+                        isSidebarOpen = isSidebarOpen,
+                        onToggleSidebar = sidebarToggleCallback,
                         onSelectSection = { section ->
                             onSelectSection(section)
                             workbenchState.closeSidebarIfMedium(mode)
@@ -450,7 +580,7 @@ fun TabletAdaptiveShell(
 
                     if (mode == TabletLayoutMode.Wide) {
                         AnimatedVisibility(
-                            visible = workbenchState.sidebarOpenWide,
+                            visible = showsDockedSidebar,
                             enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(),
                             exit = slideOutHorizontally(targetOffsetX = { -it }) + fadeOut(),
                         ) {
@@ -458,7 +588,7 @@ fun TabletAdaptiveShell(
                                 TabletSidebarColumn(
                                     width = sidebarWidth,
                                     sidebarContent = sidebarContent,
-                                    sidebarRequestBar = sidebarRequestBar,
+                                    sidebarRequestBar = if (showingYouSidebar) null else sidebarRequestBar,
                                 )
                                 VerticalDivider(thickness = 0.5.dp, color = colors.line)
                             }
@@ -472,7 +602,9 @@ fun TabletAdaptiveShell(
                         ) {
                             TabletDetailHost(
                                 hasDetailRoute = hasDetailRoute,
+                                showsPrimaryInDetail = showsPrimaryInDetail,
                                 detailContent = detailContent,
+                                primaryDetailContent = primaryDetailContent,
                                 emptyDetailContent = emptyDetailContent,
                                 onNewSession = onNewSession,
                                 onOpenShortcuts = { workbenchState.openShortcuts() },
@@ -510,7 +642,8 @@ fun TabletAdaptiveShell(
                             }
                         }
                     } else {
-                        // Medium mode (600..<1040dp): Detail fills trailing space; sidebar drawers & Column 3 floats.
+                        // Medium mode (600..<1040dp): primary tab fills trailing space at root;
+                        // when viewing a detail route, sidebar slides over as a drawer & Column 3 floats.
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -519,7 +652,9 @@ fun TabletAdaptiveShell(
                         ) {
                             TabletDetailHost(
                                 hasDetailRoute = hasDetailRoute,
+                                showsPrimaryInDetail = showsPrimaryInDetail,
                                 detailContent = detailContent,
+                                primaryDetailContent = primaryDetailContent,
                                 emptyDetailContent = emptyDetailContent,
                                 onNewSession = onNewSession,
                                 onOpenShortcuts = { workbenchState.openShortcuts() },
@@ -553,14 +688,15 @@ fun TabletAdaptiveShell(
                                     botColumnContent = botColumnContent,
                                     overviewDetailContent = overviewDetailContent,
                                     modifier = Modifier
-                                        .widthIn(max = TABLET_WORKBENCH_WIDTH)
-                                        .width(TABLET_WORKBENCH_WIDTH)
+                                        .widthIn(max = floatingColumn3Width)
+                                        .width(floatingColumn3Width)
                                         .fillMaxHeight(),
                                 )
                             }
 
+                            val showMediumDrawer = hasDetailRoute && workbenchState.sidebarOpenMedium
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = workbenchState.sidebarOpenMedium,
+                                visible = showMediumDrawer,
                                 enter = fadeIn(),
                                 exit = fadeOut(),
                                 modifier = Modifier.fillMaxSize(),
@@ -578,7 +714,7 @@ fun TabletAdaptiveShell(
                             }
 
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = workbenchState.sidebarOpenMedium,
+                                visible = showMediumDrawer,
                                 enter = slideInHorizontally(initialOffsetX = { -it }),
                                 exit = slideOutHorizontally(targetOffsetX = { -it }),
                                 modifier = Modifier
@@ -587,7 +723,7 @@ fun TabletAdaptiveShell(
                             ) {
                                 Row(modifier = Modifier.fillMaxHeight()) {
                                     TabletSidebarColumn(
-                                        width = sidebarWidth,
+                                        width = mediumDrawerWidth,
                                         sidebarContent = sidebarContent,
                                         sidebarRequestBar = sidebarRequestBar,
                                         modifier = Modifier.kettuShadow(
@@ -615,13 +751,17 @@ fun TabletAdaptiveShell(
 @Composable
 private fun TabletDetailHost(
     hasDetailRoute: Boolean,
+    showsPrimaryInDetail: Boolean,
     detailContent: @Composable () -> Unit,
+    primaryDetailContent: (@Composable () -> Unit)?,
     emptyDetailContent: (@Composable () -> Unit)?,
     onNewSession: () -> Unit,
     onOpenShortcuts: () -> Unit,
 ) {
     if (hasDetailRoute) {
         detailContent()
+    } else if (showsPrimaryInDetail && primaryDetailContent != null) {
+        primaryDetailContent()
     } else if (emptyDetailContent != null) {
         emptyDetailContent()
     } else {
@@ -673,6 +813,9 @@ private fun TabletSidebarColumn(
 @Composable
 private fun TabletNavigationRail(
     selectedSection: AppSection,
+    showSidebarToggle: Boolean,
+    isSidebarOpen: Boolean,
+    onToggleSidebar: () -> Unit,
     onSelectSection: (AppSection) -> Unit,
     onNewSession: () -> Unit,
     onOpenShortcuts: () -> Unit,
@@ -690,6 +833,20 @@ private fun TabletNavigationRail(
             .padding(top = 10.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        AnimatedVisibility(
+            visible = showSidebarToggle,
+            enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                TabletSidebarToggleButton(
+                    isOpen = isSidebarOpen,
+                    onClick = onToggleSidebar,
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+
         // Primary New Session FAB matching Android g14-tablet/_rail.html
         Box(
             modifier = Modifier
@@ -793,7 +950,7 @@ private fun TabletRailItem(
 // Shell Header Buttons & Clean Empty Detail State
 // ============================================================================
 
-/** Top-left sidebar visibility toggle button for tablet detail top bars. */
+/** Top-left sidebar visibility toggle button for the tablet navigation rail and detail headers. */
 @Composable
 fun TabletSidebarToggleButton(
     isOpen: Boolean,
@@ -804,7 +961,7 @@ fun TabletSidebarToggleButton(
     val label = KettuStrings.t("Toggle sidebar")
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .background(if (isOpen) colors.selected else Color.Transparent)
             .semantics {
@@ -816,7 +973,7 @@ fun TabletSidebarToggleButton(
     ) {
         KettuIconView(
             icon = KettuIcon.Sidebar,
-            size = 18.dp,
+            size = 20.dp,
             tint = if (isOpen) colors.ink else colors.ink2,
         )
     }

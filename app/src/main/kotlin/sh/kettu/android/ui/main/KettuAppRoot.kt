@@ -302,6 +302,18 @@ fun KettuAppRoot(
         }
     }
 
+    val replaceStack: (AppSection, List<AppRoute>) -> Unit = remember(app, backStacks) {
+        { targetSection: AppSection, stack: List<AppRoute> ->
+            app.setComputerMenuOpen(false)
+            if (app.state.value.section != targetSection) {
+                app.setSection(targetSection)
+            }
+            backStacks[targetSection] = stack
+        }
+    }
+
+    var tabletRequestBarVisible by remember { mutableStateOf(false) }
+
     // Handle contextual external navigation stacks planned by ExternalNavigationPlanner.
     LaunchedEffect(pendingExternalNav?.id) {
         val cmd = pendingExternalNav ?: return@LaunchedEffect
@@ -437,10 +449,13 @@ fun KettuAppRoot(
                         sessionActionBridge = sessionActionBridge,
                         onSelectSection = selectSection,
                         onNavigate = pushRoute,
+                        onReplaceStack = replaceStack,
                         onBack = popRoute,
                         onClearStack = clearStack,
+                        onRequestBarVisibleChanged = { tabletRequestBarVisible = it },
                     )
                 } else {
+                    SideEffect { tabletRequestBarVisible = false }
                     PhoneMainShell(
                         app = app,
                         activity = activity,
@@ -463,7 +478,7 @@ fun KettuAppRoot(
         if (ui.phase == AppPhase.Main) {
             RequestSheetHost(
                 app = app,
-                canStayOpen = tabRootInFront || activeRoute is AppRoute.Overview,
+                canStayOpen = tabRootInFront || activeRoute is AppRoute.Overview || tabletRequestBarVisible,
                 onNavigate = pushRoute,
             )
         }
@@ -1495,12 +1510,15 @@ private fun TabletMainShell(
     sessionActionBridge: SessionActionBridge,
     onSelectSection: (AppSection) -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    onReplaceStack: (AppSection, List<AppRoute>) -> Unit,
     onBack: () -> Unit,
     onClearStack: () -> Unit,
+    onRequestBarVisibleChanged: (Boolean) -> Unit,
 ) {
     val colors = Palette.colors
     val mode = resolveTabletLayoutMode(availableWidth)
     val workbenchState = rememberTabletWorkbenchState()
+    val saveableStateHolder = rememberSaveableStateHolder()
 
     val topRoute = currentStack.lastOrNull()
     val newSessionRoute = topRoute as? AppRoute.NewSession
@@ -1516,6 +1534,31 @@ private fun TabletMainShell(
         detailRoute is AppRoute.ThemeLibrary
 
     val isFullScreenArtifact = detailRoute is AppRoute.Artifact
+    val hasDetailRoute = detailRoute != null
+
+    val showsDockedSidebar = shouldDockTabletSidebar(
+        mode = mode,
+        sidebarOpenWide = workbenchState.sidebarOpenWide,
+        selectedSection = section,
+        showingYouSidebar = showingYouSidebar,
+        isFullScreenArtifact = isFullScreenArtifact,
+    )
+    val showsPrimaryInDetail = shouldShowPrimaryInDetail(
+        hasDetailRoute = hasDetailRoute,
+        showsDockedSidebar = showsDockedSidebar,
+        selectedSection = section,
+    )
+    val sidebarShowsYou = showingYouSidebar && showsDockedSidebar
+    val showMediumDrawer = mode == TabletLayoutMode.Medium && hasDetailRoute && workbenchState.sidebarOpenMedium
+
+    SideEffect {
+        val requestBarShown = !isFullScreenArtifact && (
+            (showsDockedSidebar && !sidebarShowsYou) ||
+                showsPrimaryInDetail ||
+                showMediumDrawer
+            )
+        onRequestBarVisibleChanged(requestBarShown)
+    }
 
     val activeSessionRef = when (detailRoute) {
         is AppRoute.Session -> detailRoute.ref
@@ -1555,9 +1598,38 @@ private fun TabletMainShell(
         else -> TabletColumn3Context.None
     }
 
-    val navigateFromSidebar: (AppRoute) -> Unit = remember(onNavigate, workbenchState, mode) {
+    val closeYouFlow: () -> Unit = remember(section, currentStack, onReplaceStack, onClearStack) {
+        {
+            val youIndex = currentStack.indexOfLast { it is AppRoute.You }
+            if (youIndex >= 0) {
+                onReplaceStack(section, currentStack.take(youIndex))
+            } else {
+                onClearStack()
+            }
+        }
+    }
+
+    val navigateFromSidebar: (AppRoute) -> Unit = remember(
+        section,
+        currentStack,
+        sidebarShowsYou,
+        onReplaceStack,
+        workbenchState,
+        mode,
+    ) {
         { route ->
-            onNavigate(route)
+            val targetSection = if (sidebarShowsYou || route is AppRoute.You || route is AppRoute.NewSession) {
+                section
+            } else {
+                AppSection.Sessions
+            }
+            val baseStack = if (targetSection == section) currentStack else emptyList()
+            val nextStack = resolveTabletSidebarNavigationStack(
+                currentStack = baseStack,
+                route = route,
+                sidebarShowsYou = sidebarShowsYou,
+            )
+            onReplaceStack(targetSection, nextStack)
             workbenchState.closeSidebarIfMedium(mode)
         }
     }
@@ -1566,24 +1638,42 @@ private fun TabletMainShell(
         { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) }
     }
 
+    // Intercept system back for tablet overlays (lowest to highest priority).
+    BackHandler(enabled = mode == TabletLayoutMode.Medium && workbenchState.isOpen && column3Context !is TabletColumn3Context.None) {
+        workbenchState.close()
+    }
+    BackHandler(enabled = showMediumDrawer) {
+        workbenchState.sidebarOpenMedium = false
+    }
+    BackHandler(enabled = workbenchState.shortcutsSheetOpen) {
+        workbenchState.closeShortcuts()
+    }
+
     val shortcutHandlers = remember(
         openNewSession,
         onNavigate,
         onBack,
         workbenchState,
+        mode,
         activeSessionRef,
         sessionActionBridge,
     ) {
         TabletKeyboardShortcutHandlers(
             newSession = openNewSession,
             search = { onNavigate(AppRoute.Search) },
-            openYou = { onNavigate(AppRoute.You) },
+            openYou = {
+                if (mode == TabletLayoutMode.Wide) {
+                    workbenchState.sidebarOpenWide = true
+                }
+                onNavigate(AppRoute.You)
+            },
             goBack = onBack,
             closeOrLeave = {
-                if (workbenchState.isOpen) {
-                    workbenchState.close()
-                } else {
-                    onBack()
+                when {
+                    workbenchState.shortcutsSheetOpen -> workbenchState.closeShortcuts()
+                    mode == TabletLayoutMode.Medium && workbenchState.sidebarOpenMedium -> workbenchState.sidebarOpenMedium = false
+                    workbenchState.isOpen -> workbenchState.close()
+                    else -> onBack()
                 }
             },
             stopActiveSession = {
@@ -1613,21 +1703,6 @@ private fun TabletMainShell(
         )
     }
 
-    val sidebarHazeState = rememberKettuHazeState()
-    val sidebarUsageRefresh = remember { TopBarRefreshActionState() }
-    val sidebarTopBarScrolled = remember { mutableStateMapOf<AppSection, Boolean>() }
-    val sidebarScrollReporter: (Boolean) -> Unit = remember(section, sidebarTopBarScrolled) {
-        { scrolled ->
-            if (sidebarTopBarScrolled[section] != scrolled) {
-                sidebarTopBarScrolled[section] = scrolled
-            }
-        }
-    }
-    val statusBarTop = rememberTopSafeInsetDp()
-    val sidebarTopOverlayPadding = statusBarTop + PHONE_TOP_BAR_HEIGHT_DP.dp
-
-    val hasDetailRoute = detailRoute != null
-
     Box(modifier = Modifier.fillMaxSize()) {
         TabletAdaptiveShell(
             availableWidth = availableWidth,
@@ -1649,70 +1724,57 @@ private fun TabletMainShell(
                 FloatingRequestBar(app = app, visible = true)
             },
             sidebarContent = {
-                if (showingYouSidebar) {
+                if (sidebarShowsYou) {
                     YouScreen(
                         app = app,
                         activity = activity,
-                        onBack = onClearStack,
+                        onBack = closeYouFlow,
                         onNavigate = navigateFromSidebar,
                     )
                 } else {
-                    CompositionLocalProvider(
-                        LocalKettuHazeState provides sidebarHazeState,
-                        LocalTopBarOverlayPadding provides sidebarTopOverlayPadding,
-                        LocalTopBarScrollReporter provides sidebarScrollReporter,
-                        LocalUsageTopBarRefreshState provides sidebarUsageRefresh,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(colors.app),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .kettuHazeSource(sidebarHazeState),
-                            ) {
-                                PrimarySectionContent(
-                                    section = section,
-                                    app = app,
-                                    onNavigate = navigateFromSidebar,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth(),
-                            ) {
-                                PhoneTopBarGlassVeil(
-                                    scrolled = { sidebarTopBarScrolled[section] == true },
-                                    modifier = Modifier.matchParentSize(),
-                                )
-                                PhoneUnifiedTopBar(
-                                    app = app,
-                                    section = section,
-                                    hosts = hosts,
-                                    profile = profile,
-                                    onOpenYou = { navigateFromSidebar(AppRoute.You) },
-                                    onOpenOverview = { navigateFromSidebar(AppRoute.Overview) },
-                                    onOpenSearch = { navigateFromSidebar(AppRoute.Search) },
-                                    onNavigate = navigateFromSidebar,
-                                )
-                            }
-                        }
-                    }
+                    TabletPrimarySectionPane(
+                        app = app,
+                        section = AppSection.Sessions,
+                        hosts = hosts,
+                        profile = profile,
+                        saveableStateHolder = saveableStateHolder,
+                        stateKeyPrefix = "tablet_sidebar",
+                        showRequestBar = false,
+                        onNavigate = navigateFromSidebar,
+                    )
                 }
+            },
+            primaryDetailContent = {
+                TabletPrimarySectionPane(
+                    app = app,
+                    section = section,
+                    hosts = hosts,
+                    profile = profile,
+                    saveableStateHolder = saveableStateHolder,
+                    stateKeyPrefix = "tablet_primary",
+                    showRequestBar = true,
+                    onNavigate = onNavigate,
+                )
             },
             detailContent = {
                 when (detailRoute) {
                     null -> Unit
-                    is AppRoute.You -> YouSubPageScreen(
-                        app = app,
-                        activity = activity,
-                        page = YouSubPage.Account,
-                        onBack = onClearStack,
-                        onNavigate = onNavigate,
-                    )
+                    is AppRoute.You -> if (showsDockedSidebar) {
+                        YouSubPageScreen(
+                            app = app,
+                            activity = activity,
+                            page = YouSubPage.Account,
+                            onBack = closeYouFlow,
+                            onNavigate = onNavigate,
+                        )
+                    } else {
+                        YouScreen(
+                            app = app,
+                            activity = activity,
+                            onBack = onBack,
+                            onNavigate = onNavigate,
+                        )
+                    }
                     else -> RouteDispatcher(
                         app = app,
                         route = detailRoute,
@@ -1892,6 +1954,102 @@ private fun TabletMainShell(
                             onBack()
                             onNavigate(next)
                         },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Primary tab surface shared between the tablet Column 1 sidebar (`Sessions`) and the full-width
+ * Column 2 root host (Medium mode, collapsed Wide sidebar, and Artifacts / Routines / Usage tabs).
+ * Each mount owns an isolated [HazeState] so animated sidebar/detail transitions never share blur state.
+ */
+@Composable
+private fun TabletPrimarySectionPane(
+    app: AppModel,
+    section: AppSection,
+    hosts: List<HostModel>,
+    profile: AccountProfile?,
+    saveableStateHolder: SaveableStateHolder,
+    stateKeyPrefix: String,
+    showRequestBar: Boolean,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    val colors = Palette.colors
+    val hazeState = rememberKettuHazeState()
+    val usageRefresh = remember { TopBarRefreshActionState() }
+    val topBarScrolledBySection = remember { mutableStateMapOf<AppSection, Boolean>() }
+    val scrollReportersBySection = remember(topBarScrolledBySection) {
+        AppSection.entries.associateWith { targetSection ->
+            { scrolled: Boolean ->
+                if (topBarScrolledBySection[targetSection] != scrolled) {
+                    topBarScrolledBySection[targetSection] = scrolled
+                }
+            }
+        }
+    }
+    val statusBarTop = rememberTopSafeInsetDp()
+    val topOverlayPadding = statusBarTop + PHONE_TOP_BAR_HEIGHT_DP.dp
+
+    CompositionLocalProvider(
+        LocalKettuHazeState provides hazeState,
+        LocalTopBarOverlayPadding provides topOverlayPadding,
+        LocalTopBarScrollReporter provides scrollReportersBySection.getValue(section),
+        LocalUsageTopBarRefreshState provides usageRefresh,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.app),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .kettuHazeSource(hazeState),
+            ) {
+                saveableStateHolder.SaveableStateProvider("$stateKeyPrefix:${section.name}") {
+                    PrimarySectionContent(
+                        section = section,
+                        app = app,
+                        onNavigate = onNavigate,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(),
+            ) {
+                PhoneTopBarGlassVeil(
+                    scrolled = { topBarScrolledBySection[section] == true },
+                    modifier = Modifier.matchParentSize(),
+                )
+                PhoneUnifiedTopBar(
+                    app = app,
+                    section = section,
+                    hosts = hosts,
+                    profile = profile,
+                    onOpenYou = { onNavigate(AppRoute.You) },
+                    onOpenOverview = { onNavigate(AppRoute.Overview) },
+                    onOpenSearch = { onNavigate(AppRoute.Search) },
+                    onNavigate = onNavigate,
+                )
+            }
+            if (showRequestBar) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FloatingRequestBar(
+                        app = app,
+                        visible = true,
+                        modifier = Modifier.widthIn(max = 560.dp),
                     )
                 }
             }
