@@ -33,6 +33,7 @@ import sh.kettu.kit.client.answerSurfaceAccess
 import sh.kettu.kit.client.answerWorkflowSuggestion
 import sh.kettu.kit.client.botDeliveryAction
 import sh.kettu.kit.client.declineComputerSetup
+import sh.kettu.kit.client.declineFileAccess
 import sh.kettu.kit.client.genUiDismiss
 import sh.kettu.kit.client.respondWithValues
 import sh.kettu.kit.core.HostRpcException
@@ -269,6 +270,7 @@ val ThreadRequest.answerKey: String
         // 同一 ssh_exec 条目会先后经历 exec 审批与 rollout 试跑确认，必须使用不同键防止第二阶段被误隐藏
         is ThreadRequest.SshExec -> "${entry.id}:exec"
         is ThreadRequest.SshRollout -> "${entry.id}:rollout"
+        is ThreadRequest.FileAccess -> "file_access:${entry.id}"
         else -> id
     }
 
@@ -524,6 +526,9 @@ internal fun answerCall(
             })
         }
     }
+    is ThreadRequest.FileAccess -> {
+        ({ client -> client.declineFileAccess(sessionId, request.entry.id) })
+    }
 }
 
 private fun permissionCall(
@@ -608,6 +613,7 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         is ThreadRequest.WorkflowProposal,
         is ThreadRequest.GenUi,
         is ThreadRequest.Decision,
+        is ThreadRequest.FileAccess,
         -> false
     }
 

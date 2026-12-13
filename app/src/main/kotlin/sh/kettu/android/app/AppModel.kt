@@ -102,6 +102,7 @@ import sh.kettu.kit.model.homeProjectFoldKey
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.HostThemes
 import sh.kettu.kit.model.KettuLink
+import sh.kettu.kit.model.ProviderImportLink
 import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.PermissionRisk
 import sh.kettu.kit.model.PlanLimit
@@ -1701,6 +1702,15 @@ class AppModel(val context: Context) {
                         else -> navigateTo(target)
                     }
                 }
+                is KettuLinkResolution.OpenProviderImport -> {
+                    val notice = resolution.noticeKey?.let { key ->
+                        val arg = resolution.noticeArg
+                        if (arg != null) KettuStrings.tf(key, arg) else KettuStrings.t(key)
+                    }
+                    if (notice != null) showToast(notice)
+                    _pendingProviderImport.value = resolution.hostId to resolution.draft
+                    navigateTo(AppRoute.ModelProviders(resolution.hostId))
+                }
                 is KettuLinkResolution.Notice -> {
                     val msg = resolution.arg?.let { KettuStrings.tf(resolution.messageKey, it) }
                         ?: KettuStrings.t(resolution.messageKey)
@@ -1708,6 +1718,17 @@ class AppModel(val context: Context) {
                 }
             }
         }
+    }
+
+    /** Transient in-memory holder for `kettu://provider/import` drafts (never persisted to disk). */
+    private val _pendingProviderImport = MutableStateFlow<Pair<String, ProviderImportLink>?>(null)
+    val pendingProviderImport: StateFlow<Pair<String, ProviderImportLink>?> = _pendingProviderImport.asStateFlow()
+
+    fun consumePendingProviderImport(hostId: String): ProviderImportLink? {
+        val current = _pendingProviderImport.value ?: return null
+        if (current.first != hostId) return null
+        _pendingProviderImport.value = null
+        return current.second
     }
 
     fun consumeOpenedPairingLink() {

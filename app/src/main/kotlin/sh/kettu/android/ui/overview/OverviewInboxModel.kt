@@ -234,6 +234,9 @@ private fun resolveInboxRowTitle(
         is ThreadRequest.Decision -> {
             req.entry.title.ifBlank { requestHeadline(req, entry.hostState.name) } to false
         }
+        is ThreadRequest.FileAccess -> {
+            requestHeadline(req, entry.hostState.name) to false
+        }
         else -> waitingEntrySummaryLine(entry, snapshot) to false
     }
 }
@@ -255,6 +258,7 @@ private fun resolveInboxRowKind(entry: WaitingRequestEntry): Pair<String, InboxK
         }
         is ThreadRequest.Questions -> KettuStrings.t("Question (inbox)") to InboxKindTone.Normal
         is ThreadRequest.Decision -> KettuStrings.t("Decision") to InboxKindTone.Normal
+        is ThreadRequest.FileAccess -> KettuStrings.t("File access") to InboxKindTone.Normal
         is ThreadRequest.PlanApproval -> KettuStrings.t("Plan") to InboxKindTone.Normal
         is ThreadRequest.WorkflowProposal -> KettuStrings.t("Workflow") to InboxKindTone.Normal
         is ThreadRequest.BotWorkRequest -> {

@@ -181,15 +181,18 @@ import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.common.LinkTapDecision
 import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectFolderMark
 import sh.kettu.android.ui.common.ViewerImage
+import sh.kettu.android.ui.common.createRemoteMediaViewerImage
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuHazeSource
 import sh.kettu.android.ui.common.rememberBottomRowHorizontalPadding
 import sh.kettu.android.ui.common.rememberImeVisibleState
 import sh.kettu.android.ui.common.rememberKettuHazeState
+import sh.kettu.android.ui.common.routeLinkTap
 import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.ComposerAttachmentCardsStrip
@@ -205,6 +208,10 @@ import sh.kettu.android.ui.composer.readUriAttachment
 import sh.kettu.android.ui.composer.rememberMultiAttachmentPickers
 import sh.kettu.android.ui.genui.GenUiTimelineCard
 import sh.kettu.android.ui.hosts.HostBanner
+import sh.kettu.android.ui.hosts.shareOrOpenExportedFile
+import sh.kettu.android.ui.requests.DecisionCompareSheet
+import sh.kettu.android.ui.requests.DecisionThreadCard
+import sh.kettu.android.ui.requests.InlineQuestionsThreadCard
 import sh.kettu.android.ui.requests.RequestDock
 import sh.kettu.android.ui.requests.RequestInteractiveContent
 import sh.kettu.android.ui.requests.rememberProblemReportCardController
@@ -215,13 +222,19 @@ import sh.kettu.android.ui.session.CompactionCard
 import sh.kettu.android.ui.session.ControlNoteRow
 import sh.kettu.android.ui.session.ConversationImage
 import sh.kettu.android.ui.session.ChangesCard
+import sh.kettu.android.ui.session.FileAccessTimelineRow
 import sh.kettu.android.ui.session.GitEventRow
+import sh.kettu.android.ui.session.KettuDividerRow
+import sh.kettu.android.ui.session.KettuEventLine
 import sh.kettu.android.ui.session.McpChangeTimelineItem
 import sh.kettu.android.ui.session.NoticeCard
 import sh.kettu.android.ui.session.NoticeCardActions
 import sh.kettu.android.ui.session.PluginDenialCard
 import sh.kettu.android.ui.session.ReaderScroll
+import sh.kettu.android.ui.session.RemoteDelegationRow
+import sh.kettu.android.ui.session.RemoteMediaPlayerDialog
 import sh.kettu.android.ui.session.SessionJumpButton
+import sh.kettu.android.ui.session.SwarmReceiptCard
 import sh.kettu.android.ui.session.VisibleTranscriptRow
 import sh.kettu.android.ui.session.distanceToEnd
 import sh.kettu.android.ui.session.findTranscriptIndexForEntry
@@ -250,6 +263,8 @@ import sh.kettu.android.ui.session.buildViewerGallery
 import sh.kettu.android.ui.session.groupSessionTimeline
 import sh.kettu.android.ui.session.loadConversationImageBytes
 import sh.kettu.android.ui.session.relativeToProject
+import sh.kettu.kit.client.dismissFileAccessFallback
+import sh.kettu.kit.client.downloadMediaToDir
 import sh.kettu.kit.client.undoMemory
 import sh.kettu.kit.client.undoSettingsChange
 import sh.kettu.kit.model.ActiveSpeed
@@ -263,9 +278,12 @@ import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.DecisionEntry
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.LocalFileLink
+import sh.kettu.kit.model.MediaKind
 import sh.kettu.kit.model.ProjectIcon
+import java.io.File
 import sh.kettu.kit.model.PromptSuggestion
 import sh.kettu.kit.model.QueuePresentationState
 import sh.kettu.kit.model.QueuedPrompt
@@ -381,6 +399,11 @@ fun BotChatScreen(
     }
 
     val mainPendingRequests = sessionState?.pendingRequests.orEmpty()
+    val dockMainPendingRequests = remember(mainPendingRequests) {
+        mainPendingRequests.filterNot { it is ThreadRequest.Questions }
+    }
+    val decisionSelections = remember(host.id, botId, mainSessionId) { mutableStateMapOf<String, String>() }
+    var comparingDecision by remember(host.id, botId, mainSessionId) { mutableStateOf<DecisionEntry?>(null) }
     val hostOnline = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
     val isViewingBotMainChat = isDefaultChat || (botMainSessionId != null && mainSessionId == botMainSessionId)
@@ -528,15 +551,62 @@ fun BotChatScreen(
     var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
     var appliedQuote by remember(host.id, bot.id, activeChatId, draftQuote) { mutableStateOf(false) }
 
     fun handleBotLink(url: String) {
-        val trimmed = url.trim()
-        when {
-            KettuLink.isKettuUri(trimmed) -> app.handleIncomingUri(Uri.parse(trimmed), preferredHostId = host.id)
-            LocalFileLink.isExternalLink(trimmed) -> pendingExternalUrl = trimmed
-            trimmed.isEmpty() || trimmed.startsWith("#") -> Unit
-            else -> app.showToast(KettuStrings.t("Cannot open link"))
+        val botProjectPath = sessionState?.sessionView?.projectPath.orEmpty()
+        when (val decision = routeLinkTap(rawUrl = url, projectPath = botProjectPath, allowOutOfProjectMedia = true)) {
+            is LinkTapDecision.OpenProjectFile -> {
+                if (botProjectPath.isNotBlank()) {
+                    onNavigate(AppRoute.FileViewer(host.id, botProjectPath, decision.relativePath, decision.line))
+                } else {
+                    app.showToast(KettuStrings.t("Can't open this file link."))
+                }
+            }
+            is LinkTapDecision.OpenMediaImage -> {
+                val viewerImage = createRemoteMediaViewerImage(
+                    host = host,
+                    projectPath = botProjectPath,
+                    path = decision.path,
+                    title = decision.title,
+                    sessionId = mainSessionId,
+                )
+                viewingImages = listOf(viewerImage) to 0
+            }
+            is LinkTapDecision.OpenMediaFile -> {
+                scope.launch {
+                    app.showToast(KettuStrings.t("Downloading…"))
+                    runCatching {
+                        host.client.downloadMediaToDir(
+                            cacheRoot = File(context.cacheDir, "remote-media"),
+                            projectPath = botProjectPath,
+                            path = decision.path,
+                            sessionId = mainSessionId,
+                        )
+                    }.onSuccess { (file, media) ->
+                        val mime = media.mimeType.ifBlank {
+                            when (decision.kind) {
+                                MediaKind.VIDEO -> "video/mp4"
+                                MediaKind.AUDIO -> "audio/mpeg"
+                                MediaKind.DOCUMENT -> "application/pdf"
+                                else -> "application/octet-stream"
+                            }
+                        }
+                        if (decision.kind == MediaKind.VIDEO || decision.kind == MediaKind.AUDIO) {
+                            playingMediaFile = Triple(file, decision.kind, decision.title to mime)
+                        } else {
+                            shareOrOpenExportedFile(context, file, mime, preferOpen = true)
+                        }
+                    }.onFailure { err ->
+                        app.showToast(err.message ?: KettuStrings.t("Media file is not accessible"))
+                    }
+                }
+            }
+            is LinkTapDecision.OpenKettuUri -> app.handleIncomingUri(Uri.parse(decision.uri), preferredHostId = host.id)
+            is LinkTapDecision.ConfirmExternalUrl -> pendingExternalUrl = decision.url
+            is LinkTapDecision.ShowNotice -> app.showToast(KettuStrings.t(decision.messageKey))
+            LinkTapDecision.Ignore -> Unit
         }
     }
 
@@ -1375,19 +1445,33 @@ fun BotChatScreen(
 
                                 is SessionTimelineItem.Entry -> {
                                     when (val entry = item.entry) {
-                                        is ThreadEntry.User -> UserMessageBubble(
-                                            entry = entry.entry,
-                                            sessionId = activeSid,
-                                            host = host,
-                                            highlightQuery = "",
-                                            onOpenFile = {},
-                                            onOpenImage = openImage,
-                                            onLinkClick = ::handleBotLink,
-                                            onOpenSession = { targetSid ->
-                                                onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
-                                            },
-                                            onCopied = { app.showToast(KettuStrings.t("Copied")) },
-                                        )
+                                        is ThreadEntry.User -> {
+                                            val kettuEv = entry.entry.kettuEvent
+                                            if (kettuEv?.isKettuDivider == true) {
+                                                KettuDividerRow(entry = entry.entry)
+                                            } else if (kettuEv != null) {
+                                                KettuEventLine(
+                                                    entry = entry.entry,
+                                                    onOpenSession = { targetSid ->
+                                                        onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
+                                                    },
+                                                )
+                                            } else {
+                                                UserMessageBubble(
+                                                    entry = entry.entry,
+                                                    sessionId = activeSid,
+                                                    host = host,
+                                                    highlightQuery = "",
+                                                    onOpenFile = {},
+                                                    onOpenImage = openImage,
+                                                    onLinkClick = ::handleBotLink,
+                                                    onOpenSession = { targetSid ->
+                                                        onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
+                                                    },
+                                                    onCopied = { app.showToast(KettuStrings.t("Copied")) },
+                                                )
+                                            }
+                                        }
 
                                         is ThreadEntry.Agent -> AgentReplyBlock(
                                             entry = entry.entry,
@@ -1593,7 +1677,11 @@ fun BotChatScreen(
                                             onLinkClick = { url -> handleBotLink(url) },
                                         )
 
-                                        is ThreadEntry.ControlNote -> ControlNoteRow(entry.entry)
+                                        is ThreadEntry.ControlNote -> ControlNoteRow(
+                                            entry = entry.entry,
+                                            agentName = hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+                                                ?: activeAgentId,
+                                        )
 
                                         is ThreadEntry.Git -> GitEventRow(
                                             entry = entry.entry,
@@ -1681,10 +1769,140 @@ fun BotChatScreen(
                                             entry = entry.entry,
                                             hostName = hostState.name,
                                         )
-                                        is ThreadEntry.TurnEnd -> TurnEndRow(entry.entry)
-                                        is ThreadEntry.Unsupported -> UnsupportedRow(entry.kind)
+                                        is ThreadEntry.SwarmReceipt -> SwarmReceiptCard(
+                                            swarm = entry.entry.receipt,
+                                            onOpenSwarm = null,
+                                        )
 
-                                        is ThreadEntry.Tool,
+                                        is ThreadEntry.Decision -> {
+                                            val d = entry.entry
+                                            val selectedId = decisionSelections[d.id] ?: d.defaultOptionId.orEmpty()
+                                            val activeAgentDisplay = hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+                                                ?: activeAgentId
+                                            DecisionThreadCard(
+                                                entry = d,
+                                                sessionId = activeSid,
+                                                agentId = activeAgentId,
+                                                agentName = activeAgentDisplay,
+                                                host = host,
+                                                selectedOptionId = selectedId,
+                                                onSelectOption = { optId -> decisionSelections[d.id] = optId },
+                                                onOpenCompare = { comparingDecision = d },
+                                                onJumpToDock = if (d.isWaiting && d.blocking) {
+                                                    {
+                                                        val idx = dockMainPendingRequests.indexOfFirst { it.id == d.id }
+                                                        if (idx >= 0) {
+                                                            sessionModel.setActiveRequestIndex(idx)
+                                                            sessionModel.setReplyInstead(false)
+                                                        }
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onPick = if (d.isWaiting && !d.blocking) {
+                                                    { optId ->
+                                                        sessionModel.answerRequest(
+                                                            ThreadRequest.Decision(d),
+                                                            "pick",
+                                                            mapOf("optionId" to optId),
+                                                        )
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onToast = { app.showToast(it) },
+                                            )
+                                        }
+
+                                        is ThreadEntry.RemoteDelegation -> RemoteDelegationRow(
+                                            entry = entry.entry,
+                                            app = app,
+                                            currentHost = host,
+                                            allEntries = sessionState.entries,
+                                            onOpenSession = { targetHostId, targetSessionId ->
+                                                onNavigate(AppRoute.Session(SessionRef(targetHostId, targetSessionId)))
+                                            },
+                                        )
+
+                                        is ThreadEntry.FileAccess -> FileAccessTimelineRow(
+                                            entry = entry.entry,
+                                            allEntries = sessionState.entries,
+                                            agentName = hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+                                                ?: activeAgentId,
+                                            hostName = hostState.name,
+                                            isOnline = host.isOnline,
+                                            onDecline = {
+                                                sessionModel.answerRequest(
+                                                    ThreadRequest.FileAccess(entry.entry),
+                                                    "decline",
+                                                    emptyMap(),
+                                                )
+                                            },
+                                            onDismissFallback = {
+                                                scope.launch {
+                                                    runCatching {
+                                                        host.client.dismissFileAccessFallback(activeSid, entry.entry.id)
+                                                    }.onFailure { err ->
+                                                        app.showToast(err.message ?: KettuStrings.t("Dismiss failed"))
+                                                    }
+                                                }
+                                            },
+                                            onJumpToPending = if (entry.entry.isWaiting) {
+                                                {
+                                                    val idx = dockMainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    if (idx >= 0) {
+                                                        sessionModel.setActiveRequestIndex(idx)
+                                                        sessionModel.setReplyInstead(false)
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        )
+
+                                        is ThreadEntry.TurnEnd -> TurnEndRow(entry.entry)
+                                        is ThreadEntry.Unsupported -> UnsupportedRow(
+                                            kind = entry.kind,
+                                            computerName = hostState.name,
+                                        )
+
+                                        is ThreadEntry.Tool -> {
+                                            val inlineQuestions = entry.toPendingRequest() as? ThreadRequest.Questions
+                                            if (inlineQuestions != null) {
+                                                InlineQuestionsThreadCard(
+                                                    request = inlineQuestions,
+                                                    agentId = activeAgentId,
+                                                    agentName = hostState.agents.firstOrNull { it.id == activeAgentId }?.name
+                                                        ?: activeAgentId,
+                                                    failure = sessionState.answers.failure(inlineQuestions),
+                                                    onAnswer = { decision, payload ->
+                                                        sessionModel.answerRequest(inlineQuestions, decision, payload)
+                                                    },
+                                                )
+                                            } else {
+                                                ThreadRequestTimelineCard(
+                                                    entry = entry,
+                                                    onJumpToPendingRequest = { reqId ->
+                                                        val idx = dockMainPendingRequests.indexOfFirst { it.id == reqId }
+                                                        if (idx >= 0) {
+                                                            sessionModel.setActiveRequestIndex(idx)
+                                                            sessionModel.setReplyInstead(false)
+                                                        }
+                                                    },
+                                                    onUndoMemory = { memId ->
+                                                        scope.launch {
+                                                            runCatching { host.client.undoMemory(activeSid, memId) }
+                                                        }
+                                                    },
+                                                    onUndoSettings = { entryId ->
+                                                        scope.launch {
+                                                            runCatching { host.client.undoSettingsChange(activeSid, entryId) }
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+
                                         is ThreadEntry.DeviceAccess,
                                         is ThreadEntry.ProjectMcp,
                                         is ThreadEntry.HostRequest,
@@ -1698,7 +1916,7 @@ fun BotChatScreen(
                                         -> ThreadRequestTimelineCard(
                                             entry = entry,
                                             onJumpToPendingRequest = { reqId ->
-                                                val idx = mainPendingRequests.indexOfFirst { it.id == reqId }
+                                                val idx = dockMainPendingRequests.indexOfFirst { it.id == reqId }
                                                 if (idx >= 0) {
                                                     sessionModel.setActiveRequestIndex(idx)
                                                     sessionModel.setReplyInstead(false)
@@ -1851,15 +2069,15 @@ fun BotChatScreen(
                 }
 
                 // 4. Main-thread pending RequestDock or Liquid Glass BotComposerBar
-                if (mainPendingRequests.isNotEmpty() && sessionModel != null && sessionState != null && !sessionState.replyInsteadMode) {
+                if (dockMainPendingRequests.isNotEmpty() && sessionModel != null && sessionState != null && !sessionState.replyInsteadMode) {
                     ComposerBottomBackdrop(
                         fadeHeight = 14.dp,
                         surfaceColor = colors.app,
                         applyBottomInsets = true,
                     ) {
                         RequestDock(
-                            requests = mainPendingRequests,
-                            activeIndex = sessionState.activeRequestIndex.coerceIn(0, mainPendingRequests.lastIndex),
+                            requests = dockMainPendingRequests,
+                            activeIndex = sessionState.activeRequestIndex.coerceIn(0, dockMainPendingRequests.lastIndex),
                             onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
                             replyInstead = sessionState.replyInsteadMode,
                             onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
@@ -1892,6 +2110,10 @@ fun BotChatScreen(
                                 onNavigate(AppRoute.NewBot(host.id, prefill))
                             },
                             sessionId = mainSessionId,
+                            host = host,
+                            selectedDecisionOptionId = { entryId -> decisionSelections[entryId] },
+                            onSelectDecisionOption = { entryId, optId -> decisionSelections[entryId] = optId },
+                            onOpenDecisionCompare = { entry -> comparingDecision = entry },
                         )
                     }
                 } else {
@@ -2141,6 +2363,27 @@ fun BotChatScreen(
         )
     }
 
+    val compareEntry = comparingDecision
+    if (compareEntry != null && mainSessionId != null && sessionModel != null) {
+        val selectedId = decisionSelections[compareEntry.id] ?: compareEntry.defaultOptionId.orEmpty()
+        DecisionCompareSheet(
+            entry = compareEntry,
+            sessionId = mainSessionId,
+            host = host,
+            selectedOptionId = selectedId,
+            onSelectOption = { optId -> decisionSelections[compareEntry.id] = optId },
+            onPick = { optId ->
+                sessionModel.answerRequest(
+                    ThreadRequest.Decision(compareEntry),
+                    "pick",
+                    mapOf("optionId" to optId),
+                )
+            },
+            onOpenArtifact = { artifactId -> onNavigate(AppRoute.Artifact(host.id, artifactId)) },
+            onDismiss = { comparingDecision = null },
+        )
+    }
+
     // Rename chat dialog
     if (renamingOpen && currentChat != null) {
         AlertDialog(
@@ -2379,6 +2622,16 @@ fun BotChatScreen(
                 scope.launch { shareImage(context, bytes, mimeType) }
             },
             onDismiss = { viewingImages = null },
+        )
+    }
+
+    playingMediaFile?.let { (file, kind, meta) ->
+        RemoteMediaPlayerDialog(
+            file = file,
+            kind = kind,
+            title = meta.first,
+            mimeType = meta.second,
+            onDismiss = { playingMediaFile = null },
         )
     }
 }

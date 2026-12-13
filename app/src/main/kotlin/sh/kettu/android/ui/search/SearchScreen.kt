@@ -1128,6 +1128,7 @@ private fun SearchArtifactRow(
     val icon = when (item.artifact.kind) {
         ArtifactKind.DOCUMENT -> KettuIcon.Doc
         ArtifactKind.SLIDES -> KettuIcon.Slides
+        ArtifactKind.SHEET -> KettuIcon.Table
         ArtifactKind.CANVAS -> KettuIcon.Layers
         ArtifactKind.WEB -> KettuIcon.Artifacts
     }

@@ -567,6 +567,8 @@ private fun isSilentTimelineEntry(entry: ThreadEntry): Boolean = when (entry) {
     is ThreadEntry.Agent -> !entry.entry.streaming &&
         entry.entry.markdown.isBlank() &&
         entry.entry.attachments.isEmpty()
+    is ThreadEntry.FileAccess -> entry.entry.isFallbackSource &&
+        (entry.entry.dismissed == true || entry.entry.outcome != null)
     else -> false
 }
 
@@ -1504,7 +1506,7 @@ internal fun ToolCallCard(
                             }
                         }
                         is ToolContent.Diff -> {
-                            val diff = remember(content) { LineDiff.compute(content.oldText, content.newText) }
+                            val diff = remember(content) { content.computeLineDiff() }
                             val relPath = relativeToProject(content.path, projectFolder)
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
@@ -1698,17 +1700,29 @@ private fun QuotedInputHeader(
 ) {
     val colors = Palette.colors
     val from = entry.from
+    val channel = entry.channel
     val hostState by host.state.collectAsState()
     val sender = remember(hostState.sessions, from?.sessionId) {
         from?.let { hostState.session(it.sessionId) }
     }
-    val title = when {
+    val baseTitle = when {
+        channel != null -> buildList {
+            add(channel.title.ifBlank { channel.channelKey })
+            channel.chatTitle?.takeIf { it.isNotBlank() }?.let(::add)
+            channel.senderLabel?.takeIf { it.isNotBlank() }?.let(::add)
+        }.joinToString(" · ")
         entry.kettu == true -> "Kettu"
+        from?.bot != null -> from.bot!!.name.ifBlank { KettuStrings.t("Bot") }
         else -> sender?.title?.takeIf { it.isNotBlank() }
             ?: from?.title?.takeIf { it.isNotBlank() }
             ?: KettuStrings.t("Another session")
     }
-    val canOpen = entry.kettu != true && from != null && sender != null && onOpenSession != null
+    val title = if (channel == null && entry.kettu != true && !from?.hostName.isNullOrBlank()) {
+        "$baseTitle · ${from!!.hostName}"
+    } else {
+        baseTitle
+    }
+    val canOpen = channel == null && entry.kettu != true && from != null && sender != null && onOpenSession != null
     Row(
         modifier = Modifier
             .then(
@@ -1721,10 +1735,11 @@ private fun QuotedInputHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (entry.kettu == true) {
-            KettuBrandIcon(size = 15.dp)
-        } else if (sender != null) {
-            AgentMark(agentId = sender.agentId, size = 14.dp)
+        when {
+            channel != null -> KettuIconView(icon = KettuIcon.Message, size = 14.dp, tint = colors.threadMuted)
+            entry.kettu == true -> KettuBrandIcon(size = 15.dp)
+            from?.bot != null -> KettuIconView(icon = KettuIcon.Bot, size = 14.dp, tint = colors.threadMuted)
+            sender != null -> AgentMark(agentId = sender.agentId, size = 14.dp)
         }
         Text(
             text = title,
@@ -1738,7 +1753,7 @@ private fun QuotedInputHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-        if (from != null && entry.kettu != true) {
+        if (channel == null && from != null && entry.kettu != true) {
             KettuIconView(icon = KettuIcon.Reply, size = 12.dp, tint = colors.threadFaint)
         }
     }
@@ -1760,12 +1775,23 @@ private fun SessionReportLine(
         hostState.session(from.sessionId)
     }
     val title = sender?.title?.takeIf { it.isNotBlank() } ?: from.title?.takeIf { it.isNotBlank() }
-    val words = when (ended.stopReason) {
-        StopReason.END_TURN -> KettuStrings.tf("%@ finished", ended.agent)
-        StopReason.CANCELLED -> KettuStrings.tf("%@ was stopped", ended.agent)
-        null -> KettuStrings.tf("%@ failed", ended.agent)
-        StopReason.MAX_TOKENS, StopReason.MAX_TURN_REQUESTS, StopReason.REFUSAL ->
-            KettuStrings.tf("%@ stopped", ended.agent)
+    val remoteHost = from.hostName?.takeIf { it.isNotBlank() }
+    val words = if (remoteHost != null) {
+        when (ended.stopReason) {
+            StopReason.END_TURN -> KettuStrings.tf("%@ on %@ finished", ended.agent, remoteHost)
+            StopReason.CANCELLED -> KettuStrings.tf("%@ on %@ was stopped", ended.agent, remoteHost)
+            null -> KettuStrings.tf("%@ on %@ failed", ended.agent, remoteHost)
+            StopReason.MAX_TOKENS, StopReason.MAX_TURN_REQUESTS, StopReason.REFUSAL ->
+                KettuStrings.tf("%@ on %@ was stopped", ended.agent, remoteHost)
+        }
+    } else {
+        when (ended.stopReason) {
+            StopReason.END_TURN -> KettuStrings.tf("%@ finished", ended.agent)
+            StopReason.CANCELLED -> KettuStrings.tf("%@ was stopped", ended.agent)
+            null -> KettuStrings.tf("%@ failed", ended.agent)
+            StopReason.MAX_TOKENS, StopReason.MAX_TURN_REQUESTS, StopReason.REFUSAL ->
+                KettuStrings.tf("%@ stopped", ended.agent)
+        }
     }
     val (icon, tint) = when (ended.stopReason) {
         StopReason.END_TURN -> KettuIcon.CheckCircle to colors.ok
@@ -1788,6 +1814,9 @@ private fun SessionReportLine(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         KettuIconView(icon = icon, size = 14.dp, tint = tint)
+        if (from.bot != null) {
+            KettuIconView(icon = KettuIcon.Bot, size = 13.dp, tint = colors.threadMuted)
+        }
         Text(
             text = words,
             style = KettuType.body.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
@@ -1866,7 +1895,7 @@ internal fun UserMessageBubble(
         GenUiActionRow(notice = genUiNotice, onCopied = onCopied)
         return
     }
-    val isQuotedInput = entry.from != null || entry.kettu == true
+    val isQuotedInput = entry.from != null || entry.kettu == true || entry.channel != null
     var showMenu by remember(entry.id) { mutableStateOf(false) }
     var expandedLong by rememberSaveable(entry.id) { mutableStateOf(false) }
     val isLongMessage = remember(text) { text.count { it == '\n' } >= 6 || text.length > 260 }
@@ -1919,6 +1948,70 @@ internal fun UserMessageBubble(
                         host = host,
                         onOpenSession = onOpenSession,
                     )
+                }
+                val channelQuoted = entry.channel?.quoted
+                if (channelQuoted != null && channelQuoted.text.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.card.copy(alpha = 0.75f))
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        channelQuoted.authorLabel.takeIf { it.isNotBlank() }?.let { sender ->
+                            Text(
+                                text = sender,
+                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = channelQuoted.text,
+                            style = KettuType.facts,
+                            color = colors.ink2,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                val handoff = entry.from?.handoff
+                if (handoff != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(colors.card.copy(alpha = 0.8f))
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        val handoffFiles = handoff.files.orEmpty()
+                        val handoffMeta = buildList {
+                            handoff.status.takeIf { it.isNotBlank() }?.let(::add)
+                            handoff.tookMs.takeIf { it > 0.0 }?.let { add(formatShortDuration(it)) }
+                            if (handoffFiles.isNotEmpty()) {
+                                add(KettuStrings.tf("%lld files", handoffFiles.size))
+                            }
+                        }.joinToString(" · ")
+                        if (handoffMeta.isNotEmpty()) {
+                            Text(
+                                text = handoffMeta,
+                                style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink3,
+                            )
+                        }
+                        handoff.result?.takeIf { it.isNotBlank() }?.let { sum ->
+                            Text(
+                                text = sum,
+                                style = KettuType.facts,
+                                color = colors.ink2,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 if (text.isNotEmpty()) {
                     val annotatedBubbleText = remember(text, highlightQuery, colors.searchMark, colors.control, onLinkClick) {
@@ -3264,8 +3357,12 @@ internal fun WorktreeStatusCard(
 }
 
 @Composable
-internal fun ControlNoteRow(entry: ControlNoteEntry) {
+internal fun ControlNoteRow(
+    entry: ControlNoteEntry,
+    agentName: String? = null,
+) {
     val colors = Palette.colors
+    val agent = agentName?.takeIf { it.isNotBlank() } ?: KettuStrings.t("The agent")
     val surfaceName = when (entry.surface) {
         ControlSurface.BROWSER -> KettuStrings.t("Browser")
         ControlSurface.DEVICE -> KettuStrings.t("Device")
@@ -3282,6 +3379,12 @@ internal fun ControlNoteRow(entry: ControlNoteEntry) {
             "Paused while you used %@",
             ev.app,
         )
+        is ControlNoteEntry.Event.Used -> when (entry.surface) {
+            ControlSurface.TERMINAL -> KettuStrings.tf("%@ started using your terminal %@", agent, ev.name)
+            ControlSurface.BROWSER -> KettuStrings.tf("%@ started using your tab %@", agent, ev.name)
+            ControlSurface.DEVICE, ControlSurface.COMPUTER -> KettuStrings.tf("%@ started using %@", agent, ev.name)
+        }
+        is ControlNoteEntry.Event.Other -> "$surfaceName · ${ev.kind}"
     }
     Row(
         modifier = Modifier
@@ -3406,6 +3509,7 @@ internal fun ArtifactRow(
     val (kindIcon, kindTint, kindBg, kindLabel) = when (kind) {
         ArtifactKind.DOCUMENT -> arrayOf(KettuIcon.Doc, colors.info, colors.infoTint, KettuStrings.t("Document"))
         ArtifactKind.SLIDES -> arrayOf(KettuIcon.Slides, colors.violet, colors.violetTint, KettuStrings.t("Slides"))
+        ArtifactKind.SHEET -> arrayOf(KettuIcon.Table, colors.ok, colors.successTint, KettuStrings.t("Sheet"))
         ArtifactKind.CANVAS -> arrayOf(KettuIcon.Board, colors.ok, colors.successTint, KettuStrings.t("Canvas"))
         ArtifactKind.WEB -> arrayOf(KettuIcon.Artifacts, colors.control, colors.primaryBg, KettuStrings.t("Page"))
     }
@@ -3469,19 +3573,23 @@ internal fun ArtifactRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val normalizedAction = entry.action.lowercase(Locale.ROOT)
+                val isUpdateAction = normalizedAction == "update" || normalizedAction == "updated"
                 val meta = when {
                     isWriting -> "$typedLabel · ${KettuStrings.t("Writing…")}"
                     gonePermanently -> KettuStrings.t("Deleted permanently")
                     deletedAt != null -> KettuStrings.tf("Deleted · %lld days left", daysLeft ?: 30)
-                    entry.action.equals("updated", ignoreCase = true) && (entry.version ?: 0) > 1 -> {
+                    isUpdateAction && (entry.version ?: 0) > 1 -> {
                         val v = entry.version!!
                         "$typedLabel · ${KettuStrings.tf("Updated · v%lld → v%lld", v - 1, v)}"
                     }
                     else -> buildList {
                         add(typedLabel)
-                        val verb = when (entry.action.lowercase(Locale.ROOT)) {
-                            "created" -> KettuStrings.t("Created")
-                            "updated" -> KettuStrings.t("Updated")
+                        val verb = when (normalizedAction) {
+                            "create", "created" -> KettuStrings.t("Created")
+                            "update", "updated" -> KettuStrings.t("Updated")
+                            "restore", "restored" -> KettuStrings.t("Restored")
+                            "delete", "deleted" -> KettuStrings.t("Deleted")
                             else -> entry.action.takeIf { it.isNotBlank() }
                         }
                         if (verb != null) add(verb)
@@ -4006,22 +4114,48 @@ internal fun ThreadRequestTimelineCard(
 
         is ThreadEntry.ProjectMcp -> {
             val e = entry.entry
-            val (label, tone) = when (e.decision) {
-                ProjectMcpEntry.Answer.USE -> KettuStrings.t("Allowed") to HistoryTone.Positive
-                ProjectMcpEntry.Answer.ALL -> KettuStrings.t("Allowed all") to HistoryTone.Positive
-                ProjectMcpEntry.Answer.SKIP -> KettuStrings.t("Skipped") to HistoryTone.Neutral
-                ProjectMcpEntry.Answer.TIMEOUT -> KettuStrings.t("Timed out") to HistoryTone.Neutral
-                null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+            val declared = e.items.orEmpty()
+            val files = e.files.orEmpty()
+            val selfRun = e.selfRun.orEmpty()
+            val itemNames = if (declared.isNotEmpty()) {
+                declared.map { "${it.kind}: ${it.target}" }
+            } else {
+                e.servers.map { it.name }
             }
-            RequestTimelineCardFrame(
-                icon = KettuIcon.Mcp,
-                title = KettuStrings.tf("%lld project MCP servers", e.servers.size),
-                detail = e.servers.joinToString(", ") { it.name },
-                statusText = label,
-                tone = tone,
-                device = e.device,
-                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
-            )
+            val detailParts = buildList {
+                if (itemNames.isNotEmpty()) add(itemNames.joinToString(", "))
+                if (files.isNotEmpty()) add(KettuStrings.tf("From %@", files.joinToString(", ")))
+                if (selfRun.isNotEmpty()) add(KettuStrings.tf("Run directly by the agent: %@", selfRun.joinToString(", ")))
+            }
+            if (e.notice == true) {
+                RequestTimelineCardFrame(
+                    icon = KettuIcon.Mcp,
+                    title = KettuStrings.t("Project config active"),
+                    detail = detailParts.joinToString("\n"),
+                    statusText = KettuStrings.t("Configured by project"),
+                    tone = HistoryTone.Neutral,
+                    device = e.device,
+                    onFocusPending = null,
+                )
+            } else {
+                val (label, tone) = when (e.decision) {
+                    ProjectMcpEntry.Answer.USE -> KettuStrings.t("Allowed") to HistoryTone.Positive
+                    ProjectMcpEntry.Answer.ALL -> KettuStrings.t("Allowed all") to HistoryTone.Positive
+                    ProjectMcpEntry.Answer.SKIP -> KettuStrings.t("Skipped") to HistoryTone.Neutral
+                    ProjectMcpEntry.Answer.TIMEOUT -> KettuStrings.t("Timed out") to HistoryTone.Neutral
+                    null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
+                }
+                val itemCount = if (declared.isNotEmpty()) declared.size else e.servers.size
+                RequestTimelineCardFrame(
+                    icon = KettuIcon.Mcp,
+                    title = KettuStrings.tf("%lld project MCP servers", itemCount),
+                    detail = detailParts.joinToString("\n"),
+                    statusText = label,
+                    tone = tone,
+                    device = e.device,
+                    onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+                )
+            }
         }
 
         is ThreadEntry.HostRequest -> {
@@ -4144,19 +4278,37 @@ internal fun ThreadRequestTimelineCard(
             val (label, tone) = when (val o = e.outcome) {
                 MarketPublishEntry.Outcome.Publishing -> KettuStrings.t("Publishing…") to HistoryTone.Waiting
                 MarketPublishEntry.Outcome.Unlisting -> KettuStrings.t("Unlisting…") to HistoryTone.Waiting
+                MarketPublishEntry.Outcome.Deleting -> KettuStrings.t("Deleting…") to HistoryTone.Waiting
                 is MarketPublishEntry.Outcome.Published -> KettuStrings.tf("Published %@ v%@", o.handle, o.version) to HistoryTone.Positive
                 is MarketPublishEntry.Outcome.Held -> KettuStrings.tf("Held for review · v%@", o.version) to HistoryTone.Neutral
                 MarketPublishEntry.Outcome.Unlisted -> KettuStrings.t("Unlisted") to HistoryTone.Neutral
+                MarketPublishEntry.Outcome.Deleted -> KettuStrings.t("Deleted") to HistoryTone.Positive
                 is MarketPublishEntry.Outcome.Failed -> KettuStrings.t("Failed") to HistoryTone.Negative
-                MarketPublishEntry.Outcome.Later -> KettuStrings.t("Not now") to HistoryTone.Neutral
+                MarketPublishEntry.Outcome.Later -> when (e.action) {
+                    MarketPublishEntry.Action.DELETE -> KettuStrings.t("Not deleted")
+                    MarketPublishEntry.Action.UNLIST -> KettuStrings.t("Kept listed")
+                    MarketPublishEntry.Action.PUBLISH -> KettuStrings.t("Not now")
+                } to HistoryTone.Neutral
                 MarketPublishEntry.Outcome.Expired -> KettuStrings.t("Expired") to HistoryTone.Neutral
                 MarketPublishEntry.Outcome.Ended, MarketPublishEntry.Outcome.Interrupted -> KettuStrings.t("Ended") to HistoryTone.Neutral
+                is MarketPublishEntry.Outcome.Other -> o.kind to HistoryTone.Neutral
                 null -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
+            }
+            val extraDetail = when (val o = e.outcome) {
+                is MarketPublishEntry.Outcome.Held -> buildList {
+                    o.holdReason?.takeIf { it.isNotBlank() }?.let(::add)
+                    if (o.findings.isNotEmpty()) {
+                        add(o.findings.joinToString("\n") { it.message.ifBlank { it.rule } })
+                    }
+                }.joinToString("\n").ifBlank { e.item.description }
+                is MarketPublishEntry.Outcome.Failed -> o.problems.joinToString("\n") { it.message }
+                    .ifBlank { e.item.description }
+                else -> e.item.description
             }
             RequestTimelineCardFrame(
                 icon = KettuIcon.Marketplace,
                 title = e.item.name,
-                detail = e.item.description,
+                detail = extraDetail,
                 statusText = label,
                 tone = tone,
                 device = e.device,
@@ -4193,17 +4345,45 @@ internal fun ThreadRequestTimelineCard(
 
         is ThreadEntry.SurfaceAccess -> {
             val e = entry.entry
-            val isRename = e.surface == SurfaceAccessEntry.Surface.TERMINAL && !e.rename.isNullOrBlank()
+            val isTerminal = e.surface == SurfaceAccessEntry.Surface.TERMINAL
+            val isRename = isTerminal && !e.rename.isNullOrBlank()
+            val upload = if (!isTerminal) e.browserUpload else null
+            val isBrowserTarget = !isTerminal && e.browserTarget == true
             val (label, tone) = when (e.decision) {
-                SurfaceAccessEntry.Answer.ALLOW -> (if (isRename) KettuStrings.t("Renamed") else KettuStrings.t("Allowed")) to HistoryTone.Positive
-                SurfaceAccessEntry.Answer.DENY -> (if (isRename) KettuStrings.t("Kept name") else KettuStrings.t("Denied")) to HistoryTone.Negative
+                SurfaceAccessEntry.Answer.ALLOW -> when {
+                    upload != null -> KettuStrings.t("Upload allowed")
+                    isRename -> KettuStrings.t("Renamed")
+                    else -> KettuStrings.t("Allowed")
+                } to HistoryTone.Positive
+                SurfaceAccessEntry.Answer.DENY -> when {
+                    upload != null -> KettuStrings.t("Upload denied")
+                    isRename -> KettuStrings.t("Kept name")
+                    else -> KettuStrings.t("Denied")
+                } to HistoryTone.Negative
                 SurfaceAccessEntry.Answer.TIMEOUT -> KettuStrings.t("Timed out") to HistoryTone.Neutral
                 null -> KettuStrings.t("Waiting for you") to HistoryTone.Waiting
             }
             RequestTimelineCardFrame(
-                icon = if (isRename) KettuIcon.Rename else if (e.surface == SurfaceAccessEntry.Surface.TERMINAL) KettuIcon.Terminal else KettuIcon.Browser,
-                title = if (isRename) KettuStrings.t("Rename terminal") else e.targetName,
+                icon = when {
+                    upload != null -> KettuIcon.Upload
+                    isRename -> KettuIcon.Rename
+                    isTerminal -> KettuIcon.Terminal
+                    else -> KettuIcon.Browser
+                },
+                title = when {
+                    upload != null -> KettuStrings.t("Upload local files")
+                    isBrowserTarget -> KettuStrings.t("Switch to your browser")
+                    isRename -> KettuStrings.t("Rename terminal")
+                    else -> e.targetName
+                },
                 detail = when {
+                    upload != null -> buildList {
+                        add(upload.url)
+                        if (upload.files.isNotEmpty()) {
+                            add(upload.files.joinToString(", ") { it.path.substringAfterLast('/') })
+                        }
+                    }.joinToString("\n")
+                    isBrowserTarget -> e.targetName
                     isRename -> "${e.targetName} → ${e.rename}"
                     e.revoked == true -> KettuStrings.t("Access revoked")
                     else -> ""

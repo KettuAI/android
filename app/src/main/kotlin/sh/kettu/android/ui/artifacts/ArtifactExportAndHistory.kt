@@ -24,12 +24,15 @@ internal enum class ArtifactExportFormat(
     WORD("docx", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
     MARKDOWN("md", "md", "text/markdown"),
     POWERPOINT("pptx", "pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    EXCEL("xlsx", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    CSV("csv", "csv", "text/csv"),
 }
 
 /** Returns export options matching desktop/iOS per artifact kind. */
 internal fun exportFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat> = when (kind) {
     ArtifactKind.DOCUMENT -> listOf(ArtifactExportFormat.WORD, ArtifactExportFormat.MARKDOWN)
     ArtifactKind.SLIDES -> listOf(ArtifactExportFormat.POWERPOINT)
+    ArtifactKind.SHEET -> listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.CSV, ArtifactExportFormat.PDF)
     ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
 }
 
@@ -37,6 +40,8 @@ internal fun exportActionLabel(format: ArtifactExportFormat): String = when (for
     ArtifactExportFormat.WORD -> KettuStrings.t("Export as Word…")
     ArtifactExportFormat.MARKDOWN -> KettuStrings.t("Export as Markdown…")
     ArtifactExportFormat.POWERPOINT -> KettuStrings.t("Export as PowerPoint…")
+    ArtifactExportFormat.EXCEL -> KettuStrings.t("Export as Excel…")
+    ArtifactExportFormat.CSV -> KettuStrings.t("Export as CSV…")
     ArtifactExportFormat.PDF -> KettuStrings.t("Export as PDF…")
 }
 
@@ -119,6 +124,8 @@ internal suspend fun exportAndShareArtifact(
             ArtifactExportFormat.WORD,
             ArtifactExportFormat.MARKDOWN,
             ArtifactExportFormat.POWERPOINT,
+            ArtifactExportFormat.EXCEL,
+            ArtifactExportFormat.CSV,
             -> {
                 val exported = host.client.exportArtifact(artifactId, version, format.wireFormat)
                 val primary = exported.files.firstOrNull()

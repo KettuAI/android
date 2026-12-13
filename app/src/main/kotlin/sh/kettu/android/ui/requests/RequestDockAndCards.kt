@@ -99,6 +99,7 @@ import sh.kettu.android.ui.session.mcpChangeHeadline
 import sh.kettu.android.ui.session.sshAccessHeadline
 import sh.kettu.android.ui.session.sshExecHeadline
 import sh.kettu.android.ui.session.sshRolloutHeadline
+import sh.kettu.android.ui.settings.formatByteSize
 import sh.kettu.kit.model.BotChangeEntry
 import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.ControlAskEntry
@@ -106,6 +107,9 @@ import sh.kettu.kit.model.ControlSurface
 import sh.kettu.kit.model.DecisionEntry
 import sh.kettu.kit.model.DeviceAccessEntry
 import sh.kettu.kit.model.DiffLine
+import sh.kettu.kit.model.FileAccessCategory
+import sh.kettu.kit.model.FileAccessEntry
+import sh.kettu.kit.model.FileAccessMode
 import sh.kettu.kit.model.FormField
 import sh.kettu.kit.model.FormValue
 import sh.kettu.kit.model.HostRequestEntry
@@ -131,6 +135,8 @@ import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolContent
 import sh.kettu.kit.model.ToolEntry
 import sh.kettu.kit.model.WorkflowSuggestion
+import sh.kettu.kit.model.describeFileAccessPath
+import sh.kettu.kit.model.inferFileAccessHomeDir
 import sh.kettu.kit.model.resolvePermissionRisk
 import kotlin.math.ceil
 
@@ -572,6 +578,12 @@ internal fun RequestInteractiveContent(
             onOpenCompare = onOpenDecisionCompare?.let { cb -> { cb(request.entry) } },
             onAnswer = hapticOnAnswer,
         )
+        is ThreadRequest.FileAccess -> FileAccessRequestBody(
+            entry = request.entry,
+            compact = compact,
+            hostName = hostState?.name,
+            onDecline = { hapticOnAnswer("decline", emptyMap()) },
+        )
     }
 }
 
@@ -613,7 +625,7 @@ private fun PermissionRequestBody(
                 background = colors.attTint,
             )
             if (firstDiff != null) {
-                val diff = remember(firstDiff) { LineDiff.compute(firstDiff.oldText, firstDiff.newText) }
+                val diff = remember(firstDiff) { firstDiff.computeLineDiff() }
                 if (diff.insertions > 0) {
                     Text("+${diff.insertions}", style = KettuType.code.copy(fontSize = 12.sp), color = colors.added)
                 }
@@ -629,7 +641,7 @@ private fun PermissionRequestBody(
 
         // File diff preview or full wrapped command/path preview box (selectable and expandable).
         if (firstDiff != null) {
-            val diff = remember(firstDiff) { LineDiff.compute(firstDiff.oldText, firstDiff.newText) }
+            val diff = remember(firstDiff) { firstDiff.computeLineDiff() }
             SelectionContainer {
                 Text(
                     text = firstDiff.path,
@@ -1620,11 +1632,40 @@ private fun ProjectMcpRequestBody(
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
 ) {
+    val colors = Palette.colors
+    val entry = request.entry
+    val rows = remember(entry.items, entry.servers) {
+        val declared = entry.items.orEmpty()
+        if (declared.isNotEmpty()) {
+            declared.map { item -> item.kind to item.target }
+        } else {
+            entry.servers.map { it.name to it.target }
+        }
+    }
+    val files = entry.files.orEmpty()
+    val selfRun = entry.selfRun.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (files.isNotEmpty()) {
+            Text(
+                text = KettuStrings.tf("From %@", files.joinToString(", ")),
+                style = KettuType.tag,
+                color = colors.ink3,
+            )
+        }
         RequestKeyValueList(
-            rows = request.entry.servers.map { it.name to it.target },
+            rows = rows,
             maxVisible = if (compact) 3 else 6,
         )
+        if (selfRun.isNotEmpty()) {
+            Text(
+                text = KettuStrings.tf(
+                    "Run directly by the agent: %@",
+                    selfRun.joinToString(", "),
+                ),
+                style = KettuType.tag,
+                color = colors.ink3,
+            )
+        }
         ThreeChoiceActionBar(
             compact = compact,
             primaryLabel = KettuStrings.t("Use"),
@@ -2003,6 +2044,8 @@ private fun MarketPublishRequestBody(
     var visibility by remember(request.id) { mutableStateOf(entry.visibility) }
     var notes by remember(request.id) { mutableStateOf(entry.notes.orEmpty()) }
     val isUnlist = entry.action == MarketPublishEntry.Action.UNLIST
+    val isDelete = entry.action == MarketPublishEntry.Action.DELETE
+    val isManaging = isUnlist || isDelete
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RequestResourceRow(
@@ -2016,7 +2059,7 @@ private fun MarketPublishRequestBody(
         if (entry.item.description.isNotBlank()) {
             Text(entry.item.description, style = KettuType.facts, color = colors.ink2, maxLines = 3)
         }
-        if (!isUnlist) {
+        if (!isManaging) {
             KettuSegmentedControl(
                 options = listOf(
                     MarketPublishEntry.Visibility.EVERYONE to KettuStrings.t("Public"),
@@ -2044,24 +2087,30 @@ private fun MarketPublishRequestBody(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             KettuButton(
-                text = KettuStrings.t("Later"),
+                text = KettuStrings.t("Not now"),
                 onClick = { onAnswer("later", emptyMap()) },
                 style = KettuButtonStyle.Subtle,
                 modifier = Modifier.weight(1f),
                 compact = compact,
             )
             KettuButton(
-                text = if (isUnlist) KettuStrings.t("Unlist") else KettuStrings.t("Publish"),
+                text = when {
+                    isDelete -> KettuStrings.t("Delete")
+                    isUnlist -> KettuStrings.t("Unlist")
+                    else -> KettuStrings.t("Publish")
+                },
                 onClick = {
                     val payload = buildMap<String, Any?> {
-                        put("visibility", visibility)
-                        if (notes.isNotBlank()) put("notes", notes.trim())
-                        entry.suggestedPublisher?.let { put("handle", it) }
+                        if (!isManaging) {
+                            put("visibility", visibility)
+                            if (notes.isNotBlank()) put("notes", notes.trim())
+                            entry.suggestedPublisher?.let { put("handle", it) }
+                        }
                     }
                     onAnswer("confirm", payload)
                 },
-                style = if (isUnlist) KettuButtonStyle.Danger else KettuButtonStyle.Primary,
-                icon = if (isUnlist) KettuIcon.Close else KettuIcon.Check,
+                style = if (isManaging) KettuButtonStyle.Danger else KettuButtonStyle.Primary,
+                icon = if (isDelete) KettuIcon.Trash else if (isUnlist) KettuIcon.Close else KettuIcon.Check,
                 modifier = Modifier.weight(1.5f),
                 compact = compact,
             )
@@ -2170,23 +2219,51 @@ private fun SurfaceAccessRequestBody(
     val entry = request.entry
     val isTerminal = entry.surface == SurfaceAccessEntry.Surface.TERMINAL
     val isRename = isTerminal && !entry.rename.isNullOrBlank()
+    val upload = if (!isTerminal) entry.browserUpload else null
+    val isBrowserTarget = !isTerminal && entry.browserTarget == true
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RequestResourceRow(
-            icon = if (isRename) KettuIcon.Rename else if (isTerminal) KettuIcon.Terminal else KettuIcon.Browser,
-            title = if (isRename) "${entry.targetName} → ${entry.rename}" else entry.targetName,
-            mono = isTerminal,
+            icon = when {
+                upload != null -> KettuIcon.Upload
+                isRename -> KettuIcon.Rename
+                isTerminal -> KettuIcon.Terminal
+                else -> KettuIcon.Browser
+            },
+            title = when {
+                isRename -> "${entry.targetName} → ${entry.rename}"
+                upload != null -> entry.targetName.ifBlank { upload.url }
+                else -> entry.targetName
+            },
+            mono = isTerminal || upload != null,
             subtitle = when {
+                upload != null -> KettuStrings.tf(
+                    "Uploads %lld local files from this computer to %@",
+                    upload.files.size,
+                    upload.url,
+                )
+                isBrowserTarget -> KettuStrings.t("Opens and controls pages in this browser profile, using its sign-ins")
                 isRename -> KettuStrings.t("Wants to rename your terminal")
                 entry.readOnly == true -> KettuStrings.t("Read only")
+                isTerminal && entry.passwords == true -> KettuStrings.t("Reads its recent output and types commands into it.")
+                isTerminal -> KettuStrings.t("Reads its recent output and types commands into it. Passwords stay yours to type.")
                 else -> KettuStrings.t("Opened by you")
             },
         )
+        if (upload != null && upload.files.isNotEmpty()) {
+            RequestKeyValueList(
+                rows = upload.files.map { file -> file.path to formatByteSize(file.size) },
+                maxVisible = if (compact) 3 else 6,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             KettuButton(
-                text = if (isRename) KettuStrings.t("Keep the name") else KettuStrings.t("Deny"),
+                text = when {
+                    isRename -> KettuStrings.t("Keep the name")
+                    else -> KettuStrings.t("Deny")
+                },
                 onClick = { onAnswer("deny", emptyMap()) },
                 style = KettuButtonStyle.Subtle,
                 icon = KettuIcon.Close,
@@ -2194,10 +2271,18 @@ private fun SurfaceAccessRequestBody(
                 compact = compact,
             )
             KettuButton(
-                text = if (isRename) KettuStrings.t("Rename") else KettuStrings.t("Allow"),
+                text = when {
+                    upload != null -> KettuStrings.t("Allow upload")
+                    isRename -> KettuStrings.t("Rename")
+                    else -> KettuStrings.t("Allow")
+                },
                 onClick = { onAnswer("allow", emptyMap()) },
                 style = KettuButtonStyle.Primary,
-                icon = if (isRename) KettuIcon.Rename else KettuIcon.Check,
+                icon = when {
+                    upload != null -> KettuIcon.Upload
+                    isRename -> KettuIcon.Rename
+                    else -> KettuIcon.Check
+                },
                 modifier = Modifier.weight(1.5f),
                 compact = compact,
             )
@@ -3089,6 +3174,11 @@ private fun RequestKeyValueList(
     }
 }
 
+private sealed interface CompactDiffDisplayRow {
+    data class HunkHeader(val header: String) : CompactDiffDisplayRow
+    data class Line(val line: DiffLine) : CompactDiffDisplayRow
+}
+
 @Composable
 internal fun CompactDiffPreview(
     diff: LineDiff,
@@ -3096,14 +3186,28 @@ internal fun CompactDiffPreview(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val allInteresting = remember(diff) {
-        val interesting = diff.lines.filter { it.kind != DiffLine.Kind.CONTEXT }
-        interesting.ifEmpty { diff.lines }
+    val allRows = remember(diff) {
+        if (diff.hunks.size > 1) {
+            buildList<CompactDiffDisplayRow> {
+                diff.hunks.forEach { hunk ->
+                    add(CompactDiffDisplayRow.HunkHeader(hunk.header))
+                    val hunkLines = diff.lines.subList(
+                        hunk.start.coerceIn(0, diff.lines.size),
+                        hunk.endExclusive.coerceIn(0, diff.lines.size),
+                    )
+                    val interesting = hunkLines.filter { it.kind != DiffLine.Kind.CONTEXT }
+                    (interesting.ifEmpty { hunkLines }).forEach { add(CompactDiffDisplayRow.Line(it)) }
+                }
+            }
+        } else {
+            val interesting = diff.lines.filter { it.kind != DiffLine.Kind.CONTEXT }
+            (interesting.ifEmpty { diff.lines }).map { CompactDiffDisplayRow.Line(it) }
+        }
     }
-    val hasMore = allInteresting.size > maxLines
+    val hasMore = allRows.size > maxLines
     var expanded by remember(diff) { mutableStateOf(false) }
-    val visibleLines = remember(allInteresting, maxLines, expanded) {
-        if (expanded) allInteresting else allInteresting.take(maxLines)
+    val visibleRows = remember(allRows, maxLines, expanded) {
+        if (expanded) allRows else allRows.take(maxLines)
     }
 
     Column(
@@ -3125,32 +3229,50 @@ internal fun CompactDiffPreview(
         Box(modifier = linesModifier) {
             SelectionContainer {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    visibleLines.forEach { line ->
-                        val bg = when (line.kind) {
-                            DiffLine.Kind.ADDED -> colors.diffAdd
-                            DiffLine.Kind.REMOVED -> colors.diffDel
-                            DiffLine.Kind.CONTEXT -> Color.Transparent
+                    visibleRows.forEach { row ->
+                        when (row) {
+                            is CompactDiffDisplayRow.HunkHeader -> {
+                                Text(
+                                    text = row.header,
+                                    style = KettuType.code.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                                    color = colors.ink3,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.subtle)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                            is CompactDiffDisplayRow.Line -> {
+                                val line = row.line
+                                val bg = when (line.kind) {
+                                    DiffLine.Kind.ADDED -> colors.diffAdd
+                                    DiffLine.Kind.REMOVED -> colors.diffDel
+                                    DiffLine.Kind.CONTEXT -> Color.Transparent
+                                }
+                                val fg = when (line.kind) {
+                                    DiffLine.Kind.ADDED -> colors.added
+                                    DiffLine.Kind.REMOVED -> colors.removed
+                                    DiffLine.Kind.CONTEXT -> colors.ink2
+                                }
+                                val prefix = when (line.kind) {
+                                    DiffLine.Kind.ADDED -> "+"
+                                    DiffLine.Kind.REMOVED -> "−"
+                                    DiffLine.Kind.CONTEXT -> " "
+                                }
+                                Text(
+                                    text = "$prefix ${line.text}",
+                                    style = KettuType.code.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                    color = fg,
+                                    softWrap = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(bg)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                         }
-                        val fg = when (line.kind) {
-                            DiffLine.Kind.ADDED -> colors.added
-                            DiffLine.Kind.REMOVED -> colors.removed
-                            DiffLine.Kind.CONTEXT -> colors.ink2
-                        }
-                        val prefix = when (line.kind) {
-                            DiffLine.Kind.ADDED -> "+"
-                            DiffLine.Kind.REMOVED -> "−"
-                            DiffLine.Kind.CONTEXT -> " "
-                        }
-                        Text(
-                            text = "$prefix ${line.text}",
-                            style = KettuType.code.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                            color = fg,
-                            softWrap = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(bg)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
                     }
                 }
             }
@@ -3313,6 +3435,7 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     is ThreadRequest.ProblemReport,
     is ThreadRequest.MarketPublish,
     is ThreadRequest.WorkflowProposal,
+    is ThreadRequest.FileAccess,
     -> false
 }
 
@@ -3365,6 +3488,7 @@ internal fun requestIcon(request: ThreadRequest): KettuIcon = when (request) {
     is ThreadRequest.SshExec -> KettuIcon.Terminal
     is ThreadRequest.SshRollout -> if (isSshCanaryFailed(request.entry.canaryResult)) KettuIcon.Alert else KettuIcon.CheckCircle
     is ThreadRequest.Decision -> KettuIcon.Shapes
+    is ThreadRequest.FileAccess -> KettuIcon.Lock
 }
 
 internal fun toolKindIcon(kind: ToolEntry.Kind): KettuIcon = when (kind) {
@@ -3413,7 +3537,11 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
         PendingElicitation.Other -> KettuStrings.t("Input requested")
     }
     is ThreadRequest.DeviceAccess -> KettuStrings.tf("Use %@", request.entry.deviceName)
-    is ThreadRequest.ProjectMcp -> KettuStrings.tf("%lld MCP servers", request.entry.servers.size)
+    is ThreadRequest.ProjectMcp -> {
+        val declared = request.entry.items.orEmpty()
+        val count = if (declared.isNotEmpty()) declared.size else request.entry.servers.size
+        KettuStrings.tf("%lld MCP servers", count)
+    }
     is ThreadRequest.HostAccess -> when (val s = request.entry.subject) {
         is HostRequestEntry.Subject.Site -> KettuStrings.tf("Open %@", s.origin)
         is HostRequestEntry.Subject.App -> KettuStrings.tf("Use %@", s.name)
@@ -3435,13 +3563,17 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.ControlStep -> controlStepLabel(request.entry.step)
     is ThreadRequest.ProjectHooks -> KettuStrings.tf("%lld project hooks", request.entry.hooks.size)
     is ThreadRequest.ProblemReport -> KettuStrings.t("Problem report")
-    is ThreadRequest.MarketPublish -> if (request.entry.action == MarketPublishEntry.Action.UNLIST) {
-        KettuStrings.t("Unlist from Marketplace")
-    } else {
-        KettuStrings.t("Publish to Marketplace")
+    is ThreadRequest.MarketPublish -> when (request.entry.action) {
+        MarketPublishEntry.Action.UNLIST -> KettuStrings.t("Unlist from Marketplace")
+        MarketPublishEntry.Action.DELETE -> KettuStrings.t("Delete from Marketplace")
+        MarketPublishEntry.Action.PUBLISH -> KettuStrings.t("Publish to Marketplace")
     }
     is ThreadRequest.SettingsChange -> KettuStrings.tf("Change %lld settings", request.entry.items.size)
     is ThreadRequest.SurfaceAccess -> when {
+        request.entry.surface == SurfaceAccessEntry.Surface.BROWSER && request.entry.browserUpload != null ->
+            KettuStrings.t("Upload local files")
+        request.entry.surface == SurfaceAccessEntry.Surface.BROWSER && request.entry.browserTarget == true ->
+            KettuStrings.t("Switch to your browser")
         request.entry.surface == SurfaceAccessEntry.Surface.TERMINAL && !request.entry.rename.isNullOrBlank() ->
             KettuStrings.t("Rename terminal")
         request.entry.surface == SurfaceAccessEntry.Surface.TERMINAL ->
@@ -3487,6 +3619,7 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.SshExec -> sshExecHeadline(request.entry)
     is ThreadRequest.SshRollout -> sshRolloutHeadline(request.entry)
     is ThreadRequest.Decision -> request.entry.title.ifBlank { KettuStrings.t("Pick an option") }
+    is ThreadRequest.FileAccess -> KettuStrings.t("Needs macOS file access")
 }
 
 internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String = when (option.id) {
@@ -4013,6 +4146,278 @@ private fun GenUiRequestBody(
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 19. FileAccess: macOS protected-path access card (read-only options + Not now)
+// ----------------------------------------------------------------------------
+
+internal fun fileAccessCategoryLabel(category: FileAccessCategory): String = when (category) {
+    FileAccessCategory.OTHER_APP -> KettuStrings.t("Other apps’ data")
+    FileAccessCategory.DESKTOP -> KettuStrings.t("Desktop")
+    FileAccessCategory.DOCUMENTS -> KettuStrings.t("Documents")
+    FileAccessCategory.DOWNLOADS -> KettuStrings.t("Downloads")
+    FileAccessCategory.ICLOUD -> KettuStrings.t("iCloud Drive")
+    FileAccessCategory.VOLUMES -> KettuStrings.t("External & network volumes")
+    FileAccessCategory.MAIL -> KettuStrings.t("Mail")
+    FileAccessCategory.MESSAGES -> KettuStrings.t("Messages")
+    FileAccessCategory.SAFARI -> KettuStrings.t("Safari")
+    FileAccessCategory.PROTECTED -> KettuStrings.t("macOS protected location")
+}
+
+internal fun fileAccessCardTitle(entry: FileAccessEntry, agentName: String?): String {
+    val agent = agentName?.takeIf { it.isNotBlank() } ?: KettuStrings.t("The agent")
+    return when {
+        entry.hasDirectory -> if (entry.access == FileAccessMode.WRITE) {
+            KettuStrings.tf("%@ needs to edit a folder macOS protects", agent)
+        } else {
+            KettuStrings.tf("%@ needs to read a folder macOS protects", agent)
+        }
+        entry.paths.size > 1 -> if (entry.access == FileAccessMode.WRITE) {
+            KettuStrings.tf("%@ needs to edit files macOS protects", agent)
+        } else {
+            KettuStrings.tf("%@ needs to read files macOS protects", agent)
+        }
+        else -> if (entry.access == FileAccessMode.WRITE) {
+            KettuStrings.tf("%@ needs to edit a file macOS protects", agent)
+        } else {
+            KettuStrings.tf("%@ needs to read a file macOS protects", agent)
+        }
+    }
+}
+
+@Composable
+internal fun FileAccessFileRow(
+    rawPath: String,
+    homeDir: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val info = remember(rawPath, homeDir) { describeFileAccessPath(rawPath, homeDir) }
+    val categoryLabel = fileAccessCategoryLabel(info.category)
+    val locationHead = if (!info.appName.isNullOrBlank()) {
+        KettuStrings.tf("%@’s data", info.appName!!)
+    } else {
+        categoryLabel
+    }
+    val subtitle = remember(locationHead, info.crumbs) {
+        if (info.crumbs.isEmpty()) locationHead
+        else "$locationHead · ${info.crumbs.joinToString(" › ")}"
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.subtle)
+            .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        KettuIconView(
+            icon = if (info.isDirectory) KettuIcon.Folder else KettuIcon.File,
+            size = 17.dp,
+            tint = colors.ink2,
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = info.name,
+                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = KettuType.tag,
+                color = colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.card)
+                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            KettuIconView(icon = KettuIcon.Lock, size = 10.dp, tint = colors.ink3)
+            Text(
+                text = categoryLabel,
+                style = KettuType.tag.copy(fontSize = 11.sp),
+                color = colors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun FileAccessRequestBody(
+    entry: FileAccessEntry,
+    compact: Boolean,
+    hostName: String?,
+    agentName: String? = null,
+    onDecline: () -> Unit,
+) {
+    val colors = Palette.colors
+    val homeDir = remember(entry.paths) { inferFileAccessHomeDir(entry.paths) }
+    val visiblePaths = remember(entry.paths) { entry.paths.take(3) }
+    val overflow = (entry.paths.size - visiblePaths.size).coerceAtLeast(0)
+    val hostLabel = hostName?.takeIf { it.isNotBlank() } ?: KettuStrings.t("this Mac")
+    val allowSingleFile = entry.access == FileAccessMode.READ && !entry.hasDirectory
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!agentName.isNullOrBlank()) {
+            Text(
+                text = fileAccessCardTitle(entry, agentName),
+                style = KettuType.rowTitle.copy(fontSize = 15.sp),
+                color = colors.ink,
+            )
+        }
+        if (visiblePaths.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                visiblePaths.forEach { raw ->
+                    FileAccessFileRow(rawPath = raw, homeDir = homeDir)
+                }
+                if (overflow > 0) {
+                    Text(
+                        text = KettuStrings.tf("and %lld more", overflow),
+                        style = KettuType.tag,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+        }
+        if (!compact) {
+            Text(
+                text = KettuStrings.tf(
+                    "This is macOS privacy, not %@’s permission mode: macOS decides which files Kettu can open.",
+                    agentName?.takeIf { it.isNotBlank() } ?: KettuStrings.t("the agent"),
+                ),
+                style = KettuType.facts,
+                color = colors.ink2,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.attTint)
+                .border(0.5.dp, colors.attRing, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            KettuIconView(icon = KettuIcon.Computer, size = 14.dp, tint = colors.att)
+            Text(
+                text = KettuStrings.tf("Finish this on %@: macOS asks there.", hostLabel),
+                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (!compact) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FileAccessOptionSummaryRow(
+                    number = "1",
+                    title = KettuStrings.t("Turn on Full Disk Access"),
+                    badge = KettuStrings.t("Recommended"),
+                    summary = KettuStrings.t("Once, in System Settings. Every agent and terminal in Kettu can then open files like this."),
+                )
+                if (allowSingleFile) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                    FileAccessOptionSummaryRow(
+                        number = "2",
+                        title = KettuStrings.t("Allow only this file"),
+                        badge = null,
+                        summary = KettuStrings.t("Pick it in Finder. Kettu copies it into this session as a read-only copy."),
+                    )
+                } else {
+                    Text(
+                        text = KettuStrings.t("Writing files or reading folders requires Full Disk Access."),
+                        style = KettuType.tag,
+                        color = colors.ink3,
+                    )
+                }
+            }
+        }
+        KettuButton(
+            text = KettuStrings.t("Not now"),
+            icon = KettuIcon.Close,
+            style = KettuButtonStyle.Subtle,
+            compact = compact,
+            onClick = onDecline,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun FileAccessOptionSummaryRow(
+    number: String,
+    title: String,
+    badge: String?,
+    summary: String,
+) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(colors.card)
+                .border(0.5.dp, colors.line, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = number,
+                style = KettuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.ink3,
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink2,
+                )
+                if (badge != null) {
+                    KettuTag(
+                        text = badge,
+                        color = colors.primaryInk,
+                        background = colors.primaryBg,
+                    )
+                }
+            }
+            Text(
+                text = summary,
+                style = KettuType.tag,
+                color = colors.ink3,
+            )
         }
     }
 }

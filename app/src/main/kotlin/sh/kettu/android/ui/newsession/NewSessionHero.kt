@@ -339,6 +339,7 @@ internal fun NewSessionLatestArtifactsRow(
                     ArtifactKind.WEB -> Triple(KettuIcon.Browser, colors.control, colors.controlTint)
                     ArtifactKind.DOCUMENT -> Triple(KettuIcon.Doc, colors.ink2, colors.subtle)
                     ArtifactKind.SLIDES -> Triple(KettuIcon.Slides, colors.warning, colors.warningTint)
+                    ArtifactKind.SHEET -> Triple(KettuIcon.Table, colors.ok, colors.successTint)
                 }
                 val projectLabel = if (item.artifact.scratch) {
                     KettuStrings.t("No project")

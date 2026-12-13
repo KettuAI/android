@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.kit.model.LocalFileLink
+import sh.kettu.kit.model.MediaKind
 
 class LocalLinkRouterTest {
 
@@ -46,18 +47,22 @@ class LocalLinkRouterTest {
             LinkTapDecision.OpenMediaImage(path = "file:///tmp/shots/qa-1.jpg", title = "qa-1.jpg"),
             routeLinkTap("file:///tmp/shots/qa-1.jpg#L1", projectPath = project),
         )
-        // In-project video/audio opens in FileViewer; out-of-project shows clear in-app notice.
+        // In-project video/audio opens in FileViewer; out-of-project media routes to session-authorized media.read.
         assertEquals(
             LinkTapDecision.OpenProjectFile("demos/run.mp4", null),
             routeLinkTap("demos/run.mp4", projectPath = project),
         )
         assertEquals(
-            LinkTapDecision.ShowNotice("Can't play this here"),
+            LinkTapDecision.OpenMediaFile(path = "/tmp/demos/run.mp4", title = "run.mp4", kind = MediaKind.VIDEO),
             routeLinkTap("/tmp/demos/run.mp4", projectPath = project),
         )
         assertEquals(
-            LinkTapDecision.ShowNotice("Can't play this here"),
+            LinkTapDecision.OpenMediaFile(path = "/tmp/audio/clip.mp3", title = "clip.mp3", kind = MediaKind.AUDIO),
             routeLinkTap("/tmp/audio/clip.mp3", projectPath = project),
+        )
+        assertEquals(
+            LinkTapDecision.OpenMediaFile(path = "/tmp/docs/spec.pdf", title = "spec.pdf", kind = MediaKind.DOCUMENT),
+            routeLinkTap("/tmp/docs/spec.pdf", projectPath = project),
         )
     }
 

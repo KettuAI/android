@@ -151,6 +151,7 @@ internal fun artifactKindPalette(kind: ArtifactKind): ArtifactKindPalette {
     val glowCanvas = Color(0xFFA88BEB)
     val glowDocument = Color(0xFF7FA9F2)
     val glowSlides = Color(0xFFF2A066)
+    val glowSheet = Color(0xFF4CC38A)
     return when (kind) {
         ArtifactKind.WEB -> ArtifactKindPalette(
             color = if (isDark) Color(0xFF6CC0D2) else Color(0xFF2D6E7E),
@@ -184,6 +185,14 @@ internal fun artifactKindPalette(kind: ArtifactKind): ArtifactKindPalette {
             tileIcon = KettuIcon.Slides,
             symbolIcon = KettuIcon.Slides,
         )
+        ArtifactKind.SHEET -> ArtifactKindPalette(
+            color = if (isDark) Color(0xFF4CC38A) else Color(0xFF1E7E4E),
+            tint = if (isDark) Color(0xFF1A3327) else Color(0xFFE6F6EE),
+            glowPrimary = glowSheet,
+            glowSecondary = glowWeb,
+            tileIcon = KettuIcon.Table,
+            symbolIcon = KettuIcon.Table,
+        )
     }
 }
 
@@ -192,6 +201,7 @@ internal fun artifactKindShortName(kind: ArtifactKind): String = when (kind) {
     ArtifactKind.CANVAS -> KettuStrings.t("Canvas")
     ArtifactKind.DOCUMENT -> KettuStrings.t("Document")
     ArtifactKind.SLIDES -> KettuStrings.t("Slides")
+    ArtifactKind.SHEET -> KettuStrings.t("Sheet")
 }
 
 internal fun artifactKindPluralName(kind: ArtifactKind): String = when (kind) {
@@ -199,6 +209,7 @@ internal fun artifactKindPluralName(kind: ArtifactKind): String = when (kind) {
     ArtifactKind.CANVAS -> KettuStrings.t("Canvases")
     ArtifactKind.DOCUMENT -> KettuStrings.t("Documents")
     ArtifactKind.SLIDES -> KettuStrings.t("Slides")
+    ArtifactKind.SHEET -> KettuStrings.t("Sheets")
 }
 
 internal fun artifactHostProjectName(host: HostModel, projectPath: String, scratch: Boolean): String {
@@ -290,6 +301,7 @@ private enum class ArtifactTabFilter {
     PAGES,
     DOCUMENTS,
     SLIDES,
+    SHEETS,
     CANVASES,
 }
 
@@ -558,6 +570,7 @@ fun ArtifactsTabScreen(
                     ArtifactTabFilter.PAGES -> item.artifact.kind == ArtifactKind.WEB
                     ArtifactTabFilter.DOCUMENTS -> item.artifact.kind == ArtifactKind.DOCUMENT
                     ArtifactTabFilter.SLIDES -> item.artifact.kind == ArtifactKind.SLIDES
+                    ArtifactTabFilter.SHEETS -> item.artifact.kind == ArtifactKind.SHEET
                     ArtifactTabFilter.CANVASES -> item.artifact.kind == ArtifactKind.CANVAS
                 }
                 if (!kindOk) return@filter false
@@ -837,6 +850,7 @@ fun ArtifactsTabScreen(
                                         ArtifactTabFilter.PAGES to KettuStrings.t("Pages"),
                                         ArtifactTabFilter.DOCUMENTS to KettuStrings.t("Documents"),
                                         ArtifactTabFilter.SLIDES to KettuStrings.t("Slides"),
+                                        ArtifactTabFilter.SHEETS to KettuStrings.t("Sheets"),
                                         ArtifactTabFilter.CANVASES to KettuStrings.t("Canvases"),
                                     )
                                     chips.forEach { (kind, label) ->
@@ -2389,6 +2403,55 @@ internal fun ArtifactCardPreviewPanel(
                     Box(Modifier.fillMaxWidth(0.75f).height(4.dp).clip(CircleShape).background(lineColor))
                 }
             }
+            ArtifactKind.SHEET -> {
+                Column(
+                    modifier = Modifier
+                        .padding(top = 14.dp)
+                        .width(108.dp)
+                        .height(104.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(pageBg)
+                        .border(0.5.dp, colors.line, RoundedCornerShape(6.dp))
+                        .padding(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(kindPal.tint),
+                    )
+                    repeat(4) { rowIdx ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(12.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (rowIdx == 0) kindPal.color.copy(alpha = 0.25f) else lineColor),
+                            )
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(12.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(lineColor),
+                            )
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(12.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(lineColor),
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Loading diagonal shimmer sweep locked to the shared 30 fps draw-phase clock
@@ -2525,6 +2588,11 @@ private fun ArtifactsEmptyGuide(onNavigate: (AppRoute) -> Unit) {
             ArtifactKind.SLIDES,
             KettuStrings.t("A deck to present, exports to PowerPoint"),
             KettuStrings.t("Make a slide deck artifact: "),
+        ),
+        Triple(
+            ArtifactKind.SHEET,
+            KettuStrings.t("A spreadsheet workbook, exports to Excel or CSV"),
+            KettuStrings.t("Make a spreadsheet artifact: "),
         ),
         Triple(
             ArtifactKind.WEB,

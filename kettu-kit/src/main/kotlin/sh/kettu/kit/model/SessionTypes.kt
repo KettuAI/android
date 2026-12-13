@@ -2328,8 +2328,15 @@ private object ContentRefSerializer : KSerializer<ContentRef> {
                 name = obj.str("name") ?: "",
             )
             "attachment" -> {
-                val attEl = obj["attachment"] ?: throw SerializationException("缺少 attachment 字段")
-                ContentRef.AttachmentRef(ModelJson.decodeFromJsonElement<Attachment>(attEl))
+                val attEl = obj["attachment"]
+                val decoded = attEl?.let {
+                    runCatching { ModelJson.decodeFromJsonElement<Attachment>(it) }.getOrNull()
+                }
+                if (decoded != null) {
+                    ContentRef.AttachmentRef(decoded)
+                } else {
+                    ContentRef.Unsupported(label = obj.str("label") ?: obj.str("name") ?: "attachment")
+                }
             }
             "terminal" -> ContentRef.Terminal(
                 id = obj.str("terminalId") ?: "",
@@ -2481,18 +2488,78 @@ data class QueuedComments(
     }
 }
 
-/** 跨会话消息的发送者信息（如父会话向子会话下发指令或子会话汇报轮次结束）。 */
+/** Bot attribution carried when a Bot writes into one of the user's own sessions. */
+@Serializable
+data class FromBot(
+    val id: String,
+    val name: String,
+    val avatar: BotAvatar? = null,
+    val level: BotGrantLevel = BotGrantLevel.READ,
+)
+
+/** File returned alongside a Bot handoff result, relative to the Bot's space root. */
+@Serializable
+data class FromHandoffFile(
+    val name: String,
+    val path: String,
+    val bytes: Long = 0L,
+)
+
+/** Result of a job handed to a Bot, rendered as a handoff card in the calling session. */
+@Serializable
+data class FromHandoff(
+    val id: String,
+    val botId: String,
+    val name: String,
+    val avatar: BotAvatar? = null,
+    val title: String,
+    val status: String = "completed",
+    val result: String? = null,
+    val tookMs: Double = 0.0,
+    val files: List<FromHandoffFile>? = null,
+)
+
+/** Channel origin metadata attached to a user message received from an external Bot channel. */
+@Serializable
+data class FromChannel(
+    val channelKey: String,
+    val title: String,
+    val chatTitle: String? = null,
+    val senderLabel: String? = null,
+    val messageId: String? = null,
+    val topicId: String? = null,
+    val deliveryId: String? = null,
+    val quoted: Quoted? = null,
+) {
+    @Serializable
+    data class Quoted(
+        val authorLabel: String,
+        val text: String,
+    )
+}
+
+/** Sender metadata for an inter-session message or turn-completion report. */
 @Serializable
 data class FromSession(
     val sessionId: String,
     val title: String? = null,
+    val hostId: String? = null,
+    val hostName: String? = null,
     val report: Boolean? = null,
     val ended: Ended? = null,
+    val bot: FromBot? = null,
+    val handoff: FromHandoff? = null,
 ) {
     @Serializable
     data class Ended(
         val agent: String,
         val stopReason: StopReason? = null,
+        @Serializable(with = FlexibleIntSerializer::class)
+        val round: Int? = null,
+        val completedAt: Double? = null,
+        val entryId: String? = null,
+        @Serializable(with = FlexibleIntSerializer::class)
+        val pos: Int? = null,
     )
 }
 

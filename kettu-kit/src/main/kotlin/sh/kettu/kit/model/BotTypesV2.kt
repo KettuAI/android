@@ -1572,6 +1572,8 @@ data class BotWorkspaceFileContent(
     val truncated: Boolean = false,
     val size: Long = 0L,
     val binary: Boolean = false,
+    val workspacePath: String? = null,
+    val mediaFile: MediaFile? = null,
 )
 
 /** Three-partition Bot space listing returned by `bots.spaceList`. */

@@ -21,6 +21,7 @@ import sh.kettu.kit.model.GitStatus
 import sh.kettu.kit.model.GitTools
 import sh.kettu.kit.model.ImportableSessions
 import sh.kettu.kit.model.IssueLookup
+import sh.kettu.kit.model.MediaFile
 import sh.kettu.kit.model.MediaRead
 import sh.kettu.kit.model.MediaReferences
 import sh.kettu.kit.model.ModelJson
@@ -356,6 +357,61 @@ suspend fun HostClient.readMediaWithFallback(
         }
     }
     return bestFailure
+}
+
+/**
+ * Streams a remote media file (including session-authorized out-of-project media) into a local cache
+ * directory via `media.read`, returning `(file, mediaFile)` on success or throwing if denied/missing.
+ */
+suspend fun HostClient.downloadMediaToDir(
+    cacheRoot: java.io.File,
+    projectPath: String,
+    path: String,
+    sessionId: String? = null,
+    chunkSize: Int = 1024 * 1024,
+): Pair<java.io.File, MediaFile> {
+    val first = readMediaWithFallback(
+        projectPath = projectPath,
+        path = path,
+        sessionId = sessionId,
+        offset = 0,
+        length = chunkSize,
+    )
+    if (first !is MediaRead.Granted) {
+        val reason = when (first) {
+            MediaRead.NotFound -> "File not found"
+            MediaRead.Forbidden -> "Access denied"
+            MediaRead.NotMedia -> "Unsupported media type"
+            is MediaRead.Unsupported -> "Unsupported media response (${first.kind})"
+            is MediaRead.Granted -> ""
+        }
+        throw HostRpcException("media_read_failed", reason)
+    }
+    val media = first.media
+    val safeName = media.name.replace('/', '_').replace('\\', '_').ifBlank { "media" }
+    val outFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val dir = java.io.File(cacheRoot, "kettu-media-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        java.io.File(dir, safeName)
+    }
+    var received = first.bytes.size
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        java.io.FileOutputStream(outFile).use { fos ->
+            if (first.bytes.isNotEmpty()) fos.write(first.bytes)
+            while (received < media.size) {
+                val next = readMediaWithFallback(
+                    projectPath = projectPath,
+                    path = path,
+                    sessionId = sessionId,
+                    offset = received,
+                    length = chunkSize,
+                )
+                if (next !is MediaRead.Granted || next.bytes.isEmpty()) break
+                fos.write(next.bytes)
+                received += next.bytes.size
+            }
+        }
+    }
+    return outFile to media
 }
 
 suspend fun HostClient.createFile(projectPath: String, path: String, folder: Boolean) {

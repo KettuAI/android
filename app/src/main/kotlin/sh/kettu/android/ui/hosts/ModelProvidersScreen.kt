@@ -90,6 +90,7 @@ import sh.kettu.kit.model.ProviderCreateInput
 import sh.kettu.kit.model.ProviderEndpoints
 import sh.kettu.kit.model.ProviderFormat
 import sh.kettu.kit.model.ProviderImportInput
+import sh.kettu.kit.model.ProviderImportLink
 import sh.kettu.kit.model.ProviderModel
 import sh.kettu.kit.model.ProviderModelSource
 import sh.kettu.kit.model.ProviderPreset
@@ -134,6 +135,16 @@ fun ModelProvidersScreen(
     var importingId by remember(host.id) { mutableStateOf<String?>(null) }
     var error by remember(host.id) { mutableStateOf<String?>(null) }
     var showAddSheet by remember(host.id) { mutableStateOf(false) }
+    var pendingImportDraft by remember(host.id) { mutableStateOf<ProviderImportLink?>(null) }
+    val queuedImport by app.pendingProviderImport.collectAsState()
+
+    LaunchedEffect(host.id, queuedImport) {
+        val consumed = app.consumePendingProviderImport(host.id)
+        if (consumed != null) {
+            pendingImportDraft = consumed
+            showAddSheet = true
+        }
+    }
 
     suspend fun reload() {
         loading = true
@@ -387,6 +398,7 @@ fun ModelProvidersScreen(
         AddModelProviderSheet(
             host = host,
             presetsState = presets,
+            initialImport = pendingImportDraft,
             onRefreshPresets = {
                 scope.launch {
                     runCatching { presets = host.client.providerPresets(refresh = true) }
@@ -394,12 +406,16 @@ fun ModelProvidersScreen(
             },
             onCreated = { created ->
                 showAddSheet = false
+                pendingImportDraft = null
                 app.showToast(KettuStrings.tf("Added %@", created.name))
                 scope.launch { reload() }
                 if (onOpenDetail != null) onOpenDetail(created.id)
                 else selectedProviderId = created.id
             },
-            onDismiss = { showAddSheet = false },
+            onDismiss = {
+                showAddSheet = false
+                pendingImportDraft = null
+            },
         )
     }
 }
@@ -1416,6 +1432,7 @@ fun ModelProviderDetailScreen(
 private fun AddModelProviderSheet(
     host: HostModel,
     presetsState: ProviderPresetsState?,
+    initialImport: ProviderImportLink? = null,
     onRefreshPresets: () -> Unit,
     onCreated: (HostModelProvider) -> Unit,
     onDismiss: () -> Unit,
@@ -1423,16 +1440,73 @@ private fun AddModelProviderSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    var step by remember { mutableStateOf(0) } // 0 = preset, 1 = config & test, 2 = models
-    var selectedPreset by remember { mutableStateOf<ProviderPreset?>(null) }
-    var name by remember { mutableStateOf("") }
-    var apiKey by remember { mutableStateOf("") }
-    var authKind by remember { mutableStateOf(ProviderAuthKind.BEARER) }
-    var anthropicUrl by remember { mutableStateOf("") }
-    var chatUrl by remember { mutableStateOf("") }
-    var responsesUrl by remember { mutableStateOf("") }
+    val initialMatchedPreset = remember(initialImport, presetsState) {
+        val pid = initialImport?.presetId?.takeIf { it.isNotBlank() } ?: return@remember null
+        presetsState?.presets?.firstOrNull { it.id.equals(pid, ignoreCase = true) }
+    }
+
+    var step by remember(initialImport) { mutableStateOf(if (initialImport != null) 1 else 0) }
+    var selectedPreset by remember(initialImport) { mutableStateOf(initialMatchedPreset) }
+    var name by remember(initialImport) {
+        mutableStateOf(initialImport?.name ?: initialMatchedPreset?.name.orEmpty())
+    }
+    var apiKey by remember(initialImport) { mutableStateOf(initialImport?.apiKey.orEmpty()) }
+    var authKind by remember(initialImport) {
+        mutableStateOf(initialImport?.authKind ?: initialMatchedPreset?.authKind ?: ProviderAuthKind.BEARER)
+    }
+    var anthropicUrl by remember(initialImport) {
+        mutableStateOf(initialImport?.endpoints?.anthropic ?: initialMatchedPreset?.endpoints?.anthropic.orEmpty())
+    }
+    var chatUrl by remember(initialImport) {
+        mutableStateOf(
+            initialImport?.endpoints?.chat
+                ?: initialImport?.baseUrl
+                ?: initialMatchedPreset?.endpoints?.chat.orEmpty(),
+        )
+    }
+    var responsesUrl by remember(initialImport) {
+        mutableStateOf(initialImport?.endpoints?.responses ?: initialMatchedPreset?.endpoints?.responses.orEmpty())
+    }
     var customModelId by remember { mutableStateOf("") }
-    val draftModels = remember { mutableStateListOf<ProviderModel>() }
+    val draftModels = remember(initialImport) {
+        mutableStateListOf<ProviderModel>().apply {
+            val importedModels = initialImport?.models.orEmpty()
+            if (importedModels.isNotEmpty()) {
+                importedModels.forEach { mid ->
+                    add(ProviderModel(id = mid, enabled = true, source = ProviderModelSource.CUSTOM))
+                }
+            } else {
+                initialMatchedPreset?.models?.forEach { pm ->
+                    add(pm.toProviderModel(enabled = pm.recommended != false))
+                }
+            }
+        }
+    }
+
+    // Backfill preset endpoints/defaults when presets finish loading asynchronously after an import link opened.
+    LaunchedEffect(initialImport, initialMatchedPreset) {
+        if (initialImport != null && initialMatchedPreset != null && selectedPreset == null) {
+            selectedPreset = initialMatchedPreset
+            if (name.isBlank()) name = initialMatchedPreset.name
+            if (initialImport.authKind == null) authKind = initialMatchedPreset.authKind
+            if (anthropicUrl.isBlank()) anthropicUrl = initialMatchedPreset.endpoints.anthropic.orEmpty()
+            if (chatUrl.isBlank()) chatUrl = initialMatchedPreset.endpoints.chat.orEmpty()
+            if (responsesUrl.isBlank()) responsesUrl = initialMatchedPreset.endpoints.responses.orEmpty()
+            if (draftModels.isEmpty()) {
+                initialMatchedPreset.models.forEach { pm ->
+                    draftModels.add(pm.toProviderModel(enabled = pm.recommended != false))
+                }
+            }
+        }
+    }
+
+    val mergedHeaders: Map<String, String>? = remember(selectedPreset, initialImport) {
+        val combined = LinkedHashMap<String, String>()
+        selectedPreset?.headers?.let(combined::putAll)
+        initialImport?.headers?.let(combined::putAll)
+        combined.takeIf { it.isNotEmpty() }
+    }
+    val effectiveCurrency: String? = initialImport?.currency ?: selectedPreset?.currency
 
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<ProviderTestResult?>(null) }
@@ -1603,6 +1677,7 @@ private fun AddModelProviderSheet(
                                                         ProviderTestInput(
                                                             endpoints = builtEndpoints,
                                                             authKind = authKind,
+                                                            headers = mergedHeaders,
                                                             apiKey = apiKey.trim().ifEmpty { null },
                                                         ),
                                                     )
@@ -1743,9 +1818,9 @@ private fun AddModelProviderSheet(
                                                         responses = responsesUrl.trim().ifEmpty { null },
                                                     ),
                                                     authKind = authKind,
-                                                    headers = selectedPreset?.headers,
+                                                    headers = mergedHeaders,
                                                     apiKey = apiKey.trim().ifEmpty { null },
-                                                    currency = selectedPreset?.currency,
+                                                    currency = effectiveCurrency,
                                                     balanceSpec = selectedPreset?.balance,
                                                     models = draftModels.toList(),
                                                 ),
