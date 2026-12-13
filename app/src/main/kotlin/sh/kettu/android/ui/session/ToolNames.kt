@@ -111,6 +111,7 @@ internal object ToolNames {
         "set_plan" to ToolSpec("Update plan"),
         "report_problem" to ToolSpec("Draft problem report", listOf(Target.Arg("title"))),
         "request_decision" to ToolSpec("Ask for decision", listOf(Target.Arg("title"))),
+        "request_file_access" to ToolSpec("Request file access"),
         "browser_navigate" to ToolSpec("Open page", listOf(Target.Arg("url", mono = true))),
         "browser_navigate_back" to ToolSpec("Go back"),
         "browser_reload" to ToolSpec("Reload page"),
@@ -314,6 +315,7 @@ internal object ToolNames {
         tool == "read_kettu_guide" -> KettuIcon.Book
         tool == "call_kettu_tool" -> KettuIcon.Search
         tool == "request_decision" -> KettuIcon.Shapes
+        tool == "request_file_access" -> KettuIcon.Lock
         "settings" in tool -> KettuIcon.Settings
         tool.startsWith("browser_") -> KettuIcon.Globe
         tool.startsWith("device_") -> KettuIcon.Phone

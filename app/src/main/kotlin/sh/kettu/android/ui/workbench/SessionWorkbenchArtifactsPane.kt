@@ -264,6 +264,12 @@ private fun WorkbenchArtifactCard(
             KettuIcon.Slides,
             KettuStrings.t("Slides"),
         )
+        ArtifactKind.SHEET -> Quadruple(
+            if (colors.isDark) Color(0xFF4CC38A) else Color(0xFF1E7E4E),
+            if (colors.isDark) Color(0xFF1A3327) else Color(0xFFE6F6EE),
+            KettuIcon.Table,
+            KettuStrings.t("Sheet"),
+        )
         ArtifactKind.CANVAS -> Quadruple(
             if (colors.isDark) Color(0xFFA88BEB) else Color(0xFF7653C9),
             if (colors.isDark) Color(0xFF2B2540) else Color(0xFFF1EDFB),

@@ -22,6 +22,9 @@ internal sealed class LinkTapDecision {
     /** Open a remote image in the full-screen `ImageViewerDialog` via `media.read`. */
     data class OpenMediaImage(val path: String, val title: String) : LinkTapDecision()
 
+    /** Download and open/play a session-authorized remote audio, video, or document via `media.read`. */
+    data class OpenMediaFile(val path: String, val title: String, val kind: MediaKind) : LinkTapDecision()
+
     /** Route an in-app `kettu://` deep link through `AppModel.handleIncomingUri()`. */
     data class OpenKettuUri(val uri: String) : LinkTapDecision()
 
@@ -56,27 +59,28 @@ internal fun routeLinkTap(
     }
 
     val normalizedProject = projectPath?.trim()?.takeIf { it.isNotEmpty() }
-    if (LocalFileLink.isLocalTarget(trimmed) && normalizedProject == null) {
-        return LinkTapDecision.ShowNotice("Can't open this file link.")
-    }
-
     val action = LocalFileLink.classify(
         rawTarget = trimmed,
         projectPath = normalizedProject,
         relativeToFile = relativeToFile,
     )
     if (action != null) {
-        val project = normalizedProject ?: return LinkTapDecision.ShowNotice("Can't open this file link.")
         return when (action) {
             is LocalFileLink.Action.ProjectFile -> {
-                LinkTapDecision.OpenProjectFile(relativePath = action.relativePath, line = action.line)
+                if (normalizedProject == null) {
+                    LinkTapDecision.ShowNotice("Can't open this file link.")
+                } else {
+                    LinkTapDecision.OpenProjectFile(relativePath = action.relativePath, line = action.line)
+                }
             }
             is LocalFileLink.Action.Media -> {
-                val projectRel = LocalFileLink.resolveProjectRelativePath(
-                    raw = trimmed,
-                    projectPath = project,
-                    relativeToFile = relativeToFile,
-                )
+                val projectRel = normalizedProject?.let { proj ->
+                    LocalFileLink.resolveProjectRelativePath(
+                        raw = trimmed,
+                        projectPath = proj,
+                        relativeToFile = relativeToFile,
+                    )
+                }
                 when (action.kind) {
                     MediaKind.IMAGE -> {
                         if (allowOutOfProjectMedia) {
@@ -97,12 +101,29 @@ internal fun routeLinkTap(
                         if (projectRel != null) {
                             LinkTapDecision.OpenProjectFile(relativePath = projectRel, line = null)
                         } else if (allowOutOfProjectMedia) {
-                            LinkTapDecision.ShowNotice("Can't play this here")
+                            LinkTapDecision.OpenMediaFile(
+                                path = action.path,
+                                title = MediaReferences.displayName(action.path),
+                                kind = MediaKind.VIDEO,
+                            )
                         } else {
                             outOfProjectMediaNotice(trimmed)
                         }
                     }
-                    MediaKind.AUDIO, MediaKind.DOCUMENT, MediaKind.OTHER -> {
+                    MediaKind.AUDIO, MediaKind.DOCUMENT -> {
+                        if (projectRel != null) {
+                            LinkTapDecision.OpenProjectFile(relativePath = projectRel, line = null)
+                        } else if (allowOutOfProjectMedia) {
+                            LinkTapDecision.OpenMediaFile(
+                                path = action.path,
+                                title = MediaReferences.displayName(action.path),
+                                kind = action.kind,
+                            )
+                        } else {
+                            outOfProjectMediaNotice(trimmed)
+                        }
+                    }
+                    MediaKind.OTHER -> {
                         if (projectRel != null) {
                             LinkTapDecision.OpenProjectFile(relativePath = projectRel, line = null)
                         } else {
@@ -112,22 +133,34 @@ internal fun routeLinkTap(
                 }
             }
             is LocalFileLink.Action.Audio -> {
-                val projectRel = LocalFileLink.resolveProjectRelativePath(
-                    raw = trimmed,
-                    projectPath = project,
-                    relativeToFile = relativeToFile,
-                )
+                val projectRel = normalizedProject?.let { proj ->
+                    LocalFileLink.resolveProjectRelativePath(
+                        raw = trimmed,
+                        projectPath = proj,
+                        relativeToFile = relativeToFile,
+                    )
+                }
                 if (projectRel != null) {
                     LinkTapDecision.OpenProjectFile(relativePath = projectRel, line = null)
                 } else if (allowOutOfProjectMedia) {
-                    LinkTapDecision.ShowNotice("Can't play this here")
+                    LinkTapDecision.OpenMediaFile(
+                        path = action.path,
+                        title = MediaReferences.displayName(action.path),
+                        kind = MediaKind.AUDIO,
+                    )
                 } else {
                     outOfProjectMediaNotice(trimmed)
                 }
             }
             is LocalFileLink.Action.Unreadable -> {
                 val key = when (action.reason) {
-                    LocalFileLink.UnreadableReason.OUTSIDE_PROJECT -> "This file is outside the project."
+                    LocalFileLink.UnreadableReason.OUTSIDE_PROJECT -> {
+                        if (normalizedProject == null) {
+                            "Can't open this file link."
+                        } else {
+                            "This file is outside the project."
+                        }
+                    }
                     LocalFileLink.UnreadableReason.TRAVERSAL,
                     LocalFileLink.UnreadableReason.INVALID,
                     -> "Can't open this file link."
@@ -135,6 +168,9 @@ internal fun routeLinkTap(
                 LinkTapDecision.ShowNotice(key)
             }
         }
+    }
+    if (LocalFileLink.isLocalTarget(trimmed) && normalizedProject == null) {
+        return LinkTapDecision.ShowNotice("Can't open this file link.")
     }
 
     if (LocalFileLink.isExternalLink(trimmed)) {

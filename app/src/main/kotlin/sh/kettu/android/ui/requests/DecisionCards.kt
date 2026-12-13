@@ -2,6 +2,7 @@ package sh.kettu.android.ui.requests
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
+import android.util.Base64
 import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -125,21 +126,26 @@ internal fun DecisionPreviewView(
     val hostState = host?.state?.collectAsState()?.value
     val connected = hostState?.linkVisual == HostLinkVisual.Online
 
-    val blobId = when (val p = option.preview) {
-        is DecisionOptionPreview.Image -> p.blobId
-        else -> fallbackImage?.blobId
-    }
+    val blobId = option.preview?.effectivePngBlob ?: fallbackImage?.effectiveBlobId
+    val inlineImageData = if (blobId.isNullOrBlank()) fallbackImage?.effectiveInlineData else null
     val artifactId = (option.preview as? DecisionOptionPreview.Artifact)?.artifactId
-    val inlineHtml = (option.preview as? DecisionOptionPreview.Html)?.html
+    val htmlPreview = option.preview as? DecisionOptionPreview.Html
+    val inlineHtml = htmlPreview?.html
+    val htmlBlobId = if (blobId.isNullOrBlank() && inlineHtml.isNullOrBlank()) htmlPreview?.htmlBlob else null
 
     val cacheKey = remember(host?.id, sessionId, blobId) {
         if (host != null && !blobId.isNullOrBlank()) imageBlobCacheKey(host.id, sessionId, blobId) else null
     }
-    var imageBytes by remember(cacheKey) { mutableStateOf(cacheKey?.let { sessionBlobCache.get(it) }) }
+    var imageBytes by remember(cacheKey, inlineImageData) {
+        val initial = cacheKey?.let { sessionBlobCache.get(it) }
+            ?: inlineImageData?.let { raw -> runCatching { Base64.decode(raw, Base64.DEFAULT) }.getOrNull() }
+        mutableStateOf(initial)
+    }
+    var fetchedHtml by remember(host?.id, sessionId, htmlBlobId) { mutableStateOf<String?>(null) }
     var artifact by remember(host?.id, artifactId) { mutableStateOf<ArtifactSummary?>(null) }
-    var loading by remember(cacheKey, artifactId) { mutableStateOf(false) }
+    var loading by remember(cacheKey, artifactId, htmlBlobId) { mutableStateOf(false) }
 
-    LaunchedEffect(host?.id, sessionId, blobId, artifactId, connected) {
+    LaunchedEffect(host?.id, sessionId, blobId, htmlBlobId, artifactId, connected) {
         if (host == null || !connected) return@LaunchedEffect
         if (!blobId.isNullOrBlank() && imageBytes == null) {
             loading = true
@@ -151,6 +157,13 @@ internal fun DecisionPreviewView(
             loading = false
             return@LaunchedEffect
         }
+        if (!htmlBlobId.isNullOrBlank() && fetchedHtml == null) {
+            loading = true
+            runCatching { host.client.blob(sessionId, htmlBlobId).bytes.toString(Charsets.UTF_8) }
+                .onSuccess { fetchedHtml = it }
+            loading = false
+            return@LaunchedEffect
+        }
         if (!artifactId.isNullOrBlank() && artifact == null) {
             loading = true
             runCatching { host.client.artifacts(deleted = false).firstOrNull { it.id == artifactId } }
@@ -158,6 +171,7 @@ internal fun DecisionPreviewView(
             loading = false
         }
     }
+    val effectiveHtml = inlineHtml ?: fetchedHtml
 
     Box(
         modifier = modifier
@@ -204,8 +218,8 @@ internal fun DecisionPreviewView(
                     }
                 }
             }
-            !inlineHtml.isNullOrBlank() -> {
-                DecisionHtmlPreview(html = inlineHtml, modifier = Modifier.fillMaxSize())
+            !effectiveHtml.isNullOrBlank() -> {
+                DecisionHtmlPreview(html = effectiveHtml, modifier = Modifier.fillMaxSize())
             }
             loading -> {
                 DotMatrix(
@@ -297,6 +311,7 @@ internal fun DecisionThreadCard(
     onSelectOption: (String) -> Unit,
     onOpenCompare: () -> Unit,
     onJumpToDock: (() -> Unit)? = null,
+    onPick: ((String) -> Unit)? = null,
     onToast: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -358,7 +373,7 @@ internal fun DecisionThreadCard(
                 )
             }
 
-            val promptText = entry.prompt
+            val promptText = entry.effectiveContext
             if (!promptText.isNullOrBlank()) {
                 Text(
                     text = promptText,
@@ -377,7 +392,7 @@ internal fun DecisionThreadCard(
                     ordered.forEachIndexed { idx, option ->
                         val selected = option.id == selectedOptionId
                         val letter = entry.optionLetter(option.id)
-                        val fallback = if (option.preview == null) entry.fallbackImages?.getOrNull(idx) else null
+                        val fallback = entry.fallbackImageFor(option.id, idx)
                         val tileShape = RoundedCornerShape(10.dp)
                         Column(
                             modifier = Modifier
@@ -463,6 +478,17 @@ internal fun DecisionThreadCard(
                             .clickable(onClick = onJumpToDock)
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
+                } else if (onPick != null) {
+                    val chosen = ordered.firstOrNull { it.id == selectedOptionId } ?: ordered.firstOrNull()
+                    if (chosen != null) {
+                        KettuButton(
+                            text = KettuStrings.tf("Pick %@ and go", entry.shortLabel(chosen)),
+                            style = KettuButtonStyle.Primary,
+                            icon = KettuIcon.Check,
+                            compact = true,
+                            onClick = { onPick(chosen.id) },
+                        )
+                    }
                 }
             }
         }
@@ -512,6 +538,8 @@ internal fun DecisionDoneLine(
         DecisionStatus.ANSWERED -> when (entry.answer?.kind) {
             DecisionAnswerKind.PICK -> if (pickedOption != null) {
                 KettuStrings.tf("Picked %@", entry.shortLabel(pickedOption))
+            } else if (!entry.answer?.optionLabel.isNullOrBlank()) {
+                KettuStrings.tf("Picked %@", entry.answer!!.optionLabel!!)
             } else {
                 KettuStrings.t("Picked an option")
             }
@@ -664,7 +692,7 @@ internal fun DecisionDockBody(
                     selected = option.id == selectedOption?.id,
                     sessionId = sessionId.orEmpty(),
                     host = host,
-                    fallbackImage = if (option.preview == null) entry.fallbackImages?.getOrNull(idx) else null,
+                    fallbackImage = entry.fallbackImageFor(option.id, idx),
                     onClick = { choose(option.id) },
                 )
             }
@@ -1090,6 +1118,7 @@ internal fun DecisionCompareSheet(
                                     letter = entry.optionLetter(rightOption.id),
                                     sessionId = sessionId,
                                     host = host,
+                                    fallbackImage = entry.fallbackImageFor(rightOption.id, ordered.indexOf(rightOption)),
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -1105,6 +1134,7 @@ internal fun DecisionCompareSheet(
                                         letter = entry.optionLetter(leftOption.id),
                                         sessionId = sessionId,
                                         host = host,
+                                        fallbackImage = entry.fallbackImageFor(leftOption.id, ordered.indexOf(leftOption)),
                                         modifier = Modifier.size(fullWidth, fullHeight),
                                     )
                                 }
@@ -1170,6 +1200,7 @@ internal fun DecisionCompareSheet(
                                             letter = entry.optionLetter(opt.id),
                                             sessionId = sessionId,
                                             host = host,
+                                            fallbackImage = entry.fallbackImageFor(opt.id, ordered.indexOf(opt)),
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                         CompareStagePill(
@@ -1198,6 +1229,7 @@ internal fun DecisionCompareSheet(
                                     letter = entry.optionLetter(active.id),
                                     sessionId = sessionId,
                                     host = host,
+                                    fallbackImage = entry.fallbackImageFor(active.id, ordered.indexOf(active)),
                                     modifier = Modifier.fillMaxSize(),
                                 )
                                 Row(
@@ -1232,7 +1264,7 @@ internal fun DecisionCompareSheet(
                         selected = option.id == selectedOption?.id,
                         sessionId = sessionId,
                         host = host,
-                        fallbackImage = if (option.preview == null) entry.fallbackImages?.getOrNull(idx) else null,
+                        fallbackImage = entry.fallbackImageFor(option.id, idx),
                         onClick = {
                             onSelectOption(option.id)
                             if (option.id != leftId) rightId = option.id

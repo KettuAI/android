@@ -179,6 +179,7 @@ import sh.kettu.android.ui.composer.ComposerTray
 import sh.kettu.android.ui.composer.SessionInfoSheet
 import sh.kettu.android.ui.composer.resolveComposerTightestLimitWindow
 import sh.kettu.android.ui.genui.GenUiTimelineCard
+import sh.kettu.android.ui.hosts.shareOrOpenExportedFile
 import sh.kettu.android.ui.requests.DecisionCompareSheet
 import sh.kettu.android.ui.requests.DecisionThreadCard
 import sh.kettu.android.ui.requests.InlineQuestionsThreadCard
@@ -188,6 +189,8 @@ import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.routines.RoutineChangeTimelineCard
 import sh.kettu.kit.client.branches
 import sh.kettu.kit.client.cancelContinue
+import sh.kettu.kit.client.dismissFileAccessFallback
+import sh.kettu.kit.client.downloadMediaToDir
 import sh.kettu.kit.client.find
 import sh.kettu.kit.client.inspectWorktree
 import sh.kettu.kit.client.outline
@@ -202,6 +205,7 @@ import sh.kettu.kit.client.worktreeSetupLog
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.DecisionEntry
 import sh.kettu.kit.model.EditFromFacts
+import sh.kettu.kit.model.MediaKind
 import sh.kettu.kit.model.NoticeEntry
 import sh.kettu.kit.model.OutlineEntry
 import sh.kettu.kit.model.SessionBranchesResult
@@ -229,6 +233,7 @@ import sh.kettu.kit.model.knownPromptCacheExpiry
 import sh.kettu.kit.model.lastUserEntryId
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.sessionTitle
+import java.io.File
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -799,6 +804,7 @@ fun SessionScreen(
     var sideChatInitialQuote by remember { mutableStateOf<String?>(null) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
 
     val sessionActionBridge = LocalSessionActionBridge.current
     DisposableEffect(sessionActionBridge, sessionModel) {
@@ -876,6 +882,35 @@ fun SessionScreen(
                     sessionId = sessionRef.sessionId,
                 )
                 viewingImages = listOf(viewerImage) to 0
+            }
+            is LinkTapDecision.OpenMediaFile -> {
+                scope.launch {
+                    app.showToast(KettuStrings.t("Downloading…"))
+                    runCatching {
+                        host.client.downloadMediaToDir(
+                            cacheRoot = File(context.cacheDir, "remote-media"),
+                            projectPath = projectFolder,
+                            path = decision.path,
+                            sessionId = sessionRef.sessionId,
+                        )
+                    }.onSuccess { (file, media) ->
+                        val mime = media.mimeType.ifBlank {
+                            when (decision.kind) {
+                                MediaKind.VIDEO -> "video/mp4"
+                                MediaKind.AUDIO -> "audio/mpeg"
+                                MediaKind.DOCUMENT -> "application/pdf"
+                                else -> "application/octet-stream"
+                            }
+                        }
+                        if (decision.kind == MediaKind.VIDEO || decision.kind == MediaKind.AUDIO) {
+                            playingMediaFile = Triple(file, decision.kind, decision.title to mime)
+                        } else {
+                            shareOrOpenExportedFile(context, file, mime, preferOpen = true)
+                        }
+                    }.onFailure { err ->
+                        app.showToast(err.message ?: KettuStrings.t("Media file is not accessible"))
+                    }
+                }
             }
             is LinkTapDecision.OpenKettuUri -> {
                 if (closeSideChat) {
@@ -1323,8 +1358,16 @@ fun SessionScreen(
                             is SessionTimelineItem.Entry -> {
                                 when (val entry = item.entry) {
                                     is ThreadEntry.User -> {
-                                        if (entry.entry.kettuEvent?.isKettuDivider == true) {
+                                        val kettuEv = entry.entry.kettuEvent
+                                        if (kettuEv?.isKettuDivider == true) {
                                             KettuDividerRow(entry = entry.entry)
+                                        } else if (kettuEv != null) {
+                                            KettuEventLine(
+                                                entry = entry.entry,
+                                                onOpenSession = { targetSid ->
+                                                    onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
+                                                },
+                                            )
                                         } else {
                                             UserMessageBubble(
                                                 entry = entry.entry,
@@ -1409,7 +1452,10 @@ fun SessionScreen(
                                         onLinkClick = { url -> handleMarkdownLink(url) },
                                     )
 
-                                    is ThreadEntry.ControlNote -> ControlNoteRow(entry.entry)
+                                    is ThreadEntry.ControlNote -> ControlNoteRow(
+                                        entry = entry.entry,
+                                        agentName = currentAgent?.name ?: agentId,
+                                    )
 
                                     is ThreadEntry.Git -> GitEventRow(
                                         entry = entry.entry,
@@ -1440,7 +1486,7 @@ fun SessionScreen(
                                             selectedOptionId = selectedId,
                                             onSelectOption = { optId -> decisionSelections[d.id] = optId },
                                             onOpenCompare = { comparingDecision = d },
-                                            onJumpToDock = if (d.isWaiting) {
+                                            onJumpToDock = if (d.isWaiting && d.blocking) {
                                                 {
                                                     val idx = pendingRequests.indexOfFirst { it.id == d.id }
                                                     if (idx >= 0) {
@@ -1451,9 +1497,65 @@ fun SessionScreen(
                                             } else {
                                                 null
                                             },
+                                            onPick = if (d.isWaiting && !d.blocking) {
+                                                { optId ->
+                                                    sessionModel.answerRequest(
+                                                        ThreadRequest.Decision(d),
+                                                        "pick",
+                                                        mapOf("optionId" to optId),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
                                             onToast = { app.showToast(it) },
                                         )
                                     }
+
+                                    is ThreadEntry.RemoteDelegation -> RemoteDelegationRow(
+                                        entry = entry.entry,
+                                        app = app,
+                                        currentHost = host,
+                                        allEntries = sessionState.entries,
+                                        onOpenSession = { targetHostId, targetSessionId ->
+                                            onNavigate(AppRoute.Session(SessionRef(targetHostId, targetSessionId)))
+                                        },
+                                    )
+
+                                    is ThreadEntry.FileAccess -> FileAccessTimelineRow(
+                                        entry = entry.entry,
+                                        allEntries = sessionState.entries,
+                                        agentName = currentAgent?.name ?: agentId,
+                                        hostName = hostState.name,
+                                        isOnline = isOnline,
+                                        onDecline = {
+                                            sessionModel.answerRequest(
+                                                ThreadRequest.FileAccess(entry.entry),
+                                                "decline",
+                                                emptyMap(),
+                                            )
+                                        },
+                                        onDismissFallback = {
+                                            scope.launch {
+                                                runCatching {
+                                                    host.client.dismissFileAccessFallback(sessionRef.sessionId, entry.entry.id)
+                                                }.onFailure { err ->
+                                                    app.showToast(err.message ?: KettuStrings.t("Dismiss failed"))
+                                                }
+                                            }
+                                        },
+                                        onJumpToPending = if (entry.entry.isWaiting) {
+                                            {
+                                                val idx = pendingRequests.indexOfFirst { it.id == entry.id }
+                                                if (idx >= 0) {
+                                                    sessionModel.setActiveRequestIndex(idx)
+                                                    sessionModel.setReplyInstead(false)
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    )
 
                                     is ThreadEntry.TaskDelivery -> TaskDeliveryCard(
                                         entry = entry.entry,
@@ -1813,7 +1915,7 @@ fun SessionScreen(
                                     -> Unit
 
                                     else -> UnsupportedRow(
-                                        kind = entry.id,
+                                        kind = entry::class.simpleName ?: "unknown",
                                         computerName = hostState.name,
                                     )
                                 }
@@ -2577,6 +2679,16 @@ fun SessionScreen(
             title = KettuStrings.t("Image"),
             onShare = { bytes, mimeType -> scope.launch { shareImage(context, bytes, mimeType) } },
             onDismiss = { viewingImages = null },
+        )
+    }
+
+    playingMediaFile?.let { (file, kind, meta) ->
+        RemoteMediaPlayerDialog(
+            file = file,
+            kind = kind,
+            title = meta.first,
+            mimeType = meta.second,
+            onDismiss = { playingMediaFile = null },
         )
     }
 

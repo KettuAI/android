@@ -82,8 +82,11 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AllowLandscapeEffect
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.files.InlineMediaPlayer
+import sh.kettu.android.ui.hosts.shareOrOpenExportedFile
 import sh.kettu.kit.client.blob
 import sh.kettu.kit.model.ContentRef
+import sh.kettu.kit.model.MediaKind
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -628,7 +631,7 @@ internal fun ThreadVideoPlayerCard(
 }
 
 @Composable
-private fun FullscreenVideoDialog(
+internal fun FullscreenVideoDialog(
     file: File,
     title: String,
     mimeType: String,
@@ -990,5 +993,80 @@ private fun deterministicWaveformBars(seed: String, count: Int): List<Float> {
         hash = (hash * 1664525L + 1013904223L + i * 31L) and 0xFFFFFFFFL
         val raw = (hash % 100L) / 100f
         0.24f + raw * 0.72f
+    }
+}
+
+/** Modal player dialog for remote audio or video files opened from session links. */
+@Composable
+internal fun RemoteMediaPlayerDialog(
+    file: File,
+    kind: MediaKind,
+    title: String,
+    mimeType: String,
+    onDismiss: () -> Unit,
+) {
+    if (kind == MediaKind.VIDEO) {
+        FullscreenVideoDialog(
+            file = file,
+            title = title,
+            mimeType = mimeType,
+            onDismiss = onDismiss,
+        )
+        return
+    }
+    val colors = Palette.colors
+    val context = LocalContext.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.app)
+                .topSafeInsetPadding()
+                .navigationBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = KettuType.navTitle,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(colors.subtle)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(icon = KettuIcon.Close, size = 15.dp, tint = colors.ink2)
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                InlineMediaPlayer(
+                    file = file,
+                    isAudio = true,
+                    title = title,
+                    subtitle = mimeType.ifBlank { "audio" },
+                    onSaveOrShare = {
+                        shareOrOpenExportedFile(context, file, mimeType.ifBlank { "audio/*" }, preferOpen = false)
+                    },
+                )
+            }
+        }
     }
 }

@@ -349,6 +349,22 @@ suspend fun HostClient.declineComputerSetup(sessionId: String, entryId: String) 
     })
 }
 
+/** Declines a blocking `request_file_access` permission card from a paired client. */
+suspend fun HostClient.declineFileAccess(sessionId: String, entryId: String) {
+    send("fileAccess.decline", buildJsonObject {
+        put("sessionId", sessionId)
+        put("entryId", entryId)
+    })
+}
+
+/** Dismisses a non-blocking turn-end file access fallback hint card. */
+suspend fun HostClient.dismissFileAccessFallback(sessionId: String, entryId: String) {
+    send("fileAccess.dismissFallback", buildJsonObject {
+        put("sessionId", sessionId)
+        put("entryId", entryId)
+    })
+}
+
 suspend fun HostClient.answerBrowserOrigin(
     sessionId: String,
     entryId: String,

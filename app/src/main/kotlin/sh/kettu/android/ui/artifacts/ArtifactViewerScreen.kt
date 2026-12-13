@@ -89,8 +89,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.ParentDataModifier
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -202,8 +205,10 @@ import sh.kettu.kit.model.SharingStatus
 import sh.kettu.kit.model.SharingTarget
 import sh.kettu.kit.model.Slide
 import sh.kettu.kit.model.SlideDeck
+import sh.kettu.kit.model.SlideElement
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.VersionSummary
+import sh.kettu.kit.model.Workbook
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -223,6 +228,7 @@ private sealed interface ViewerPayload {
     ) : ViewerPayload
     data class Document(val content: ArtifactContent, val markdown: String) : ViewerPayload
     data class Slides(val content: ArtifactContent, val deck: SlideDeck) : ViewerPayload
+    data class Sheet(val content: ArtifactContent, val workbook: Workbook) : ViewerPayload
     data class Board(val content: ArtifactContent, val document: CanvasDocument, val files: Set<String>) : ViewerPayload
     data class Unreadable(val reason: String) : ViewerPayload
 }
@@ -349,6 +355,7 @@ fun ArtifactViewerScreen(
         is ViewerPayload.Page -> p.content.version
         is ViewerPayload.Document -> p.content.version
         is ViewerPayload.Slides -> p.content.version
+        is ViewerPayload.Sheet -> p.content.version
         is ViewerPayload.Board -> p.content.version
         else -> pickedVersion ?: headVersion ?: 1
     }
@@ -358,6 +365,7 @@ fun ArtifactViewerScreen(
             is ViewerPayload.Page -> p.content.title
             is ViewerPayload.Document -> p.content.title
             is ViewerPayload.Slides -> p.content.title
+            is ViewerPayload.Sheet -> p.content.title
             is ViewerPayload.Board -> p.content.title
             else -> KettuStrings.t("Artifact")
         }
@@ -392,6 +400,17 @@ fun ArtifactViewerScreen(
                                 ViewerPayload.Slides(content, deck)
                             } else {
                                 ViewerPayload.Unreadable(KettuStrings.t("This slide deck could not be parsed."))
+                            }
+                        }
+                        ArtifactTypeName.SHEET.rawValue -> {
+                            val jsonStr = runCatching {
+                                String(fetchArtifactFile(content.version, ArtifactTypeName.SHEET.entry), Charsets.UTF_8)
+                            }.getOrNull()
+                            val workbook = jsonStr?.let { runCatching { Workbook.parse(it) }.getOrNull() }
+                            if (workbook != null) {
+                                ViewerPayload.Sheet(content, workbook)
+                            } else {
+                                ViewerPayload.Unreadable(KettuStrings.t("This spreadsheet could not be parsed."))
                             }
                         }
                         else -> ViewerPayload.Page(content, content.html)
@@ -802,7 +821,16 @@ fun ArtifactViewerScreen(
                             }
                             SlidesArtifactView(
                                 deck = p.deck,
+                                version = p.content.version,
+                                fetchFile = { v, path -> fetchArtifactFile(v, path) },
                                 initialSlideIndex = startSlideIndex,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        is ViewerPayload.Sheet -> {
+                            SheetArtifactView(
+                                workbook = p.workbook,
+                                initialRange = parsedInitialPlace as? KettuLink.Artifact.Place.Range,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -989,6 +1017,7 @@ private fun ArtifactViewerTopBar(
     val exportKind = summary?.kind ?: when (payload) {
         is ViewerPayload.Document -> ArtifactKind.DOCUMENT
         is ViewerPayload.Slides -> ArtifactKind.SLIDES
+        is ViewerPayload.Sheet -> ArtifactKind.SHEET
         is ViewerPayload.Board -> ArtifactKind.CANVAS
         else -> ArtifactKind.WEB
     }
@@ -1969,6 +1998,8 @@ private fun DocumentArtifactView(
 @Composable
 private fun SlidesArtifactView(
     deck: SlideDeck,
+    version: Int,
+    fetchFile: suspend (Int, String) -> ByteArray,
     initialSlideIndex: Int = 0,
     modifier: Modifier = Modifier,
 ) {
@@ -2017,17 +2048,35 @@ private fun SlidesArtifactView(
                     .shadow(6.dp, RoundedCornerShape(8.dp))
                     .clip(RoundedCornerShape(8.dp))
                     .background(slideBg)
-                    .border(0.5.dp, slideLine, RoundedCornerShape(8.dp))
-                    .padding(18.dp),
+                    .border(0.5.dp, slideLine, RoundedCornerShape(8.dp)),
             ) {
-                SlideContentLayout(
-                    slide = slide,
-                    textColor = slideText,
-                    mutedColor = slideMuted,
-                    accentColor = slideAccent,
-                    surfaceColor = slideSurface,
-                    lineColor = slideLine,
-                )
+                if (slide.layout != Slide.Layout.Blank) {
+                    Box(modifier = Modifier.fillMaxSize().padding(18.dp)) {
+                        SlideContentLayout(
+                            slide = slide,
+                            version = version,
+                            fetchFile = fetchFile,
+                            textColor = slideText,
+                            mutedColor = slideMuted,
+                            accentColor = slideAccent,
+                            surfaceColor = slideSurface,
+                            lineColor = slideLine,
+                        )
+                    }
+                }
+                if (slide.elements.isNotEmpty()) {
+                    SlideElementsOverlay(
+                        elements = slide.elements,
+                        slideSize = deck.size,
+                        version = version,
+                        fetchFile = fetchFile,
+                        textColor = slideText,
+                        mutedColor = slideMuted,
+                        surfaceColor = slideSurface,
+                        lineColor = slideLine,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
@@ -2083,6 +2132,11 @@ private fun SlidesArtifactView(
                         is Slide.Layout.Quote -> l.quote
                         is Slide.Layout.Stats -> l.title ?: l.stats.firstOrNull()?.value.orEmpty()
                         is Slide.Layout.Table -> l.title ?: l.columns.joinToString(" · ")
+                        Slide.Layout.Blank -> slide.elements
+                            .filterIsInstance<SlideElement.Text>()
+                            .firstOrNull { it.role == "title" }?.text
+                            ?: slide.elements.filterIsInstance<SlideElement.Text>().firstOrNull()?.text
+                            ?: ""
                     }
                     Text(
                         text = caption,
@@ -2112,6 +2166,8 @@ private fun SlidesArtifactView(
 @Composable
 private fun SlideContentLayout(
     slide: Slide,
+    version: Int,
+    fetchFile: suspend (Int, String) -> ByteArray,
     textColor: Color,
     mutedColor: Color,
     accentColor: Color,
@@ -2188,19 +2244,18 @@ private fun SlideContentLayout(
                 l.title?.let {
                     Text(it, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.fillMaxWidth())
                 }
-                Box(
+                SlideArtifactImage(
+                    path = l.image,
+                    alt = l.alt,
+                    version = version,
+                    fetchFile = fetchFile,
+                    surfaceColor = surfaceColor,
+                    mutedColor = mutedColor,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(surfaceColor),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        KettuIconView(icon = KettuIcon.Image, size = 22.dp, tint = mutedColor)
-                        Text(l.alt.ifBlank { l.image }, fontSize = 10.sp, color = mutedColor, maxLines = 1)
-                    }
-                }
+                        .clip(RoundedCornerShape(6.dp)),
+                )
                 l.caption?.let { Text(it, fontSize = 10.sp, color = mutedColor, textAlign = TextAlign.Center) }
             }
         }
@@ -2261,7 +2316,282 @@ private fun SlideContentLayout(
                 }
             }
         }
+        Slide.Layout.Blank -> Unit
     }
+}
+
+@Composable
+private fun SlideArtifactImage(
+    path: String,
+    alt: String?,
+    version: Int,
+    fetchFile: suspend (Int, String) -> ByteArray,
+    surfaceColor: Color,
+    mutedColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var bytes by remember(version, path) { mutableStateOf<ByteArray?>(null) }
+    var failed by remember(version, path) { mutableStateOf(false) }
+
+    LaunchedEffect(version, path) {
+        if (path.isBlank()) {
+            failed = true
+            return@LaunchedEffect
+        }
+        runCatching { fetchFile(version, path) }
+            .onSuccess { data ->
+                if (data.isNotEmpty()) bytes = data else failed = true
+            }
+            .onFailure { failed = true }
+    }
+
+    Box(
+        modifier = modifier.background(surfaceColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bytes != null) {
+            val request = remember(context, bytes, version, path) {
+                ImageRequest.Builder(context)
+                    .data(bytes)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = alt?.takeIf { it.isNotBlank() } ?: path,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(4.dp),
+            ) {
+                if (!failed) {
+                    DotMatrix(size = 10.dp, color = mutedColor, animated = true)
+                } else {
+                    KettuIconView(icon = KettuIcon.Image, size = 18.dp, tint = mutedColor)
+                    Text(
+                        text = alt?.takeIf { it.isNotBlank() } ?: path,
+                        fontSize = 9.sp,
+                        color = mutedColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Renders freeform `elements` scaled proportionally from `slideSize` (`1280x720` or `960x720`). */
+@Composable
+private fun SlideElementsOverlay(
+    elements: List<SlideElement>,
+    slideSize: Pair<Double, Double>,
+    version: Int,
+    fetchFile: suspend (Int, String) -> ByteArray,
+    textColor: Color,
+    mutedColor: Color,
+    surfaceColor: Color,
+    lineColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier.clipToBounds()) {
+        val slideW = slideSize.first.coerceAtLeast(1.0).toFloat()
+        val slideH = slideSize.second.coerceAtLeast(1.0).toFloat()
+        val scaleX = maxWidth.value / slideW
+        val scaleY = maxHeight.value / slideH
+        val fontScale = min(scaleX, scaleY)
+
+        elements.forEach { el ->
+            val leftDp = (el.x.toFloat() * scaleX).dp
+            val topDp = (el.y.toFloat() * scaleY).dp
+            val widthDp = (el.w.toFloat() * scaleX).coerceAtLeast(2f).dp
+            val heightDp = (el.h.toFloat() * scaleY).coerceAtLeast(2f).dp
+            val boxMod = Modifier
+                .offset(x = leftDp, y = topDp)
+                .size(width = widthDp, height = heightDp)
+
+            when (el) {
+                is SlideElement.Shape -> {
+                    val fillColor = parseArtifactHexColor(el.fill)
+                    val strokeColor = parseArtifactHexColor(el.line)
+                    val isLine = el.shape.equals("line", ignoreCase = true)
+                    val isEllipse = el.shape.equals("ellipse", ignoreCase = true)
+                    val isRoundRect = el.shape.equals("round-rect", ignoreCase = true)
+                    val shape = when {
+                        isEllipse -> CircleShape
+                        isRoundRect -> RoundedCornerShape((12f * fontScale).coerceAtLeast(2f).dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
+                    if (isLine) {
+                        Box(
+                            modifier = boxMod.background(strokeColor ?: fillColor ?: lineColor),
+                        )
+                    } else {
+                        Box(
+                            modifier = boxMod
+                                .clip(shape)
+                                .then(if (fillColor != null) Modifier.background(fillColor) else Modifier)
+                                .then(
+                                    if (strokeColor != null) {
+                                        Modifier.border((1.5f * fontScale).coerceAtLeast(0.75f).dp, strokeColor, shape)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding((6f * fontScale).coerceAtLeast(2f).dp),
+                            contentAlignment = slideElementAlignment(el.align, el.valign, defaultCenter = true),
+                        ) {
+                            val label = el.text?.takeIf { it.isNotBlank() }
+                            if (label != null) {
+                                SlideElementTextBlock(
+                                    rawText = label,
+                                    bullets = el.bullets == true,
+                                    sizePx = el.size ?: 18.0,
+                                    fontScale = fontScale,
+                                    bold = el.bold == true,
+                                    italic = el.italic == true,
+                                    color = parseArtifactHexColor(el.color) ?: textColor,
+                                    align = el.align ?: "center",
+                                )
+                            }
+                        }
+                    }
+                }
+                is SlideElement.Text -> {
+                    val defaultSize = when (el.role) {
+                        "title" -> 42.0
+                        "subtitle" -> 22.0
+                        "caption" -> 14.0
+                        else -> 18.0
+                    }
+                    Box(
+                        modifier = boxMod,
+                        contentAlignment = slideElementAlignment(el.align, el.valign, defaultCenter = false),
+                    ) {
+                        SlideElementTextBlock(
+                            rawText = el.text,
+                            bullets = el.bullets == true,
+                            sizePx = el.size ?: defaultSize,
+                            fontScale = fontScale,
+                            bold = el.bold ?: (el.role == "title"),
+                            italic = el.italic == true,
+                            color = parseArtifactHexColor(el.color)
+                                ?: if (el.role == "subtitle" || el.role == "caption") mutedColor else textColor,
+                            align = el.align,
+                        )
+                    }
+                }
+                is SlideElement.Image -> {
+                    SlideArtifactImage(
+                        path = el.image,
+                        alt = el.alt,
+                        version = version,
+                        fetchFile = fetchFile,
+                        surfaceColor = surfaceColor,
+                        mutedColor = mutedColor,
+                        modifier = boxMod.clip(RoundedCornerShape((4f * fontScale).coerceAtLeast(1f).dp)),
+                    )
+                }
+                is SlideElement.Table -> {
+                    val cellFontSp = ((el.size ?: 14.0).toFloat() * fontScale).coerceIn(5.5f, 14f).sp
+                    Column(
+                        modifier = boxMod
+                            .clip(RoundedCornerShape(2.dp))
+                            .border(0.5.dp, lineColor),
+                    ) {
+                        el.rows.forEachIndexed { rowIdx, row ->
+                            if (rowIdx > 0) HorizontalDivider(color = lineColor, thickness = 0.5.dp)
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .background(if (rowIdx == 0) surfaceColor else Color.Transparent)
+                                    .padding(horizontal = 3.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                row.forEach { cell ->
+                                    Text(
+                                        text = cell,
+                                        fontSize = cellFontSp,
+                                        lineHeight = (cellFontSp.value * 1.15f).sp,
+                                        fontWeight = if (rowIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = textColor,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(horizontal = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun slideElementAlignment(align: String?, valign: String?, defaultCenter: Boolean): Alignment {
+    val h = align?.lowercase() ?: if (defaultCenter) "center" else "left"
+    val v = valign?.lowercase() ?: if (defaultCenter) "middle" else "top"
+    return when (v) {
+        "middle", "center" -> when (h) {
+            "center" -> Alignment.Center
+            "right" -> Alignment.CenterEnd
+            else -> Alignment.CenterStart
+        }
+        "bottom" -> when (h) {
+            "center" -> Alignment.BottomCenter
+            "right" -> Alignment.BottomEnd
+            else -> Alignment.BottomStart
+        }
+        else -> when (h) {
+            "center" -> Alignment.TopCenter
+            "right" -> Alignment.TopEnd
+            else -> Alignment.TopStart
+        }
+    }
+}
+
+@Composable
+private fun SlideElementTextBlock(
+    rawText: String,
+    bullets: Boolean,
+    sizePx: Double,
+    fontScale: Float,
+    bold: Boolean,
+    italic: Boolean,
+    color: Color,
+    align: String?,
+) {
+    val display = remember(rawText, bullets) {
+        if (!bullets) rawText
+        else rawText.lines().joinToString("\n") { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) "" else "• $trimmed"
+        }
+    }
+    val spSize = (sizePx.toFloat() * fontScale).coerceIn(6f, 34f)
+    val textAlign = when (align?.lowercase()) {
+        "center" -> TextAlign.Center
+        "right" -> TextAlign.End
+        else -> TextAlign.Start
+    }
+    Text(
+        text = display,
+        fontSize = spSize.sp,
+        lineHeight = (spSize * 1.25f).sp,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+        color = color,
+        textAlign = textAlign,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 // ============================================================================

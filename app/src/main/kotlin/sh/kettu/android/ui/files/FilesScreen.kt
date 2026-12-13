@@ -1431,6 +1431,9 @@ fun FileViewerScreen(
                 )
                 viewingImages = listOf(viewerImage) to 0
             }
+            is LinkTapDecision.OpenMediaFile -> {
+                app.showToast(KettuStrings.t("This file is outside the project."))
+            }
             is LinkTapDecision.OpenKettuUri -> {
                 app.handleIncomingUri(Uri.parse(decision.uri), preferredHostId = host.id)
             }
@@ -1962,7 +1965,7 @@ fun FileViewerScreen(
 
 /** Native Android media player for remote project video & audio files (supports landscape rotation & save/share). */
 @Composable
-private fun InlineMediaPlayer(
+internal fun InlineMediaPlayer(
     file: File,
     isAudio: Boolean,
     title: String,
