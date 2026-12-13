@@ -80,6 +80,9 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.composer.pickMode
 import sh.kettu.android.ui.files.buildHighlightedLines
 import sh.kettu.android.ui.main.SecondaryTopBar
+import sh.kettu.android.ui.swarm.SwarmMemberMark
+import sh.kettu.android.ui.swarm.SwarmMemberStatusIndicator
+import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.client.BackgroundTaskOutput
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.modelRequestRaw
@@ -100,6 +103,8 @@ import sh.kettu.kit.model.RequestsSystem
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SwarmMemberColorKey
+import sh.kettu.kit.model.deriveSwarmSidebarMembers
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.menuAgents
 import sh.kettu.kit.model.startValues
@@ -689,6 +694,18 @@ fun SubSessionsPanelScreen(
     }
     val userSubs = remember(children) { children.filter { it.origin != SessionOrigin.SUBAGENT } }
     val subAgents = remember(children) { children.filter { it.origin == SessionOrigin.SUBAGENT } }
+    val parentSummary = remember(hostUi.sessions, sessionRef.sessionId) {
+        hostUi.sessions.firstOrNull { it.id == sessionRef.sessionId }
+    }
+    val cachedSwarmSnapshot = SwarmUiCoordinator.cachedSnapshot(host.id, sessionRef.sessionId)
+    val swarmMemberBySessionId = remember(parentSummary, cachedSwarmSnapshot, subAgents) {
+        val hasSwarm = parentSummary?.swarm != null || cachedSwarmSnapshot != null
+        deriveSwarmSidebarMembers(
+            hasSwarm = hasSwarm,
+            snapshot = cachedSwarmSnapshot,
+            subagents = subAgents,
+        ).mapNotNull { member -> member.sessionId?.let { it to member } }.toMap()
+    }
     val waitingCount = remember(children) { children.count { it.permissionCount > 0 } }
     val runningCount = remember(children) {
         children.count { it.permissionCount == 0 && (it.status.isRunning || it.status == SessionStatus.STARTING) }
@@ -784,9 +801,12 @@ fun SubSessionsPanelScreen(
                         KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             subAgents.forEachIndexed { idx, s ->
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                                val swarmMember = swarmMemberBySessionId[s.id]
                                 SubSessionListRow(
                                     summary = s,
                                     isSubAgent = true,
+                                    swarmMemberName = swarmMember?.name,
+                                    swarmMemberColor = swarmMember?.colorKey,
                                     onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) },
                                 )
                             }
@@ -802,6 +822,8 @@ fun SubSessionsPanelScreen(
 private fun SubSessionListRow(
     summary: SessionSummary,
     isSubAgent: Boolean,
+    swarmMemberName: String? = null,
+    swarmMemberColor: SwarmMemberColorKey? = null,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -817,7 +839,13 @@ private fun SubSessionListRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        if (isSubAgent) {
+        if (swarmMemberName != null && swarmMemberColor != null) {
+            SwarmMemberMark(
+                name = swarmMemberName,
+                colorKey = swarmMemberColor,
+                size = 24.dp,
+            )
+        } else if (isSubAgent) {
             Box(
                 modifier = Modifier
                     .size(30.dp)
@@ -833,7 +861,7 @@ private fun SubSessionListRow(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = summary.title?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Untitled session"),
+                text = swarmMemberName ?: summary.title?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Untitled session"),
                 style = KettuType.rowTitle,
                 color = colors.ink,
                 maxLines = 1,
@@ -859,11 +887,18 @@ private fun SubSessionListRow(
             )
         }
 
-        when {
-            waiting -> AttentionDot()
-            running -> DotMatrix(size = 14.dp, color = colors.fox)
-            summary.status == SessionStatus.FAILED -> KettuIconView(icon = KettuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
-            else -> KettuIconView(icon = KettuIcon.CheckCircle, size = 16.dp, tint = colors.ok)
+        if (swarmMemberName != null) {
+            SwarmMemberStatusIndicator(
+                working = running && !waiting,
+                needsYou = waiting,
+            )
+        } else {
+            when {
+                waiting -> AttentionDot()
+                running -> DotMatrix(size = 14.dp, color = colors.fox)
+                summary.status == SessionStatus.FAILED -> KettuIconView(icon = KettuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
+                else -> KettuIconView(icon = KettuIcon.CheckCircle, size = 16.dp, tint = colors.ok)
+            }
         }
     }
 }

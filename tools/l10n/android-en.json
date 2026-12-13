@@ -1,8 +1,12 @@
 {
+  "%d need you (swarm)": "%d need you",
+  "%d needs you (swarm)": "%d needs you",
+  "%d running (swarm)": "%d running",
   "Active (tasks)": "Active",
   "Ask (permission)": "Ask",
   "Bot task": "Task",
   "Certificate pinned": "Pinned",
+  "Channel (swarm)": "Channel",
   "Clean (git)": "Clean",
   "Code (theme)": "Code",
   "Current (branch)": "Current",
@@ -11,6 +15,7 @@
   "Home (button)": "Home",
   "Load (action)": "Load",
   "Needs confirm (tag)": "Confirm",
+  "Needs you (swarm)": "Needs you",
   "New (added)": "New",
   "New (create)": "New",
   "Now (axis)": "Now",
@@ -18,6 +23,7 @@
   "Permissions (inbox)": "Permissions",
   "Pinned model": "Pinned",
   "Plan limit: Full": "Full",
+  "Post (swarm)": "Post",
   "Question (inbox)": "Question",
   "Questions (inbox)": "Questions",
   "Read (mark read)": "Read",
@@ -40,5 +46,6 @@
   "System (Bot settings)": "System",
   "Task notes": "Notes",
   "Testing connection…": "Testing…",
+  "to (swarm)": "to",
   "Up (folder)": "Up"
 }
