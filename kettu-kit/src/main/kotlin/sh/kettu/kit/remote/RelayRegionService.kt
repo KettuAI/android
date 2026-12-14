@@ -233,7 +233,7 @@ data class RelayStats(
 
     companion object {
         const val MAX_SAMPLES: Int = 500
-        const val MAX_REGIONS: Int = 16
+        const val MAX_REGIONS: Int = 48
         private val DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 
         fun localDay(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
@@ -243,6 +243,32 @@ data class RelayStats(
             Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate().minusDays(1).format(DAY_FORMATTER)
     }
 }
+
+/** Cloud relay tier classification for a non-self-hosted Kettu relay origin. */
+enum class CloudRelayTier {
+    /** Paid Official Relay tier (Pro; permitted for Remote Desktop). */
+    OFFICIAL,
+
+    /** Free Community Sponsored Pool tier (blocked for Remote Desktop). */
+    COMMUNITY,
+
+    /** Primary fallback main relay (blocked for Remote Desktop). */
+    MAIN,
+}
+
+/** Resolved effective relay routing policy combining host policy and per-host client override. */
+data class EffectiveRelayPolicy(
+    val mode: RelayRoutingMode,
+    val order: List<String>,
+    val hasHostPolicy: Boolean,
+)
+
+/** Relay candidates and routing mode selected for dialing an independent Data Lane. */
+data class DataLaneRelaySelection(
+    val endpoints: List<RelayEndpoint>,
+    val mode: RelayRoutingMode,
+    val excludedBlockedRelay: Boolean,
+)
 
 /**
  * 中继区域调度与测速服务（对照 iOS `Remote/RelayRegionService.swift`）：
@@ -393,6 +419,11 @@ class RelayRegionService(
 
     private data class TimedSample(val rtt: Int?, val atMs: Long)
     private data class VerifiedForward(val list: RegionList, val stateChanged: Boolean)
+    private data class HostOwnLiveState(
+        val owns: List<RelayOwnEntry>,
+        val groups: List<RelayGroup>? = null,
+        val policy: RelayPolicy? = null,
+    )
 
     private val mutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -413,7 +444,7 @@ class RelayRegionService(
     private val ownTimes = HashMap<String, TimedSample>()
     private val measuringOwn = HashSet<String>()
     private val hosts = HashMap<String, List<HostLegRegion>>()
-    private val hostOwn = HashMap<String, Pair<OwnRelayEndpoint, Int?>>()
+    private val hostOwnState = HashMap<String, HostOwnLiveState>()
     private val drainedUntilMs = HashMap<String, Long>()
     // Per-origin recent connection failure timestamps retained up to 15 minutes.
     private val regionFailures = HashMap<String, MutableList<Long>>()
@@ -425,6 +456,10 @@ class RelayRegionService(
     private val verifiedForwardedLists = ArrayList<RegionList>()
     // Thread-safe mirror of verified official regional origins for synchronous checks (e.g. onKettuRelay).
     private val knownOfficialOrigins = ConcurrentHashMap.newKeySet<String>()
+    // Thread-safe mirror of verified region cloud groups (`official` vs `community`) for synchronous routing checks.
+    private val knownRegionGroups = ConcurrentHashMap<String, RelayGroup>()
+    // Thread-safe mirror of per-host live own-relay state for synchronous routing/failback checks.
+    private val hostOwnSnapshot = ConcurrentHashMap<String, HostOwnLiveState>()
     @Volatile
     private var preference: RelayPreference = initialPreference
     private var active: Boolean = false
@@ -558,6 +593,166 @@ class RelayRegionService(
         return normalized in knownOfficialOrigins
     }
 
+    /**
+     * Synchronously classifies a cloud relay origin into [CloudRelayTier.MAIN],
+     * [CloudRelayTier.OFFICIAL], or [CloudRelayTier.COMMUNITY] (defaulting to COMMUNITY when omitted).
+     */
+    fun cloudRelayTier(origin: String): CloudRelayTier {
+        val normalized = Relay.origin(origin) ?: origin
+        val normalizedMain = Relay.origin(main) ?: main
+        if (normalized == normalizedMain) return CloudRelayTier.MAIN
+        return when (knownRegionGroups[normalized]) {
+            RelayGroup.OFFICIAL -> CloudRelayTier.OFFICIAL
+            RelayGroup.COMMUNITY, null -> CloudRelayTier.COMMUNITY
+        }
+    }
+
+    /** Synchronously resolves the effective routing policy for [hostId] combining host policy and per-host override. */
+    fun resolveEffectivePolicy(
+        hostId: String?,
+        hostRelay: HostRelay?,
+        routePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
+    ): EffectiveRelayPolicy {
+        val live = hostId?.let { hostOwnSnapshot[it] }
+        val hostPolicy = live?.policy ?: hostRelay?.policy
+        val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
+        val owns = resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial)
+        val ownById = owns.mapNotNull { ep -> ep.id?.let { it to ep.url } }.toMap()
+        val defaultOrder = buildList {
+            for (rawSlot in hostPolicy?.order.orEmpty()) {
+                val canonical = when {
+                    rawSlot == "official" || rawSlot == "community" -> rawSlot
+                    rawSlot.startsWith("own:") -> {
+                        val ref = rawSlot.removePrefix("own:")
+                        val mappedUrl = ownById[ref] ?: Relay.origin(ref) ?: ref
+                        "own:$mappedUrl"
+                    }
+                    ownById.containsKey(rawSlot) -> "own:${ownById[rawSlot]}"
+                    else -> rawSlot
+                }
+                if (canonical !in this) add(canonical)
+            }
+            for (own in owns) {
+                val slot = "own:${own.url}"
+                if (slot !in this) add(slot)
+            }
+            if ("official" !in this) add("official")
+            if ("community" !in this) add("community")
+        }
+        return when (routePreference) {
+            HostRelayPreference.AUTO -> EffectiveRelayPolicy(
+                mode = RelayRoutingMode.AUTO,
+                order = defaultOrder,
+                hasHostPolicy = hostPolicy != null,
+            )
+            HostRelayPreference.PREFER_OFFICIAL -> EffectiveRelayPolicy(
+                mode = RelayRoutingMode.PRIORITY,
+                order = listOf("official") + defaultOrder.filter { it != "official" },
+                hasHostPolicy = true,
+            )
+            HostRelayPreference.PREFER_COMMUNITY -> EffectiveRelayPolicy(
+                mode = RelayRoutingMode.PRIORITY,
+                order = listOf("community") + defaultOrder.filter { it != "community" },
+                hasHostPolicy = true,
+            )
+            is HostRelayPreference.PreferOwn -> {
+                val targetSlot = "own:${Relay.origin(routePreference.origin) ?: routePreference.origin}"
+                EffectiveRelayPolicy(
+                    mode = RelayRoutingMode.PRIORITY,
+                    order = listOf(targetSlot) + defaultOrder.filter { it != targetSlot },
+                    hasHostPolicy = true,
+                )
+            }
+            HostRelayPreference.OWN -> {
+                val ownSlots = owns.map { "own:${it.url}" }
+                val rest = defaultOrder.filter { !it.startsWith("own:") }
+                EffectiveRelayPolicy(
+                    mode = RelayRoutingMode.PRIORITY,
+                    order = ownSlots + rest,
+                    hasHostPolicy = true,
+                )
+            }
+            HostRelayPreference.OFFICIAL -> {
+                val cloudSlots = defaultOrder.filter { it == "official" || it == "community" }
+                val rest = defaultOrder.filter { it != "official" && it != "community" }
+                EffectiveRelayPolicy(
+                    mode = RelayRoutingMode.PRIORITY,
+                    order = cloudSlots + rest,
+                    hasHostPolicy = true,
+                )
+            }
+            HostRelayPreference.FOLLOW -> {
+                if (hostPolicy != null) {
+                    EffectiveRelayPolicy(
+                        mode = hostPolicy.mode,
+                        order = defaultOrder,
+                        hasHostPolicy = true,
+                    )
+                } else {
+                    EffectiveRelayPolicy(
+                        mode = RelayRoutingMode.AUTO,
+                        order = defaultOrder,
+                        hasHostPolicy = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Synchronously computes the 0-based priority tier index for [origin] under the host's effective
+     * policy, or null when the effective routing mode is [RelayRoutingMode.AUTO].
+     */
+    fun relayTierFor(
+        hostId: String?,
+        hostRelay: HostRelay?,
+        routePreference: HostRelayPreference,
+        origin: String,
+        isOwn: Boolean,
+    ): Int? {
+        val effective = resolveEffectivePolicy(hostId, hostRelay, routePreference)
+        if (effective.mode != RelayRoutingMode.PRIORITY) return null
+        return slotTierIndex(origin = origin, isOwn = isOwn, order = effective.order)
+    }
+
+    /** Returns live own-relay connection status advertised by the host in `relay.own`, or null if unknown. */
+    fun ownRelayConnected(hostId: String, origin: String): Boolean? {
+        val normalized = Relay.origin(origin) ?: origin
+        return hostOwnSnapshot[hostId]?.owns?.firstOrNull { it.url == normalized }?.connected
+    }
+
+    private fun slotTierIndex(origin: String, isOwn: Boolean, order: List<String>): Int {
+        val normalized = Relay.origin(origin) ?: origin
+        if (isOwn) {
+            val idx = order.indexOf("own:$normalized")
+            return if (idx >= 0) idx else order.size
+        }
+        val slot = when (cloudRelayTier(normalized)) {
+            CloudRelayTier.OFFICIAL -> "official"
+            CloudRelayTier.COMMUNITY, CloudRelayTier.MAIN -> "community"
+        }
+        val idx = order.indexOf(slot)
+        return if (idx >= 0) idx else order.size
+    }
+
+    private fun resolvedOwnEndpointsSync(
+        hostId: String?,
+        hostRelay: HostRelay?,
+        isOfficial: (String) -> Boolean,
+    ): List<OwnRelayEndpoint> {
+        if (hostRelay != null) {
+            return hostRelay.ownEndpoints(main, isOfficial)
+        }
+        val live = hostId?.let { hostOwnSnapshot[it] }
+        if (live != null && live.owns.isNotEmpty()) {
+            return live.owns
+                .filter { !isOfficial(it.url) }
+                .take(Relay.MAX_ENABLED_OWN_RELAYS)
+                .map { it.toEndpoint() }
+        }
+        return emptyList()
+    }
+
     /** Returns all known verified official relay origins (including primary main and bare-IP regional nodes). */
     suspend fun officialOrigins(): Set<String> = mutex.withLock {
         val set = LinkedHashSet<String>(knownByOrigin.size + 1)
@@ -607,12 +802,14 @@ class RelayRegionService(
             for (ep in endpoints) {
                 val origin = Relay.origin(ep.url) ?: ep.url
                 if (isOfficialOriginLocked(origin)) continue
-                next[origin] = OwnRelayEndpoint(url = origin, pin = ep.pin)
+                next[origin] = ep.copy(url = origin)
             }
-            for ((_, pair) in hostOwn) {
-                val origin = pair.first.url
-                if (!isOfficialOriginLocked(origin) && origin !in next) {
-                    next[origin] = pair.first
+            for ((_, state) in hostOwnState) {
+                for (entry in state.owns) {
+                    val origin = entry.url
+                    if (!isOfficialOriginLocked(origin) && origin !in next) {
+                        next[origin] = entry.toEndpoint()
+                    }
                 }
             }
             val relaysChanged = ownRelays != next
@@ -630,14 +827,17 @@ class RelayRegionService(
     suspend fun removeHost(hostId: String) {
         val changed = mutex.withLock {
             val removedRegions = hosts.remove(hostId) != null
-            val removedOwn = hostOwn.remove(hostId)
+            val removedOwn = hostOwnState.remove(hostId)
+            hostOwnSnapshot.remove(hostId)
             var stateChanged = removedRegions || removedOwn != null
             if (removedOwn != null) {
-                val origin = removedOwn.first.url
-                val stillReferenced = hostOwn.values.any { it.first.url == origin }
-                if (!stillReferenced) {
-                    if (ownRelays.remove(origin) != null) stateChanged = true
-                    if (ownTimes.remove(origin) != null) stateChanged = true
+                for (entry in removedOwn.owns) {
+                    val origin = entry.url
+                    val stillReferenced = hostOwnState.values.any { state -> state.owns.any { it.url == origin } }
+                    if (!stillReferenced) {
+                        if (ownRelays.remove(origin) != null) stateChanged = true
+                        if (ownTimes.remove(origin) != null) stateChanged = true
+                    }
                 }
             }
             stateChanged
@@ -678,29 +878,43 @@ class RelayRegionService(
         if (changed) emitChanged()
     }
 
-    /** Updates a host's active own relay and host-side leg RTT from a `relay.own` message. */
+    /** Updates a host's active own relay(s), groups, policy, and host-side leg RTTs from a `relay.own` message. */
     suspend fun hostOwnRelay(hostId: String, message: RelayOwnMessage) {
-        val own = message.own
-        if (own == null) {
-            val removed = mutex.withLock { hostOwn.remove(hostId) != null }
+        val rawEntries = message.resolvedEntries()
+        val hasMultiMetadata = message.groups != null || message.policy != null
+        if (rawEntries.isEmpty() && !hasMultiMetadata) {
+            val removed = mutex.withLock {
+                hostOwnSnapshot.remove(hostId)
+                hostOwnState.remove(hostId) != null
+            }
             if (removed) emitChanged()
             return
         }
-        val normalizedUrl = Relay.origin(own.url) ?: own.url
-        val normalizedOwn = OwnRelayEndpoint(url = normalizedUrl, pin = own.pin)
-        val (accepted, changed) = mutex.withLock {
-            if (isOfficialOriginLocked(normalizedUrl)) {
-                return@withLock false to false
+        val (toMeasure, changed) = mutex.withLock {
+            val normalizedEntries = ArrayList<RelayOwnEntry>(rawEntries.size)
+            for (entry in rawEntries) {
+                if (normalizedEntries.size >= Relay.MAX_ENABLED_OWN_RELAYS) break
+                val normalizedUrl = Relay.origin(entry.url) ?: entry.url
+                if (isOfficialOriginLocked(normalizedUrl)) continue
+                if (normalizedEntries.any { it.url == normalizedUrl }) continue
+                val cleanEntry = entry.copy(url = normalizedUrl)
+                normalizedEntries.add(cleanEntry)
+                ownRelays[normalizedUrl] = cleanEntry.toEndpoint()
             }
-            val before = hostOwn[hostId]
-            val nextPair = normalizedOwn to message.hostRtt
-            hostOwn[hostId] = nextPair
-            ownRelays[normalizedUrl] = normalizedOwn
-            true to (before != nextPair)
+            val nextState = HostOwnLiveState(
+                owns = normalizedEntries,
+                groups = message.groups,
+                policy = message.policy,
+            )
+            val before = hostOwnState[hostId]
+            hostOwnState[hostId] = nextState
+            hostOwnSnapshot[hostId] = nextState
+            normalizedEntries.map { it.toEndpoint() } to (before != nextState)
         }
-        if (!accepted) return
         if (changed) emitChanged()
-        measureOwn(listOf(normalizedOwn))
+        if (toMeasure.isNotEmpty()) {
+            measureOwn(toMeasure)
+        }
     }
 
     /** Forces immediate measurement of official regions (when active) and registered own relays. */
@@ -982,50 +1196,71 @@ class RelayRegionService(
     }
 
     /**
-     * Returns combined endpoints to try for `hostId` in priority order, blending official regions
-     * and owner-hosted relays under per-host [routePreference], global preference (when healthy),
-     * composite stability score, failure cooldowns, and drain status.
-     * When [includeFastestRegions] is true (used during QR/link pairing), the top cached active official
-     * regions by stability score (including pinned bare-IP nodes) are raced alongside the pairing code's relay URLs.
+     * Returns combined endpoints to try for `hostId` in effective routing order, blending official
+     * relays, community pool relays, and 0..5 owner-hosted relays under host policy + per-host
+     * [routePreference], global preference (when healthy), composite stability score, failure
+     * cooldowns, and drain status.
      */
     suspend fun rankedEndpoints(
         hostId: String,
         hostRelay: HostRelay,
         includeOfficial: Boolean,
         excluding: String? = null,
-        routePreference: HostRelayPreference = HostRelayPreference.AUTO,
+        routePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
         includeFastestRegions: Boolean = false,
     ): List<RelayEndpoint> {
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
-        val ownInfo = hostRelay.ownEndpoint(main, isOfficial)
-        val hasOfficialConfigured = !hostRelay.isOwn(main, isOfficial)
-        val effectiveIncludeOfficial = when (routePreference) {
-            HostRelayPreference.OWN -> ownInfo == null && includeOfficial && hasOfficialConfigured
-            HostRelayPreference.OFFICIAL, HostRelayPreference.AUTO -> includeOfficial && hasOfficialConfigured
+        val live = hostOwnSnapshot[hostId]
+        val activeGroups = live?.groups ?: hostRelay.groups
+        val ownList = resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial)
+        val hasCloudConfigured = if (activeGroups != null) {
+            activeGroups.isNotEmpty()
+        } else {
+            !hostRelay.isOwn(main, isOfficial)
         }
-        val effectiveIncludeOwn = when (routePreference) {
-            HostRelayPreference.OFFICIAL -> ownInfo != null && !hasOfficialConfigured
-            HostRelayPreference.OWN, HostRelayPreference.AUTO -> ownInfo != null
+        val tokenGroups = mutex.withLock { relay?.relayGroups }
+
+        fun cloudGroupPermitted(origin: String): Boolean {
+            val tier = cloudRelayTier(origin)
+            if (activeGroups != null) {
+                val allowedByHost = when (tier) {
+                    CloudRelayTier.OFFICIAL -> RelayGroup.OFFICIAL in activeGroups
+                    CloudRelayTier.COMMUNITY, CloudRelayTier.MAIN -> RelayGroup.COMMUNITY in activeGroups
+                }
+                if (!allowedByHost) return false
+            }
+            if (tokenGroups != null && tier == CloudRelayTier.OFFICIAL && RelayGroup.OFFICIAL !in tokenGroups) {
+                return false
+            }
+            return true
         }
 
-        val official = if (effectiveIncludeOfficial) {
-            val rankedOfficial = (ranked(hostId) ?: emptyList()).filter { it.origin != excluding }
+        val official = if (includeOfficial && hasCloudConfigured) {
+            val rankedOfficial = (ranked(hostId) ?: emptyList())
+                .filter { it.origin != excluding && cloudGroupPermitted(it.origin) }
             val result = rankedOfficial.map { it.endpoint }.toMutableList()
-            if (includeFastestRegions && hostRelay.officialUrls(main, isOfficial).isNotEmpty()) {
+            if (includeFastestRegions && (hostRelay.officialUrls(main, isOfficial).isNotEmpty() || activeGroups != null)) {
                 for (region in fastestActiveRegions(limit = PAIRING_FASTEST_REGIONS, excluding = excluding)) {
-                    if (result.none { it.origin == region.origin }) {
+                    if (cloudGroupPermitted(region.origin) && result.none { it.origin == region.origin }) {
                         result.add(region.endpoint)
                     }
                 }
             }
-            val named = Relay.relays(hostRelay, main, null).filter { it != excluding }
+            val named = Relay.relays(hostRelay, main, null)
+                .filter { it != excluding && cloudGroupPermitted(it) }
             for (origin in allowed(named)) {
                 if (result.none { it.origin == origin }) {
+                    val tier = cloudRelayTier(origin)
                     result.add(
                         RelayEndpoint(
                             origin = origin,
                             pin = pinForOrigin(origin),
                             penaltyMs = regionPenalty(origin),
+                            group = when (tier) {
+                                CloudRelayTier.OFFICIAL -> RelayGroup.OFFICIAL
+                                CloudRelayTier.COMMUNITY -> RelayGroup.COMMUNITY
+                                CloudRelayTier.MAIN -> null
+                            },
                         ),
                     )
                 }
@@ -1035,98 +1270,269 @@ class RelayRegionService(
             emptyList()
         }
 
-        val ownEndpoint = if (effectiveIncludeOwn) {
-            ownInfo?.takeIf { it.url != excluding }?.let {
-                RelayEndpoint(origin = it.url, pin = it.pin, sendsToken = false)
-            }
-        } else {
-            null
-        }
+        val ownEndpoints = ownList
+            .filter { it.url != excluding }
+            .map { RelayEndpoint(origin = it.url, pin = it.pin, sendsToken = false) }
 
-        val candidates = ArrayList<RelayEndpoint>(official.size + 1)
+        val candidates = ArrayList<RelayEndpoint>(official.size + ownEndpoints.size)
         candidates.addAll(official)
-        if (ownEndpoint != null && candidates.none { it.origin == ownEndpoint.origin }) {
-            candidates.add(ownEndpoint)
+        for (ownEp in ownEndpoints) {
+            if (candidates.none { it.origin == ownEp.origin }) {
+                candidates.add(ownEp)
+            }
         }
-        if (candidates.size <= 1) return candidates
+        if (candidates.isEmpty()) return emptyList()
 
-        return mutex.withLock {
-            val now = nowMs()
-            fun tier(ep: RelayEndpoint): Int = when {
-                isDrainedLocked(ep.origin, now) -> 2
-                isCoolingDownLocked(ep.origin, now) -> 1
-                else -> 0
+        val effective = resolveEffectivePolicy(hostId, hostRelay, routePreference)
+        return orderEndpointsLocked(
+            hostId = hostId,
+            candidates = candidates,
+            effective = effective,
+        )
+    }
+
+    /**
+     * Builds ordered relay endpoints for an independent Data Lane honoring [policy]
+     * (`NO_COMMUNITY` for Remote Desktop allows own + paid official relays ONLY and strictly
+     * excludes community-relay & main-relay; `NO_OFFICIAL` allows own relays ONLY).
+     */
+    suspend fun rankedDataLaneEndpoints(
+        hostId: String,
+        hostRelay: HostRelay,
+        includeOfficial: Boolean,
+        policy: DataLaneRelayPolicy,
+        routePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
+    ): DataLaneRelaySelection {
+        val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
+        val live = hostOwnSnapshot[hostId]
+        val activeGroups = live?.groups ?: hostRelay.groups
+        val ownList = resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial)
+        val hasCloudConfigured = if (activeGroups != null) {
+            activeGroups.isNotEmpty()
+        } else {
+            !hostRelay.isOwn(main, isOfficial)
+        }
+        val allowOfficialGroup = policy != DataLaneRelayPolicy.NO_OFFICIAL
+        val allowCommunityGroup = policy == DataLaneRelayPolicy.ANY || policy == DataLaneRelayPolicy.NO_MAIN
+        val allowMainRelay = policy == DataLaneRelayPolicy.ANY
+        val tokenGroups = mutex.withLock { relay?.relayGroups }
+
+        var excludedBlockedRelay = false
+        val cloudCandidates = ArrayList<RelayEndpoint>()
+        val seenCloud = HashSet<String>()
+
+        if (hasCloudConfigured && !allowOfficialGroup) {
+            excludedBlockedRelay = true
+        } else if (includeOfficial && hasCloudConfigured) {
+            fun considerCloud(origin: String, pin: String?, penaltyMs: Int) {
+                val norm = Relay.origin(origin) ?: origin
+                if (norm in seenCloud) return
+                val tier = cloudRelayTier(norm)
+                if (activeGroups != null) {
+                    val hostAllows = when (tier) {
+                        CloudRelayTier.OFFICIAL -> RelayGroup.OFFICIAL in activeGroups
+                        CloudRelayTier.COMMUNITY, CloudRelayTier.MAIN -> RelayGroup.COMMUNITY in activeGroups
+                    }
+                    if (!hostAllows) return
+                }
+                if (tokenGroups != null && tier == CloudRelayTier.OFFICIAL && RelayGroup.OFFICIAL !in tokenGroups) {
+                    return
+                }
+                when (tier) {
+                    CloudRelayTier.MAIN -> {
+                        if (!allowMainRelay) {
+                            if (policy == DataLaneRelayPolicy.NO_COMMUNITY || policy == DataLaneRelayPolicy.NO_OFFICIAL) {
+                                excludedBlockedRelay = true
+                            }
+                            return
+                        }
+                    }
+                    CloudRelayTier.COMMUNITY -> {
+                        if (!allowCommunityGroup) {
+                            excludedBlockedRelay = true
+                            return
+                        }
+                    }
+                    CloudRelayTier.OFFICIAL -> {
+                        if (!allowOfficialGroup) {
+                            excludedBlockedRelay = true
+                            return
+                        }
+                    }
+                }
+                seenCloud.add(norm)
+                cloudCandidates.add(
+                    RelayEndpoint(
+                        origin = norm,
+                        pin = pin,
+                        sendsToken = true,
+                        penaltyMs = penaltyMs,
+                        group = when (tier) {
+                            CloudRelayTier.OFFICIAL -> RelayGroup.OFFICIAL
+                            CloudRelayTier.COMMUNITY -> RelayGroup.COMMUNITY
+                            CloudRelayTier.MAIN -> null
+                        },
+                    ),
+                )
             }
 
-            fun scores(ep: RelayEndpoint): Triple<Double?, Double?, Double> {
-                val penalty = if (ep.sendsToken) {
-                    maxOf(0, verifiedRegionLocked(ep.origin)?.penaltyMs ?: ep.penaltyMs).toDouble()
-                } else {
-                    0.0
-                }
-                val failPenalty = PathTimes.failurePenalty(recentFailureCountLocked(ep.origin, now))
-                val device: Int?
-                val full: Int?
-                if (!ep.sendsToken) {
-                    device = ownTimes[ep.origin]?.rtt
-                    val pushed = hostOwn[hostId]?.takeIf { it.first.url == ep.origin }?.second
-                    full = if (device != null && pushed != null) device + pushed else null
-                } else {
-                    device = times[ep.origin]?.rtt
-                    val hostLeg = hosts[hostId]?.firstOrNull { it.region.origin == ep.origin }?.hostRtt
-                    full = if (device != null && hostLeg != null) device + hostLeg else null
-                }
-                val fullScore = full?.let { PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty }
-                val deviceScore = device?.let { PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty }
-                return Triple(fullScore, deviceScore, penalty + failPenalty)
+            val rankedOfficial = ranked(hostId) ?: emptyList()
+            for (r in rankedOfficial.filter { it.bulk }) {
+                considerCloud(r.origin, r.pin, r.penaltyMs)
             }
+            for (r in rankedOfficial.filter { !it.bulk }) {
+                considerCloud(r.origin, r.pin, r.penaltyMs)
+            }
+            val named = Relay.relays(hostRelay, main, null)
+            for (origin in allowed(named)) {
+                considerCloud(origin, pinForOrigin(origin), regionPenalty(origin))
+            }
+        }
 
-            val orderedAuto = candidates.withIndex().sortedWith { lhs, rhs ->
-                val lt = tier(lhs.value)
-                val rt = tier(rhs.value)
-                if (lt != rt) return@sortedWith lt.compareTo(rt)
-                val (laFull, laDev, laUnknown) = scores(lhs.value)
-                val (rbFull, rbDev, rbUnknown) = scores(rhs.value)
-                when {
-                    laFull != null && rbFull != null && laFull != rbFull -> laFull.compareTo(rbFull)
-                    laFull == null && rbFull != null -> 1
-                    laFull != null && rbFull == null -> -1
-                    laDev != null && rbDev != null && laDev != rbDev -> laDev.compareTo(rbDev)
-                    laDev == null && rbDev != null -> 1
-                    laDev != null && rbDev == null -> -1
-                    laUnknown != rbUnknown -> laUnknown.compareTo(rbUnknown)
-                    else -> lhs.index.compareTo(rhs.index)
-                }
-            }.map { it.value }
+        val ownCandidates = ownList.map { own ->
+            RelayEndpoint(origin = own.url, pin = own.pin, sendsToken = false)
+        }
+        val combined = ArrayList<RelayEndpoint>(cloudCandidates.size + ownCandidates.size)
+        combined.addAll(cloudCandidates)
+        for (ownEp in ownCandidates) {
+            if (combined.none { it.origin == ownEp.origin }) combined.add(ownEp)
+        }
+        val effective = resolveEffectivePolicy(hostId, hostRelay, routePreference)
+        val ordered = if (combined.isEmpty()) {
+            emptyList()
+        } else {
+            orderEndpointsLocked(hostId = hostId, candidates = combined, effective = effective)
+        }
+        return DataLaneRelaySelection(
+            endpoints = ordered,
+            mode = effective.mode,
+            excludedBlockedRelay = excludedBlockedRelay,
+        )
+    }
 
-            when (val pref = preference) {
-                RelayPreference.Automatic -> orderedAuto
-                is RelayPreference.Own -> {
-                    val idx = orderedAuto.indexOfFirst { !it.sendsToken && it.origin == pref.origin && tier(it) == 0 }
-                    if (idx > 0) {
-                        val copy = orderedAuto.toMutableList()
-                        val chosen = copy.removeAt(idx)
-                        copy.add(0, chosen)
-                        copy
-                    } else {
-                        orderedAuto
-                    }
+    private suspend fun orderEndpointsLocked(
+        hostId: String,
+        candidates: List<RelayEndpoint>,
+        effective: EffectiveRelayPolicy,
+    ): List<RelayEndpoint> = mutex.withLock {
+        val now = nowMs()
+        val normalizedMain = Relay.origin(main) ?: main
+        val liveOwns = hostOwnState[hostId]?.owns.orEmpty()
+
+        fun healthTier(ep: RelayEndpoint): Int = when {
+            isDrainedLocked(ep.origin, now) -> 2
+            isCoolingDownLocked(ep.origin, now) -> 1
+            else -> 0
+        }
+
+        fun scores(ep: RelayEndpoint): Triple<Double?, Double?, Double> {
+            val penalty = if (ep.sendsToken) {
+                maxOf(0, verifiedRegionLocked(ep.origin)?.penaltyMs ?: ep.penaltyMs).toDouble()
+            } else {
+                0.0
+            }
+            val failPenalty = PathTimes.failurePenalty(recentFailureCountLocked(ep.origin, now))
+            val device: Int?
+            val full: Int?
+            if (!ep.sendsToken) {
+                device = ownTimes[ep.origin]?.rtt
+                val pushed = liveOwns.firstOrNull { it.url == ep.origin }?.rtt
+                full = if (device != null && pushed != null) device + pushed else null
+            } else {
+                device = times[ep.origin]?.rtt
+                val hostLeg = hosts[hostId]?.firstOrNull { it.region.origin == ep.origin }?.hostRtt
+                full = if (device != null && hostLeg != null) device + hostLeg else null
+            }
+            val fullScore = full?.let { PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty }
+            val deviceScore = device?.let { PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty }
+            return Triple(fullScore, deviceScore, penalty + failPenalty)
+        }
+
+        fun compareHealthAndScore(lhsIdx: Int, lhs: RelayEndpoint, rhsIdx: Int, rhs: RelayEndpoint): Int {
+            val lt = healthTier(lhs)
+            val rt = healthTier(rhs)
+            if (lt != rt) return lt.compareTo(rt)
+            val (laFull, laDev, laUnknown) = scores(lhs)
+            val (rbFull, rbDev, rbUnknown) = scores(rhs)
+            return when {
+                laFull != null && rbFull != null && laFull != rbFull -> laFull.compareTo(rbFull)
+                laFull == null && rbFull != null -> 1
+                laFull != null && rbFull == null -> -1
+                laDev != null && rbDev != null && laDev != rbDev -> laDev.compareTo(rbDev)
+                laDev == null && rbDev != null -> 1
+                laDev != null && rbDev == null -> -1
+                laUnknown != rbUnknown -> laUnknown.compareTo(rbUnknown)
+                else -> lhsIdx.compareTo(rhsIdx)
+            }
+        }
+
+        if (effective.mode == RelayRoutingMode.PRIORITY) {
+            val pref = preference
+            val preferredOfficialOrigin = if (pref is RelayPreference.Official) {
+                officialOriginLocked(pref.id)?.let { Relay.origin(it) ?: it }
+            } else {
+                null
+            }
+            return@withLock candidates.withIndex().map { (idx, ep) ->
+                val isOwn = !ep.sendsToken
+                val hTier = healthTier(ep)
+                val slotTier = slotTierIndex(ep.origin, isOwn = isOwn, order = effective.order)
+                val isMain = !isOwn && (Relay.origin(ep.origin) ?: ep.origin) == normalizedMain
+                Triple(idx, ep.copy(tier = slotTier, coolingDown = hTier > 0), Pair(hTier, isMain))
+            }.sortedWith { a, b ->
+                val aHealth = a.third.first
+                val bHealth = b.third.first
+                if (aHealth != bHealth) return@sortedWith aHealth.compareTo(bHealth)
+                val aSlot = a.second.tier ?: Int.MAX_VALUE
+                val bSlot = b.second.tier ?: Int.MAX_VALUE
+                if (aSlot != bSlot) return@sortedWith aSlot.compareTo(bSlot)
+                if (preferredOfficialOrigin != null && a.second.sendsToken && b.second.sendsToken) {
+                    val aMatch = (Relay.origin(a.second.origin) ?: a.second.origin) == preferredOfficialOrigin
+                    val bMatch = (Relay.origin(b.second.origin) ?: b.second.origin) == preferredOfficialOrigin
+                    if (aMatch != bMatch) return@sortedWith if (aMatch) -1 else 1
                 }
-                is RelayPreference.Official -> {
-                    val targetOrigin = officialOriginLocked(pref.id)
-                    val idx = if (targetOrigin != null) {
-                        orderedAuto.indexOfFirst { it.sendsToken && it.origin == targetOrigin && tier(it) == 0 }
-                    } else {
-                        orderedAuto.indexOfFirst { it.sendsToken && Relay.region(it.origin, main) == pref.id && tier(it) == 0 }
-                    }
-                    if (idx > 0) {
-                        val copy = orderedAuto.toMutableList()
-                        val chosen = copy.removeAt(idx)
-                        copy.add(0, chosen)
-                        copy
-                    } else {
-                        orderedAuto
-                    }
+                val aMain = a.third.second
+                val bMain = b.third.second
+                if (a.second.sendsToken && b.second.sendsToken && aMain != bMain) {
+                    return@sortedWith if (aMain) 1 else -1
+                }
+                compareHealthAndScore(a.first, a.second, b.first, b.second)
+            }.map { it.second }
+        }
+
+        val orderedAuto = candidates.withIndex().sortedWith { lhs, rhs ->
+            compareHealthAndScore(lhs.index, lhs.value, rhs.index, rhs.value)
+        }.map { (_, ep) ->
+            ep.copy(tier = null, coolingDown = healthTier(ep) > 0)
+        }
+
+        when (val pref = preference) {
+            RelayPreference.Automatic -> orderedAuto
+            is RelayPreference.Own -> {
+                val idx = orderedAuto.indexOfFirst { !it.sendsToken && it.origin == pref.origin && !it.coolingDown }
+                if (idx > 0) {
+                    val copy = orderedAuto.toMutableList()
+                    val chosen = copy.removeAt(idx)
+                    copy.add(0, chosen)
+                    copy
+                } else {
+                    orderedAuto
+                }
+            }
+            is RelayPreference.Official -> {
+                val targetOrigin = officialOriginLocked(pref.id)
+                val idx = if (targetOrigin != null) {
+                    orderedAuto.indexOfFirst { it.sendsToken && it.origin == targetOrigin && !it.coolingDown }
+                } else {
+                    orderedAuto.indexOfFirst { it.sendsToken && Relay.region(it.origin, main) == pref.id && !it.coolingDown }
+                }
+                if (idx > 0) {
+                    val copy = orderedAuto.toMutableList()
+                    val chosen = copy.removeAt(idx)
+                    copy.add(0, chosen)
+                    copy
+                } else {
+                    orderedAuto
                 }
             }
         }
@@ -1140,25 +1546,52 @@ class RelayRegionService(
         hostId: String,
         hostRelay: HostRelay?,
         includeOfficial: Boolean,
-        routePreference: HostRelayPreference = HostRelayPreference.AUTO,
+        routePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     ): String? {
         if (hostRelay == null) return null
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
-        val ownOrigin = hostRelay.ownEndpoint(main, isOfficial)?.url?.let { Relay.origin(it) ?: it }
-        if (routePreference == HostRelayPreference.OWN) {
-            if (ownOrigin == null) return null
+        val ownOrigins = resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial).map { Relay.origin(it.url) ?: it.url }
+        val primaryOwn = ownOrigins.firstOrNull()
+        if (routePreference is HostRelayPreference.PreferOwn) {
+            val target = Relay.origin(routePreference.origin) ?: routePreference.origin
+            if (target !in ownOrigins) return null
             return mutex.withLock {
                 val now = nowMs()
-                if (isDrainedLocked(ownOrigin, now) || isCoolingDownLocked(ownOrigin, now)) null else ownOrigin
+                if (isDrainedLocked(target, now) || isCoolingDownLocked(target, now)) null else target
             }
         }
-        val officialAvailable = includeOfficial && !hostRelay.isOwn(main, isOfficial)
+        if (routePreference == HostRelayPreference.OWN) {
+            if (primaryOwn == null) return null
+            return mutex.withLock {
+                val now = nowMs()
+                if (isDrainedLocked(primaryOwn, now) || isCoolingDownLocked(primaryOwn, now)) null else primaryOwn
+            }
+        }
+        val officialAvailable = includeOfficial && hostRelay.hasCloudRelays(main, isOfficial)
         val officialOrigins: List<String> = if (officialAvailable) {
             val rankedOrigins = (ranked(hostId) ?: emptyList()).map { Relay.origin(it.origin) ?: it.origin }
             val namedOrigins = allowed(Relay.relays(hostRelay, main, null)).map { Relay.origin(it) ?: it }
             (rankedOrigins + namedOrigins).distinct()
         } else {
             emptyList()
+        }
+
+        if (routePreference == HostRelayPreference.PREFER_OFFICIAL) {
+            val matching = officialOrigins.filter { cloudRelayTier(it) == CloudRelayTier.OFFICIAL }
+            return mutex.withLock {
+                val now = nowMs()
+                matching.firstOrNull { !isDrainedLocked(it, now) && !isCoolingDownLocked(it, now) }
+            }
+        }
+        if (routePreference == HostRelayPreference.PREFER_COMMUNITY) {
+            val matching = officialOrigins.filter {
+                val t = cloudRelayTier(it)
+                t == CloudRelayTier.COMMUNITY || t == CloudRelayTier.MAIN
+            }
+            return mutex.withLock {
+                val now = nowMs()
+                matching.firstOrNull { !isDrainedLocked(it, now) && !isCoolingDownLocked(it, now) }
+            }
         }
 
         return mutex.withLock {
@@ -1170,7 +1603,7 @@ class RelayRegionService(
                         null
                     } else {
                         val target = Relay.origin(pref.origin) ?: pref.origin
-                        if (ownOrigin != null && ownOrigin == target) ownOrigin else null
+                        if (target in ownOrigins) target else null
                     }
                 }
                 is RelayPreference.Official -> {
@@ -1689,6 +2122,12 @@ class RelayRegionService(
             return false
         }
         knownOfficialOrigins.add(normalized)
+        val effectiveGroup = region.effectiveGroup
+        if (effectiveGroup != null) {
+            knownRegionGroups[normalized] = effectiveGroup
+        } else {
+            knownRegionGroups.remove(normalized)
+        }
         val next = serial to region
         return knownByOrigin.put(normalized, next) != next
     }

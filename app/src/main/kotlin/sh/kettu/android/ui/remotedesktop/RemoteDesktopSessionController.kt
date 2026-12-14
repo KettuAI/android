@@ -471,7 +471,7 @@ internal class RemoteDesktopSessionController(
         tearDownSession(closeRemoteViewer = true, resetPhase = false)
 
         val remote = host.remote
-        val initialPhase = if (remote?.isOnOfficialRelay() == true) {
+        val initialPhase = if (remote?.isOnBlockedRdRelay() == true) {
             RemoteDesktopSessionUiState.Phase.ConnectingP2p
         } else {
             RemoteDesktopSessionUiState.Phase.Connecting
@@ -565,8 +565,8 @@ internal class RemoteDesktopSessionController(
                     }
 
                     is RemoteDesktopBinaryInbound.FallbackRpc -> {
-                        // Strict fail-closed: NEVER allow legacy RPC fallback over official relays.
-                        if (remote.isOnOfficialRelay()) {
+                        // Strict fail-closed: NEVER allow legacy RPC fallback over blocked RD relay tiers (community / main).
+                        if (remote.isOnBlockedRdRelay()) {
                             enterRestricted(
                                 ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED),
                             )
@@ -786,7 +786,7 @@ internal class RemoteDesktopSessionController(
 
     private fun startLegacyRpcSession(gen: Int, routeKind: RemoteDesktopRouteKind) {
         val remote = host.remote
-        if (remote?.isOnOfficialRelay() == true) {
+        if (remote?.isOnBlockedRdRelay() == true) {
             enterRestricted(
                 ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED),
             )
@@ -802,13 +802,13 @@ internal class RemoteDesktopSessionController(
             )
         }
 
-        // Guard: if the legacy Control Lane roams onto an official relay mid-session, tear down immediately.
+        // Guard: if the legacy Control Lane roams onto a blocked RD relay tier (community/main) mid-session, tear down immediately.
         if (remote != null) {
             reachGuardJob?.cancel()
             reachGuardJob = scope.launch {
                 remote.reachState.collect { reach ->
                     if (stopped || generation != gen || !usingLegacyRpc) return@collect
-                    if (reach is HostReach.Relay && remote.isOnOfficialRelay()) {
+                    if (reach is HostReach.Relay && remote.isOnBlockedRdRelay()) {
                         tearDownSession(closeRemoteViewer = true, resetPhase = false)
                         enterRestricted(
                             ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.CLOSED),

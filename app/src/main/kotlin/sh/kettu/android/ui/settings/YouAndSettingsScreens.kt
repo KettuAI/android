@@ -108,6 +108,8 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.OwnRelayDiscoveryStore
+import sh.kettu.android.app.OwnRelayDiscoverySummary
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.BiometricHelper
@@ -183,6 +185,7 @@ import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.OwnRelayStatus
 import sh.kettu.kit.remote.Relay
+import sh.kettu.kit.remote.RelayGroup
 import sh.kettu.kit.remote.RelayHostSnapshot
 import sh.kettu.kit.remote.RelayPreference
 import sh.kettu.kit.remote.RelayRegionService
@@ -990,6 +993,7 @@ fun YouScreen(
                     },
                     reach = st.reach ?: host.remote?.reachState?.value,
                     ownRelay = st.ownRelay ?: host.ownRelayEndpoint?.url,
+                    ownRelays = st.ownRelays.map { it.url },
                     usesKettuRelay = st.usesKettuRelay,
                 )
             },
@@ -2778,6 +2782,11 @@ private fun OfficialRelayRegionPickerSheet(
         sheetState = sheetState,
         containerColor = colors.desk,
     ) {
+        val officialGroupRows = regionRows.filter { it.group == RelayGroup.OFFICIAL }
+        val communityGroupRows = regionRows.filter { it.group == RelayGroup.COMMUNITY }
+        val otherRows = regionRows.filter { it.group == null }
+        val hasGroupedRegions = officialGroupRows.isNotEmpty() || communityGroupRows.isNotEmpty()
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2858,32 +2867,180 @@ private fun OfficialRelayRegionPickerSheet(
                         onClick = { onSelect(RelayPreference.Automatic) },
                     )
 
-                    regionRows.forEach { row ->
-                        SettingsRowDivider()
-                        val selected = normalizedPref == RelayPreference.Official(row.regionId)
-                        OfficialRegionPickerRow(
-                            title = row.name,
-                            subtitle = if (row.inUse) KettuStrings.t("In use") else null,
-                            selected = selected,
-                            inUse = row.inUse,
-                            trailing = {
-                                val rtt = row.rtt
-                                if (rtt != null) {
-                                    KettuTag(
-                                        text = "$rtt ms",
-                                        color = if (rtt < 80) colors.success else colors.ink2,
-                                        background = if (rtt < 80) colors.successTint else colors.subtle,
-                                    )
-                                } else if (row.inUse) {
-                                    KettuTag(
-                                        text = KettuStrings.t("In use"),
-                                        color = colors.success,
-                                        background = colors.successTint,
+                    if (!hasGroupedRegions) {
+                        regionRows.forEach { row ->
+                            SettingsRowDivider()
+                            val selected = normalizedPref == RelayPreference.Official(row.regionId)
+                            OfficialRegionPickerRow(
+                                title = row.name,
+                                subtitle = if (row.inUse) KettuStrings.t("In use") else null,
+                                selected = selected,
+                                inUse = row.inUse,
+                                trailing = {
+                                    val rtt = row.rtt
+                                    if (rtt != null) {
+                                        KettuTag(
+                                            text = "$rtt ms",
+                                            color = if (rtt < 80) colors.success else colors.ink2,
+                                            background = if (rtt < 80) colors.successTint else colors.subtle,
+                                        )
+                                    } else if (row.inUse) {
+                                        KettuTag(
+                                            text = KettuStrings.t("In use"),
+                                            color = colors.success,
+                                            background = colors.successTint,
+                                        )
+                                    }
+                                },
+                                onClick = { onSelect(RelayPreference.Official(row.regionId)) },
+                            )
+                        }
+                    }
+                }
+
+                if (hasGroupedRegions) {
+                    if (officialGroupRows.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Official Relay"),
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink2,
+                                )
+                                KettuTag(
+                                    text = KettuStrings.t("Pro"),
+                                    color = colors.primaryInk,
+                                    background = colors.primaryBg,
+                                )
+                            }
+                            KettuCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = 15.dp,
+                                padding = PaddingValues(0.dp),
+                            ) {
+                                officialGroupRows.forEachIndexed { idx, row ->
+                                    if (idx > 0) SettingsRowDivider()
+                                    val selected = normalizedPref == RelayPreference.Official(row.regionId)
+                                    OfficialRegionPickerRow(
+                                        title = row.name,
+                                        subtitle = if (row.inUse) KettuStrings.t("In use") else KettuStrings.t("Low-latency · Supports Remote Desktop"),
+                                        selected = selected,
+                                        inUse = row.inUse,
+                                        trailing = {
+                                            val rtt = row.rtt
+                                            if (rtt != null) {
+                                                KettuTag(
+                                                    text = "$rtt ms",
+                                                    color = if (rtt < 80) colors.success else colors.ink2,
+                                                    background = if (rtt < 80) colors.successTint else colors.subtle,
+                                                )
+                                            } else if (row.inUse) {
+                                                KettuTag(
+                                                    text = KettuStrings.t("In use"),
+                                                    color = colors.success,
+                                                    background = colors.successTint,
+                                                )
+                                            }
+                                        },
+                                        onClick = { onSelect(RelayPreference.Official(row.regionId)) },
                                     )
                                 }
-                            },
-                            onClick = { onSelect(RelayPreference.Official(row.regionId)) },
-                        )
+                            }
+                        }
+                    }
+
+                    if (communityGroupRows.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Community Sponsored Pool"),
+                                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink2,
+                                )
+                                KettuTag(
+                                    text = KettuStrings.t("Free · Unlimited"),
+                                    color = colors.success,
+                                    background = colors.successTint,
+                                )
+                            }
+                            KettuCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = 15.dp,
+                                padding = PaddingValues(0.dp),
+                            ) {
+                                communityGroupRows.forEachIndexed { idx, row ->
+                                    if (idx > 0) SettingsRowDivider()
+                                    val selected = normalizedPref == RelayPreference.Official(row.regionId)
+                                    OfficialRegionPickerRow(
+                                        title = row.name,
+                                        subtitle = if (row.inUse) KettuStrings.t("In use") else KettuStrings.t("Sessions & messages · Excludes Remote Desktop"),
+                                        selected = selected,
+                                        inUse = row.inUse,
+                                        trailing = {
+                                            val rtt = row.rtt
+                                            if (rtt != null) {
+                                                KettuTag(
+                                                    text = "$rtt ms",
+                                                    color = if (rtt < 80) colors.success else colors.ink2,
+                                                    background = if (rtt < 80) colors.successTint else colors.subtle,
+                                                )
+                                            } else if (row.inUse) {
+                                                KettuTag(
+                                                    text = KettuStrings.t("In use"),
+                                                    color = colors.success,
+                                                    background = colors.successTint,
+                                                )
+                                            }
+                                        },
+                                        onClick = { onSelect(RelayPreference.Official(row.regionId)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (otherRows.isNotEmpty()) {
+                        KettuCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 15.dp,
+                            padding = PaddingValues(0.dp),
+                        ) {
+                            otherRows.forEachIndexed { idx, row ->
+                                if (idx > 0) SettingsRowDivider()
+                                val selected = normalizedPref == RelayPreference.Official(row.regionId)
+                                OfficialRegionPickerRow(
+                                    title = row.name,
+                                    subtitle = if (row.inUse) KettuStrings.t("In use") else null,
+                                    selected = selected,
+                                    inUse = row.inUse,
+                                    trailing = {
+                                        val rtt = row.rtt
+                                        if (rtt != null) {
+                                            KettuTag(
+                                                text = "$rtt ms",
+                                                color = if (rtt < 80) colors.success else colors.ink2,
+                                                background = if (rtt < 80) colors.successTint else colors.subtle,
+                                            )
+                                        } else if (row.inUse) {
+                                            KettuTag(
+                                                text = KettuStrings.t("In use"),
+                                                color = colors.success,
+                                                background = colors.successTint,
+                                            )
+                                        }
+                                    },
+                                    onClick = { onSelect(RelayPreference.Official(row.regionId)) },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -2918,6 +3075,7 @@ private fun ConnectionSettingsSubScreen(
     var measuring by remember { mutableStateOf(false) }
     var showRegionPicker by remember { mutableStateOf(false) }
     var showOwnRelayDiscoverySheet by remember { mutableStateOf(false) }
+    var editingOwnRelayDiscovery by remember { mutableStateOf<OwnRelayDiscoverySummary?>(null) }
 
     // Normalize any legacy global Own relay preference back to Automatic on entry.
     LaunchedEffect(ui.preferredRelay) {
@@ -2945,6 +3103,7 @@ private fun ConnectionSettingsSubScreen(
                     },
                     reach = st.reach ?: host.remote?.reachState?.value,
                     ownRelay = st.ownRelay ?: host.ownRelayEndpoint?.url,
+                    ownRelays = st.ownRelays.map { it.url },
                     usesKettuRelay = st.usesKettuRelay,
                 )
             },
@@ -3067,7 +3226,7 @@ private fun ConnectionSettingsSubScreen(
             // 2. Isolation callout when official Kettu relay is switched off
             if (signedIn && !officialOn) {
                 item(key = "conn_official_off_callout") {
-                    val ownHostNames = hostPairs.filter { it.second.ownRelay != null }.map { it.second.name }
+                    val ownHostNames = hostPairs.filter { it.second.ownRelay != null || it.second.ownRelays.isNotEmpty() }.map { it.second.name }
                     val calloutTitle = if (ownHostNames.isNotEmpty()) {
                         KettuStrings.t("Own relay stays connected")
                     } else {
@@ -3090,16 +3249,16 @@ private fun ConnectionSettingsSubScreen(
                 }
             }
 
-            // 2.5 自建中继免账号发现管理区（未登录官方账号同样可用）
+            // 2.5 自建中继免账号发现管理区（支持 0..8 个独立密钥，未登录官方账号同样可用）
             item(key = "conn_own_relay_discovery") {
-                val savedDiscovery = ui.ownRelayDiscovery
+                val savedDiscoveries = ui.ownRelayDiscoveries
                 SettingsGroupSection(
                     header = KettuStrings.t("Self-hosted relay discovery"),
                     footer = KettuStrings.t(
-                        "Access key is stored encrypted on this device and only sent to your own relay when listing computers.",
+                        "Each access key is stored encrypted on this device and only sent to its matching self-hosted relay when listing computers.",
                     ),
                 ) {
-                    if (savedDiscovery == null) {
+                    if (savedDiscoveries.isEmpty()) {
                         SettingsItemRow(
                             title = KettuStrings.t("Find on your own relay"),
                             subtitle = KettuStrings.t(
@@ -3109,21 +3268,47 @@ private fun ConnectionSettingsSubScreen(
                             value = KettuStrings.t("Set up (action)"),
                             valueColor = colors.control,
                             showChevron = true,
-                            onClick = { showOwnRelayDiscoverySheet = true },
+                            onClick = {
+                                editingOwnRelayDiscovery = null
+                                showOwnRelayDiscoverySheet = true
+                            },
                         )
                     } else {
-                        SettingsItemRow(
-                            title = savedDiscovery.displayName,
-                            subtitle = formatOwnRelayDiscoverySummary(savedDiscovery),
-                            icon = KettuIcon.Relay,
-                            value = KettuStrings.t("Change"),
-                            valueColor = colors.control,
-                            showChevron = true,
-                            onClick = { showOwnRelayDiscoverySheet = true },
-                        )
+                        savedDiscoveries.forEachIndexed { idx, item ->
+                            if (idx > 0) SettingsRowDivider()
+                            SettingsItemRow(
+                                title = item.displayName,
+                                subtitle = formatOwnRelayDiscoverySummary(item),
+                                icon = KettuIcon.Relay,
+                                value = KettuStrings.t("Update"),
+                                valueColor = colors.control,
+                                showChevron = true,
+                                onClick = {
+                                    editingOwnRelayDiscovery = item
+                                    showOwnRelayDiscoverySheet = true
+                                },
+                            )
+                        }
+                        if (savedDiscoveries.size < OwnRelayDiscoveryStore.MAX_SAVED_RELAYS) {
+                            SettingsRowDivider()
+                            SettingsItemRow(
+                                title = KettuStrings.t("Add self-hosted relay"),
+                                icon = KettuIcon.Plus,
+                                iconTint = colors.control,
+                                titleColor = colors.control,
+                                onClick = {
+                                    editingOwnRelayDiscovery = null
+                                    showOwnRelayDiscoverySheet = true
+                                },
+                            )
+                        }
                         SettingsRowDivider()
                         SettingsItemRow(
-                            title = KettuStrings.t("Remove saved relay"),
+                            title = if (savedDiscoveries.size > 1) {
+                                KettuStrings.t("Remove all saved relays")
+                            } else {
+                                KettuStrings.t("Remove saved relay")
+                            },
                             icon = KettuIcon.Trash,
                             iconTint = colors.dangerStrong,
                             titleColor = colors.dangerStrong,
@@ -3154,7 +3339,7 @@ private fun ConnectionSettingsSubScreen(
                             )
                             val (pillColor, pillBg) = routePillColors(routeSummary.pill.tone)
                             val dimmed = hostUi.linkVisual != HostLinkVisual.Online &&
-                                signedIn && !officialOn && hostUi.usesKettuRelay && hostUi.ownRelay == null
+                                signedIn && !officialOn && hostUi.usesKettuRelay && hostUi.ownRelay == null && hostUi.ownRelays.isEmpty()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3266,18 +3451,27 @@ private fun ConnectionSettingsSubScreen(
     }
 
     if (showOwnRelayDiscoverySheet) {
+        val editing = editingOwnRelayDiscovery
         OwnRelayDiscoverySetupSheet(
-            summary = ui.ownRelayDiscovery,
-            onSave = { link -> app.saveOwnRelayDiscovery(link) },
+            summary = editing,
+            onSave = { link -> app.addOwnRelayDiscovery(link) },
             onClear = {
-                app.clearOwnRelayDiscovery()
+                if (editing != null) {
+                    app.removeOwnRelayDiscovery(editing.id)
+                } else {
+                    app.clearOwnRelayDiscovery()
+                }
                 app.showToast(KettuStrings.t("Cleared"))
             },
             onSaved = {
                 showOwnRelayDiscoverySheet = false
+                editingOwnRelayDiscovery = null
                 app.showToast(KettuStrings.t("Self-hosted relay saved"))
             },
-            onDismiss = { showOwnRelayDiscoverySheet = false },
+            onDismiss = {
+                showOwnRelayDiscoverySheet = false
+                editingOwnRelayDiscovery = null
+            },
         )
     }
 }

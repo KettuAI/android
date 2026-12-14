@@ -10,10 +10,13 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import sh.kettu.kit.account.DelegatedDaemon
 import sh.kettu.kit.core.HostRpcException
+import sh.kettu.kit.core.arr
 import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.bytes
 import sh.kettu.kit.core.int
 import sh.kettu.kit.core.str
+import sh.kettu.kit.core.strVal
+import sh.kettu.kit.remote.RelayRoutingMode
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.AutoCompactSettings
 import sh.kettu.kit.model.ClaudeSettingChange
@@ -245,6 +248,20 @@ suspend fun HostClient.measureRelays() {
     send("remote.measureRelays")
 }
 
+private fun parseOwnRelayCheck(result: JsonObject?, fallbackUrl: String): OwnRelayCheck {
+    if (result?.bool("ok") == true) {
+        val features = result.arr("features")?.mapNotNull { it.strVal() }
+        return OwnRelayCheck.Ok(
+            url = result.str("url") ?: fallbackUrl,
+            pin = result.str("pin"),
+            version = result.str("version"),
+            id = result.str("id"),
+            features = features,
+        )
+    }
+    return OwnRelayCheck.Failed(OwnRelayProblem.fromRaw(result?.str("problem")))
+}
+
 /** Host-only RPC: paired devices receive `forbidden` on current hosts. */
 suspend fun HostClient.useOwnRelay(url: String, key: String?, pin: String?): OwnRelayCheck {
     val result = channel.request("remote.useOwnRelay", buildJsonObject {
@@ -252,14 +269,63 @@ suspend fun HostClient.useOwnRelay(url: String, key: String?, pin: String?): Own
         put("key", key?.let { JsonPrimitive(it) } ?: JsonNull)
         put("pin", pin?.let { JsonPrimitive(it) } ?: JsonNull)
     }) as? JsonObject
-    if (result?.bool("ok") == true) {
-        return OwnRelayCheck.Ok(
-            url = result.str("url") ?: url,
-            pin = result.str("pin"),
-            version = result.str("version"),
-        )
-    }
-    return OwnRelayCheck.Failed(OwnRelayProblem.fromRaw(result?.str("problem")))
+    return parseOwnRelayCheck(result, url)
+}
+
+/** Adds a self-hosted relay entry to a multi-relay host (`remote.addOwnRelay`). */
+suspend fun HostClient.addOwnRelay(
+    url: String,
+    key: String?,
+    pin: String?,
+    name: String? = null,
+): OwnRelayCheck {
+    val result = channel.request("remote.addOwnRelay", buildJsonObject {
+        put("url", url)
+        put("key", key?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("pin", pin?.let { JsonPrimitive(it) } ?: JsonNull)
+        if (name != null) put("name", JsonPrimitive(name))
+    }) as? JsonObject
+    return parseOwnRelayCheck(result, url)
+}
+
+/** Updates an existing self-hosted relay entry by ID (`remote.updateOwnRelay`). */
+suspend fun HostClient.updateOwnRelay(
+    id: String,
+    name: String? = null,
+    includeName: Boolean = name != null,
+    url: String? = null,
+    key: String? = null,
+    includeKey: Boolean = key != null,
+    pin: String? = null,
+    includePin: Boolean = pin != null,
+    enabled: Boolean? = null,
+): OwnRelayCheck {
+    val result = channel.request("remote.updateOwnRelay", buildJsonObject {
+        put("id", id)
+        if (includeName) put("name", name?.let { JsonPrimitive(it) } ?: JsonNull)
+        if (url != null) put("url", url)
+        if (includeKey) put("key", key?.let { JsonPrimitive(it) } ?: JsonNull)
+        if (includePin) put("pin", pin?.let { JsonPrimitive(it) } ?: JsonNull)
+        if (enabled != null) put("enabled", enabled)
+    }) as? JsonObject
+    return parseOwnRelayCheck(result, url ?: "")
+}
+
+/** Removes a self-hosted relay entry by ID (`remote.removeOwnRelay`). */
+suspend fun HostClient.removeOwnRelay(id: String) {
+    send("remote.removeOwnRelay", buildJsonObject { put("id", id) })
+}
+
+/** Reorders the host's relay combination priority slots (`remote.reorderRelays`). */
+suspend fun HostClient.reorderRelays(order: List<String>) {
+    send("remote.reorderRelays", buildJsonObject {
+        put("order", JsonArray(order.map { JsonPrimitive(it) }))
+    })
+}
+
+/** Switches the host's relay routing mode (`priority` or `auto`) via `remote.setRelayMode`. */
+suspend fun HostClient.setRelayMode(mode: RelayRoutingMode) {
+    send("remote.setRelayMode", buildJsonObject { put("mode", mode.rawValue) })
 }
 
 // ----------------------------------------------------------------------------

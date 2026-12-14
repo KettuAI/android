@@ -866,13 +866,13 @@ private fun OfficialRelayRestrictedCard(
             tint = AmberBannerAccent,
         )
         Text(
-            text = KettuStrings.t("Direct or Self-Hosted Path Required"),
+            text = KettuStrings.t("Direct, Official Pro, or Self-Hosted Path Required"),
             style = KettuType.navTitle,
             color = HudInk,
             textAlign = TextAlign.Center,
         )
         Text(
-            text = KettuStrings.t("Official relay servers do not carry Remote Desktop video traffic."),
+            text = KettuStrings.t("Community Sponsored Pool and main relay servers do not carry Remote Desktop video traffic."),
             style = KettuType.facts,
             color = HudInkMuted,
             textAlign = TextAlign.Center,
@@ -901,7 +901,7 @@ private fun OfficialRelayRestrictedCard(
                 color = HudInk,
             )
             GuidanceBullet(KettuStrings.t("Connect on the same LAN or over a VPN for direct access."))
-            GuidanceBullet(KettuStrings.t("Enable IPv6 direct connectivity if supported by your networks."))
+            GuidanceBullet(KettuStrings.t("Enable Official Relay (Pro) on this computer for cross-network Remote Desktop fallback."))
             GuidanceBullet(KettuStrings.t("Deploy a self-hosted kettu-relay for cross-network Remote Desktop streaming."))
         }
         Spacer(Modifier.height(4.dp))
@@ -1200,6 +1200,7 @@ private fun shortRouteBadge(route: RemoteDesktopRouteKind?): String? = when (rou
     RemoteDesktopRouteKind.DIRECT -> KettuStrings.t("Direct")
     RemoteDesktopRouteKind.P2P -> "P2P"
     RemoteDesktopRouteKind.OWN_RELAY -> KettuStrings.t("Own Relay")
+    RemoteDesktopRouteKind.OFFICIAL_RELAY -> KettuStrings.t("Official")
     RemoteDesktopRouteKind.SSH -> "SSH"
     RemoteDesktopRouteKind.LOCAL -> KettuStrings.t("Local")
     RemoteDesktopRouteKind.RELAY -> KettuStrings.t("Relay")
@@ -1211,6 +1212,7 @@ private fun routeDisplayName(route: RemoteDesktopRouteKind?): String = when (rou
     RemoteDesktopRouteKind.DIRECT -> KettuStrings.t("Direct")
     RemoteDesktopRouteKind.P2P -> KettuStrings.t("P2P Direct")
     RemoteDesktopRouteKind.OWN_RELAY -> KettuStrings.t("Self-Hosted Relay")
+    RemoteDesktopRouteKind.OFFICIAL_RELAY -> KettuStrings.t("Official Relay")
     RemoteDesktopRouteKind.SSH -> "SSH"
     RemoteDesktopRouteKind.LOCAL -> KettuStrings.t("Local")
     RemoteDesktopRouteKind.RELAY -> KettuStrings.t("Relay")

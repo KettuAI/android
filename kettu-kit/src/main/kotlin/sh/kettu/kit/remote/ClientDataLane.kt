@@ -392,13 +392,18 @@ class ClientDataLane(
 
         /**
          * Dials an independent `role: "data"` lane to the host of [via], strictly enforcing [policy].
-         * Under [DataLaneRelayPolicy.NO_OFFICIAL] (Remote Desktop), official relays (primary and regional)
-         * are NEVER dialed; only direct LAN/VPN addresses, an owner-hosted self-hosted relay
-         * (`sendsToken == false`), or WebRTC P2P (`kettu-data`) are allowed.
+         *
+         * For Remote Desktop policies ([DataLaneRelayPolicy.NO_COMMUNITY] / [DataLaneRelayPolicy.NO_OFFICIAL]),
+         * enforces strict staged order:
+         * 1. Direct LAN/VPN addresses
+         * 2. WebRTC P2P NAT Traversal (`kettu-data`)
+         * 3. Permitted relays in effective chain order (`own-relay` & paid `official-relay` ONLY under
+         *    `NO_COMMUNITY`; `own-relay` ONLY under `NO_OFFICIAL`; strictly excluding `community-relay`
+         *    and `main-relay`, and never sending Kettu tokens to self-hosted relays).
          */
         suspend fun dial(
             via: RemoteChannel,
-            policy: DataLaneRelayPolicy = DataLaneRelayPolicy.NO_OFFICIAL,
+            policy: DataLaneRelayPolicy = DataLaneRelayPolicy.NO_COMMUNITY,
             bypassP2pBackoff: Boolean = false,
             timeoutMs: Long = 10_000L,
             onStage: ((DialStage) -> Unit)? = null,
@@ -409,51 +414,27 @@ class ClientDataLane(
             val hostKey = ctx.host.publicKey
 
             val mainOrigin = ctx.relay?.main ?: Relay.MAIN
-            val hasOfficialHostRelay = ctx.isOnOfficialRelay ||
-                (ctx.host.relay?.urls?.any { Relay.isTrusted(it, mainOrigin) } == true)
+            val hostRelay = ctx.host.relay
+            val relaySelection = resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+            val hasPermittedRelays = relaySelection.endpoints.isNotEmpty() && hostRelay != null && ctx.relay != null
+            val hasBlockedCloudFallback = relaySelection.excludedBlockedRelay ||
+                ctx.isOnBlockedRdRelay ||
+                (policy == DataLaneRelayPolicy.NO_OFFICIAL && ctx.isOnOfficialRelay)
 
-            val ownRelayEndpoint = ctx.ownRelay?.takeIf { !it.sendsToken }
-            val ownRelayHostId = ctx.host.relay?.id
-            val canTryOwnRelay = ownRelayEndpoint != null && ownRelayHostId != null && ctx.relay != null
-
-            // Under NO_OFFICIAL, NEVER dial any official relay (primary or regional).
-            if (policy == DataLaneRelayPolicy.NO_OFFICIAL && ctx.addresses.isEmpty() && !canTryOwnRelay) {
-                return dialP2p(
-                    via = via,
-                    ctx = ctx,
-                    hostKey = hostKey,
-                    deviceKey = key,
-                    bypassBackoff = bypassP2pBackoff,
-                    onStage = onStage,
-                    onEnded = onEnded,
-                )
-            }
-
-            if (ctx.addresses.isNotEmpty() || canTryOwnRelay) {
+            // Stage 1: Direct LAN / VPN addresses first.
+            if (ctx.addresses.isNotEmpty()) {
                 onStage?.invoke(DialStage.DIALING_DIRECT)
-                // When Control Lane is on an official relay and P2P is ready without an own relay,
-                // cap direct probing to 1.5 s so remote devices pivot quickly to WebRTC P2P.
-                val directProbeTimeoutMs = if (
-                    policy == DataLaneRelayPolicy.NO_OFFICIAL &&
-                    !canTryOwnRelay &&
-                    ctx.isOnOfficialRelay &&
-                    ctx.supportsP2p
-                ) {
+                val directTimeoutMs = if (ctx.supportsP2p || hasPermittedRelays) {
                     minOf(timeoutMs, DataLaneConstants.OFFICIAL_RELAY_DIRECT_TIMEOUT_MS)
                 } else {
                     timeoutMs
                 }
-
                 try {
-                    val (transport, routeKind) = dialNonOfficialTransport(
+                    val (transport, routeKind) = dialDirectTransport(
                         addresses = ctx.addresses,
                         connect = ctx.connect,
-                        ownRelay = if (canTryOwnRelay) ownRelayEndpoint else null,
-                        hostRelayId = ownRelayHostId,
-                        relayOpen = ctx.relay?.open,
-                        timeoutMs = directProbeTimeoutMs,
+                        timeoutMs = directTimeoutMs,
                     )
-                    // Defense-in-depth fail-closed policy assertion.
                     if (!routeKind.satisfies(policy)) {
                         transport.close()
                         throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
@@ -474,12 +455,14 @@ class ClientDataLane(
                         throw e
                     }
                 } catch (_: Throwable) {
-                    // Direct / own-relay attempt did not reach host; continue to P2P if NO_OFFICIAL.
+                    // Direct path unreachable; proceed to Stage 2 (P2P) and Stage 3 (permitted relays).
                 }
             }
 
-            if (policy == DataLaneRelayPolicy.NO_OFFICIAL) {
-                if (ctx.supportsP2p || hasOfficialHostRelay || ctx.isOnOfficialRelay) {
+            // Stage 2: WebRTC P2P NAT Traversal (`kettu-data`).
+            var p2pError: HostRpcException? = null
+            if (ctx.isConnected && ctx.supportsP2p) {
+                try {
                     return dialP2p(
                         via = via,
                         ctx = ctx,
@@ -489,20 +472,146 @@ class ClientDataLane(
                         onStage = onStage,
                         onEnded = onEnded,
                     )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: HostRpcException) {
+                    if (e.code == "unavailable" || e.code == "forbidden") throw e
+                    p2pError = e
                 }
-                throw HostRpcException("host_offline", "The host is unreachable.")
             }
 
+            // Stage 3: Permitted relays in effective chain order (own / paid official-relay ONLY for RD).
+            val relayAccess = ctx.relay
+            if (relaySelection.endpoints.isNotEmpty() && hostRelay != null && relayAccess != null) {
+                val needsToken = relaySelection.endpoints.any { it.sendsToken }
+                val token: String? = if (needsToken) relayAccess.token(null) else null
+                val dialList = if (token != null) {
+                    relaySelection.endpoints
+                } else {
+                    relaySelection.endpoints.filter { !it.sendsToken }
+                }
+                if (dialList.isNotEmpty()) {
+                    onStage?.invoke(DialStage.DIALING_DIRECT)
+                    val dialRes = try {
+                        RelayDial.dial(
+                            relays = dialList,
+                            id = hostRelay.id,
+                            token = token,
+                            timeoutMs = timeoutMs,
+                            staggerMs = relayAccess.staggerMs,
+                            mode = relaySelection.mode,
+                            open = relayAccess.open,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        RelayDialResult.Unreachable
+                    }
+                    if (dialRes is RelayDialResult.Joined) {
+                        val joinedEp = dialList.firstOrNull { it.origin == dialRes.relay }
+                        val routeKind = classifyJoinedRelayRoute(
+                            origin = dialRes.relay,
+                            endpoint = joinedEp,
+                            regions = relayAccess.regions,
+                            mainOrigin = mainOrigin,
+                        )
+                        // Defense-in-depth fail-closed policy assertion.
+                        if (!routeKind.satisfies(policy)) {
+                            dialRes.socket.close()
+                            throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
+                        }
+                        val transport = RelayTransport(dialRes.socket)
+                        return handshake(
+                            transport = transport,
+                            hostKey = hostKey,
+                            deviceKey = key,
+                            client = ctx.client,
+                            routeKind = routeKind,
+                            p2pFeature = ctx.hasLocalPeers,
+                            onEnded = onEnded,
+                        )
+                    }
+                    if (dialRes is RelayDialResult.Forbidden) {
+                        throw HostRpcException("forbidden", "Relay rejected this account for data lane.")
+                    }
+                }
+            }
+
+            if (p2pError != null) throw p2pError
+            if (hasBlockedCloudFallback) {
+                throw officialRelayRestrictedError(
+                    p2pReason = if (ctx.isConnected) P2pFailureReason.UNSUPPORTED else P2pFailureReason.CLOSED,
+                )
+            }
             throw HostRpcException("host_offline", "The host is unreachable.")
         }
 
-        /** Builds the canonical fail-closed official-relay restriction error with optional NAT diagnostics. */
+        private suspend fun resolveDataLaneRelays(
+            ctx: RemoteChannel.DataLaneContext,
+            policy: DataLaneRelayPolicy,
+            mainOrigin: String,
+        ): DataLaneRelaySelection {
+            val hostRelay = ctx.host.relay ?: return DataLaneRelaySelection(emptyList(), RelayRoutingMode.AUTO, false)
+            val relayAccess = ctx.relay ?: return DataLaneRelaySelection(emptyList(), RelayRoutingMode.AUTO, false)
+            val regions = relayAccess.regions
+            if (regions != null) {
+                val includeOfficial = relayAccess.allowed() && relayAccess.isSignedIn()
+                val sel = regions.rankedDataLaneEndpoints(
+                    hostId = ctx.host.id,
+                    hostRelay = hostRelay,
+                    includeOfficial = includeOfficial,
+                    policy = policy,
+                    routePreference = ctx.routePreference,
+                )
+                // Defense-in-depth filter on returned endpoints.
+                val safe = sel.endpoints.filter { ep ->
+                    val kind = classifyJoinedRelayRoute(ep.origin, ep, regions, mainOrigin)
+                    kind.satisfies(policy)
+                }
+                return sel.copy(endpoints = safe)
+            }
+            // Without a verified region list, cloud nodes cannot be verified as paid `official`;
+            // fail closed by permitting only self-hosted own relays (`sendsToken == false`).
+            val ownEndpoints = ctx.ownRelays.filter { !it.sendsToken }
+            val hasCloud = hostRelay.hasCloudRelays(mainOrigin)
+            val excludedBlocked = hasCloud && (policy == DataLaneRelayPolicy.NO_OFFICIAL || policy == DataLaneRelayPolicy.NO_COMMUNITY)
+            val mode = hostRelay.policy?.mode ?: RelayRoutingMode.AUTO
+            return DataLaneRelaySelection(
+                endpoints = ownEndpoints,
+                mode = mode,
+                excludedBlockedRelay = excludedBlocked,
+            )
+        }
+
+        private fun classifyJoinedRelayRoute(
+            origin: String,
+            endpoint: RelayEndpoint?,
+            regions: RelayRegionService?,
+            mainOrigin: String,
+        ): DataLaneRouteKind {
+            if (endpoint != null && !endpoint.sendsToken) return DataLaneRouteKind.OWN_RELAY
+            val norm = Relay.origin(origin) ?: origin
+            val normMain = Relay.origin(mainOrigin) ?: mainOrigin
+            if (norm == normMain) return DataLaneRouteKind.MAIN_RELAY
+            if (endpoint?.group == RelayGroup.OFFICIAL) return DataLaneRouteKind.OFFICIAL_RELAY
+            if (endpoint?.group == RelayGroup.COMMUNITY) return DataLaneRouteKind.COMMUNITY_RELAY
+            if (regions != null) {
+                return when (regions.cloudRelayTier(norm)) {
+                    CloudRelayTier.OFFICIAL -> DataLaneRouteKind.OFFICIAL_RELAY
+                    CloudRelayTier.COMMUNITY -> DataLaneRouteKind.COMMUNITY_RELAY
+                    CloudRelayTier.MAIN -> DataLaneRouteKind.MAIN_RELAY
+                }
+            }
+            return DataLaneRouteKind.COMMUNITY_RELAY
+        }
+
+        /** Builds the canonical fail-closed relay restriction error with optional NAT diagnostics. */
         fun officialRelayRestrictedError(
             p2pReason: P2pFailureReason? = null,
             retryAfterMs: Int? = null,
         ): HostRpcException = HostRpcException(
             code = "restricted",
-            message = "Remote Desktop is not available over official relays. Connect on the same network, via VPN, a self-hosted relay, or peer-to-peer.",
+            message = "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.",
             key = HostRpcException.OFFICIAL_RELAY_RESTRICTED_KEY,
             officialRelayRestricted = true,
             p2pReason = p2pReason,
@@ -562,27 +671,17 @@ class ClientDataLane(
         }
 
         /**
-         * Races direct LAN/VPN TCP addresses and (after a 300ms direct head-start) an owner-hosted
-         * self-hosted relay (`sendsToken == false`). Never touches any official relay.
+         * Races direct LAN/VPN TCP addresses concurrently and returns the fastest open transport.
          */
-        private suspend fun dialNonOfficialTransport(
+        private suspend fun dialDirectTransport(
             addresses: List<DirectAddress>,
             connect: suspend (DirectAddress) -> Transport,
-            ownRelay: RelayEndpoint?,
-            hostRelayId: String?,
-            relayOpen: ((url: String, pin: String?) -> RelaySocket)?,
             timeoutMs: Long,
         ): Pair<Transport, DataLaneRouteKind> {
-            val canOwn = ownRelay != null && !ownRelay.sendsToken && hostRelayId != null && relayOpen != null
-            val directCount = addresses.size
-            val total = directCount + if (canOwn) 1 else 0
+            val total = addresses.size
             if (total <= 0) {
-                throw TransportException(TransportException.Reason.CLOSED, "No non-official transport routes available")
+                throw TransportException(TransportException.Reason.CLOSED, "No direct addresses available")
             }
-
-            val headStartMs = if (directCount > 0 && canOwn) DataLaneConstants.DIRECT_HEAD_START_MS else 0L
-            val allDirectFailed = CompletableDeferred<Unit>()
-            val remainingDirect = AtomicInteger(directCount)
 
             val results = Channel<Pair<Transport, DataLaneRouteKind>?>(Channel.UNLIMITED) { undelivered ->
                 undelivered?.first?.close()
@@ -606,46 +705,6 @@ class ClientDataLane(
                             tr to kind
                         }
                     } catch (_: Throwable) {
-                        if (remainingDirect.decrementAndGet() <= 0) {
-                            allDirectFailed.complete(Unit)
-                        }
-                        null
-                    }
-                    if (!results.trySend(outcome).isSuccess) {
-                        outcome?.first?.close()
-                    }
-                }
-            }
-
-            if (canOwn) {
-                val own = ownRelay!!
-                val hostId = hostRelayId!!
-                val openFn = relayOpen!!
-                raceScope.launch {
-                    if (headStartMs > 0L) {
-                        withTimeoutOrNull(headStartMs) { allDirectFailed.await() }
-                    }
-                    if (!raceJob.isActive) return@launch
-                    val outcome: Pair<Transport, DataLaneRouteKind>? = try {
-                        val res = RelayDial.dial(
-                            relays = listOf(own),
-                            id = hostId,
-                            token = null,
-                            timeoutMs = timeoutMs,
-                            open = openFn,
-                        )
-                        if (res is RelayDialResult.Joined) {
-                            val tr = RelayTransport(res.socket)
-                            if (!raceJob.isActive) {
-                                tr.close()
-                                null
-                            } else {
-                                tr to DataLaneRouteKind.OWN_RELAY
-                            }
-                        } else {
-                            null
-                        }
-                    } catch (_: Throwable) {
                         null
                     }
                     if (!results.trySend(outcome).isSuccess) {
@@ -667,7 +726,7 @@ class ClientDataLane(
                     null
                 }
                 val chosen = winner
-                    ?: throw TransportException(TransportException.Reason.CLOSED, "Direct/own-relay Data Lane timed out")
+                    ?: throw TransportException(TransportException.Reason.CLOSED, "Direct Data Lane timed out")
                 currentCoroutineContext().ensureActive()
                 handedOff = true
                 return chosen

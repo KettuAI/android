@@ -219,6 +219,8 @@ import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.OwnRelayEndpoint
 import sh.kettu.kit.remote.Relay
+import sh.kettu.kit.remote.RelayGroup
+import sh.kettu.kit.remote.RelayPolicy
 import sh.kettu.kit.remote.RelayProblem
 import sh.kettu.kit.remote.RelayRegionService
 import sh.kettu.kit.remote.RemoteChannel
@@ -250,12 +252,18 @@ data class HostUiState(
     val ownRelayName: String? = null,
     /** Whether the configured owner-hosted relay endpoint carries a TLS SPKI certificate pin. */
     val ownRelayPinned: Boolean = false,
-    /** Whether this host can also be reached through official Kettu relays. */
+    /** All configured self-hosted relays advertised by this host (0..5). */
+    val ownRelays: List<OwnRelayEndpoint> = emptyList(),
+    /** Cloud relay groups advertised by this host (`official` and/or `community`), or null for legacy hosts. */
+    val relayGroups: List<RelayGroup>? = null,
+    /** Host-advertised relay routing policy (`priority` / `auto` + ordered slots), or null for legacy hosts. */
+    val relayPolicy: RelayPolicy? = null,
+    /** Whether this host can also be reached through Kettu cloud relays. */
     val usesKettuRelay: Boolean = true,
     /** Whether the official relay can currently be used for this host (host supports + account signed in + toggle on). */
     val officialRelayActive: Boolean = usesKettuRelay,
-    /** Per-host relay route preference (auto, own, or official). */
-    val relayRoutePreference: HostRelayPreference = HostRelayPreference.AUTO,
+    /** Per-host relay route override (`follow`, `auto`, `prefer:*`, or legacy `own`/`official`). */
+    val relayRoutePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     /** Direct LAN/VPN addresses last reported by this host. */
     val directAddresses: List<DirectAddress> = emptyList(),
     /** 最近一次连接失败或离线时的中继归因。 */
@@ -324,9 +332,17 @@ data class HostUiState(
     /** Flattened list of `(plugin, mentionSource)` pairs available for composer `@` search. */
     val pluginMentionSources: List<Pair<PluginRefSource, PluginMentionDecl>>
         get() = pluginRefSources.flatMap { plugin -> plugin.mentions.map { plugin to it } }
-    /** True when both an official Kettu relay and an owner-hosted relay are available for this host. */
+    /** True when both a cloud relay and at least one owner-hosted relay are available for this host. */
     val hasDualRelay: Boolean
-        get() = ownRelay != null && usesKettuRelay
+        get() = (ownRelay != null || ownRelays.isNotEmpty()) && usesKettuRelay
+
+    /** True when this host advertises multi-relay combinations, groups, or routing policy. */
+    val hasMultiRelay: Boolean
+        get() = ownRelays.size >= 2 || relayPolicy != null || relayGroups != null || hostDetails?.multiRelay == true
+
+    /** True when this host offers more than one selectable relay route (multi-relay, dual-relay, or multi-group). */
+    val hasConfigurableRoutes: Boolean
+        get() = hasMultiRelay || hasDualRelay || (relayGroups?.size ?: 0) >= 2
 
     /** Current direct LAN/VPN address if connected directly, or the first saved direct address. */
     val primaryDirectAddress: DirectAddress?
@@ -846,23 +862,28 @@ class HostModel(
         main: String,
         snapshot: RelayRegionService.Snapshot = currentRegionSnapshot(),
     ): Boolean =
-        relay != null && relay.officialUrls(main) { isOfficialOrigin(it, main, snapshot) }.isNotEmpty()
+        relay != null && relay.hasCloudRelays(main) { isOfficialOrigin(it, main, snapshot) }
 
-    /** Owner-hosted relay endpoint configured on this computer, if any. */
-    val ownRelayEndpoint: OwnRelayEndpoint?
+    /** All owner-hosted relay endpoints configured on this computer (0..5). */
+    val ownRelayEndpoints: List<OwnRelayEndpoint>
         get() {
             val main = currentRelayMain()
-            return currentKnownHost.relay?.ownEndpoint(main) { isOfficialOrigin(it, main) }
+            return currentKnownHost.relay?.ownEndpoints(main) { isOfficialOrigin(it, main) } ?: emptyList()
         }
 
-    /** True when this host uses an owner-hosted relay exclusively (no official relay URLs). */
+    /** Primary owner-hosted relay endpoint configured on this computer, if any. */
+    val ownRelayEndpoint: OwnRelayEndpoint?
+        get() = ownRelayEndpoints.firstOrNull()
+
+    /** True when this host uses owner-hosted relays exclusively (no cloud relay URLs or groups). */
     val isOwnRelay: Boolean
         get() {
             val main = currentRelayMain()
             return currentKnownHost.relay?.isOwn(main) { isOfficialOrigin(it, main) } == true
         }
 
-    private val initialOwnEndpoint: OwnRelayEndpoint? = ownRelayEndpoint
+    private val initialOwnEndpoints: List<OwnRelayEndpoint> = ownRelayEndpoints
+    private val initialOwnEndpoint: OwnRelayEndpoint? = initialOwnEndpoints.firstOrNull()
     private val initialOwnOrigin: String? = initialOwnEndpoint?.url
     private val initialUsesKettu: Boolean = usesOfficialRelay(currentKnownHost.relay, currentRelayMain())
 
@@ -905,6 +926,9 @@ class HostModel(
             ownRelay = initialOwnOrigin,
             ownRelayName = initialOwnOrigin?.let { OwnRelay.name(it) },
             ownRelayPinned = !initialOwnEndpoint?.pin.isNullOrBlank(),
+            ownRelays = initialOwnEndpoints,
+            relayGroups = currentKnownHost.relay?.groups,
+            relayPolicy = currentKnownHost.relay?.policy,
             usesKettuRelay = initialUsesKettu,
             officialRelayActive = computeOfficialRelayActive(initialUsesKettu),
             relayRoutePreference = currentKnownHost.relayRoutePreference,
@@ -959,7 +983,8 @@ class HostModel(
             snapshotFlow.collect { snapshot ->
                 val main = currentRelayMain()
                 val hostRelay = currentKnownHost.relay
-                val ownEndpoint = hostRelay?.ownEndpoint(main) { isOfficialOrigin(it, main, snapshot) }
+                val ownEndpoints = hostRelay?.ownEndpoints(main) { isOfficialOrigin(it, main, snapshot) } ?: emptyList()
+                val ownEndpoint = ownEndpoints.firstOrNull()
                 val ownOrigin = ownEndpoint?.url
                 val usesOfficial = usesOfficialRelay(hostRelay, main, snapshot)
                 _state.update { cur ->
@@ -967,6 +992,9 @@ class HostModel(
                         ownRelay = ownOrigin,
                         ownRelayName = ownOrigin?.let { OwnRelay.name(it) },
                         ownRelayPinned = !ownEndpoint?.pin.isNullOrBlank(),
+                        ownRelays = ownEndpoints,
+                        relayGroups = hostRelay?.groups,
+                        relayPolicy = hostRelay?.policy,
                         usesKettuRelay = usesOfficial,
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
                     )
@@ -1187,7 +1215,8 @@ class HostModel(
             ch.hostState.collect { h ->
                 val main = currentRelayMain()
                 val snapshot = currentRegionSnapshot()
-                val ownEndpoint = h.relay?.ownEndpoint(main) { isOfficialOrigin(it, main, snapshot) }
+                val ownEndpoints = h.relay?.ownEndpoints(main) { isOfficialOrigin(it, main, snapshot) } ?: emptyList()
+                val ownEndpoint = ownEndpoints.firstOrNull()
                 val ownOrigin = ownEndpoint?.url
                 val usesOfficial = usesOfficialRelay(h.relay, main, snapshot)
                 _state.update { cur ->
@@ -1200,6 +1229,9 @@ class HostModel(
                         ownRelay = ownOrigin,
                         ownRelayName = ownOrigin?.let { OwnRelay.name(it) },
                         ownRelayPinned = !ownEndpoint?.pin.isNullOrBlank(),
+                        ownRelays = ownEndpoints,
+                        relayGroups = h.relay?.groups,
+                        relayPolicy = h.relay?.policy,
                         usesKettuRelay = usesOfficial,
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
                         relayRoutePreference = h.relayRoutePreference,

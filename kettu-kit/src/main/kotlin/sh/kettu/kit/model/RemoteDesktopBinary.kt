@@ -892,14 +892,14 @@ class RemoteDesktopBinarySession private constructor(
         val ctx = remote.dataLaneContext()
         if (isClosed) return
 
-        // Legacy host without `"data-lane"`: ONLY permit RPC fallback on non-official-relay routes.
-        if (ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnOfficialRelay) {
-            emit(RemoteDesktopBinaryInbound.FallbackRpc(nonOfficialRouteFor(ctx.currentReach)))
+        // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked RD relay tier.
+        if (ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnBlockedRdRelay) {
+            emit(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
             close()
             return
         }
 
-        val initialPhase = if (ctx.isOnOfficialRelay) {
+        val initialPhase = if (ctx.isOnBlockedRdRelay) {
             RemoteDesktopBinaryInbound.Phase.P2P
         } else {
             RemoteDesktopBinaryInbound.Phase.CONNECTING
@@ -909,7 +909,7 @@ class RemoteDesktopBinarySession private constructor(
         val dialedLane = try {
             ClientDataLane.dial(
                 via = remote,
-                policy = DataLaneRelayPolicy.NO_OFFICIAL,
+                policy = DataLaneRelayPolicy.NO_COMMUNITY,
                 bypassP2pBackoff = params.bypassP2pBackoff,
                 onStage = { stage ->
                     when (stage) {
@@ -924,8 +924,8 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: HostRpcException) {
-            if (e.code == "unavailable" && !ctx.isOnOfficialRelay) {
-                emit(RemoteDesktopBinaryInbound.FallbackRpc(nonOfficialRouteFor(ctx.currentReach)))
+            if (e.code == "unavailable" && !ctx.isOnBlockedRdRelay) {
+                emit(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
                 close()
                 return
             }
@@ -951,8 +951,8 @@ class RemoteDesktopBinarySession private constructor(
             return
         }
 
-        // Defense-in-depth fail-closed check: NEVER stream Remote Desktop over any official relay.
-        if (!attachedLane.routeKind.satisfies(DataLaneRelayPolicy.NO_OFFICIAL)) {
+        // Defense-in-depth fail-closed check: NEVER stream Remote Desktop over community pool or main relay.
+        if (!attachedLane.routeKind.satisfies(DataLaneRelayPolicy.NO_COMMUNITY)) {
             if (ownsLane) attachedLane.close()
             emit(
                 RemoteDesktopBinaryInbound.Error(
@@ -1143,7 +1143,7 @@ class RemoteDesktopBinarySession private constructor(
     )
 
     companion object {
-        /** Opens a new binary Remote Desktop session against [via], strictly enforcing [DataLaneRelayPolicy.NO_OFFICIAL]. */
+        /** Opens a new binary Remote Desktop session against [via], strictly enforcing [DataLaneRelayPolicy.NO_COMMUNITY]. */
         fun open(
             via: RemoteChannel,
             params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
@@ -1180,13 +1180,17 @@ class RemoteDesktopBinarySession private constructor(
         /** Generates a 16-hex viewer identifier (`rd_<16 hex>`) matching the host's viewer ID format. */
         fun generateViewerId(): String = "rd_" + HexCodec.encode(CryptoPrimitives.randomBytes(8))
 
-        private fun nonOfficialRouteFor(reach: HostReach?): RemoteDesktopRouteKind = when (reach) {
+        private fun allowedRouteFor(reach: HostReach?, isOfficial: Boolean): RemoteDesktopRouteKind = when (reach) {
             is HostReach.Direct -> if (isPrivateDirectHost(reach.address.host)) {
                 RemoteDesktopRouteKind.LAN_DIRECT
             } else {
                 RemoteDesktopRouteKind.DIRECT
             }
-            is HostReach.Relay -> if (reach.own == true) RemoteDesktopRouteKind.OWN_RELAY else RemoteDesktopRouteKind.DIRECT
+            is HostReach.Relay -> when {
+                reach.own == true -> RemoteDesktopRouteKind.OWN_RELAY
+                isOfficial -> RemoteDesktopRouteKind.OFFICIAL_RELAY
+                else -> RemoteDesktopRouteKind.DIRECT
+            }
             else -> RemoteDesktopRouteKind.DIRECT
         }
     }

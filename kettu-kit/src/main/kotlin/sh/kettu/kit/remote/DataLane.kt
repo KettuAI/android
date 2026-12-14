@@ -113,18 +113,25 @@ sealed class LaneTarget {
 
 /** Relay restriction policy enforced when dialing or reusing a Data Lane connection. */
 enum class DataLaneRelayPolicy(val rawValue: String) {
-    /** Allow any relay (official regional, primary, or self-hosted). */
+    /** Allow any relay (official regional, community pool, primary, or self-hosted). */
     ANY("any"),
 
-    /** Disallow the primary fallback official relay; allow regional official and self-hosted relays. */
+    /** Disallow the primary fallback main relay; allow regional cloud and self-hosted relays. */
     NO_MAIN("no-main"),
 
-    /** Disallow ALL official relays (primary and regional); only LAN/VPN direct, own relay, or P2P allowed. */
+    /**
+     * Disallow Community Sponsored Pool and primary main relays; allow direct LAN/VPN, P2P,
+     * self-hosted relays, and paid Official Relays (used for Remote Desktop QoS routing).
+     */
+    NO_COMMUNITY("no-community"),
+
+    /** Disallow ALL cloud relays (official, community, and main); only direct, own relay, or P2P allowed. */
     NO_OFFICIAL("no-official");
 
-    /** Returns the stricter of two policies (`NO_OFFICIAL` > `NO_MAIN` > `ANY`). */
+    /** Returns the stricter of two policies (`NO_OFFICIAL` > `NO_COMMUNITY` > `NO_MAIN` > `ANY`). */
     fun stricter(with: DataLaneRelayPolicy): DataLaneRelayPolicy = when {
         this == NO_OFFICIAL || with == NO_OFFICIAL -> NO_OFFICIAL
+        this == NO_COMMUNITY || with == NO_COMMUNITY -> NO_COMMUNITY
         this == NO_MAIN || with == NO_MAIN -> NO_MAIN
         else -> ANY
     }
@@ -137,17 +144,27 @@ enum class DataLaneRouteKind(val rawValue: String) {
     P2P("p2p"),
     OWN_RELAY("own-relay"),
     OFFICIAL_RELAY("official-relay"),
+    COMMUNITY_RELAY("community-relay"),
     MAIN_RELAY("main-relay");
 
+    /** True for any Kettu cloud relay (paid official, community pool, or main fallback). */
     val isOfficialRelay: Boolean
-        get() = this == OFFICIAL_RELAY || this == MAIN_RELAY
+        get() = this == OFFICIAL_RELAY || this == COMMUNITY_RELAY || this == MAIN_RELAY
+
+    val isCommunityRelay: Boolean
+        get() = this == COMMUNITY_RELAY
 
     val isMainRelay: Boolean
         get() = this == MAIN_RELAY
 
+    /** True when blocked for Remote Desktop traffic (community pool or main fallback relay). */
+    val isBlockedForRemoteDesktop: Boolean
+        get() = this == COMMUNITY_RELAY || this == MAIN_RELAY
+
     fun satisfies(policy: DataLaneRelayPolicy): Boolean = when (policy) {
         DataLaneRelayPolicy.ANY -> true
         DataLaneRelayPolicy.NO_MAIN -> !isMainRelay
+        DataLaneRelayPolicy.NO_COMMUNITY -> !isCommunityRelay && !isMainRelay
         DataLaneRelayPolicy.NO_OFFICIAL -> !isOfficialRelay
     }
 }

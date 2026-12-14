@@ -59,17 +59,22 @@ enum class RemoteDesktopRouteKind(val rawValue: String) {
     DIRECT("direct"),
     P2P("p2p"),
     OWN_RELAY("own-relay"),
+    OFFICIAL_RELAY("official-relay"),
     SSH("ssh"),
     LOCAL("local"),
     RELAY("relay");
 
     companion object {
+        fun fromRaw(raw: String?): RemoteDesktopRouteKind? =
+            entries.firstOrNull { it.rawValue == raw }
+
         fun fromDataLaneRoute(route: DataLaneRouteKind): RemoteDesktopRouteKind = when (route) {
             DataLaneRouteKind.LAN_DIRECT -> LAN_DIRECT
             DataLaneRouteKind.DIRECT -> DIRECT
             DataLaneRouteKind.P2P -> P2P
             DataLaneRouteKind.OWN_RELAY -> OWN_RELAY
-            DataLaneRouteKind.OFFICIAL_RELAY, DataLaneRouteKind.MAIN_RELAY -> RELAY
+            DataLaneRouteKind.OFFICIAL_RELAY -> OFFICIAL_RELAY
+            DataLaneRouteKind.COMMUNITY_RELAY, DataLaneRouteKind.MAIN_RELAY -> RELAY
         }
     }
 }
