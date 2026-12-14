@@ -25,10 +25,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -2938,169 +2940,201 @@ private fun BotWorkApprovalDock(
     val item = items[activeIndex.coerceIn(0, items.lastIndex)]
 
     val dockShape = RoundedCornerShape(30.dp)
-    Box(
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(200f)
+    val preferredMaxHeight = minOf(
+        sh.kettu.android.ui.requests.resolveRequestDockMaxHeightDp(screenHeightDp),
+        visibleBudgetDp,
+    ).dp
+    val bodyScrollState = rememberScrollState()
+    LaunchedEffect(item.key, mode) {
+        bodyScrollState.scrollTo(0)
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .kettuGlass(
-                shape = dockShape,
-                style = KettuGlassStyle.Tray,
-                borderColor = colors.attRing,
-                borderWidth = 1.dp,
-            ),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        Column(
+        val resolvedMaxHeight = if (constraints.hasBoundedHeight && maxHeight > 0.dp) {
+            minOf(maxHeight, preferredMaxHeight)
+        } else {
+            preferredMaxHeight
+        }
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .heightIn(max = resolvedMaxHeight)
+                .kettuGlass(
+                    shape = dockShape,
+                    style = KettuGlassStyle.Tray,
+                    borderColor = colors.attRing,
+                    borderWidth = 1.dp,
+                ),
         ) {
-            // 顶部状态行：提醒圆点 + 主机/项目信息 + 外部来源标 + 次要日志入口 + 多项翻页
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AttentionDot(size = 8.dp)
-                Text(
-                    text = listOfNotNull(
-                        KettuStrings.t("Waiting for approval"),
-                        item.hostName.takeIf { it.isNotBlank() },
-                        item.projectName.takeIf { it.isNotBlank() },
-                    ).joinToString(" · "),
-                    style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.att,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                item.sourceKind?.takeIf { it.isExternal }?.let { src ->
-                    BotSourceTag(kind = src, label = item.sourceLabel)
-                }
-                if (onOpenWorkSession != null) {
+                // 顶部状态行：提醒圆点 + 主机/项目信息 + 外部来源标 + 次要日志入口 + 多项翻页
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AttentionDot(size = 8.dp)
                     Text(
-                        text = KettuStrings.t("Open"),
+                        text = listOfNotNull(
+                            KettuStrings.t("Waiting for approval"),
+                            item.hostName.takeIf { it.isNotBlank() },
+                            item.projectName.takeIf { it.isNotBlank() },
+                        ).joinToString(" · "),
                         style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.control,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(colors.controlTint)
-                            .clickable(onClick = onOpenWorkSession)
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        color = colors.att,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-                if (items.size > 1) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Box(
+                    item.sourceKind?.takeIf { it.isExternal }?.let { src ->
+                        BotSourceTag(kind = src, label = item.sourceLabel)
+                    }
+                    if (onOpenWorkSession != null) {
+                        Text(
+                            text = KettuStrings.t("Open"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.control,
                             modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .clickable { onSelectIndex((activeIndex - 1 + items.size) % items.size) },
-                            contentAlignment = Alignment.Center,
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(colors.controlTint)
+                                .clickable(onClick = onOpenWorkSession)
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                    if (items.size > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            KettuIconView(icon = KettuIcon.ChevronLeft, size = 13.dp, tint = colors.ink2)
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onSelectIndex((activeIndex - 1 + items.size) % items.size) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KettuIconView(icon = KettuIcon.ChevronLeft, size = 13.dp, tint = colors.ink2)
+                            }
+                            Text(
+                                text = "${activeIndex + 1}/${items.size}",
+                                style = KettuType.tag,
+                                color = colors.ink3,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onSelectIndex((activeIndex + 1) % items.size) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.ink2)
+                            }
                         }
-                        Text(
-                            text = "${activeIndex + 1}/${items.size}",
-                            style = KettuType.tag,
-                            color = colors.ink3,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .clickable { onSelectIndex((activeIndex + 1) % items.size) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.ink2)
+                    }
+                }
+
+                Text(
+                    text = item.title,
+                    style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    softWrap = true,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(bodyScrollState),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when (mode) {
+                        is BotWorkDockMode.DirectAnswer -> {
+                            RequestInteractiveContent(
+                                request = mode.request,
+                                compact = true,
+                                onAnswer = { decision, payload ->
+                                    onAnswer(mode.mainSessionId, mode.request, decision, payload)
+                                },
+                                onOpenSession = null,
+                                hostState = hostState,
+                            )
+                            if (!failure.isNullOrBlank()) {
+                                HostBanner(text = failure)
+                            }
+                        }
+                        is BotWorkDockMode.SwitchToMainChat -> {
+                            Text(
+                                text = KettuStrings.t("Respond to this request in the Bot's chat."),
+                                style = KettuType.facts,
+                                color = colors.ink2,
+                            )
+                            KettuButton(
+                                text = KettuStrings.t("Open main chat"),
+                                icon = KettuIcon.Chat,
+                                style = KettuButtonStyle.Primary,
+                                maxLines = Int.MAX_VALUE,
+                                onClick = { onSwitchToMainChat(mode.mainChatId) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                            )
+                        }
+                        BotWorkDockMode.Loading -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                                Text(
+                                    text = KettuStrings.t("Loading approval…"),
+                                    style = KettuType.facts,
+                                    color = colors.ink3,
+                                )
+                            }
+                        }
+                        is BotWorkDockMode.RetryInMainChat -> {
+                            if (!mode.error.isNullOrBlank()) {
+                                HostBanner(text = mode.error)
+                            } else {
+                                Text(
+                                    text = KettuStrings.t("Approval details haven't synced yet. Refresh to retry."),
+                                    style = KettuType.facts,
+                                    color = colors.ink2,
+                                )
+                            }
+                            KettuButton(
+                                text = KettuStrings.t("Refresh"),
+                                icon = KettuIcon.Refresh,
+                                style = KettuButtonStyle.Primary,
+                                maxLines = Int.MAX_VALUE,
+                                onClick = onRetry,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                            )
+                        }
+                        BotWorkDockMode.Offline -> {
+                            HostBanner(text = KettuStrings.t("Computer is offline"))
                         }
                     }
-                }
-            }
-
-            Text(
-                text = item.title,
-                style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-                softWrap = true,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            when (mode) {
-                is BotWorkDockMode.DirectAnswer -> {
-                    RequestInteractiveContent(
-                        request = mode.request,
-                        compact = true,
-                        onAnswer = { decision, payload ->
-                            onAnswer(mode.mainSessionId, mode.request, decision, payload)
-                        },
-                        onOpenSession = null,
-                        hostState = hostState,
-                    )
-                    if (!failure.isNullOrBlank()) {
-                        HostBanner(text = failure)
-                    }
-                }
-                is BotWorkDockMode.SwitchToMainChat -> {
-                    Text(
-                        text = KettuStrings.t("Respond to this request in the Bot's chat."),
-                        style = KettuType.facts,
-                        color = colors.ink2,
-                    )
-                    KettuButton(
-                        text = KettuStrings.t("Open main chat"),
-                        icon = KettuIcon.Chat,
-                        style = KettuButtonStyle.Primary,
-                        maxLines = Int.MAX_VALUE,
-                        onClick = { onSwitchToMainChat(mode.mainChatId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp),
-                    )
-                }
-                BotWorkDockMode.Loading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        DotMatrix(size = 12.dp, color = colors.fox, animated = true)
-                        Text(
-                            text = KettuStrings.t("Loading approval…"),
-                            style = KettuType.facts,
-                            color = colors.ink3,
-                        )
-                    }
-                }
-                is BotWorkDockMode.RetryInMainChat -> {
-                    if (!mode.error.isNullOrBlank()) {
-                        HostBanner(text = mode.error)
-                    } else {
-                        Text(
-                            text = KettuStrings.t("Approval details haven't synced yet. Refresh to retry."),
-                            style = KettuType.facts,
-                            color = colors.ink2,
-                        )
-                    }
-                    KettuButton(
-                        text = KettuStrings.t("Refresh"),
-                        icon = KettuIcon.Refresh,
-                        style = KettuButtonStyle.Primary,
-                        maxLines = Int.MAX_VALUE,
-                        onClick = onRetry,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp),
-                    )
-                }
-                BotWorkDockMode.Offline -> {
-                    HostBanner(text = KettuStrings.t("Computer is offline"))
                 }
             }
         }

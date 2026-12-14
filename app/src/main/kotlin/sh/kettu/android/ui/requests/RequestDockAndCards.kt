@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -184,7 +187,14 @@ fun RequestDock(
     val current = requests[safeIndex]
 
     val dockShape = RoundedCornerShape(30.dp)
-    val preferredMaxHeight = resolveRequestDockMaxHeightDp(LocalConfiguration.current.screenHeightDp).dp
+    val density = LocalDensity.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(200f)
+    val preferredMaxHeight = minOf(
+        resolveRequestDockMaxHeightDp(screenHeightDp),
+        visibleBudgetDp,
+    ).dp
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -3008,15 +3018,9 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        val textContainerModifier = if (expanded) {
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 240.dp)
-                .verticalScroll(rememberScrollState())
-        } else {
-            Modifier.fillMaxWidth()
-        }
-        Box(modifier = textContainerModifier) {
+        // Avoid nested verticalScroll inside RequestDock / RequestSheetPage so scrolling down to
+        // approval actions is never intercepted by the expanded preview box.
+        Box(modifier = Modifier.fillMaxWidth()) {
             SelectionContainer {
                 Text(
                     text = trimmed,
@@ -3077,15 +3081,8 @@ private fun RequestReasonQuote(reason: String) {
                     .heightIn(min = 18.dp)
                     .background(colors.lineStrong, RoundedCornerShape(1.dp)),
             )
-            val textContainerModifier = if (expanded) {
-                Modifier
-                    .weight(1f)
-                    .heightIn(max = 180.dp)
-                    .verticalScroll(rememberScrollState())
-            } else {
-                Modifier.weight(1f)
-            }
-            Box(modifier = textContainerModifier) {
+            // Avoid nested verticalScroll so outer RequestDock scrolling always reaches actions.
+            Box(modifier = Modifier.weight(1f)) {
                 SelectionContainer {
                     Text(
                         text = trimmed,
@@ -3622,10 +3619,27 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.FileAccess -> KettuStrings.t("Needs macOS file access")
 }
 
-internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String = when (option.id) {
-    KETTU_ALLOW_BOT_MCP_OPTION_ID -> KettuStrings.t("Always allow for this Bot")
-    KETTU_ALLOW_SESSION_OPTION_ID -> KettuStrings.t("Always allow in this session")
-    else -> option.name
+internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
+    when (option.id) {
+        KETTU_ALLOW_BOT_MCP_OPTION_ID -> return KettuStrings.t("Always allow for this Bot")
+        KETTU_ALLOW_SESSION_OPTION_ID -> return KettuStrings.t("Always allow in this session")
+    }
+    val trimmed = option.name.trim()
+    val canonical = when (trimmed.lowercase()) {
+        "" -> when (option.kind) {
+            PermissionKind.ALLOW_ONCE -> "Allow once"
+            PermissionKind.ALLOW_ALWAYS -> "Always allow"
+            PermissionKind.REJECT_ONCE -> "Deny"
+            PermissionKind.REJECT_ALWAYS -> "Deny"
+        }
+        "allow", "approve", "yes" -> "Allow"
+        "allow once", "approve once", "allow this time" -> "Allow once"
+        "always allow", "allow always" -> "Always allow"
+        "deny", "reject", "decline", "no", "reject once", "deny once" -> "Deny"
+        "always deny", "always reject", "reject always", "deny always" -> "Deny"
+        else -> null
+    }
+    return if (canonical != null) KettuStrings.t(canonical) else trimmed
 }
 
 @Composable

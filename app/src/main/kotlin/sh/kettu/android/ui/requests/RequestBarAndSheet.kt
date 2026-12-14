@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -572,7 +574,16 @@ private fun RequestSheetPage(
         }
     }
 
-    val maxPageHeight = resolveRequestSheetMaxHeightDp(LocalConfiguration.current.screenHeightDp).dp
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val imeBottomDp = with(density) {
+        androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density).toDp().value
+    }
+    val visibleBudgetDp = (screenHeightDp - imeBottomDp - 120f).coerceAtLeast(240f)
+    val maxPageHeight = minOf(
+        resolveRequestSheetMaxHeightDp(screenHeightDp),
+        visibleBudgetDp,
+    ).dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
