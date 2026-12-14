@@ -400,13 +400,26 @@ internal fun ThemeDiscoverRow(
                     add(KettuStrings.tf("%@ installs", formatCompactInstalls(n)))
                 }
             }.joinToString(" \u00B7 ")
-            Text(
-                text = meta,
-                style = KettuType.facts.copy(fontSize = 12.5.sp),
-                color = colors.ink3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (entry.isPrivate || meta.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (entry.isPrivate) {
+                        MarketPrivateBadge()
+                    }
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            text = meta,
+                            style = KettuType.facts.copy(fontSize = 12.5.sp),
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
+            }
 
             if (summary != null) {
                 val visibleParts = summary.knownParts.filter { it != MarketThemePart.CSS }.take(4)

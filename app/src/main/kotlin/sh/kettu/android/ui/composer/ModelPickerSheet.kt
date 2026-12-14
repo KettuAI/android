@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -386,22 +387,15 @@ fun ModelPickerSheet(
     val providerCapable = remember(agentId, onPickProvider) {
         onPickProvider != null && AgentProviderRouting.supportsModelProviders(agentId)
     }
+    val officialDisabled = remember(providerCapable, agentId, hostState.agentProviders) {
+        providerCapable && hostState.agentProviders[agentId]?.isOfficialDisabled == true
+    }
     val boundProviders = remember(providerCapable, agentId, hostState.providers, hostState.agentProviders) {
-        if (!providerCapable) {
-            emptyList()
-        } else {
-            val byId = hostState.providers.associateBy { it.id }
-            val cfg = hostState.agentProviders[agentId]
-            cfg?.bindings.orEmpty().mapNotNull { binding ->
-                val prov = byId[binding.providerId] ?: return@mapNotNull null
-                val proto = AgentProviderRouting.resolveRoute(agentId, prov, binding).upstreamProtocolOrNull
-                    ?: return@mapNotNull null
-                HostModel.BoundProvider(provider = prov, protocol = proto, mainModel = binding.mainModel)
-            }
-        }
+        if (!providerCapable) emptyList() else hostState.boundProviders(agentId)
     }
     val effectiveBaseProvider = baseProvider ?: activeProvider
-    val useGroupedMenu = providerCapable && (boundProviders.isNotEmpty() || activeProvider != null || effectiveBaseProvider != null)
+    val useGroupedMenu = providerCapable &&
+        (boundProviders.isNotEmpty() || activeProvider != null || effectiveBaseProvider != null || officialDisabled)
     val activeProviderRecord = remember(activeProvider, hostState.providers) {
         activeProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
     }
@@ -481,10 +475,14 @@ fun ModelPickerSheet(
     }
     val groupedSections = remember(
         useGroupedMenu,
+        officialDisabled,
         boundProviders,
         activeProvider,
+        effectiveBaseProvider,
         activeProviderRecord,
         allChoices,
+        currentModelValue,
+        modelOption?.valueName,
         agentId,
         activeAgent,
         hasTurns,
@@ -639,7 +637,22 @@ fun ModelPickerSheet(
                 )
             }
 
-            if (allChoices.isNotEmpty()) {
+            val officialChoicesToShow: List<ConfigOption.Choice> = when {
+                !officialDisabled -> allChoices
+                activeProvider == null && effectiveBaseProvider == null && hasTurns -> {
+                    val currentChoice = currentModelValue?.takeIf { it.isNotBlank() }?.let { curVal ->
+                        allChoices.firstOrNull { it.value == curVal }
+                            ?: ConfigOption.Choice(
+                                value = curVal,
+                                name = modelOption?.valueName?.takeIf { it.isNotBlank() } ?: curVal,
+                            )
+                    }
+                    listOfNotNull(currentChoice)
+                }
+                else -> emptyList()
+            }
+
+            if (officialChoicesToShow.isNotEmpty()) {
                 val officialMode = AgentProviderRouting.classifySwitch(
                     agentId = agentId,
                     hasTurns = hasTurns,
@@ -648,7 +661,7 @@ fun ModelPickerSheet(
                 )
                 val officialLocked = !isOnline || (modelOption?.idleOnly == true && running)
                 val agentDisplayName = activeAgent?.name ?: agentId
-                val entries = allChoices.map { choice ->
+                val entries = officialChoicesToShow.map { choice ->
                     val (shortName, line) = splitModelChoice(choice)
                     val targetName = officialVendorDetail ?: officialLabel
                     val caption = when (officialMode) {
@@ -715,14 +728,19 @@ fun ModelPickerSheet(
             }
         }
     }
+    val noModelSources = officialDisabled && groupedSections.isEmpty()
     val moreGroupedTotalCount = remember(groupedSections) {
         groupedSections.sumOf { it.entries.size }
     }
-    val headerSubtitle = remember(activeAgent, agentId, activeProviderName) {
+    val headerSubtitle = remember(activeAgent, agentId, activeProviderName, officialDisabled) {
         val primary = activeAgent?.name?.takeIf { it.isNotBlank() } ?: agentId.substringBefore('~')
         val secondary = activeProviderName
-            ?: activeAgent?.account?.planTier?.takeIf { it.isNotBlank() }
-            ?: activeAgent?.account?.label?.takeIf { it.isNotBlank() }
+            ?: if (officialDisabled) {
+                null
+            } else {
+                activeAgent?.account?.planTier?.takeIf { it.isNotBlank() }
+                    ?: activeAgent?.account?.label?.takeIf { it.isNotBlank() }
+            }
         listOfNotNull(primary, secondary).joinToString(" \u00B7 ")
     }
 
@@ -744,7 +762,7 @@ fun ModelPickerSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (ultracodeOn && level == ModelPickerLevel.Main) {
+                    if (ultracodeOn && !noModelSources && level == ModelPickerLevel.Main) {
                         Modifier.background(
                             Brush.verticalGradient(
                                 colors = listOf(Color.Transparent, colors.ultra.copy(alpha = 0.08f)),
@@ -792,7 +810,10 @@ fun ModelPickerSheet(
                             shownModels.any { ModelRating.ofRow(it) != null }
                         }
                         val modelLocked = !isOnline || (modelOption?.idleOnly == true && running)
-                        val effortDial = remember(effortOption) { effortOption?.let { dialStops(it) } }
+                        val effectiveEffortOption = if (noModelSources) null else effortOption
+                        val effectiveModelConfigSelects = if (noModelSources) emptyList() else modelConfigSelects
+                        val effectiveSwitchOptions = if (noModelSources) emptyList() else switchOptions
+                        val effortDial = remember(effectiveEffortOption) { effectiveEffortOption?.let { dialStops(it) } }
                         val effortStops = effortDial?.stops.orEmpty()
                         val hasMainModels = if (useGroupedMenu) {
                             mainGroupedEntries.isNotEmpty() || moreGroupedTotalCount > 0
@@ -800,9 +821,10 @@ fun ModelPickerSheet(
                             shownModels.isNotEmpty()
                         }
                         val hasControls = hasMainModels ||
+                            noModelSources ||
                             effortStops.isNotEmpty() ||
-                            modelConfigSelects.isNotEmpty() ||
-                            switchOptions.isNotEmpty() ||
+                            effectiveModelConfigSelects.isNotEmpty() ||
+                            effectiveSwitchOptions.isNotEmpty() ||
                             onSwitchAgent != null
                         val litModelValue = pressedModelValue ?: if (useGroupedMenu) activeGroupedSelectionId else currentModelValue
                         val litChoice = shownModels.firstOrNull { it.value == litModelValue } ?: activeChoice
@@ -888,7 +910,30 @@ fun ModelPickerSheet(
 
                             // Model table header and top 4 models (grouped provider mode or official-only mode)
                             if (useGroupedMenu) {
-                                if (mainGroupedEntries.isNotEmpty()) {
+                                if (noModelSources) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = KettuStrings.t("No model sources enabled"),
+                                            style = KettuType.body.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Text(
+                                            text = KettuStrings.t(
+                                                "Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.",
+                                            ),
+                                            style = KettuType.facts,
+                                            color = colors.ink3,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                } else if (mainGroupedEntries.isNotEmpty()) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1096,18 +1141,21 @@ fun ModelPickerSheet(
                             }
 
                             // Effort, model-config selects (e.g. Speed tiers), switches, and Switch agent
-                            val showCodexSpeedNotice = shouldShowCodexSpeedUnavailableNotice(
-                                agentId = agentId,
-                                options = options,
-                                isOnline = isOnline,
-                                loadingOptions = loading,
-                            )
+                            val showCodexSpeedNotice = !noModelSources &&
+                                !officialDisabled &&
+                                activeProvider == null &&
+                                shouldShowCodexSpeedUnavailableNotice(
+                                    agentId = agentId,
+                                    options = options,
+                                    isOnline = isOnline,
+                                    loadingOptions = loading,
+                                )
                             val hasSettingsSection = effortStops.isNotEmpty() ||
-                                modelConfigSelects.isNotEmpty() ||
-                                switchOptions.isNotEmpty() ||
+                                effectiveModelConfigSelects.isNotEmpty() ||
+                                effectiveSwitchOptions.isNotEmpty() ||
                                 showCodexSpeedNotice ||
                                 onSwitchAgent != null
-                            if (hasMainModels && hasSettingsSection) {
+                            if ((hasMainModels || noModelSources) && hasSettingsSection) {
                                 HorizontalDivider(
                                     color = colors.lineSubtle,
                                     thickness = 0.5.dp,
@@ -1116,8 +1164,8 @@ fun ModelPickerSheet(
                             }
 
                             // Effort segmented control with normalized stop labels
-                            if (effortOption != null && effortStops.isNotEmpty()) {
-                                val effortLocked = !isOnline || (effortOption.idleOnly == true && running)
+                            if (effectiveEffortOption != null && effortStops.isNotEmpty()) {
+                                val effortLocked = !isOnline || (effectiveEffortOption.idleOnly == true && running)
                                 val effortSelected = effortDial?.shown.orEmpty()
                                 Column(
                                     modifier = Modifier
@@ -1128,7 +1176,7 @@ fun ModelPickerSheet(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = effortOption.name,
+                                        text = effectiveEffortOption.name,
                                         style = KettuType.facts.copy(fontSize = 12.5.sp),
                                         color = colors.ink3,
                                     )
@@ -1143,7 +1191,7 @@ fun ModelPickerSheet(
                                             } else {
                                                 footHint = KettuStrings.t("Higher thinks longer, uses more of your plan")
                                                 haptics.segmentTick()
-                                                onSetOption(effortOption.id, ConfigValue.Text(nextVal))
+                                                onSetOption(effectiveEffortOption.id, ConfigValue.Text(nextVal))
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
@@ -1152,7 +1200,7 @@ fun ModelPickerSheet(
                             }
 
                             // Model-configuration segmented selects (e.g. Codex service-tier: Standard / Fast / Ultrafast)
-                            modelConfigSelects.forEach { selectOpt ->
+                            effectiveModelConfigSelects.forEach { selectOpt ->
                                 val choices = selectOpt.choices.orEmpty()
                                 if (choices.isEmpty()) return@forEach
                                 val locked = !isOnline || (selectOpt.idleOnly == true && running)
@@ -1260,7 +1308,7 @@ fun ModelPickerSheet(
                             }
 
                             // Boolean switches such as Fast mode / Ultracode
-                            switchOptions.forEach { opt ->
+                            effectiveSwitchOptions.forEach { opt ->
                                 val checked = opt.isBooleanOn
                                 val isUltra = opt.id.contains("ultra", ignoreCase = true)
                                 val locked = !isOnline || (opt.idleOnly == true && running)
@@ -1772,9 +1820,14 @@ fun ModelPickerSheet(
                                 val nowMs = System.currentTimeMillis().toDouble()
                                 filteredAgents.forEach { item ->
                                     val isCurrent = item.id == agentId
-                                    val tightest = item.limits.tightest(nowMs)
+                                    val itemOfficialDisabled = hostState.isOfficialDisabled(item.id)
+                                    val itemHasBoundProviders = hostState.boundProviders(item.id).isNotEmpty()
+                                    val tightest = if (itemOfficialDisabled) null else item.limits.tightest(nowMs)
                                     val warnTag: Pair<String, Boolean>? = when {
-                                        item.signIn == "required" -> KettuStrings.t("Sign in") to false
+                                        itemOfficialDisabled && !itemHasBoundProviders ->
+                                            KettuStrings.t("No sources") to false
+                                        item.signIn == "required" && !itemHasBoundProviders && !itemOfficialDisabled ->
+                                            KettuStrings.t("Sign in") to false
                                         tightest != null && (tightest.reached || tightest.percent >= 100) ->
                                             KettuStrings.tf("%@ used up", tightest.limit.label) to true
                                         tightest != null && tightest.percent >= 90 ->
@@ -1820,7 +1873,16 @@ fun ModelPickerSheet(
                                             modifier = Modifier.width(20.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            AgentMark(agentId = item.id, size = 20.dp)
+                                            AgentMark(
+                                                agentId = item.id,
+                                                size = 20.dp,
+                                                color = item.color,
+                                                dotRingColor = if (isCurrent || agentPressed) {
+                                                    colors.selected.compositeOver(colors.card)
+                                                } else {
+                                                    colors.card
+                                                },
+                                            )
                                         }
                                         Text(
                                             text = item.name,

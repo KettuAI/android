@@ -1452,17 +1452,26 @@ fun ComposerTray(
                 }
 
                 // Right-aligned bare model chip (follows target agent and active custom provider)
-                val currentModelName = activeProviderModelName ?: modelOption?.let { opt ->
-                    val curVal = (opt.value as? ConfigValue.Text)?.value
-                    val choice = opt.choices?.firstOrNull { it.value == curVal }
-                    if (choice != null) splitModelChoice(choice).first else opt.valueName
-                } ?: (composerAgent?.name ?: effectiveAgentId)
-                val effortSuffix = if (ultracodeOn) {
+                val effectiveOfficialDisabled = hostState.isOfficialDisabled(effectiveAgentId)
+                val hideOfficialModelLabel = effectiveOfficialDisabled &&
+                    activeProvider == null &&
+                    (switchTargetId != null || !sessionState.hasTurns)
+                val currentModelName = activeProviderModelName
+                    ?: if (hideOfficialModelLabel) {
+                        KettuStrings.t("No sources")
+                    } else {
+                        modelOption?.let { opt ->
+                            val curVal = (opt.value as? ConfigValue.Text)?.value
+                            val choice = opt.choices?.firstOrNull { it.value == curVal }
+                            if (choice != null) splitModelChoice(choice).first else opt.valueName
+                        } ?: (composerAgent?.name ?: effectiveAgentId)
+                    }
+                val effortSuffix = if (ultracodeOn || hideOfficialModelLabel) {
                     null
                 } else {
                     effortOption?.let(::shownEffortLabel)
                 }
-                val chipSpeed = if (activeProviderName != null) null else activeSpeed
+                val chipSpeed = if (activeProviderName != null || hideOfficialModelLabel) null else activeSpeed
 
                 BoxWithConstraints(
                     modifier = Modifier.weight(1f),

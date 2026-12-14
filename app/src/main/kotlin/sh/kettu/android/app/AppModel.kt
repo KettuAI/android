@@ -52,6 +52,7 @@ import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.system.NotificationReplySupport
 import sh.kettu.android.system.PendingWidgetApprovalCache
+import sh.kettu.android.system.WebRtcPeerSystem
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.theme.ThemeStore
@@ -134,6 +135,7 @@ import sh.kettu.kit.remote.NoiseKeyPair
 import sh.kettu.kit.remote.OkHttpRelaySocket
 import sh.kettu.kit.remote.OwnRelayEndpoint
 import sh.kettu.kit.remote.OwnRelayHosts
+import sh.kettu.kit.remote.P2PPeerSystem
 import sh.kettu.kit.remote.PairingCode
 import sh.kettu.kit.remote.ShortPairingCode
 import sh.kettu.kit.remote.PairingDevice
@@ -190,6 +192,8 @@ data class AppUiState(
     val preferredRelay: RelayPreference = RelayPreference.Automatic,
     /** 本机加密保存的自建中继发现配置非敏感摘要（免登录可用，绝不含完整密钥）。 */
     val ownRelayDiscovery: OwnRelayDiscoverySummary? = null,
+    /** All saved independent self-hosted relay discovery summaries (0..8). */
+    val ownRelayDiscoveries: List<OwnRelayDiscoverySummary> = listOfNotNull(ownRelayDiscovery),
     val appearance: AppearanceMode = AppearanceMode.System,
     val textSizeStep: TextSizeStep? = null,
     val showTabBarLabels: Boolean = false,
@@ -370,6 +374,9 @@ class AppModel(val context: Context) {
         initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
             .normalizeOfficialOnly(),
     )
+    private val peerSystem: P2PPeerSystem = WebRtcPeerSystem(context.applicationContext) {
+        regions.stunServers()
+    }
 
     val clientInfo: ClientInfo
         get() = ClientInfo(
@@ -482,6 +489,7 @@ class AppModel(val context: Context) {
             relayEnabled = prefs.getBoolean("relayEnabled", true),
             preferredRelay = loadNormalizedOfficialPreference(),
             ownRelayDiscovery = ownRelayDiscoveryStore.summary(),
+            ownRelayDiscoveries = ownRelayDiscoveryStore.summaries(),
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean(KEY_SHOW_TAB_BAR_LABELS, false),
@@ -716,6 +724,7 @@ class AppModel(val context: Context) {
                     relay = buildRelayAccess(),
                     // Use elapsedRealtime() so Doze sleep counts toward host silence detection.
                     nowMonotonicMs = { SystemClock.elapsedRealtime() },
+                    peers = peerSystem,
                 ).apply {
                     setCellularOnly(lastCellularOnly)
                     start()
@@ -1139,9 +1148,9 @@ class AppModel(val context: Context) {
         return normalized
     }
 
-    /** Clears removed hosts and registers active paired host own-relay endpoints with the region service. */
+    /** Clears removed hosts and registers all active paired host own-relay endpoints with the region service. */
     fun syncOwnRelays(removedHostIds: Collection<String> = emptyList()) {
-        val endpoints = hostModels.values.mapNotNull { it.ownRelayEndpoint }
+        val endpoints = hostModels.values.flatMap { it.ownRelayEndpoints }
         val removed = removedHostIds.toList()
         scope.launch {
             for (id in removed) {
@@ -1153,7 +1162,7 @@ class AppModel(val context: Context) {
 
     /** Refreshes latency measurements across all official regions and known own relays. */
     suspend fun refreshRelaySpeeds() {
-        val endpoints = hostModels.values.mapNotNull { it.ownRelayEndpoint }
+        val endpoints = hostModels.values.flatMap { it.ownRelayEndpoints }
         regions.registerOwnRelays(endpoints)
         syncRegionsActive()
         regions.setForeground(true)
@@ -1911,6 +1920,7 @@ class AppModel(val context: Context) {
             store = knownHostStore,
             relay = buildRelayAccess(),
             nowMonotonicMs = { SystemClock.elapsedRealtime() },
+            peers = peerSystem,
         )
         // 先登记待接管通道，防止 ch.pair() 内部落盘后 hostsFlow 触发 rebuildVisibleHosts 创建第二条重复连接
         pendingAdoptedChannels[expectedHostId] = ch
@@ -2040,27 +2050,46 @@ class AppModel(val context: Context) {
     fun saveOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
         val result = ownRelayDiscoveryStore.save(rawLink)
         if (result is SaveOwnRelayDiscoveryResult.Saved) {
-            _state.update { it.copy(ownRelayDiscovery = result.summary) }
+            val all = ownRelayDiscoveryStore.summaries()
+            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
         }
         return result
     }
 
-    /** 清除本机保存的自建中继发现配置。 */
+    /** Adds or updates one independent self-hosted relay discovery link (up to 8 entries). */
+    fun addOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
+        val result = ownRelayDiscoveryStore.addOrUpdate(rawLink)
+        if (result is SaveOwnRelayDiscoveryResult.Saved) {
+            val all = ownRelayDiscoveryStore.summaries()
+            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+        }
+        return result
+    }
+
+    /** Removes a single saved self-hosted relay discovery entry by ID or URL. */
+    fun removeOwnRelayDiscovery(idOrUrl: String) {
+        if (ownRelayDiscoveryStore.remove(idOrUrl)) {
+            val all = ownRelayDiscoveryStore.summaries()
+            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+        }
+    }
+
+    /** 清除本机保存的全部自建中继发现配置。 */
     fun clearOwnRelayDiscovery() {
         ownRelayDiscoveryStore.clear()
-        _state.update { it.copy(ownRelayDiscovery = null) }
+        _state.update { it.copy(ownRelayDiscovery = null, ownRelayDiscoveries = emptyList()) }
     }
 
     /**
-     * 通过已加密保存的自建中继配置查询在线电脑列表：
-     * - 完全免登录，不受 `localMode` 或 `relayEnabled` 官方中继开关限制；
-     * - 结合 [knownHostStore] 过滤已配对主机；
-     * - 严禁将自建中继发现结果传入 [OfflineRelayAutoHeal]。
+     * Queries all saved self-hosted discovery relays concurrently (each using its own isolated key),
+     * deduplicates discovered computers by `relayId`, filters paired hosts, and NEVER touches
+     * [OfflineRelayAutoHeal].
      */
     suspend fun ownRelayDiscoveryHosts(): OwnRelayHosts? {
-        val link = ownRelayDiscoveryStore.read() ?: return null
+        val links = ownRelayDiscoveryStore.readAll()
+        if (links.isEmpty()) return null
         val pairedPublicKeys = knownHostStore.hosts.mapTo(HashSet()) { HexCodec.encode(it.publicKey) }
-        return Discovery.ownRelayHosts(link = link, pairedPublicKeys = pairedPublicKeys)
+        return Discovery.ownRelayHostsMany(links = links, pairedPublicKeys = pairedPublicKeys)
     }
 
     private fun healOfflineHostsIfNeeded() {

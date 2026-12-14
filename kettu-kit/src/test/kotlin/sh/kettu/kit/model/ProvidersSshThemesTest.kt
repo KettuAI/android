@@ -1,5 +1,6 @@
 package sh.kettu.kit.model
 
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -10,7 +11,12 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import sh.kettu.kit.client.FixtureChannel
+import sh.kettu.kit.client.HostClient
+import sh.kettu.kit.client.setAgentOfficialDisabled
 import sh.kettu.kit.core.KettuJson
+import sh.kettu.kit.core.bool
+import sh.kettu.kit.core.str
 import kotlin.math.abs
 
 class ProvidersSshThemesTest {
@@ -287,6 +293,84 @@ class ProvidersSshThemesTest {
         val encoded = AgentProviderRouting.encodeProviderModelChoice("prov/a", "gpt-6.3-astra")
         val decoded = AgentProviderRouting.decodeProviderModelChoice(encoded)
         assertEquals("prov/a" to "gpt-6.3-astra", decoded)
+    }
+
+    @Test
+    fun `AgentProvidersConfig decodes and encodes officialDisabled with backward compatibility`() {
+        val legacy = ModelJson.decodeFromJsonElement<AgentProvidersConfig>(
+            KettuJson.parseToJsonElement("""{"bindings":[{"providerId":"prov_1"}]}"""),
+        )
+        assertNull(legacy.officialDisabled)
+        assertFalse(legacy.isOfficialDisabled)
+
+        val disabledFalse = ModelJson.decodeFromJsonElement<AgentProvidersConfig>(
+            KettuJson.parseToJsonElement("""{"bindings":[],"officialDisabled":false}"""),
+        )
+        assertEquals(false, disabledFalse.officialDisabled)
+        assertFalse(disabledFalse.isOfficialDisabled)
+
+        val disabledTrue = ModelJson.decodeFromJsonElement<AgentProvidersConfig>(
+            KettuJson.parseToJsonElement(
+                """
+                {
+                  "bindings": [{"providerId": "prov_deepseek", "mainModel": "deepseek-chat"}],
+                  "defaultSelection": {"kind": "provider", "providerId": "prov_deepseek", "model": "deepseek-chat"},
+                  "officialDisabled": true
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(true, disabledTrue.officialDisabled)
+        assertTrue(disabledTrue.isOfficialDisabled)
+        assertEquals("prov_deepseek", disabledTrue.bindings.single().providerId)
+        assertEquals("deepseek-chat", disabledTrue.defaultSelection?.model)
+
+        val reencoded = KettuJson.parseToJsonElement(ModelJson.encodeToString(disabledTrue)) as JsonObject
+        assertEquals(true, reencoded.bool("officialDisabled"))
+        val roundTripped = ModelJson.decodeFromJsonElement<AgentProvidersConfig>(reencoded)
+        assertEquals(disabledTrue, roundTripped)
+        assertTrue(roundTripped.isOfficialDisabled)
+    }
+
+    @Test
+    fun `HostClient setAgentOfficialDisabled sends agentProviders setOfficialDisabled and handles legacy hosts`() = runTest {
+        val channel = FixtureChannel()
+        val client = HostClient(channel)
+
+        channel.respondJson(
+            "agentProviders.setOfficialDisabled",
+            """
+            {
+              "bindings": [{"providerId": "prov_deepseek", "mainModel": "deepseek-chat"}],
+              "defaultSelection": {"kind": "provider", "providerId": "prov_deepseek", "model": "deepseek-chat"},
+              "officialDisabled": true
+            }
+            """.trimIndent(),
+        )
+        val disabledCfg = client.setAgentOfficialDisabled("claude-code", true)
+        assertNotNull(disabledCfg)
+        assertTrue(disabledCfg!!.isOfficialDisabled)
+        assertEquals("prov_deepseek", disabledCfg.defaultSelection?.providerId)
+        assertEquals("agentProviders.setOfficialDisabled", channel.lastRequest?.method)
+        assertEquals("claude-code", channel.lastRequest?.params?.str("agentId"))
+        assertEquals(true, channel.lastRequest?.params?.bool("disabled"))
+
+        channel.respondJson(
+            "agentProviders.setOfficialDisabled",
+            """
+            {
+              "bindings": [{"providerId": "prov_deepseek", "mainModel": "deepseek-chat"}]
+            }
+            """.trimIndent(),
+        )
+        val reenabledCfg = client.setAgentOfficialDisabled("claude-code", false)
+        assertNotNull(reenabledCfg)
+        assertFalse(reenabledCfg!!.isOfficialDisabled)
+        assertEquals(false, channel.lastRequest?.params?.bool("disabled"))
+
+        channel.fail("agentProviders.setOfficialDisabled", "method_not_found")
+        val legacyResult = client.setAgentOfficialDisabled("claude-code", true)
+        assertNull(legacyResult)
     }
 
     // ------------------------------------------------------------------------

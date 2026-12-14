@@ -1980,6 +1980,7 @@ class SessionModel(
         }
         val cachedOptions = host.state.value.agentOptions
         val seeded = seedPendingSwitchOptions(cleaned, cachedOptions)
+        val defaultSwitchProvider = host.defaultProviderView(cleaned)?.let { SessionProviderArg.Provider(it) }
         editDraft { cur ->
             if (cur.pendingSwitchAgentId == cleaned) {
                 cur
@@ -1987,6 +1988,8 @@ class SessionModel(
                 cur.copy(
                     pendingSwitchAgentId = cleaned,
                     pendingSwitchOptions = seeded,
+                    pendingSwitchProvider = defaultSwitchProvider,
+                    providerSwitchNotice = null,
                 )
             }
         }
@@ -2060,6 +2063,9 @@ class SessionModel(
         // When staging a switch to another agent, keep provider staged on that switch.
         val stagedAgent = cur.pendingSwitchAgentId
         if (stagedAgent != null && stagedAgent != currentAgentId) {
+            if (nextView == null && host.isOfficialDisabled(stagedAgent)) {
+                return
+            }
             val nextArg = if (nextView != null) SessionProviderArg.Provider(nextView) else SessionProviderArg.Official
             editDraft { state ->
                 val nextOpts = if (nextView == null) {
@@ -2085,6 +2091,10 @@ class SessionModel(
         }
 
         val currentBase = cur.baseProvider
+        val officialDisabled = host.isOfficialDisabled(currentAgentId)
+        if (nextView == null && officialDisabled && !(currentBase == null && cur.hasTurns)) {
+            return
+        }
         val currentBaseRecord = currentBase?.let { host.providerById(it.providerId) }
         val currentTarget: SessionProviderTarget = if (currentBase != null) {
             SessionProviderTarget.Provider(
@@ -2129,7 +2139,7 @@ class SessionModel(
                     AgentDefaultProviderChoice.provider(selection.provider.id, selection.modelId),
                 )
             }
-        } else if (agentCfg.defaultSelection?.isProvider == true || agentCfg.bindings.isNotEmpty()) {
+        } else if (!officialDisabled && (agentCfg.defaultSelection?.isProvider == true || agentCfg.bindings.isNotEmpty())) {
             host.rememberAgentModelSelection(
                 currentAgentId,
                 AgentDefaultProviderChoice.official(selection.modelId),
@@ -2278,6 +2288,9 @@ class SessionModel(
         _state.update { it.copy(providerSwitchNotice = null) }
         val prev = notice.previousProvider
         val providerRecord = prev?.let { host.providerById(it.providerId) }
+        if (prev != null && providerRecord == null) {
+            return
+        }
         val prevModelId = prev?.model ?: notice.previousModelValue
         val prevModelName = if (prev != null) {
             AgentProviderRouting.displayModelName(

@@ -24,6 +24,7 @@ import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.KettuCommand
+import sh.kettu.kit.model.SessionProviderArg
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SlashCommand
 import sh.kettu.kit.model.activeSpeed
@@ -477,6 +478,7 @@ internal class NewSessionPreparedSessionController(
     ) {
         val sent = LinkedHashMap(_state.value.optionPicks)
         scope.launch {
+            val defaultProvider = host.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
             // Run non-cancellably so a session opened while the user switches away is always discarded.
             val summary = withContext(NonCancellable) {
                 runCatching {
@@ -484,6 +486,7 @@ internal class NewSessionPreparedSessionController(
                         agentId = agentId,
                         projectPath = projectPath,
                         options = sent,
+                        provider = defaultProvider,
                     )
                 }.getOrNull()
             }

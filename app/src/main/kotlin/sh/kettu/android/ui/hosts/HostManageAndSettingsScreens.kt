@@ -77,6 +77,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.theme.AgentMark
+import sh.kettu.android.theme.agentColorValue
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -393,6 +394,8 @@ private fun HostAgentsManagePage(
                                 if (idx > 0) HostCardDivider(startIndent = 56.dp)
                                 AgentSummaryRow(
                                     agent = agent,
+                                    officialDisabled = hostUi.isOfficialDisabled(agent.id),
+                                    boundProviderNames = hostUi.boundProviders(agent.id).map { it.provider.name },
                                     onClick = { onNavigate(AppRoute.AgentDetail(host.id, agent.id)) },
                                 )
                             }
@@ -414,6 +417,8 @@ private fun HostAgentsManagePage(
                                 AgentSummaryRow(
                                     agent = agent,
                                     muted = true,
+                                    officialDisabled = hostUi.isOfficialDisabled(agent.id),
+                                    boundProviderNames = hostUi.boundProviders(agent.id).map { it.provider.name },
                                     onClick = { onNavigate(AppRoute.AgentDetail(host.id, agent.id)) },
                                 )
                             }
@@ -456,22 +461,31 @@ private fun HostAgentsManagePage(
 private fun AgentSummaryRow(
     agent: AgentStatus,
     muted: Boolean = false,
+    officialDisabled: Boolean = false,
+    boundProviderNames: List<String> = emptyList(),
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
     val hasUpdate = (agent.update != null || agent.cli?.update != null) && agent.updateSkipped != true
+    val showSignInWarning = agent.signIn == "required" && boundProviderNames.isEmpty() && !officialDisabled
+    val showNoSourcesWarning = officialDisabled && boundProviderNames.isEmpty() && agent.disabled != true && agent.listedInstalled
     val statusText = when {
         agent.disabled == true -> KettuStrings.t("Disabled")
         agent.task?.state == "running" -> if (agent.task?.kind == "install") KettuStrings.t("Installing…") else KettuStrings.t("Updating…")
         !agent.listedInstalled -> KettuStrings.t("Not installed")
-        agent.signIn == "required" -> KettuStrings.t("Sign in required")
+        officialDisabled && boundProviderNames.isNotEmpty() -> boundProviderNames.joinToString(" · ")
+        officialDisabled -> KettuStrings.t("No sources")
+        showSignInWarning -> KettuStrings.t("Sign in required")
+        agent.signIn == "required" && boundProviderNames.isNotEmpty() -> boundProviderNames.joinToString(" · ")
         agent.account != null -> agent.account?.email ?: agent.account?.label ?: KettuStrings.t("Signed in")
         else -> KettuStrings.t("Ready")
     }
     val subtitle = buildList {
         add(statusText)
         agent.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
-        agent.account?.tier?.takeIf { it.isNotBlank() }?.let { add(it) }
+        if (!officialDisabled) {
+            agent.account?.tier?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
     }.joinToString(" · ")
 
     Row(
@@ -528,7 +542,7 @@ private fun AgentSummaryRow(
             Text(
                 text = subtitle,
                 style = KettuType.facts,
-                color = if (agent.signIn == "required") colors.warning else colors.ink3,
+                color = if (showSignInWarning || showNoSourcesWarning) colors.warning else colors.ink3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -2160,9 +2174,17 @@ private fun HostRemoteAccessPage(
             } else {
                 val st = status
                 val cfg = settings
-                val isDualRelay = details?.dualRelay == true || cfg?.remote?.ownRelayEnabled != null
+                val isMultiRelay = details?.multiRelay == true ||
+                    cfg?.remote?.ownRelays != null ||
+                    cfg?.remote?.relayOrder != null ||
+                    cfg?.remote?.officialRelay != null ||
+                    cfg?.remote?.communityRelay != null
+                val isDualRelay = isMultiRelay || details?.dualRelay == true || cfg?.remote?.ownRelayEnabled != null
                 val officialOn = cfg?.remote?.kettuRelayEnabled ?: (st?.relay is RelayReport.On)
-                val ownOn = cfg?.remote?.isOwnRelayEnabled ?: (st?.ownRelay != null)
+                val ownOn = cfg?.remote?.isOwnRelayEnabled ?: (st?.allOwnRelays?.isNotEmpty() == true)
+                val accountStatusSnap = app.account.status.value
+                val hasOfficialEntitlement = (accountStatusSnap as? sh.kettu.kit.account.AccountStatus.SignedIn)
+                    ?.account?.hasOfficialRelayEntitlement == true
                 val currentChoice = cfg?.remote?.choice ?: if (st?.ownRelay != null) {
                     HostSettings.RelayChoice.OWN
                 } else {
@@ -2375,8 +2397,67 @@ private fun HostRemoteAccessPage(
                     }
                 }
 
-                // Relays section: read-only indicators for official and own relays, D3 offline-device warning, and automatic regions.
-                if (isDualRelay && cfg != null) {
+                // Three-tier multi-relay combination UI for newer hosts; falls back to dual/legacy UI for older hosts.
+                if (isMultiRelay && cfg != null) {
+                    item(key = "multi_relay_host_section") {
+                        MultiRelayHostSection(
+                            host = host,
+                            displayHostName = displayHostName,
+                            remote = cfg.remote,
+                            status = st,
+                            hasOfficialEntitlement = hasOfficialEntitlement,
+                            isOwner = isOwner,
+                            busy = busy,
+                            thisDeviceId = thisDeviceId,
+                            regionSnapshot = regionSnapshot,
+                            relayMain = app.regions.main,
+                            onPatchSettings = { patch -> updateSettings(patch) },
+                            onReload = { reload() },
+                            onToast = { msg -> app.showToast(msg) },
+                        )
+                    }
+                    if (officialOn && (st?.relay is RelayReport.On || st?.relay is RelayReport.SignedOut)) {
+                        item(key = "multi_relay_regions_section") {
+                            val canMeasure = st.relay is RelayReport.On && details?.relayMeasure != false
+                            KettuSectionHeader(
+                                title = KettuStrings.t("Cloud relay nodes"),
+                                trailing = if (canMeasure) {
+                                    {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = !measuringRelays && !busy) { triggerMeasureRelays() }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            if (measuringRelays) {
+                                                DotMatrix(size = 13.dp, color = colors.control)
+                                            } else {
+                                                KettuIconView(icon = KettuIcon.Refresh, size = 14.dp, tint = colors.control)
+                                            }
+                                            Text(
+                                                text = if (measuringRelays) KettuStrings.t("Testing…") else KettuStrings.t("Test"),
+                                                style = KettuType.buttonSmall.copy(fontSize = 13.sp),
+                                                color = colors.control,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            AutomaticRelayRegionsCard(
+                                relay = st.relay,
+                                busy = busy,
+                                regionSnapshot = regionSnapshot,
+                                relayMain = app.regions.main,
+                                onRetry = ::retryHostRelay,
+                            )
+                        }
+                    }
+                } else if (isDualRelay && cfg != null) {
                     val offlineRelayWarning = if (st != null) {
                         evaluateRelayDisableWarning(
                             target = RelayDisableWarning.Target.OFFICIAL,
@@ -3534,6 +3615,14 @@ private fun OwnRelayConfigSheet(
                                                 KettuStrings.t("The server certificate does not match the pin.")
                                             OwnRelayProblem.NOT_KETTU, OwnRelayProblem.PROTOCOL ->
                                                 KettuStrings.t("That address is not a Kettu relay.")
+                                            OwnRelayProblem.DUPLICATE ->
+                                                KettuStrings.t("A self-hosted relay with this URL is already configured.")
+                                            OwnRelayProblem.LIMIT_REACHED ->
+                                                KettuStrings.t("Maximum number of self-hosted relays reached.")
+                                            OwnRelayProblem.NOT_FOUND ->
+                                                KettuStrings.t("This self-hosted relay entry no longer exists on the computer.")
+                                            OwnRelayProblem.INVALID_NAME ->
+                                                KettuStrings.t("Display name must be 1–64 characters without control characters.")
                                             OwnRelayProblem.OTHER ->
                                                 KettuStrings.t("Could not verify your relay.")
                                         }
@@ -3900,13 +3989,13 @@ private fun AutomaticRelayRegionsContent(
                     }
                 }
             }
-            RelayReport.SignedOut -> {
+            is RelayReport.SignedOut -> {
                 HostBanner(
                     text = KettuStrings.t("Sign in to a Kettu account on this computer to use Kettu Relay."),
                     tone = "warn",
                 )
             }
-            RelayReport.Off, null -> {
+            is RelayReport.Off, null -> {
                 Text(
                     text = KettuStrings.t("Relay is off. Connections only work over your local network."),
                     style = KettuType.facts,
@@ -9222,7 +9311,7 @@ private fun HostReadOnlyStatusRow(
 
 /** Read-only label/value row for host-only configuration values such as port or relay mode. */
 @Composable
-private fun HostReadOnlyValueRow(
+internal fun HostReadOnlyValueRow(
     title: String,
     value: String,
     subtitle: String? = null,
@@ -9263,16 +9352,6 @@ internal fun HostLoadingCard(text: String) {
             Text(text = text, style = KettuType.facts, color = colors.ink2)
         }
     }
-}
-
-private fun agentColorValue(name: String?): Color? = when (name?.lowercase(Locale.ROOT)) {
-    "teal" -> Color(0xFF14B8A6)
-    "violet" -> Color(0xFF8B5CF6)
-    "amber" -> Color(0xFFF59E0B)
-    "rose" -> Color(0xFFF43F5E)
-    "green" -> Color(0xFF22C55E)
-    "slate" -> Color(0xFF64748B)
-    else -> null
 }
 
 /** 将主机环境变量解析来源映射为双语文案。 */

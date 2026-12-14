@@ -269,7 +269,10 @@ import sh.kettu.kit.client.downloadMediaToDir
 import sh.kettu.kit.client.undoMemory
 import sh.kettu.kit.client.undoSettingsChange
 import sh.kettu.kit.model.ActiveSpeed
+import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.SessionProviderArg
+import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.BotChannelView
 import sh.kettu.kit.model.BotDispatchEntry
 import sh.kettu.kit.model.BotRequest
@@ -681,37 +684,139 @@ fun BotChatScreen(
         switchTargetId,
         pendingSwitchConfig,
         sessionState?.configOptions,
+        hostState.providers,
         hostState.agentOptions,
         preSessionState.agentId,
         preSessionState.preSessionPicks,
     ) {
         if (switchTargetId != null) {
             pendingSwitchConfig.filterNot { it.category == ConfigOption.Category.MODE }
+        } else if (sessionState != null) {
+            sessionState.resolvedConfigOptions(hostState.providers, hostState.agentOptions)
+                .filterNot { it.category == ConfigOption.Category.MODE }
         } else {
             resolveBotComposerOptions(
                 bot = bot,
-                sessionOptions = sessionState?.configOptions.orEmpty(),
+                sessionOptions = emptyList(),
                 agentOptions = hostState.agentOptions,
                 preSessionPicks = preSessionState.preSessionPicks,
                 preSessionAgentId = preSessionState.agentId,
             )
         }
     }
-    val activeModelLabel = remember(bot, resolvedModelOptions, composerAgentDisplayName, composerAgentId) {
-        resolveBotActiveModelLabel(
-            bot = bot,
-            options = resolvedModelOptions,
-            agentDisplayName = composerAgentDisplayName,
-            effectiveAgentId = composerAgentId,
-        )
+    val composerOfficialDisabled = hostState.isOfficialDisabled(composerAgentId)
+    val activeBotProvider = remember(
+        hasMainSession,
+        sessionState?.effectiveProvider,
+        preSessionState.provider,
+        composerAgentId,
+        composerOfficialDisabled,
+        bot.agentId,
+        bot.model,
+        hostState.providers,
+        hostState.agentProviders,
+    ) {
+        if (hasMainSession) {
+            sessionState?.effectiveProvider
+        } else {
+            val effectivePreProv = preSessionState.provider?.takeUnless {
+                it is SessionProviderArg.Official && composerOfficialDisabled
+            }
+            when {
+                effectivePreProv != null -> effectivePreProv.viewOrNull
+                composerAgentId == bot.agentId -> {
+                    val decoded = bot.model?.let(AgentProviderRouting::decodeProviderModelChoice)
+                    if (decoded != null) {
+                        val (provId, modelId) = decoded
+                        val record = hostState.providers.firstOrNull { it.id == provId }
+                        SessionProviderView(
+                            providerId = provId,
+                            model = modelId,
+                            protocol = AgentProviderRouting.resolveProtocol(composerAgentId, null, record),
+                        )
+                    } else if (!bot.model.isNullOrBlank() && !composerOfficialDisabled) {
+                        null
+                    } else {
+                        hostState.defaultProviderView(composerAgentId)
+                    }
+                }
+                else -> hostState.defaultProviderView(composerAgentId)
+            }
+        }
     }
-    val activeSpeed = remember(resolvedModelOptions) { resolvedModelOptions.activeSpeed() }
-    val effortOption = remember(resolvedModelOptions) {
+    val activeBotProviderRecord = remember(activeBotProvider, hostState.providers) {
+        activeBotProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
+    }
+    val activeBotProviderName = remember(activeBotProvider, activeBotProviderRecord) {
+        activeBotProvider?.let { activeBotProviderRecord?.name ?: it.providerId }
+    }
+    val activeBotProviderModelName = remember(activeBotProvider, activeBotProviderRecord) {
+        activeBotProvider?.let { ap ->
+            AgentProviderRouting.displayModelName(
+                ap.model,
+                activeBotProviderRecord?.models?.firstOrNull { it.id == ap.model }?.name,
+            )
+        }
+    }
+    val hideOfficialBotModelLabel = composerOfficialDisabled &&
+        activeBotProvider == null &&
+        !(hasMainSession && switchTargetId == null && sessionState?.baseProvider == null && sessionState?.hasTurns == true)
+    val activeModelLabel = remember(
+        bot,
+        resolvedModelOptions,
+        composerAgentDisplayName,
+        composerAgentId,
+        activeBotProviderModelName,
+        hideOfficialBotModelLabel,
+    ) {
+        activeBotProviderModelName
+            ?: if (hideOfficialBotModelLabel) {
+                KettuStrings.t("No sources")
+            } else {
+                resolveBotActiveModelLabel(
+                    bot = bot,
+                    options = resolvedModelOptions,
+                    agentDisplayName = composerAgentDisplayName,
+                    effectiveAgentId = composerAgentId,
+                )
+            }
+    }
+    val activeSpeed = remember(resolvedModelOptions, activeBotProviderName, hideOfficialBotModelLabel) {
+        if (activeBotProviderName != null || hideOfficialBotModelLabel) null else resolvedModelOptions.activeSpeed()
+    }
+    val rawEffortOption = remember(resolvedModelOptions) {
         resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
     }
-    val ultracodeOn = remember(resolvedModelOptions) {
-        resolvedModelOptions.switches().any {
-            it.id.contains("ultra", ignoreCase = true) && it.isBooleanOn
+    val effortOption = remember(
+        rawEffortOption,
+        activeBotProvider,
+        activeBotProviderRecord,
+        composerAgentId,
+        hostState.agentOptions,
+        hideOfficialBotModelLabel,
+    ) {
+        when {
+            hideOfficialBotModelLabel -> null
+            activeBotProvider == null -> rawEffortOption
+            else -> {
+                val knownLevels = hostState.agentOptions.firstOrNull { it.agentId == composerAgentId }?.levels
+                AgentProviderRouting.resolveEffortOption(
+                    agentId = composerAgentId,
+                    providerView = activeBotProvider,
+                    providerRecord = activeBotProviderRecord,
+                    knownLevels = knownLevels,
+                    fallbackOption = rawEffortOption,
+                )
+            }
+        }
+    }
+    val ultracodeOn = remember(resolvedModelOptions, hideOfficialBotModelLabel) {
+        if (hideOfficialBotModelLabel) {
+            false
+        } else {
+            resolvedModelOptions.switches().any {
+                it.id.contains("ultra", ignoreCase = true) && it.isBooleanOn
+            }
         }
     }
     val resolvedModeOption = remember(
@@ -2138,6 +2243,7 @@ fun BotChatScreen(
                         modePickerOpen = showModePicker,
                         onOpenModePicker = ::openModePicker,
                         modelLabel = activeModelLabel,
+                        providerName = activeBotProviderName,
                         modelPickerOpen = showModelPicker,
                         activeSpeed = activeSpeed,
                         effortLabel = effortLabel,
@@ -2278,6 +2384,20 @@ fun BotChatScreen(
             footerNote = KettuStrings.t("Applies to this conversation only"),
             activeSwitchSourceAgentId = if (switchTargetId != null) sessionAgentId else null,
             switchAgentFooterNote = if (!hasMainSession) KettuStrings.t("Applies to this conversation only") else null,
+            activeProvider = activeBotProvider,
+            baseProvider = if (sessionModel != null) sessionState?.baseProvider else activeBotProvider,
+            hasTurns = if (sessionModel != null && switchTargetId == null) sessionState?.hasTurns == true else false,
+            onPickProvider = { selection ->
+                if (sessionModel != null) {
+                    sessionModel.selectProvider(selection)
+                } else {
+                    botComposer.pickPreSessionProvider(
+                        selection = selection,
+                        agentId = composerAgentId,
+                        agentOptions = hostState.agentOptions,
+                    )
+                }
+            },
             onSetOption = { optId, value ->
                 when {
                     sessionModel != null && switchTargetId != null ->
@@ -3189,6 +3309,7 @@ private fun BotComposerBar(
     modePickerOpen: Boolean,
     onOpenModePicker: () -> Unit,
     modelLabel: String,
+    providerName: String? = null,
     modelPickerOpen: Boolean,
     activeSpeed: ActiveSpeed?,
     effortLabel: String?,
@@ -3630,6 +3751,7 @@ private fun BotComposerBar(
                         ModelComposerPill(
                             agentId = agentId,
                             modelName = modelLabel,
+                            providerName = providerName,
                             activeSpeed = activeSpeed,
                             effortLabel = effortLabel,
                             ultracodeOn = ultracodeOn,
