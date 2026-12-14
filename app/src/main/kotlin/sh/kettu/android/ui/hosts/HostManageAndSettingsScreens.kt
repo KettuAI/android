@@ -77,6 +77,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.theme.AgentMark
+import sh.kettu.android.theme.agentColorValue
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -9276,16 +9277,6 @@ internal fun HostLoadingCard(text: String) {
             Text(text = text, style = KettuType.facts, color = colors.ink2)
         }
     }
-}
-
-private fun agentColorValue(name: String?): Color? = when (name?.lowercase(Locale.ROOT)) {
-    "teal" -> Color(0xFF14B8A6)
-    "violet" -> Color(0xFF8B5CF6)
-    "amber" -> Color(0xFFF59E0B)
-    "rose" -> Color(0xFFF43F5E)
-    "green" -> Color(0xFF22C55E)
-    "slate" -> Color(0xFF64748B)
-    else -> null
 }
 
 /** 将主机环境变量解析来源映射为双语文案。 */

@@ -248,6 +248,7 @@ fun MarketplaceScreen(
     var skillsCatalog by remember(activeHost.id) { mutableStateOf<MarketSkills?>(null) }
     var community by remember(activeHost.id) { mutableStateOf<CommunityDirectory?>(null) }
     var communityItems by remember(activeHost.id) { mutableStateOf<List<CommunityItem>>(emptyList()) }
+    var communityYours by remember(activeHost.id) { mutableStateOf<List<CommunityItem>>(emptyList()) }
     var communityNext by remember(activeHost.id) { mutableStateOf<String?>(null) }
     var loadingMoreCommunity by remember(activeHost.id) { mutableStateOf(false) }
     var communityInstalledState by remember(activeHost.id) { mutableStateOf<CommunityInstalled?>(null) }
@@ -324,16 +325,18 @@ fun MarketplaceScreen(
             skillUpdates = runCatching { activeHost.client.checkSkillUpdates().updates.values.toList() }
                 .getOrDefault(skillUpdates)
             communityInstalledState = runCatching { activeHost.client.communityInstalled(refresh = refreshRemote) }.getOrNull()
+            val trimmedQuery = searchQuery.trim()
             val comm = runCatching {
                 activeHost.client.marketCommunity(
-                    query = searchQuery.trim().ifBlank { null },
-                    kind = kindQueryParam(discoverFilter),
+                    query = trimmedQuery.ifBlank { null },
+                    kind = if (trimmedQuery.isNotEmpty()) null else kindQueryParam(discoverFilter),
                     refresh = refreshRemote,
                 )
             }.getOrNull()
             if (comm != null) {
                 community = comm
                 communityItems = comm.items
+                communityYours = comm.yours
                 communityNext = comm.next
             }
             // Fetch published summary in background so the top-right avatar badge dot stays accurate.
@@ -344,6 +347,7 @@ fun MarketplaceScreen(
                 searchResults = searchResults,
                 skillsCatalog = skillsCatalog,
                 communityList = communityItems,
+                communityYours = communityYours,
             )
         }.onFailure { error = it.message ?: KettuStrings.t("Could not load Marketplace") }
         loading = false
@@ -377,6 +381,7 @@ fun MarketplaceScreen(
         }.onSuccess { res ->
             community = res
             communityItems = res.items
+            communityYours = res.yours
             communityNext = res.next
             MarketRouteCache.seedFromCatalog(
                 hostId = activeHost.id,
@@ -384,6 +389,7 @@ fun MarketplaceScreen(
                 searchResults = searchResults,
                 skillsCatalog = skillsCatalog,
                 communityList = res.items,
+                communityYours = res.yours,
             )
         }
     }
@@ -870,6 +876,7 @@ fun MarketplaceScreen(
                                 skillsCatalog = skillsCatalog,
                                 community = community,
                                 communityItems = communityItems,
+                                communityYours = communityYours,
                                 communityNext = communityNext,
                                 loadingMoreCommunity = loadingMoreCommunity,
                                 communityInstalled = communityInstalledState,
@@ -933,6 +940,10 @@ fun MarketplaceScreen(
                                             )
                                         }.onSuccess { more ->
                                             communityItems = (communityItems + more.items).distinctBy { it.id }
+                                            if (more.yours.isNotEmpty()) {
+                                                communityYours = (communityYours + more.yours).distinctBy { it.id }
+                                                more.yours.forEach { MarketRouteCache.putCommunity(activeHost.id, it) }
+                                            }
                                             communityNext = more.next
                                             more.items.forEach { MarketRouteCache.putCommunity(activeHost.id, it) }
                                         }.onFailure { error = it.message }

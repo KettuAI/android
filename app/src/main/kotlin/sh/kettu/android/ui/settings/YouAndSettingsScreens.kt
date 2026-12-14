@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -90,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -651,7 +653,131 @@ internal fun SettingsRowDivider(startIndent: Dp = 48.dp) {
     )
 }
 
-/** 标准设置行（左侧图标或自定义徽章 + 单/双行标题 + 右侧值/徽章 + 箭头或外链图标）。 */
+internal data class SettingsRowDualSlotBudgets(
+    val leftMaxWidth: Int,
+    val rightMaxWidth: Int,
+    val gapPx: Int,
+)
+
+internal const val SETTINGS_ROW_SHORTER_SLOT_MAX_FRACTION = 0.55f
+
+/**
+ * Allocates horizontal width budgets for a two-slot settings row (title/subtitle on the left,
+ * value/trailing on the right):
+ * - When both fit within `availableWidth - gapPx`, both receive at least their intrinsic widths
+ *   so neither truncates and they sit flush at opposite ends with zero waste.
+ * - When they conflict, the shorter side is preserved in full up to `shorterMaxFraction` (55%) of
+ *   the usable width and the longer side receives the entire remainder to ellipsize cleanly.
+ */
+internal fun computeSettingsRowDualSlotBudgets(
+    availableWidth: Int,
+    gapPx: Int,
+    leftIntrinsicWidth: Int,
+    rightIntrinsicWidth: Int,
+    shorterMaxFraction: Float = SETTINGS_ROW_SHORTER_SLOT_MAX_FRACTION,
+): SettingsRowDualSlotBudgets {
+    val total = availableWidth.coerceAtLeast(0)
+    if (total == 0) return SettingsRowDualSlotBudgets(0, 0, 0)
+    val left = leftIntrinsicWidth.coerceAtLeast(0)
+    val right = rightIntrinsicWidth.coerceAtLeast(0)
+    if (right == 0) return SettingsRowDualSlotBudgets(leftMaxWidth = total, rightMaxWidth = 0, gapPx = 0)
+    if (left == 0) return SettingsRowDualSlotBudgets(leftMaxWidth = 0, rightMaxWidth = total, gapPx = 0)
+
+    val effectiveGap = gapPx.coerceIn(0, total)
+    val usable = (total - effectiveGap).coerceAtLeast(0)
+    if (left + right <= usable) {
+        val slack = usable - left - right
+        val leftSlack = slack / 2
+        return SettingsRowDualSlotBudgets(
+            leftMaxWidth = left + leftSlack,
+            rightMaxWidth = right + (slack - leftSlack),
+            gapPx = effectiveGap,
+        )
+    }
+
+    val cap = (usable * shorterMaxFraction.coerceIn(0f, 1f)).toInt().coerceIn(0, usable)
+    return if (left <= right) {
+        val leftMax = left.coerceAtMost(cap)
+        SettingsRowDualSlotBudgets(
+            leftMaxWidth = leftMax,
+            rightMaxWidth = (usable - leftMax).coerceAtLeast(0),
+            gapPx = effectiveGap,
+        )
+    } else {
+        val rightMax = right.coerceAtMost(cap)
+        SettingsRowDualSlotBudgets(
+            leftMaxWidth = (usable - rightMax).coerceAtLeast(0),
+            rightMaxWidth = rightMax,
+            gapPx = effectiveGap,
+        )
+    }
+}
+
+@Composable
+private fun SettingsRowDualSlotLayout(
+    gap: Dp,
+    modifier: Modifier = Modifier,
+    left: @Composable () -> Unit,
+    right: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            left()
+            Box(contentAlignment = Alignment.CenterEnd) {
+                right()
+            }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val leftMeasurable = measurables[0]
+        val rightMeasurable = measurables[1]
+        val gapPx = gap.roundToPx().coerceAtLeast(0)
+        val maxH = constraints.maxHeight
+
+        if (!constraints.hasBoundedWidth) {
+            val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+            val leftPlaceable = leftMeasurable.measure(childConstraints)
+            val rightPlaceable = rightMeasurable.measure(childConstraints)
+            val effectiveGap = if (leftPlaceable.width > 0 && rightPlaceable.width > 0) gapPx else 0
+            val width = (leftPlaceable.width + effectiveGap + rightPlaceable.width)
+                .coerceAtLeast(constraints.minWidth)
+            val height = maxOf(leftPlaceable.height, rightPlaceable.height)
+                .coerceIn(constraints.minHeight, maxH)
+            return@Layout layout(width, height) {
+                leftPlaceable.placeRelative(0, (height - leftPlaceable.height) / 2)
+                rightPlaceable.placeRelative(
+                    (width - rightPlaceable.width).coerceAtLeast(0),
+                    (height - rightPlaceable.height) / 2,
+                )
+            }
+        }
+
+        val totalWidth = constraints.maxWidth
+        val budgets = computeSettingsRowDualSlotBudgets(
+            availableWidth = totalWidth,
+            gapPx = gapPx,
+            leftIntrinsicWidth = leftMeasurable.maxIntrinsicWidth(maxH),
+            rightIntrinsicWidth = rightMeasurable.maxIntrinsicWidth(maxH),
+        )
+        val leftPlaceable = leftMeasurable.measure(
+            Constraints(minWidth = 0, maxWidth = budgets.leftMaxWidth, minHeight = 0, maxHeight = maxH),
+        )
+        val rightPlaceable = rightMeasurable.measure(
+            Constraints(minWidth = 0, maxWidth = budgets.rightMaxWidth, minHeight = 0, maxHeight = maxH),
+        )
+        val height = maxOf(leftPlaceable.height, rightPlaceable.height)
+            .coerceIn(constraints.minHeight, maxH)
+        layout(totalWidth, height) {
+            leftPlaceable.placeRelative(0, (height - leftPlaceable.height) / 2)
+            rightPlaceable.placeRelative(
+                (totalWidth - rightPlaceable.width).coerceAtLeast(0),
+                (height - rightPlaceable.height) / 2,
+            )
+        }
+    }
+}
+
+/** Standard settings row (leading icon/badge + title/subtitle + trailing value/widget + chevron/external). */
 @Composable
 internal fun SettingsItemRow(
     title: String,
@@ -669,6 +795,7 @@ internal fun SettingsItemRow(
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val hasRightSlot = trailing != null || !value.isNullOrBlank()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -687,34 +814,47 @@ internal fun SettingsItemRow(
                 KettuIconView(icon = icon, size = 20.dp, tint = iconTint)
             }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = KettuType.rowTitle,
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!subtitle.isNullOrBlank()) {
+        val titleSlot: @Composable (Modifier) -> Unit = { slotModifier ->
+            Column(modifier = slotModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = subtitle,
-                    style = KettuType.facts,
-                    color = colors.ink3,
-                    maxLines = 2,
+                    text = title,
+                    style = KettuType.rowTitle,
+                    color = titleColor,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = KettuType.facts,
+                        color = colors.ink3,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
-        if (trailing != null) {
-            trailing()
-        } else if (!value.isNullOrBlank()) {
-            Text(
-                text = value,
-                style = KettuType.facts.copy(fontSize = 14.sp).tabular,
-                color = valueColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (hasRightSlot) {
+            SettingsRowDualSlotLayout(
+                gap = 12.dp,
+                modifier = Modifier.weight(1f),
+                left = { titleSlot(Modifier) },
+                right = {
+                    if (trailing != null) {
+                        trailing()
+                    } else if (!value.isNullOrBlank()) {
+                        Text(
+                            text = value,
+                            style = KettuType.facts.copy(fontSize = 14.sp).tabular,
+                            color = valueColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
             )
+        } else {
+            titleSlot(Modifier.weight(1f))
         }
         if (showExternal) {
             KettuIconView(icon = KettuIcon.External, size = 15.dp, tint = colors.faint)
@@ -1253,6 +1393,8 @@ fun YouScreen(
                                             style = KettuType.facts,
                                             color = colors.ink2,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                     }
                                 }
@@ -1276,6 +1418,7 @@ fun YouScreen(
                                         color = colors.ink2,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                 }
                             },
@@ -1340,6 +1483,9 @@ fun YouScreen(
                                     text = ui.appIcon.localizedLabel(),
                                     style = KettuType.facts.copy(fontSize = 14.sp),
                                     color = colors.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
                         },
@@ -4145,6 +4291,9 @@ private fun AppearanceSettingsSubScreen(
                                     text = ui.appIcon.localizedLabel(),
                                     style = KettuType.facts.copy(fontSize = 14.sp),
                                     color = colors.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
                         },

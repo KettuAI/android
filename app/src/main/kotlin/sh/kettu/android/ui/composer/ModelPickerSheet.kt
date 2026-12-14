@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -1872,7 +1873,16 @@ fun ModelPickerSheet(
                                             modifier = Modifier.width(20.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            AgentMark(agentId = item.id, size = 20.dp)
+                                            AgentMark(
+                                                agentId = item.id,
+                                                size = 20.dp,
+                                                color = item.color,
+                                                dotRingColor = if (isCurrent || agentPressed) {
+                                                    colors.selected.compositeOver(colors.card)
+                                                } else {
+                                                    colors.card
+                                                },
+                                            )
                                         }
                                         Text(
                                             text = item.name,

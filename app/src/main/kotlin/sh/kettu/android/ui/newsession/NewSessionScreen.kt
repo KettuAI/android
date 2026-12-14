@@ -63,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -2436,7 +2437,16 @@ private fun WorkflowTaskConfigSection(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                             ) {
-                                                AgentMark(agentId = agent.id, size = 14.dp)
+                                                AgentMark(
+                                                    agentId = agent.id,
+                                                    size = 14.dp,
+                                                    color = agent.color,
+                                                    dotRingColor = if (isChosen) {
+                                                        colors.controlTint.compositeOver(colors.card)
+                                                    } else {
+                                                        colors.subtle
+                                                    },
+                                                )
                                                 Text(
                                                     text = agent.name,
                                                     style = KettuType.pill,
