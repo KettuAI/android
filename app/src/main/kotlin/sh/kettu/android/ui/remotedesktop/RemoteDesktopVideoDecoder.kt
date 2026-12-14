@@ -29,6 +29,7 @@ internal class RemoteDesktopVideoDecoder(
     private val onHardwareFrameRendered: () -> Unit,
     private val onJpegFrameDecoded: (bitmap: Bitmap, width: Int, height: Int) -> Unit,
     private val onHardwareDecoderUnavailable: () -> Unit,
+    private val onKeyframeNeeded: () -> Unit = {},
 ) {
     private val thread = HandlerThread("kettu-rd-decoder").apply { start() }
     private val handler = Handler(thread.looper)
@@ -68,6 +69,7 @@ internal class RemoteDesktopVideoDecoder(
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
             if (avccConfig != null) {
                 startCodecLocked()
+                onKeyframeNeeded()
             }
         }
     }
@@ -149,6 +151,7 @@ internal class RemoteDesktopVideoDecoder(
                 RemoteDesktopFrameKind.KEY, RemoteDesktopFrameKind.DELTA -> {
                     if (!frameGate.shouldDecode(frame.kind)) {
                         onProcessed(frame.seq, null, false)
+                        onKeyframeNeeded()
                         return@post
                     }
                     val startNs = System.nanoTime()
@@ -326,6 +329,7 @@ internal class RemoteDesktopVideoDecoder(
         }.getOrElse {
             stopCodecLocked()
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
+            onKeyframeNeeded()
             false
         }
     }

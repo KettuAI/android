@@ -127,6 +127,14 @@ class RemoteDesktopClient(
         return raw?.bool("paused") ?: paused
     }
 
+    /** Requests a fresh H.264 configuration record + IDR keyframe without toggling pause. */
+    suspend fun requestKeyframe(viewerId: String) {
+        channel.request(
+            "remoteDesktop.requestKeyframe",
+            buildJsonObject { put("viewerId", viewerId) },
+        )
+    }
+
     /** Acknowledges frame [seq] with optional decode latency in milliseconds for flow control. */
     suspend fun ack(viewerId: String, seq: Int, decodeMs: Double? = null) {
         val params = buildJsonObject {

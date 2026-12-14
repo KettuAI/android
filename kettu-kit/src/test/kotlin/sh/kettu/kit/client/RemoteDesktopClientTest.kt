@@ -30,14 +30,18 @@ import sh.kettu.kit.core.str
 import sh.kettu.kit.model.RemoteDesktopAckCoalescer
 import sh.kettu.kit.model.RemoteDesktopCodec
 import sh.kettu.kit.model.RemoteDesktopEvent
+import sh.kettu.kit.model.RemoteDesktopFrame
 import sh.kettu.kit.model.RemoteDesktopFrameGate
 import sh.kettu.kit.model.RemoteDesktopFrameKind
+import sh.kettu.kit.model.RemoteDesktopHostStatus
 import sh.kettu.kit.model.RemoteDesktopInputEvent
 import sh.kettu.kit.model.RemoteDesktopKeyAction
 import sh.kettu.kit.model.RemoteDesktopMode
 import sh.kettu.kit.model.RemoteDesktopModifier
 import sh.kettu.kit.model.RemoteDesktopMouseAction
 import sh.kettu.kit.model.RemoteDesktopMouseButton
+import sh.kettu.kit.model.RemoteDesktopOpenEventBuffer
+import sh.kettu.kit.model.RemoteDesktopPermissions
 import sh.kettu.kit.model.RemoteDesktopQuality
 import java.util.Base64
 
@@ -484,5 +488,118 @@ class RemoteDesktopClientTest {
         assertTrue(gate.awaitingKeyFrame)
         assertFalse(gate.shouldDecode(RemoteDesktopFrameKind.DELTA))
         assertTrue(gate.shouldDecode(RemoteDesktopFrameKind.KEY))
+    }
+
+    @Test
+    fun `requestKeyframe sends viewerId and open event buffer replays matching pre-open events`() = runTest {
+        val channel = FakeHostChannel()
+        val client = RemoteDesktopClient(channel)
+
+        client.requestKeyframe("v-42")
+        assertEquals(1, channel.calls.size)
+        assertEquals("remoteDesktop.requestKeyframe", channel.calls[0].first)
+        assertEquals("v-42", channel.calls[0].second.str("viewerId"))
+
+        val buffer = RemoteDesktopOpenEventBuffer(maxBuffered = 4)
+        val delivered = mutableListOf<RemoteDesktopEvent>()
+
+        val status = RemoteDesktopEvent.Status(
+            RemoteDesktopHostStatus(
+                supported = true,
+                installed = true,
+                enabled = true,
+                permissions = RemoteDesktopPermissions(screenRecording = true, accessibility = true),
+                permissionsReady = true,
+                hardwareEncoder = true,
+                displays = emptyList(),
+                activeController = null,
+                viewerCount = 0,
+                agentOperator = null,
+            ),
+        )
+        buffer.push(status) { delivered.add(it) }
+        assertEquals(1, delivered.size)
+        assertEquals(0, buffer.pendingCount)
+
+        val cfg = RemoteDesktopEvent.Frame(
+            RemoteDesktopFrame(
+                viewerId = "v-1",
+                kind = RemoteDesktopFrameKind.CONFIG,
+                displayIndex = 0,
+                seq = 1,
+                timestampUs = 100L,
+                width = 64,
+                height = 48,
+                cursorIncluded = true,
+                hardwareEncoded = true,
+                data = byteArrayOf(1, 2, 3),
+            ),
+        )
+        val other = RemoteDesktopEvent.Frame(
+            RemoteDesktopFrame(
+                viewerId = "v-other",
+                kind = RemoteDesktopFrameKind.KEY,
+                displayIndex = 0,
+                seq = 1,
+                timestampUs = 150L,
+                width = 64,
+                height = 48,
+                cursorIncluded = true,
+                hardwareEncoded = true,
+                data = byteArrayOf(4, 5),
+            ),
+        )
+        val key = RemoteDesktopEvent.Frame(
+            RemoteDesktopFrame(
+                viewerId = "v-1",
+                kind = RemoteDesktopFrameKind.KEY,
+                displayIndex = 0,
+                seq = 2,
+                timestampUs = 200L,
+                width = 64,
+                height = 48,
+                cursorIncluded = true,
+                hardwareEncoded = true,
+                data = byteArrayOf(6, 7),
+            ),
+        )
+        buffer.push(cfg) { delivered.add(it) }
+        buffer.push(other) { delivered.add(it) }
+        buffer.push(key) { delivered.add(it) }
+        assertEquals(1, delivered.size)
+        assertEquals(3, buffer.pendingCount)
+
+        val replayed = buffer.resolve("v-1") { delivered.add(it) }
+        assertEquals(2, replayed)
+        assertEquals(0, buffer.pendingCount)
+        assertEquals(listOf(status, cfg, key), delivered)
+
+        val delta = RemoteDesktopEvent.Frame(
+            RemoteDesktopFrame(
+                viewerId = "v-1",
+                kind = RemoteDesktopFrameKind.DELTA,
+                displayIndex = 0,
+                seq = 3,
+                timestampUs = 300L,
+                width = 64,
+                height = 48,
+                cursorIncluded = true,
+                hardwareEncoded = true,
+                data = byteArrayOf(8),
+            ),
+        )
+        buffer.push(delta) { delivered.add(it) }
+        buffer.push(other) { delivered.add(it) }
+        assertEquals(listOf(status, cfg, key, delta), delivered)
+
+        buffer.clear()
+        buffer.push(delta) { delivered.add(it) }
+        assertEquals(4, delivered.size)
+
+        buffer.reset()
+        buffer.push(cfg) { delivered.add(it) }
+        assertEquals(1, buffer.pendingCount)
+        assertEquals(1, buffer.resolve("v-1") { delivered.add(it) })
+        assertEquals(5, delivered.size)
     }
 }

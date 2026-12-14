@@ -451,6 +451,18 @@ sealed class RemoteDesktopEvent {
         val reason: String,
     ) : RemoteDesktopEvent()
 
+    /** Viewer identifier for viewer-scoped events, or null for host-wide status updates. */
+    val viewerIdOrNull: String?
+        get() = when (this) {
+            is Status -> null
+            is Frame -> frame.viewerId
+            is Cursor -> viewerId
+            is Displays -> viewerId
+            is ModeChanged -> viewerId
+            is Notice -> viewerId
+            is Closed -> viewerId
+        }
+
     companion object {
         fun isRemoteDesktopEvent(type: String): Boolean = type.startsWith("remoteDesktop.")
 
@@ -627,5 +639,79 @@ class RemoteDesktopFrameGate {
             }
         }
         RemoteDesktopFrameKind.DELTA -> hasConfig && !needsKeyFrame
+    }
+}
+
+/**
+ * Buffers viewer-scoped `remoteDesktop.*` events that arrive while `remoteDesktop.open` is still
+ * in flight, then replays matching events synchronously once `open` resolves with its `viewerId`.
+ */
+class RemoteDesktopOpenEventBuffer(
+    private val maxBuffered: Int = DEFAULT_MAX_BUFFERED,
+) {
+    private val lock = Any()
+    private val limit = maxBuffered.coerceAtLeast(0)
+    private var settled = false
+    private var activeViewerId: String? = null
+    private val buffered = ArrayList<RemoteDesktopEvent>()
+
+    val pendingCount: Int
+        get() = synchronized(lock) { buffered.size }
+
+    fun push(event: RemoteDesktopEvent, dispatch: (RemoteDesktopEvent) -> Unit) {
+        val eventViewerId = event.viewerIdOrNull
+        if (eventViewerId == null) {
+            dispatch(event)
+            return
+        }
+        val shouldDispatch = synchronized(lock) {
+            if (!settled && activeViewerId == null) {
+                if (buffered.size < limit) {
+                    buffered.add(event)
+                }
+                false
+            } else {
+                activeViewerId != null && eventViewerId == activeViewerId
+            }
+        }
+        if (shouldDispatch) {
+            dispatch(event)
+        }
+    }
+
+    fun resolve(viewerId: String, dispatch: (RemoteDesktopEvent) -> Unit): Int {
+        val queued = synchronized(lock) {
+            settled = true
+            activeViewerId = viewerId
+            val copy = buffered.toList()
+            buffered.clear()
+            copy
+        }
+        var replayed = 0
+        for (event in queued) {
+            val stillActive = synchronized(lock) { activeViewerId == viewerId }
+            if (!stillActive) break
+            if (event.viewerIdOrNull == viewerId) {
+                dispatch(event)
+                replayed += 1
+            }
+        }
+        return replayed
+    }
+
+    fun clear() = synchronized(lock) {
+        settled = true
+        activeViewerId = null
+        buffered.clear()
+    }
+
+    fun reset() = synchronized(lock) {
+        settled = false
+        activeViewerId = null
+        buffered.clear()
+    }
+
+    companion object {
+        const val DEFAULT_MAX_BUFFERED = 64
     }
 }

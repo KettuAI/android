@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -67,8 +68,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.AppModel
@@ -85,6 +88,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.topSafeInsetPadding
+import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.RemoteDesktopAckCoalescer
 import sh.kettu.kit.model.RemoteDesktopCodec
 import sh.kettu.kit.model.RemoteDesktopControllerInfo
@@ -94,6 +98,7 @@ import sh.kettu.kit.model.RemoteDesktopInputEvent
 import sh.kettu.kit.model.RemoteDesktopKeyAction
 import sh.kettu.kit.model.RemoteDesktopMode
 import sh.kettu.kit.model.RemoteDesktopModifier
+import sh.kettu.kit.model.RemoteDesktopOpenEventBuffer
 import sh.kettu.kit.model.RemoteDesktopQuality
 import sh.kettu.kit.model.StickyModifierState
 import sh.kettu.kit.model.TrackpadViewportState
@@ -183,6 +188,8 @@ fun RemoteDesktopScreen(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val ackCoalescer = remember(host.id) { RemoteDesktopAckCoalescer() }
     var ackDrainJob by remember { mutableStateOf<Job?>(null) }
+    val lastKeyframeReqAtMs = remember(host.id) { longArrayOf(0L) }
+    var pausedByLifecycle by remember(host.id) { mutableStateOf(false) }
 
     val latestViewerId = rememberUpdatedState(viewerId)
     val latestPreferredCodec = rememberUpdatedState(preferredCodec)
@@ -191,6 +198,48 @@ fun RemoteDesktopScreen(
     val latestViewport = rememberUpdatedState(viewport)
     val latestStickyModifiers = rememberUpdatedState(stickyModifiers)
     val latestDesktopSize = rememberUpdatedState(videoWidth to videoHeight)
+    val latestPausedByLifecycle = rememberUpdatedState(pausedByLifecycle)
+
+    lateinit var decoder: RemoteDesktopVideoDecoder
+
+    fun failRestricted(err: HostRpcException) {
+        viewerId = null
+        connecting = false
+        closedReason = null
+        openError = err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Couldn't start remote desktop")
+        ackCoalescer.reset()
+        decoder.reset()
+    }
+
+    fun requestFreshKeyframe() {
+        val vid = latestViewerId.value ?: return
+        if (latestPausedByLifecycle.value) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastKeyframeReqAtMs[0] < 1_200L) return
+        lastKeyframeReqAtMs[0] = now
+        scope.launch {
+            runCatching {
+                host.remoteDesktop.requestKeyframe(vid)
+            }.onFailure { err ->
+                if (latestViewerId.value != vid) return@onFailure
+                if (err is HostRpcException && err.code == "restricted") {
+                    failRestricted(err)
+                    return@onFailure
+                }
+                // Older hosts without `remoteDesktop.requestKeyframe` re-emit config + keyframe on resume.
+                runCatching {
+                    host.remoteDesktop.pause(vid, true)
+                    if (latestViewerId.value == vid) {
+                        host.remoteDesktop.pause(vid, false)
+                    }
+                }.onFailure { fallbackErr ->
+                    if (latestViewerId.value == vid && fallbackErr is HostRpcException && fallbackErr.code == "restricted") {
+                        failRestricted(fallbackErr)
+                    }
+                }
+            }
+        }
+    }
 
     fun scheduleAckDrain() {
         if (ackDrainJob?.isActive == true) return
@@ -200,12 +249,17 @@ fun RemoteDesktopScreen(
                 val vid = latestViewerId.value ?: break
                 runCatching {
                     host.remoteDesktop.ack(vid, payload.seq, payload.decodeMs)
+                }.onFailure { err ->
+                    if (latestViewerId.value == vid && err is HostRpcException && err.code == "restricted") {
+                        failRestricted(err)
+                        return@launch
+                    }
                 }
             }
         }
     }
 
-    val decoder = remember(host.id) {
+    decoder = remember(host.id) {
         RemoteDesktopVideoDecoder(
             onVideoSizeChanged = { w, h ->
                 mainHandler.post {
@@ -236,6 +290,9 @@ fun RemoteDesktopScreen(
                     }
                 }
             },
+            onKeyframeNeeded = {
+                mainHandler.post { requestFreshKeyframe() }
+            },
         )
     }
 
@@ -262,15 +319,84 @@ fun RemoteDesktopScreen(
 
     BackHandler { closeSessionAndExit() }
 
-    // Open and own the remote desktop viewer session lifecycle.
+    // Open and own the remote desktop viewer session lifecycle, subscribing to pushed events
+    // BEFORE `remoteDesktop.open` so initial H.264 config + keyframe events are buffered and
+    // replayed synchronously once `viewerId` resolves.
     LaunchedEffect(host.id, reconnectNonce, preferredCodec) {
         connecting = true
         openError = null
         closedReason = null
         hasRenderedVideo = false
         fallbackBitmap = null
+        lastKeyframeReqAtMs[0] = 0L
         ackCoalescer.reset()
         decoder.reset()
+
+        val openBuffer = RemoteDesktopOpenEventBuffer()
+        var resolvedViewerId: String? = null
+
+        fun applyEvent(ev: RemoteDesktopEvent) {
+            val currentId = resolvedViewerId ?: return
+            when (ev) {
+                is RemoteDesktopEvent.Frame -> {
+                    val frame = ev.frame
+                    if (frame.viewerId != currentId) return
+                    decoder.submitFrame(frame) { seq, decodeMs, _ ->
+                        if (ackCoalescer.record(seq, decodeMs)) {
+                            mainHandler.post { scheduleAckDrain() }
+                        }
+                    }
+                }
+
+                is RemoteDesktopEvent.Cursor -> {
+                    if (ev.viewerId != currentId) return
+                    cursorShape = ev.cursor.shape
+                    cursorVisible = ev.cursor.visible
+                    if (!isLocalDragging) {
+                        viewport = viewport.withRemoteCursor(
+                            x = ev.cursor.x.toFloat(),
+                            y = ev.cursor.y.toFloat(),
+                            edgeFollow = latestTouchMode.value == RemoteDesktopTouchMode.TRACKPAD,
+                        )
+                    }
+                }
+
+                is RemoteDesktopEvent.Displays -> {
+                    if (ev.viewerId != currentId) return
+                    displays = ev.displays
+                    activeDisplayIndex = ev.activeDisplayIndex
+                }
+
+                is RemoteDesktopEvent.ModeChanged -> {
+                    if (ev.viewerId != currentId) return
+                    mode = ev.mode
+                    activeController = ev.activeController
+                }
+
+                is RemoteDesktopEvent.Notice -> {
+                    if (ev.viewerId != currentId) return
+                    noticeCode = ev.code
+                    noticeMessage = localizedNoticeMessage(ev.code, ev.message)
+                }
+
+                is RemoteDesktopEvent.Closed -> {
+                    if (ev.viewerId != currentId) return
+                    openBuffer.clear()
+                    resolvedViewerId = null
+                    closedReason = ev.reason
+                    viewerId = null
+                    ackCoalescer.reset()
+                }
+
+                is RemoteDesktopEvent.Status -> Unit
+            }
+        }
+
+        val eventJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            host.remoteDesktop.events.collect { ev ->
+                openBuffer.push(ev, ::applyEvent)
+            }
+        }
 
         val result = runCatching {
             host.remoteDesktop.open(
@@ -284,6 +410,7 @@ fun RemoteDesktopScreen(
         }
 
         result.onSuccess { opened ->
+            resolvedViewerId = opened.viewerId
             viewerId = opened.viewerId
             mode = opened.mode
             displays = opened.displays
@@ -296,10 +423,29 @@ fun RemoteDesktopScreen(
                 decoder.updateDimensionsHint(opened.width, opened.height)
             }
             connecting = false
+            openBuffer.resolve(opened.viewerId, ::applyEvent)
+            eventJob.join()
         }.onFailure { err ->
+            openBuffer.clear()
+            resolvedViewerId = null
+            eventJob.cancel()
             viewerId = null
             connecting = false
             openError = err.message ?: KettuStrings.t("Couldn't start remote desktop")
+        }
+    }
+
+    // Watchdog: if opened without a rendered first frame, ask the host for a fresh config + keyframe.
+    LaunchedEffect(host.id, viewerId, hasRenderedVideo, closedReason, openError) {
+        val activeId = viewerId ?: return@LaunchedEffect
+        if (hasRenderedVideo || closedReason != null || openError != null) return@LaunchedEffect
+        delay(1_500L)
+        if (latestViewerId.value == activeId && !hasRenderedVideo && !latestPausedByLifecycle.value) {
+            requestFreshKeyframe()
+        }
+        delay(2_500L)
+        if (latestViewerId.value == activeId && !hasRenderedVideo && !latestPausedByLifecycle.value) {
+            requestFreshKeyframe()
         }
     }
 
@@ -323,74 +469,24 @@ fun RemoteDesktopScreen(
             val vid = latestViewerId.value ?: return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
+                    pausedByLifecycle = true
                     scope.launch { runCatching { host.remoteDesktop.pause(vid, true) } }
                 }
                 Lifecycle.Event.ON_START -> {
-                    scope.launch { runCatching { host.remoteDesktop.pause(vid, false) } }
+                    pausedByLifecycle = false
+                    scope.launch {
+                        runCatching { host.remoteDesktop.pause(vid, false) }.onFailure { err ->
+                            if (latestViewerId.value == vid && err is HostRpcException && err.code == "restricted") {
+                                failRestricted(err)
+                            }
+                        }
+                    }
                 }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // Subscribe to pushed frame, cursor, display, mode, notice, and close events.
-    LaunchedEffect(host.id, viewerId) {
-        val currentId = viewerId ?: return@LaunchedEffect
-        host.remoteDesktop.events.collect { ev ->
-            when (ev) {
-                is RemoteDesktopEvent.Frame -> {
-                    val frame = ev.frame
-                    if (frame.viewerId != currentId) return@collect
-                    decoder.submitFrame(frame) { seq, decodeMs, _ ->
-                        if (ackCoalescer.record(seq, decodeMs)) {
-                            mainHandler.post { scheduleAckDrain() }
-                        }
-                    }
-                }
-
-                is RemoteDesktopEvent.Cursor -> {
-                    if (ev.viewerId != currentId) return@collect
-                    cursorShape = ev.cursor.shape
-                    cursorVisible = ev.cursor.visible
-                    if (!isLocalDragging) {
-                        viewport = viewport.withRemoteCursor(
-                            x = ev.cursor.x.toFloat(),
-                            y = ev.cursor.y.toFloat(),
-                            edgeFollow = touchMode == RemoteDesktopTouchMode.TRACKPAD,
-                        )
-                    }
-                }
-
-                is RemoteDesktopEvent.Displays -> {
-                    if (ev.viewerId != currentId) return@collect
-                    displays = ev.displays
-                    activeDisplayIndex = ev.activeDisplayIndex
-                }
-
-                is RemoteDesktopEvent.ModeChanged -> {
-                    if (ev.viewerId != currentId) return@collect
-                    mode = ev.mode
-                    activeController = ev.activeController
-                }
-
-                is RemoteDesktopEvent.Notice -> {
-                    if (ev.viewerId != currentId) return@collect
-                    noticeCode = ev.code
-                    noticeMessage = localizedNoticeMessage(ev.code, ev.message)
-                }
-
-                is RemoteDesktopEvent.Closed -> {
-                    if (ev.viewerId != currentId) return@collect
-                    closedReason = ev.reason
-                    viewerId = null
-                    ackCoalescer.reset()
-                }
-
-                is RemoteDesktopEvent.Status -> Unit
-            }
-        }
     }
 
     fun dispatchInput(event: RemoteDesktopInputEvent) {
