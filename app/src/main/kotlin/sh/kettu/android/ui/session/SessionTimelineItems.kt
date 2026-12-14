@@ -174,6 +174,7 @@ import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.ProjectHooksEntry
 import sh.kettu.kit.model.ProjectMcpEntry
 import sh.kettu.kit.model.PullRequest
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
 import sh.kettu.kit.model.SettingsChangeEntry
@@ -2802,11 +2803,18 @@ internal fun SubagentCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (child != null) {
+            val isSubagentEntry = !entry.startedSession || child?.origin == SessionOrigin.SUBAGENT
+            if (isSubagentEntry) {
+                KettuIconView(
+                    icon = KettuIcon.Subagent,
+                    size = 18.dp,
+                    tint = colors.iconInk,
+                )
+            } else if (child != null) {
                 AgentMark(agentId = child.agentId, size = 20.dp)
             } else {
                 KettuIconView(
-                    icon = if (entry.startedSession) KettuIcon.Subsession else KettuIcon.SideChat,
+                    icon = KettuIcon.Subsession,
                     size = 18.dp,
                     tint = colors.iconInk,
                 )

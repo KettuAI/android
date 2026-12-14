@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -1184,13 +1185,13 @@ fun SurfacesPanelScreen(
                 val dev = activeDevice
                 val control = deviceControlState(dev)
                 val agentControls = control == SurfaceControlState.AGENT
-                val aspect = remember(deviceScreen) {
-                    val scr = deviceScreen
-                    if (scr != null && scr.width > 0 && scr.height > 0) {
-                        (scr.width.toFloat() / scr.height.toFloat()).coerceIn(0.35f, 2.4f)
-                    } else {
-                        9f / 19.5f
-                    }
+                val aspect = remember(deviceScreen, deviceBitmap) {
+                    resolveDeviceSurfaceAspect(
+                        screenWidth = deviceScreen?.width ?: 0,
+                        screenHeight = deviceScreen?.height ?: 0,
+                        fallbackWidth = deviceBitmap?.width ?: 0,
+                        fallbackHeight = deviceBitmap?.height ?: 0,
+                    )
                 }
 
                 // Optional setup checklist for physical devices with unresolved problems
@@ -1207,59 +1208,89 @@ fun SurfacesPanelScreen(
                         .weight(1f)
                         .fillMaxWidth(),
                 ) {
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
+                        val containerW = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else maxWidth.value
+                        val containerH = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else maxHeight.value
+                        val fit = computeDeviceSurfaceFit(
+                            containerWidth = containerW,
+                            containerHeight = containerH,
+                            streamAspect = aspect,
+                        )
+                        val fitModifier = if (fit.matchHeightConstraintsFirst) {
+                            Modifier
+                                .fillMaxHeight()
+                                .aspectRatio(fit.aspect, matchHeightConstraintsFirst = true)
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(fit.aspect, matchHeightConstraintsFirst = false)
+                        }
                         SurfaceOuterHalo(
                             control = control,
                             cornerRadius = 22.dp,
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .aspectRatio(aspect, matchHeightConstraintsFirst = true)
+                            modifier = fitModifier
                                 .onSizeChanged { deviceSurfaceSize = it }
-                                .pointerInput(dev.id, agentControls, deviceSurfaceSize) {
+                                .pointerInput(dev.id, agentControls) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown()
                                         if (agentControls) {
                                             showTapGuard = true
                                             return@awaitEachGesture
                                         }
-                                        val w = deviceSurfaceSize.width.toDouble().coerceAtLeast(1.0)
-                                        val h = deviceSurfaceSize.height.toDouble().coerceAtLeast(1.0)
+                                        val startSize = if (size.width > 0 && size.height > 0) size else deviceSurfaceSize
+                                        val beginTouch = mapDeviceSurfaceTouch(
+                                            positionX = down.position.x,
+                                            positionY = down.position.y,
+                                            surfaceWidth = startSize.width,
+                                            surfaceHeight = startSize.height,
+                                        ) ?: return@awaitEachGesture
                                         enqueueDeviceInput(
                                             dev.id,
                                             MobileDeviceInput.Touch(
                                                 MobileDeviceInput.TouchPhase.BEGIN,
-                                                (down.position.x / w).coerceIn(0.0, 1.0),
-                                                (down.position.y / h).coerceIn(0.0, 1.0),
+                                                beginTouch.x,
+                                                beginTouch.y,
                                                 finger = 0,
                                             ),
                                         )
-                                        var lastPos = down.position
+                                        var lastTouch = beginTouch
                                         while (true) {
                                             val event = awaitPointerEvent()
                                             val change = event.changes.firstOrNull() ?: break
-                                            lastPos = change.position
+                                            val activeSize = if (size.width > 0 && size.height > 0) size else deviceSurfaceSize
+                                            val currentTouch = mapDeviceSurfaceTouch(
+                                                positionX = change.position.x,
+                                                positionY = change.position.y,
+                                                surfaceWidth = activeSize.width,
+                                                surfaceHeight = activeSize.height,
+                                            )
+                                            if (currentTouch != null) {
+                                                lastTouch = currentTouch
+                                            }
                                             if (change.pressed) {
-                                                enqueueDeviceInput(
-                                                    dev.id,
-                                                    MobileDeviceInput.Touch(
-                                                        MobileDeviceInput.TouchPhase.MOVE,
-                                                        (change.position.x / w).coerceIn(0.0, 1.0),
-                                                        (change.position.y / h).coerceIn(0.0, 1.0),
-                                                        finger = 0,
-                                                    ),
-                                                )
+                                                if (currentTouch != null) {
+                                                    enqueueDeviceInput(
+                                                        dev.id,
+                                                        MobileDeviceInput.Touch(
+                                                            MobileDeviceInput.TouchPhase.MOVE,
+                                                            currentTouch.x,
+                                                            currentTouch.y,
+                                                            finger = 0,
+                                                        ),
+                                                    )
+                                                }
                                             } else {
                                                 enqueueDeviceInput(
                                                     dev.id,
                                                     MobileDeviceInput.Touch(
                                                         MobileDeviceInput.TouchPhase.END,
-                                                        (lastPos.x / w).coerceIn(0.0, 1.0),
-                                                        (lastPos.y / h).coerceIn(0.0, 1.0),
+                                                        lastTouch.x,
+                                                        lastTouch.y,
                                                         finger = 0,
                                                     ),
                                                 )

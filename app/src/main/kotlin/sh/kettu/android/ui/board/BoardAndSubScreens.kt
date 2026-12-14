@@ -290,7 +290,7 @@ fun BoardPanelScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    KettuIconView(icon = KettuIcon.Bot, size = 18.dp, tint = colors.att)
+                                    KettuIconView(icon = KettuIcon.Subagent, size = 18.dp, tint = colors.att)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = ag.title?.ifBlank { null } ?: KettuStrings.t("Sub-agent"),
@@ -322,7 +322,7 @@ fun BoardPanelScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    KettuIconView(icon = KettuIcon.Bot, size = 18.dp, tint = colors.iconInk)
+                                    KettuIconView(icon = KettuIcon.Subagent, size = 18.dp, tint = colors.iconInk)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = ag.title?.ifBlank { null } ?: KettuStrings.t("Sub-agent"),
@@ -853,7 +853,7 @@ private fun SubSessionListRow(
                     .background(colors.subtle),
                 contentAlignment = Alignment.Center,
             ) {
-                KettuIconView(icon = KettuIcon.Bot, size = 17.dp, tint = colors.iconInk)
+                KettuIconView(icon = KettuIcon.Subagent, size = 17.dp, tint = colors.iconInk)
             }
         } else {
             AgentMark(agentId = summary.agentId, size = 24.dp)

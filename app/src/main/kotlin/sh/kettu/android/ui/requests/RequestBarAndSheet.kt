@@ -98,6 +98,7 @@ import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.kit.client.retryStep
 import sh.kettu.kit.client.reviewRound
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskNeed
 import sh.kettu.kit.model.TaskSummary
@@ -653,7 +654,11 @@ private fun RequestSheetPage(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.weight(1f, fill = false),
                                 ) {
-                                    KettuIconView(icon = KettuIcon.Subsession, size = 12.dp, tint = colors.ink3)
+                                    KettuIconView(
+                                        icon = if (kind.summary.origin == SessionOrigin.SUBAGENT) KettuIcon.Subagent else KettuIcon.Subsession,
+                                        size = 12.dp,
+                                        tint = colors.ink3,
+                                    )
                                     Text(
                                         text = item.parentTitle,
                                         style = KettuType.facts,
@@ -1233,7 +1238,11 @@ internal fun NeedItemMark(
                         .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AgentMark(agentId = kind.summary.agentId, size = size * 0.56f)
+                    if (kind.summary.origin == SessionOrigin.SUBAGENT) {
+                        KettuIconView(icon = KettuIcon.Subagent, size = size * 0.56f, tint = colors.iconInk)
+                    } else {
+                        AgentMark(agentId = kind.summary.agentId, size = size * 0.56f)
+                    }
                 }
             }
             is NeedItem.Kind.Task -> {

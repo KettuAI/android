@@ -495,7 +495,7 @@ private fun SessionTitleLabel(
 
                 is SessionTitleSubtitle.SubSession -> {
                     KettuIconView(
-                        icon = if (subtitle.isSubagent) KettuIcon.SideChat else KettuIcon.Subsession,
+                        icon = if (subtitle.isSubagent) KettuIcon.Subagent else KettuIcon.Subsession,
                         size = 11.dp,
                         tint = colors.ink3,
                     )
