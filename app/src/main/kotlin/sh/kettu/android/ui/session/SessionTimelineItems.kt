@@ -4058,8 +4058,11 @@ internal fun ThreadRequestTimelineCard(
     onJumpToPendingRequest: (requestId: String) -> Unit,
     onUndoMemory: (String) -> Unit,
     onUndoSettings: (String) -> Unit,
+    liveBotRequests: List<sh.kettu.kit.model.BotRequest> = emptyList(),
 ) {
-    val pending = entry.toPendingRequest()
+    val pending = entry.toPendingRequest { requestId ->
+        liveBotRequests.firstOrNull { it.id == requestId }?.delivery
+    }
     when (entry) {
         is ThreadEntry.Tool -> {
             val t = entry.entry
@@ -4527,7 +4530,7 @@ internal fun ThreadRequestTimelineCard(
 
         is ThreadEntry.BotDelivery -> {
             val e = entry.entry
-            val d = e.delivery
+            val d = liveBotRequests.firstOrNull { it.id == e.requestId }?.delivery ?: e.delivery
             val (label, tone) = when {
                 d.awaitsChoice || d.isUnfinished -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
                 d.steps.any { it.state == sh.kettu.kit.model.BotDeliveryStepState.FAILED } ->

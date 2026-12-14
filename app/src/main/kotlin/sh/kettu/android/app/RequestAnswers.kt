@@ -275,8 +275,16 @@ val ThreadRequest.answerKey: String
     }
 
 /** The requests among [entries] that still wait for an answer, oldest first. */
-internal fun waitingRequests(entries: List<ThreadEntry>): List<ThreadRequest> =
-    entries.mapNotNull { it.toPendingRequest() }
+internal fun waitingRequests(
+    entries: List<ThreadEntry>,
+    botRequests: List<sh.kettu.kit.model.BotRequest> = emptyList(),
+): List<ThreadRequest> {
+    if (botRequests.isEmpty()) return entries.mapNotNull { it.toPendingRequest() }
+    val liveById = botRequests.associateBy { it.id }
+    return entries.mapNotNull { entry ->
+        entry.toPendingRequest { requestId -> liveById[requestId]?.delivery }
+    }
+}
 
 /** The answer a request's card gives, as the call that sends it; null when it names nothing the request offers. */
 internal fun answerCall(

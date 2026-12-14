@@ -940,6 +940,12 @@ private object BotDeliveryActionSerializer : KSerializer<BotDeliveryAction> {
         BotDeliveryAction.fromRaw(decoder.decodeString()) ?: BotDeliveryAction.PUSH_PR
 }
 
+/** The step of a delivery that failed or stopped short of finishing. */
+data class BotDeliveryStuck(
+    val step: BotDeliveryStep,
+    val failed: Boolean,
+)
+
 /** Code delivery state reported by a work session back to its Bot chat. */
 @Serializable
 data class BotDelivery(
@@ -959,17 +965,40 @@ data class BotDelivery(
     val stoppedAt: Double? = null,
     val reportedAt: Double = 0.0,
 ) {
-    /** True when the work turn stopped with undelivered changes still awaiting action. */
-    val isUnfinished: Boolean
-        get() = stoppedAt != null && cleanedAt == null && empty != true && choice == null
+    /** True once the `merge` step has completed, even if worktree cleanup is still deferred. */
+    val isMerged: Boolean
+        get() = steps.any { it.kind == BotDeliveryStepKind.MERGE && it.state == BotDeliveryStepState.DONE }
 
-    /** True when no automatic delivery rule exists and the owner has not chosen yet. */
+    /**
+     * First non-cleanup step that failed, or (once `stoppedAt` is set) remains unfinished while
+     * not intentionally held at `merge`. Matches desktop `botDeliveryStuck`.
+     */
+    val stuck: BotDeliveryStuck?
+        get() {
+            if (empty == true || choice == BotDeliveryChoice.DISCARD) return null
+            if (cleanedAt != null || isMerged) return null
+            val nonCleanup = steps.filter { it.kind != BotDeliveryStepKind.CLEANUP }
+            val failed = nonCleanup.firstOrNull { it.state == BotDeliveryStepState.FAILED }
+            if (failed != null) return BotDeliveryStuck(step = failed, failed = true)
+            if (stoppedAt == null) return null
+            val left = nonCleanup.firstOrNull {
+                it.state != BotDeliveryStepState.DONE && !(held == true && it.kind == BotDeliveryStepKind.MERGE)
+            }
+            return left?.let { BotDeliveryStuck(step = it, failed = false) }
+        }
+
+    /** True when the work turn stopped or failed on a non-cleanup step still needing action. */
+    val isUnfinished: Boolean
+        get() = stuck != null
+
+    /** True when no automatic delivery rule exists and the owner has not chosen or merged yet. */
     val awaitsChoice: Boolean
-        get() = rule == null && choice == null && empty != true && cleanedAt == null && stoppedAt == null
+        get() = !isMerged && rule == null && choice == null && empty != true && cleanedAt == null
 
     /** True while an automatic delivery rule is progressing and can still be held. */
     val canHold: Boolean
-        get() = rule != null &&
+        get() = !isMerged &&
+            rule != null &&
             held != true &&
             stoppedAt == null &&
             cleanedAt == null &&

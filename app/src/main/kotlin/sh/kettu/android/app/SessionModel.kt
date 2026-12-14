@@ -373,6 +373,22 @@ data class SessionUiState(
     val pendingRequests: List<ThreadRequest>
         get() = answers.showing(waitingRequests)
 
+    /**
+     * Waiting requests overlaid with live [BotRequest.delivery] snapshots from `hostState.botRequests`
+     * so resolved/merged Bot deliveries disappear from the dock even if the thread entry is stale.
+     */
+    fun pendingRequestsWith(botRequests: List<sh.kettu.kit.model.BotRequest>): List<ThreadRequest> {
+        if (botRequests.isEmpty()) return pendingRequests
+        val liveById = botRequests.associateBy { it.id }
+        val fromEntries = entries.mapNotNull { entry ->
+            entry.toPendingRequest { requestId -> liveById[requestId]?.delivery }
+        }
+        val fromSuggestions = suggestions
+            .filter { it.answer is WorkflowSuggestion.Answer.Waiting }
+            .map { ThreadRequest.WorkflowProposal(it) }
+        return answers.showing(fromEntries + fromSuggestions)
+    }
+
     /** True when parked waiting only on a background task rather than actively generating. */
     val isWaitingBackground: Boolean
         get() = sessionView?.isWaitingBackground == true

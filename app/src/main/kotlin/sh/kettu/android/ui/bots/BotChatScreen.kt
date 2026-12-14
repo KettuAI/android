@@ -397,7 +397,7 @@ fun BotChatScreen(
         return matchedState.projectIcon(projectPath)
     }
 
-    val mainPendingRequests = sessionState?.pendingRequests.orEmpty()
+    val mainPendingRequests = sessionState?.pendingRequestsWith(hostState.botRequests).orEmpty()
     val dockMainPendingRequests = remember(mainPendingRequests) {
         mainPendingRequests.filterNot { it is ThreadRequest.Questions }
     }

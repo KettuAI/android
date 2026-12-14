@@ -394,7 +394,7 @@ fun SessionScreen(
         }
     }
 
-    val pendingRequests = sessionState.pendingRequests
+    val pendingRequests = sessionState.pendingRequestsWith(hostState.botRequests)
     val activeRequestIndex = sessionState.activeRequestIndex.coerceIn(0, (pendingRequests.size - 1).coerceAtLeast(0))
 
     // Track brief "Back online" transition in the top bar subtitle after reconnecting.
