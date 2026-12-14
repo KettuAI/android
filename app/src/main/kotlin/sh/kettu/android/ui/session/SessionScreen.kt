@@ -394,7 +394,7 @@ fun SessionScreen(
         }
     }
 
-    val pendingRequests = sessionState.pendingRequests
+    val pendingRequests = sessionState.pendingRequestsWith(hostState.botRequests)
     val activeRequestIndex = sessionState.activeRequestIndex.coerceIn(0, (pendingRequests.size - 1).coerceAtLeast(0))
 
     // Track brief "Back online" transition in the top bar subtitle after reconnecting.
@@ -3310,7 +3310,7 @@ private fun SubagentBottomBar(
         if (isRunning) {
             DotMatrix(size = 14.dp, color = colors.fox, animated = true)
         } else {
-            KettuIconView(icon = KettuIcon.SideChat, size = 16.dp, tint = colors.ink2)
+            KettuIconView(icon = KettuIcon.Subagent, size = 16.dp, tint = colors.ink2)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(

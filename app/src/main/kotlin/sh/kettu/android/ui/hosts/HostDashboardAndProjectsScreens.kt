@@ -93,6 +93,8 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
+import sh.kettu.android.ui.remotedesktop.RemoteDesktopHostNavEntry
+import sh.kettu.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import sh.kettu.kit.client.addProject
 import sh.kettu.kit.client.completePath
 import sh.kettu.kit.client.diagnosticsStatus
@@ -157,6 +159,7 @@ fun HostDashboardScreen(
     var syncState by remember(host.id) { mutableStateOf<HostConfigSyncState?>(null) }
     var todayUsage by remember(host.id) { mutableStateOf<UsageTotal?>(null) }
     var activeRoutinesCount by remember(host.id) { mutableStateOf<Int?>(null) }
+    val remoteDesktopStatus = rememberRemoteDesktopStatus(host = host, online = online)
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember(host.id) { mutableStateOf(hostUi.name) }
@@ -258,6 +261,17 @@ fun HostDashboardScreen(
                                 onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = host.id)))
                             },
                         )
+                        if (remoteDesktopStatus?.isReady == true) {
+                            DropdownMenuItem(
+                                text = { Text(KettuStrings.t("Remote desktop"), color = colors.ink) },
+                                leadingIcon = { KettuIconView(icon = KettuIcon.Computer, size = 18.dp, tint = colors.control) },
+                                enabled = online,
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onNavigate(AppRoute.RemoteDesktop(host.id))
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(KettuStrings.t("Rename…"), color = colors.ink) },
                             leadingIcon = { KettuIconView(icon = KettuIcon.Edit, size = 18.dp, tint = colors.ink2) },
@@ -797,6 +811,15 @@ fun HostDashboardScreen(
                         enabled = online,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Memory)) },
                     )
+                    if (remoteDesktopStatus?.supported == true) {
+                        HostCardDivider()
+                        RemoteDesktopHostNavEntry(
+                            status = remoteDesktopStatus,
+                            hostName = hostUi.name,
+                            online = online,
+                            onOpenViewer = { onNavigate(AppRoute.RemoteDesktop(host.id)) },
+                        )
+                    }
                     HostCardDivider()
                     HostNavRow(
                         title = KettuStrings.t("Remote access"),

@@ -1520,7 +1520,11 @@ private fun OverviewWorkCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    KettuIconView(icon = KettuIcon.Subsession, size = 13.dp, tint = colors.ink2)
+                    KettuIconView(
+                        icon = if (node.children.isEmpty() && node.subagents.isNotEmpty()) KettuIcon.Subagent else KettuIcon.Subsession,
+                        size = 13.dp,
+                        tint = colors.ink2,
+                    )
                     Text(text = totalBranches.toString(), style = KettuType.tag, color = colors.ink2)
                     KettuIconView(
                         icon = if (expandedChildren) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
@@ -1576,7 +1580,7 @@ private fun OverviewWorkCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        AgentMark(agentId = sub.agentId, size = 16.dp)
+                        KettuIconView(icon = KettuIcon.Subagent, size = 16.dp, tint = colors.iconInk)
                         Text(
                             text = sub.displayTitle,
                             style = KettuType.facts,
@@ -2326,7 +2330,7 @@ fun OverviewDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        AgentMark(agentId = sub.agentId, size = 16.dp)
+                                        KettuIconView(icon = KettuIcon.Subagent, size = 16.dp, tint = colors.iconInk)
                                         Text(
                                             text = sub.displayTitle,
                                             style = KettuType.facts,

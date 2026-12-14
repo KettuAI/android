@@ -92,7 +92,9 @@ abstract class ThreadEntry {
     data class Unsupported(override val id: String, val kind: String) : ThreadEntry()
 
     /** 若该条目包含尚未回答的用户请求，转换为统一的 [ThreadRequest]；否则返回 null。 */
-    fun toPendingRequest(): ThreadRequest? = when (this) {
+    fun toPendingRequest(
+        liveDelivery: ((requestId: String) -> sh.kettu.kit.model.BotDelivery?)? = null,
+    ): ThreadRequest? = when (this) {
         is Tool -> {
             val pending = entry.permission ?: return null
             when {
@@ -125,7 +127,14 @@ abstract class ThreadEntry {
         is BotSshAccess -> if (entry.outcome == null) ThreadRequest.BotSshAccess(entry) else null
         is BotChannelReply -> if (entry.state == BotChannelReplyEntry.State.WAITING) ThreadRequest.BotChannelReply(entry) else null
         is BotWorkRequest -> if (entry.waits) ThreadRequest.BotWorkRequest(entry) else null
-        is BotDelivery -> if (entry.delivery.awaitsChoice || entry.delivery.isUnfinished) ThreadRequest.BotDelivery(entry) else null
+        is BotDelivery -> {
+            val resolved = liveDelivery?.invoke(entry.requestId) ?: entry.delivery
+            if (resolved.awaitsChoice || resolved.isUnfinished) {
+                ThreadRequest.BotDelivery(if (resolved === entry.delivery) entry else entry.copy(delivery = resolved))
+            } else {
+                null
+            }
+        }
         is RoutineChange -> if (entry.outcome == null) ThreadRequest.RoutineChange(entry) else null
         is GenUi -> if (entry.status == GenUiStatus.WAITING) ThreadRequest.GenUi(entry) else null
         is SshAccess -> if (entry.outcome == null) ThreadRequest.SshAccess(entry) else null

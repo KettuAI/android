@@ -174,6 +174,7 @@ import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.ProjectHooksEntry
 import sh.kettu.kit.model.ProjectMcpEntry
 import sh.kettu.kit.model.PullRequest
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
 import sh.kettu.kit.model.SettingsChangeEntry
@@ -2802,11 +2803,18 @@ internal fun SubagentCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (child != null) {
+            val isSubagentEntry = !entry.startedSession || child?.origin == SessionOrigin.SUBAGENT
+            if (isSubagentEntry) {
+                KettuIconView(
+                    icon = KettuIcon.Subagent,
+                    size = 18.dp,
+                    tint = colors.iconInk,
+                )
+            } else if (child != null) {
                 AgentMark(agentId = child.agentId, size = 20.dp)
             } else {
                 KettuIconView(
-                    icon = if (entry.startedSession) KettuIcon.Subsession else KettuIcon.SideChat,
+                    icon = KettuIcon.Subsession,
                     size = 18.dp,
                     tint = colors.iconInk,
                 )
@@ -4050,8 +4058,11 @@ internal fun ThreadRequestTimelineCard(
     onJumpToPendingRequest: (requestId: String) -> Unit,
     onUndoMemory: (String) -> Unit,
     onUndoSettings: (String) -> Unit,
+    liveBotRequests: List<sh.kettu.kit.model.BotRequest> = emptyList(),
 ) {
-    val pending = entry.toPendingRequest()
+    val pending = entry.toPendingRequest { requestId ->
+        liveBotRequests.firstOrNull { it.id == requestId }?.delivery
+    }
     when (entry) {
         is ThreadEntry.Tool -> {
             val t = entry.entry
@@ -4519,7 +4530,7 @@ internal fun ThreadRequestTimelineCard(
 
         is ThreadEntry.BotDelivery -> {
             val e = entry.entry
-            val d = e.delivery
+            val d = liveBotRequests.firstOrNull { it.id == e.requestId }?.delivery ?: e.delivery
             val (label, tone) = when {
                 d.awaitsChoice || d.isUnfinished -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
                 d.steps.any { it.state == sh.kettu.kit.model.BotDeliveryStepState.FAILED } ->

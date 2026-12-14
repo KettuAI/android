@@ -103,6 +103,111 @@ object TerminalGridMetrics {
     }
 }
 
+/** Font selection result for drawing a single terminal cell. */
+internal enum class TerminalGlyphFont {
+    PRIMARY,
+    NERD_FONT_ICON,
+    NERD_FONT_POWERLINE,
+}
+
+/**
+ * Codepoint classification and fallback selection for bundled Symbols Nerd Font Mono (v3.5.1).
+ *
+ * Pure JVM helper so fallback routing is verified without Android instrumentation.
+ */
+internal object TerminalNerdFontFallback {
+    /** Returns true for Private Use Area codepoints covered by Symbols Nerd Font Mono v3.5.1. */
+    fun isNerdFontPuaCodePoint(codePoint: Int): Boolean = when (codePoint) {
+        in 0xE000..0xE00A, // Pomicons
+        in 0xE0A0..0xE0A3, // Powerline symbols
+        in 0xE0B0..0xE0C8, // Powerline & Powerline Extra dividers
+        0xE0CA,
+        in 0xE0CC..0xE0D2,
+        0xE0D4,
+        in 0xE0D6..0xE0D7,
+        in 0xE200..0xE2A9, // Font Awesome Extension
+        in 0xE300..0xE3E3, // Weather Icons
+        in 0xE5FA..0xE6BB, // Seti-UI + Custom
+        in 0xE700..0xE958, // Devicons
+        in 0xEA60..0xEA88, // Codicons
+        in 0xEA8A..0xEA8C,
+        in 0xEA8F..0xEAC7,
+        0xEAC9,
+        in 0xEACC..0xEB09,
+        in 0xEB0B..0xEB4E,
+        in 0xEB50..0xEC5E,
+        in 0xEC60..0xEC84,
+        in 0xED00..0xEFCF, // Font Awesome
+        in 0xF000..0xF385, // Font Awesome + Font Logos
+        in 0xF400..0xF533, // Octicons
+        in 0xF0001..0xF1AF0, // Material Design Icons (Supplementary PUA-A)
+        -> true
+        else -> false
+    }
+
+    /** Returns true for full-height Powerline divider glyphs that should span the entire cell. */
+    fun isPowerlineSeparatorCodePoint(codePoint: Int): Boolean = when (codePoint) {
+        in 0xE0B0..0xE0C8,
+        0xE0CA,
+        in 0xE0CC..0xE0D2,
+        0xE0D4,
+        in 0xE0D6..0xE0D7,
+        -> true
+        else -> false
+    }
+
+    /**
+     * Non-PUA symbol codepoints bundled in Symbols Nerd Font Mono (IEC Power Symbols and
+     * Powerline angle ornaments) used only when the primary font chain lacks a glyph.
+     */
+    fun isNerdFontSupplementalSymbol(codePoint: Int): Boolean = when (codePoint) {
+        in 0x23FB..0x23FE, // IEC Power Symbols
+        0x2B58, // Heavy Circle
+        in 0x276C..0x2771, // Angle bracket ornaments
+        -> true
+        else -> false
+    }
+
+    /**
+     * Selects whether a cell's text should be drawn with the primary monospace paint or the
+     * bundled Symbols Nerd Font Mono fallback paint.
+     *
+     * When using the default bundled monospace font (`primaryHasCustomTypeface == false`),
+     * Nerd Font PUA codepoints route directly to the fallback font without probing system fonts.
+     * When a custom theme font is active, `primaryHasGlyph` is consulted first so a user-provided
+     * patched Nerd Font keeps its own glyphs.
+     */
+    fun resolveGlyphFont(
+        text: String,
+        hasNerdFont: Boolean,
+        primaryHasCustomTypeface: Boolean,
+        primaryHasGlyph: () -> Boolean,
+    ): TerminalGlyphFont {
+        if (!hasNerdFont || text.isEmpty()) return TerminalGlyphFont.PRIMARY
+        val cp = Character.codePointAt(text, 0)
+        val charCount = Character.charCount(cp)
+        if (text.length != charCount &&
+            !(text.length == charCount + 1 && text[charCount].code == 0xFE0E)
+        ) {
+            return TerminalGlyphFont.PRIMARY
+        }
+        if (isNerdFontPuaCodePoint(cp)) {
+            if (primaryHasCustomTypeface && primaryHasGlyph()) {
+                return TerminalGlyphFont.PRIMARY
+            }
+            return if (isPowerlineSeparatorCodePoint(cp)) {
+                TerminalGlyphFont.NERD_FONT_POWERLINE
+            } else {
+                TerminalGlyphFont.NERD_FONT_ICON
+            }
+        }
+        if (isNerdFontSupplementalSymbol(cp) && !primaryHasGlyph()) {
+            return TerminalGlyphFont.NERD_FONT_ICON
+        }
+        return TerminalGlyphFont.PRIMARY
+    }
+}
+
 private const val CARET_BG_ARGB: Int = 0xFFF2581B.toInt()
 private const val CARET_FG_ARGB: Int = 0xFFFFFFFF.toInt()
 
@@ -142,6 +247,9 @@ internal fun TerminalCanvasView(
             ?: runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
             ?: Typeface.MONOSPACE
     }
+    val nerdFontTypeface = remember(context) {
+        runCatching { ResourcesCompat.getFont(context, R.font.symbols_nerd_font_mono) }.getOrNull()
+    }
 
     val metrics = remember(monoTypeface, fontSizePx) {
         measureTerminalFontMetrics(monoTypeface, fontSizePx)
@@ -160,6 +268,19 @@ internal fun TerminalCanvasView(
             style = Paint.Style.FILL
         }
     }
+    val nerdFontPaint = remember(nerdFontTypeface, fontSizePx) {
+        nerdFontTypeface?.let { tf ->
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                typeface = tf
+                textSize = fontSizePx
+                style = Paint.Style.FILL
+            }
+        }
+    }
+    val nerdFontMetrics = remember(nerdFontPaint) {
+        nerdFontPaint?.fontMetrics
+    }
+    val primaryGlyphCache = remember(monoTypeface) { HashMap<Int, Boolean>() }
     val strokePaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -415,6 +536,48 @@ internal fun TerminalCanvasView(
                                 baselineY,
                                 textPaint,
                             )
+                            continue
+                        }
+
+                        // Built-in Symbols Nerd Font Mono fallback for PUA/Powerline icons
+                        val glyphFont = TerminalNerdFontFallback.resolveGlyphFont(
+                            text = cell.text,
+                            hasNerdFont = nerdFontPaint != null && nerdFontMetrics != null,
+                            primaryHasCustomTypeface = customTypeface != null,
+                            primaryHasGlyph = {
+                                val cp = Character.codePointAt(cell.text, 0)
+                                primaryGlyphCache.getOrPut(cp) { textPaint.hasGlyph(cell.text) }
+                            },
+                        )
+                        if (glyphFont != TerminalGlyphFont.PRIMARY && nerdFontPaint != null && nerdFontMetrics != null) {
+                            nerdFontPaint.color = resolvedFg
+                            val cp = Character.codePointAt(cell.text, 0)
+                            val drawLen = Character.charCount(cp)
+                            val measuredW = nerdFontPaint.measureText(cell.text, 0, drawLen)
+                            val nerdTextH = (nerdFontMetrics.descent - nerdFontMetrics.ascent).coerceAtLeast(1f)
+                            if (glyphFont == TerminalGlyphFont.NERD_FONT_POWERLINE) {
+                                val scaleX = if (measuredW > 0f) spanW / measuredW else 1f
+                                val scaleY = cellH / nerdTextH
+                                canvas.withSave {
+                                    translate(cellX, topY)
+                                    scale(scaleX, scaleY)
+                                    drawText(cell.text, 0, drawLen, 0f, -nerdFontMetrics.ascent, nerdFontPaint)
+                                }
+                            } else {
+                                val uniformScale = if (measuredW > 0f) {
+                                    min(1f, min(spanW / measuredW, cellH / nerdTextH))
+                                } else {
+                                    1f
+                                }
+                                val drawX = cellX + ((spanW - measuredW * uniformScale) / 2f).coerceAtLeast(0f)
+                                val nerdMidY = (nerdFontMetrics.ascent + nerdFontMetrics.descent) * 0.5f
+                                canvas.withSave {
+                                    translate(drawX, topY + cellH * 0.5f)
+                                    scale(uniformScale, uniformScale)
+                                    drawText(cell.text, 0, drawLen, 0f, -nerdMidY, nerdFontPaint)
+                                }
+                            }
+                            c += cell.width.coerceAtLeast(1)
                             continue
                         }
 

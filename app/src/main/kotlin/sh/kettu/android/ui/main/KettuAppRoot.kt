@@ -1539,7 +1539,7 @@ private fun TabletMainShell(
         detailRoute is AppRoute.Language ||
         detailRoute is AppRoute.ThemeLibrary
 
-    val isFullScreenArtifact = detailRoute is AppRoute.Artifact
+    val isFullScreenArtifact = detailRoute is AppRoute.Artifact || detailRoute is AppRoute.RemoteDesktop
     val hasDetailRoute = detailRoute != null
 
     val activeSessionRef = when (detailRoute) {

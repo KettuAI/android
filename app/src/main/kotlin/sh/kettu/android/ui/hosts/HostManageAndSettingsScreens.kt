@@ -97,6 +97,8 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.rememberKettuHaptics
+import sh.kettu.android.ui.remotedesktop.RemoteDesktopSettingsSection
+import sh.kettu.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import sh.kettu.android.ui.requests.formatProblemReportFailure
 import sh.kettu.kit.client.activateProvider
 import sh.kettu.kit.client.addAgent
@@ -268,7 +270,7 @@ fun HostManageScreen(
     when (page) {
         HostManagePage.Agents -> HostAgentsManagePage(app, host, onBack, onNavigate)
         HostManagePage.Harnesses -> HostHarnessesManagePage(app, host, onBack, onNavigate)
-        HostManagePage.RemoteAccess -> HostRemoteAccessPage(app, host, onBack)
+        HostManagePage.RemoteAccess -> HostRemoteAccessPage(app, host, onBack, onNavigate)
         HostManagePage.HostFiles -> HostFileBrowserScreen(app, host, onBack)
         HostManagePage.CloudSync -> HostCloudSyncScreen(app, host, onBack)
         HostManagePage.Updates -> HostUpdatesPage(app, host, onBack, onNavigate)
@@ -1909,6 +1911,7 @@ private fun HostRemoteAccessPage(
     app: AppModel,
     host: HostModel,
     onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val _lang = LocalLanguageVersion.current
     val hostUi by host.state.collectAsState()
@@ -1924,6 +1927,7 @@ private fun HostRemoteAccessPage(
     val isUsingDirect = activeReach is HostReach.Direct
     val isUsingOfficialRelay = (activeReach as? HostReach.Relay)?.own == false
     val isUsingOwnRelay = (activeReach as? HostReach.Relay)?.own == true
+    val remoteDesktopStatus = rememberRemoteDesktopStatus(host = host, online = host.isOnline)
 
     var status by remember { mutableStateOf<RemoteAccessStatus?>(null) }
     var settings by remember { mutableStateOf<HostSettings?>(null) }
@@ -2355,6 +2359,18 @@ private fun HostRemoteAccessPage(
                             style = KettuType.facts,
                             color = colors.ink3,
                             modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+
+                // Remote Desktop readiness & one-tap launch card (hidden on headless/unsupported hosts).
+                if (remoteDesktopStatus?.supported == true) {
+                    item(key = "remote_desktop_section") {
+                        RemoteDesktopSettingsSection(
+                            status = remoteDesktopStatus,
+                            hostName = displayHostName,
+                            online = host.isOnline,
+                            onOpenViewer = { onNavigate(AppRoute.RemoteDesktop(host.id)) },
                         )
                     }
                 }
