@@ -393,6 +393,8 @@ private fun HostAgentsManagePage(
                                 if (idx > 0) HostCardDivider(startIndent = 56.dp)
                                 AgentSummaryRow(
                                     agent = agent,
+                                    officialDisabled = hostUi.isOfficialDisabled(agent.id),
+                                    boundProviderNames = hostUi.boundProviders(agent.id).map { it.provider.name },
                                     onClick = { onNavigate(AppRoute.AgentDetail(host.id, agent.id)) },
                                 )
                             }
@@ -414,6 +416,8 @@ private fun HostAgentsManagePage(
                                 AgentSummaryRow(
                                     agent = agent,
                                     muted = true,
+                                    officialDisabled = hostUi.isOfficialDisabled(agent.id),
+                                    boundProviderNames = hostUi.boundProviders(agent.id).map { it.provider.name },
                                     onClick = { onNavigate(AppRoute.AgentDetail(host.id, agent.id)) },
                                 )
                             }
@@ -456,22 +460,31 @@ private fun HostAgentsManagePage(
 private fun AgentSummaryRow(
     agent: AgentStatus,
     muted: Boolean = false,
+    officialDisabled: Boolean = false,
+    boundProviderNames: List<String> = emptyList(),
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
     val hasUpdate = (agent.update != null || agent.cli?.update != null) && agent.updateSkipped != true
+    val showSignInWarning = agent.signIn == "required" && boundProviderNames.isEmpty() && !officialDisabled
+    val showNoSourcesWarning = officialDisabled && boundProviderNames.isEmpty() && agent.disabled != true && agent.listedInstalled
     val statusText = when {
         agent.disabled == true -> KettuStrings.t("Disabled")
         agent.task?.state == "running" -> if (agent.task?.kind == "install") KettuStrings.t("Installing…") else KettuStrings.t("Updating…")
         !agent.listedInstalled -> KettuStrings.t("Not installed")
-        agent.signIn == "required" -> KettuStrings.t("Sign in required")
+        officialDisabled && boundProviderNames.isNotEmpty() -> boundProviderNames.joinToString(" · ")
+        officialDisabled -> KettuStrings.t("No sources")
+        showSignInWarning -> KettuStrings.t("Sign in required")
+        agent.signIn == "required" && boundProviderNames.isNotEmpty() -> boundProviderNames.joinToString(" · ")
         agent.account != null -> agent.account?.email ?: agent.account?.label ?: KettuStrings.t("Signed in")
         else -> KettuStrings.t("Ready")
     }
     val subtitle = buildList {
         add(statusText)
         agent.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
-        agent.account?.tier?.takeIf { it.isNotBlank() }?.let { add(it) }
+        if (!officialDisabled) {
+            agent.account?.tier?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
     }.joinToString(" · ")
 
     Row(
@@ -528,7 +541,7 @@ private fun AgentSummaryRow(
             Text(
                 text = subtitle,
                 style = KettuType.facts,
-                color = if (agent.signIn == "required") colors.warning else colors.ink3,
+                color = if (showSignInWarning || showNoSourcesWarning) colors.warning else colors.ink3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

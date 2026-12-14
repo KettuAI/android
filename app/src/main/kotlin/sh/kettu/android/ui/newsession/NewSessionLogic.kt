@@ -347,8 +347,25 @@ internal object NewSessionAgentFormat {
         return KettuStrings.t("Update needed")
     }
 
-    fun cardSubtitle(status: AgentStatus): Subtitle {
-        if (status.signIn == "required") return Subtitle(KettuStrings.t("Sign in"), warning = true)
+    fun cardSubtitle(
+        status: AgentStatus,
+        officialDisabled: Boolean = false,
+        boundProviderNames: List<String> = emptyList(),
+    ): Subtitle {
+        if (officialDisabled) {
+            return if (boundProviderNames.isNotEmpty()) {
+                Subtitle(boundProviderNames.joinToString(" · "))
+            } else {
+                Subtitle(KettuStrings.t("No sources"), warning = true)
+            }
+        }
+        if (status.signIn == "required") {
+            return if (boundProviderNames.isNotEmpty()) {
+                Subtitle(boundProviderNames.joinToString(" · "))
+            } else {
+                Subtitle(KettuStrings.t("Sign in"), warning = true)
+            }
+        }
         if (isOutdatedForNewSession(status)) return Subtitle(outdatedReason(status), warning = true)
         status.account?.let { acc ->
             if (acc.kind == "api-key" || acc.kind == "api_key") {
@@ -369,11 +386,28 @@ internal object NewSessionAgentFormat {
         return Subtitle("")
     }
 
-    fun sheetSubtitle(status: AgentStatus): Subtitle {
-        if (status.signIn == "required") return Subtitle(KettuStrings.t("Not signed in"))
+    fun sheetSubtitle(
+        status: AgentStatus,
+        officialDisabled: Boolean = false,
+        boundProviderNames: List<String> = emptyList(),
+    ): Subtitle {
         if (isOutdatedForNewSession(status)) return Subtitle(outdatedReason(status), warning = true)
         if (isTurnedOff(status)) return Subtitle(KettuStrings.t("Turned off"))
         if (isNotInstalled(status)) return Subtitle(KettuStrings.t("Not installed"))
+        if (officialDisabled) {
+            return if (boundProviderNames.isNotEmpty()) {
+                Subtitle(boundProviderNames.joinToString(" · "))
+            } else {
+                Subtitle(KettuStrings.t("No sources"), warning = true)
+            }
+        }
+        if (status.signIn == "required") {
+            return if (boundProviderNames.isNotEmpty()) {
+                Subtitle(boundProviderNames.joinToString(" · "))
+            } else {
+                Subtitle(KettuStrings.t("Not signed in"))
+            }
+        }
         status.account?.let { acc ->
             if (acc.kind == "api-key" || acc.kind == "api_key") {
                 val label = acc.label.trim()

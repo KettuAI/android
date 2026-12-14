@@ -674,11 +674,21 @@ private fun NewSessionAgentCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val needsSignIn = status.signIn == "required"
+    val officialDisabled = hostState.isOfficialDisabled(status.id)
+    val boundProviderNames = remember(hostState.providers, hostState.agentProviders, status.id) {
+        hostState.boundProviders(status.id).map { it.provider.name }
+    }
+    val needsSignIn = status.signIn == "required" && boundProviderNames.isEmpty() && !officialDisabled
     val title = remember(status) {
         NewSessionAgentFormat.title(status, fallbackHarnessName = hostState.agents.firstOrNull { it.id == status.harnessId }?.name)
     }
-    val subtitle = remember(status) { NewSessionAgentFormat.cardSubtitle(status) }
+    val subtitle = remember(status, officialDisabled, boundProviderNames) {
+        NewSessionAgentFormat.cardSubtitle(
+            status = status,
+            officialDisabled = officialDisabled,
+            boundProviderNames = boundProviderNames,
+        )
+    }
     val shape = RoundedCornerShape(15.dp)
 
     Row(

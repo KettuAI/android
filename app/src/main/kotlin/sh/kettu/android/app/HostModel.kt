@@ -129,7 +129,10 @@ import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.AgentStatus
+import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.HostModelProvider
+import sh.kettu.kit.model.ProviderModel
+import sh.kettu.kit.model.ProviderModelSource
 import sh.kettu.kit.model.ProviderProtocol
 import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.BotAvatar
@@ -355,6 +358,124 @@ data class HostUiState(
 
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
+
+    fun agentProviderConfig(agentId: String): AgentProvidersConfig =
+        agentProviders[agentId] ?: AgentProvidersConfig()
+
+    fun isOfficialDisabled(agentId: String): Boolean =
+        AgentProviderRouting.supportsModelProviders(agentId) &&
+            agentProviderConfig(agentId).isOfficialDisabled
+
+    fun boundProviders(agentId: String): List<HostModel.BoundProvider> {
+        if (!AgentProviderRouting.supportsModelProviders(agentId)) return emptyList()
+        val byId = providers.associateBy { it.id }
+        val config = agentProviderConfig(agentId)
+        val out = mutableListOf<HostModel.BoundProvider>()
+        for (binding in config.bindings) {
+            val provider = byId[binding.providerId] ?: continue
+            val proto = AgentProviderRouting.resolveRoute(agentId, provider, binding).upstreamProtocolOrNull ?: continue
+            out.add(HostModel.BoundProvider(provider = provider, protocol = proto, mainModel = binding.mainModel))
+        }
+        return out
+    }
+
+    fun defaultProviderView(agentId: String): SessionProviderView? {
+        val boundList = boundProviders(agentId)
+        if (boundList.isEmpty()) return null
+
+        fun pickFrom(bound: HostModel.BoundProvider, preferredModel: String?): SessionProviderView? {
+            val model = preferredModel?.takeIf { it.isNotBlank() }
+                ?: bound.mainModel.takeIf { it.isNotBlank() }
+                ?: bound.provider.models.firstOrNull { it.enabled && it.missingUpstream != true }?.id
+                ?: bound.provider.models.firstOrNull { it.enabled }?.id
+                ?: bound.provider.models.firstOrNull()?.id
+                ?: return null
+            return SessionProviderView(
+                providerId = bound.provider.id,
+                model = model,
+                protocol = bound.protocol,
+            )
+        }
+
+        val selection = agentProviderConfig(agentId).defaultSelection
+        if (selection != null && selection.isProvider) {
+            val matched = selection.providerId?.let { id -> boundList.firstOrNull { it.provider.id == id } }
+            if (matched != null) {
+                pickFrom(matched, selection.model)?.let { return it }
+            }
+        }
+
+        if (isOfficialDisabled(agentId)) {
+            for (bound in boundList) {
+                pickFrom(bound, null)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
+     * models (encoded with `kettu-provider:...`) followed by official models unless `officialDisabled` is set.
+     */
+    fun selectableModelChoices(agentId: String): List<ConfigOption.Choice> = buildList {
+        for (bound in boundProviders(agentId)) {
+            val enabled = bound.provider.models.filter { it.enabled }
+            val candidates = (if (enabled.isNotEmpty()) enabled else bound.provider.models).toMutableList()
+            if (candidates.isEmpty() && bound.mainModel.isNotBlank()) {
+                candidates.add(
+                    ProviderModel(
+                        id = bound.mainModel,
+                        enabled = true,
+                        source = ProviderModelSource.CUSTOM,
+                    ),
+                )
+            }
+            for (entry in candidates) {
+                val encoded = AgentProviderRouting.encodeProviderModelChoice(bound.provider.id, entry.id)
+                val display = AgentProviderRouting.displayModelName(entry.id, entry.name)
+                add(
+                    ConfigOption.Choice(
+                        value = encoded,
+                        name = "$display · ${bound.provider.name}",
+                        description = bound.provider.name,
+                    ),
+                )
+            }
+        }
+        if (!isOfficialDisabled(agentId)) {
+            val official = agentOptions
+                .firstOrNull { it.agentId == agentId }
+                ?.config
+                ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+                ?.choices
+                .orEmpty()
+            addAll(official)
+        }
+    }
+
+    /** Formats a stored model value (official id or `kettu-provider:...`) for display. */
+    fun formatModelChoiceLabel(agentId: String, rawValue: String?): String? {
+        val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val decoded = AgentProviderRouting.decodeProviderModelChoice(trimmed)
+        if (decoded != null) {
+            val (providerId, modelId) = decoded
+            val prov = providers.firstOrNull { it.id == providerId }
+            val display = AgentProviderRouting.displayModelName(
+                modelId,
+                prov?.models?.firstOrNull { it.id == modelId }?.name,
+            )
+            val provName = prov?.name?.takeIf { it.isNotBlank() }
+            return if (provName != null) "$display · $provName" else display
+        }
+        return agentOptions
+            .firstOrNull { it.agentId == agentId }
+            ?.config
+            ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+            ?.choices
+            ?.firstOrNull { it.value == trimmed }
+            ?.name
+            ?: trimmed
+    }
 
     /** True when the host refused this device because its Kettu desktop version must be updated. */
     val needsKettuUpdate: Boolean
@@ -1562,35 +1683,19 @@ class HostModel(
         _state.value.providers.firstOrNull { it.id == providerId }
 
     fun agentProviderConfig(agentId: String): AgentProvidersConfig =
-        _state.value.agentProviders[agentId] ?: AgentProvidersConfig()
+        _state.value.agentProviderConfig(agentId)
 
-    fun boundProviders(agentId: String): List<BoundProvider> {
-        if (!AgentProviderRouting.supportsModelProviders(agentId)) return emptyList()
-        val byId = _state.value.providers.associateBy { it.id }
-        val config = agentProviderConfig(agentId)
-        val out = mutableListOf<BoundProvider>()
-        for (binding in config.bindings) {
-            val provider = byId[binding.providerId] ?: continue
-            val proto = AgentProviderRouting.resolveRoute(agentId, provider, binding).upstreamProtocolOrNull ?: continue
-            out.add(BoundProvider(provider = provider, protocol = proto, mainModel = binding.mainModel))
-        }
-        return out
-    }
+    fun isOfficialDisabled(agentId: String): Boolean =
+        _state.value.isOfficialDisabled(agentId)
 
-    fun defaultProviderView(agentId: String): SessionProviderView? {
-        val selection = agentProviderConfig(agentId).defaultSelection ?: return null
-        if (!selection.isProvider) return null
-        val providerId = selection.providerId ?: return null
-        val bound = boundProviders(agentId).firstOrNull { it.provider.id == providerId } ?: return null
-        val model = selection.model?.takeIf { it.isNotBlank() }
-            ?: bound.mainModel.takeIf { it.isNotBlank() }
-            ?: bound.provider.models.firstOrNull { it.enabled }?.id
-            ?: bound.provider.models.firstOrNull()?.id
-            ?: return null
-        return SessionProviderView(providerId = providerId, model = model, protocol = bound.protocol)
-    }
+    fun boundProviders(agentId: String): List<BoundProvider> =
+        _state.value.boundProviders(agentId)
+
+    fun defaultProviderView(agentId: String): SessionProviderView? =
+        _state.value.defaultProviderView(agentId)
 
     fun rememberAgentModelSelection(agentId: String, choice: AgentDefaultProviderChoice) {
+        if (!choice.isProvider && isOfficialDisabled(agentId)) return
         scope.launch {
             runCatching { client.setAgentDefaultProvider(agentId, choice) }.onSuccess { updated ->
                 if (updated != null) {
