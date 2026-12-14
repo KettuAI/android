@@ -26,6 +26,7 @@ import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.BotScreens
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.MobileDeviceClient
+import sh.kettu.kit.client.MobileDeviceListWatcher
 import sh.kettu.kit.client.RemoteDesktopClient
 import sh.kettu.kit.client.SessionListDelta
 import sh.kettu.kit.client.TerminalClient
@@ -653,6 +654,7 @@ class HostModel(
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     val botScreens = BotScreens(client, scope)
+    val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     private val hostCache = HostCache()
     private val browserTabsTracker = SessionBrowserTabsTracker()
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
@@ -819,6 +821,7 @@ class HostModel(
             observeRemote(remote)
         } else {
             botScreens.reconnected()
+            deviceListWatcher.reconnected()
             scheduleRefresh()
             scheduleUpdateAdminRefresh()
             app?.onHostConnectedForPairing(this)
@@ -1006,11 +1009,13 @@ class HostModel(
                 }
                 lastReportedShownIds = null
                 botScreens.reconnected()
+                deviceListWatcher.reconnected()
                 clearUnreadForVisibleBots()
                 scheduleRefresh()
                 scheduleUpdateAdminRefresh()
             } else {
                 botScreens.resumed()
+                deviceListWatcher.resumed()
                 clearUnreadForVisibleBots()
                 if (_state.value.updateStatus != null || _state.value.isRestartingForUpdate) {
                     scope.launch { refreshUpdateStatus() }
@@ -1032,6 +1037,7 @@ class HostModel(
             app?.onHostConnectedForThemes(this)
         } else {
             botScreens.disconnected()
+            deviceListWatcher.disconnected()
             daemonBackfillJob?.cancel()
             daemonBackfillJob = null
             stayedOnlineSinceSync = false
@@ -1329,6 +1335,9 @@ class HostModel(
                     runCatching { model.handleHostEvent(parsed) }
                 }
                 if (parsed is HostEventMessage.Other) {
+                    if (parsed.type == "devices.restarted") {
+                        deviceListWatcher.onDevicesRestarted()
+                    }
                     val hostLoad = HostLoad.fromEvent(parsed.json)
                     if (hostLoad != null) {
                         recordLoad(hostLoad)

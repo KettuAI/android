@@ -141,6 +141,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 // ============================================================================
 // Unified "Terminals and devices" Live Surfaces Page (D4 / `g6-live`)
@@ -364,7 +365,15 @@ fun SurfacesPanelScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, sessionRef.sessionId, projectPath) {
+    val deviceListWatchToken = remember(host.id) { UUID.randomUUID() }
+    DisposableEffect(host.id, deviceListWatchToken) {
+        host.deviceListWatcher.retain(deviceListWatchToken)
+        onDispose {
+            host.deviceListWatcher.release(deviceListWatchToken)
+        }
+    }
+
+    LaunchedEffect(host.id, sessionRef.sessionId, projectPath, hostUi.connectionEpoch) {
         refreshAll()
     }
 
@@ -402,6 +411,11 @@ fun SurfacesPanelScreen(
                     when (val ev = runCatching { MobileDeviceEvent.fromJson(obj) }.getOrNull()) {
                         is MobileDeviceEvent.Changed -> {
                             allDevices = ev.devices
+                        }
+                        is MobileDeviceEvent.Restarted -> {
+                            scope.launch {
+                                runCatching { allDevices = host.devices.list() }
+                            }
                         }
                         is MobileDeviceEvent.Screen -> {
                             val activeDev = (activeTab as? ActiveSurfaceTab.Device)?.id

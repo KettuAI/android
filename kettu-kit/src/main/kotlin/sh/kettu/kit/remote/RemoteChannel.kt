@@ -1398,6 +1398,7 @@ class RemoteChannel private constructor(
                             regions = hasRegions,
                             toolOutputAppend = true,
                             responseStream = true,
+                            deviceListWatch = true,
                         )
                         for (frame in channel.seal(NoiseChannel.Message.Json(hello))) {
                             opened.transport.send(frame)
@@ -2559,6 +2560,7 @@ class RemoteChannel private constructor(
                         standby = StandbyRequest.JOIN,
                         toolOutputAppend = true,
                         responseStream = true,
+                        deviceListWatch = true,
                     )
                     try {
                         for (frame in ch.seal(NoiseChannel.Message.Json(hello))) {
@@ -2650,6 +2652,7 @@ class RemoteChannel private constructor(
                 standby = standby,
                 toolOutputAppend = true,
                 responseStream = true,
+                deviceListWatch = true,
             )
             for (frame in channel.seal(NoiseChannel.Message.Json(hello))) {
                 transport.send(frame)
