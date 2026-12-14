@@ -92,6 +92,8 @@ data class ListedRegion(
 data class RegionList(
     val serial: Int,
     val regions: List<ListedRegion>,
+    /** Optional signed STUN server `host:port` / `[ipv6]:port` endpoints for WebRTC P2P ICE (zero TURN). */
+    val stun: List<String> = emptyList(),
 ) {
     fun regionById(id: String): ListedRegion? = regions.firstOrNull { it.id == id }
     fun regionByOrigin(origin: String): ListedRegion? = regions.firstOrNull { it.origin == origin }
@@ -256,6 +258,8 @@ object RelayRegions {
     const val MAX_PAYLOAD: Int = 16 * 1024
     const val MAX_NAME: Int = 64
     const val MAX_LOCALIZED_NAMES: Int = 16
+    /** Maximum signed STUN endpoints retained from a region list. */
+    const val MAX_STUN: Int = 8
 
     private val keyIdRegex = Regex("^[a-z0-9][a-z0-9-]{0,15}$")
     private val regionIdRegex = Regex("^[a-z0-9][a-z0-9-]{0,31}$")
@@ -366,7 +370,21 @@ object RelayRegions {
             if (kept.any { it.id == region.id || it.origin == region.origin }) continue
             kept.add(region)
         }
-        return RegionList(serial = serialLong.toInt(), regions = kept)
+        val stunServers = ArrayList<String>()
+        val seenStun = HashSet<String>()
+        val rawStun = json.arr("stun")
+        if (rawStun != null) {
+            for (item in rawStun) {
+                if (stunServers.size >= MAX_STUN) break
+                val value = item.primOrNull()?.takeIf { it.isString }?.content?.trim() ?: continue
+                if (!P2PValidation.isBareStunHostPort(value)) continue
+                val key = value.lowercase(Locale.US)
+                if (seenStun.add(key)) {
+                    stunServers.add(value)
+                }
+            }
+        }
+        return RegionList(serial = serialLong.toInt(), regions = kept, stun = stunServers)
     }
 
     private fun parseRegion(json: JsonElement, main: String): ListedRegion? {

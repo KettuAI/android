@@ -567,6 +567,8 @@ internal fun failureWords(error: Throwable, computer: String): String {
             KettuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
         error.code == "busy" && error.message.isBlank() ->
             KettuStrings.tf("%@ is busy with this right now. Try again in a moment.", computer)
+        error.code == "restricted" && error.isOfficialRelayRestricted ->
+            KettuStrings.t("Remote Desktop is not available over official relays. Connect on the same network, via VPN, a self-hosted relay, or peer-to-peer.")
         error.message.isNotBlank() -> error.message
         else -> KettuStrings.t("Something went wrong on this phone. Try again.")
     }

@@ -49,6 +49,59 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
+ * Anonymous daily P2P punch counters included in `POST /v1/reports` (no IPs, host IDs, or device IDs).
+ */
+@Serializable
+data class P2pDayStats(
+    var attempts: Int = 0,
+    var opened: Int = 0,
+    var failedTimeout: Int? = null,
+    var failedSymmetricNat: Int? = null,
+    var failedUdpBlocked: Int? = null,
+) {
+    /**
+     * Clamps every counter to `0..MAX_COUNT`, ensures `opened + failed* <= attempts`, and omits
+     * zero failure buckets so the wire JSON stays strictly compliant with the report schema.
+     */
+    fun normalized(): P2pDayStats {
+        val clampedAttempts = attempts.coerceIn(0, MAX_COUNT)
+        var remaining = clampedAttempts
+        fun take(raw: Int?): Int {
+            val value = (raw ?: 0).coerceIn(0, MAX_COUNT)
+            val taken = minOf(value, remaining)
+            remaining -= taken
+            return taken
+        }
+        val clampedOpened = take(opened)
+        val clampedTimeout = take(failedTimeout)
+        val clampedSymmetric = take(failedSymmetricNat)
+        val clampedUdpBlocked = take(failedUdpBlocked)
+        return P2pDayStats(
+            attempts = clampedAttempts,
+            opened = clampedOpened,
+            failedTimeout = clampedTimeout.takeIf { it > 0 },
+            failedSymmetricNat = clampedSymmetric.takeIf { it > 0 },
+            failedUdpBlocked = clampedUdpBlocked.takeIf { it > 0 },
+        )
+    }
+
+    fun toJson(): JsonObject {
+        val norm = normalized()
+        val map = LinkedHashMap<String, JsonElement>(5)
+        map["attempts"] = JsonPrimitive(norm.attempts)
+        map["opened"] = JsonPrimitive(norm.opened)
+        norm.failedTimeout?.let { map["failedTimeout"] = JsonPrimitive(it) }
+        norm.failedSymmetricNat?.let { map["failedSymmetricNat"] = JsonPrimitive(it) }
+        norm.failedUdpBlocked?.let { map["failedUdpBlocked"] = JsonPrimitive(it) }
+        return JsonObject(map)
+    }
+
+    companion object {
+        const val MAX_COUNT: Int = 1_000_000
+    }
+}
+
+/**
  * 每日中继往返延迟与连接成功率统计（对照 iOS `Remote/RelayStats.swift` 与主机端 `relay-report.ts`）。
  * 按本地自然日累计各区域 RTT 样本、成功次数与失败次数，次日生成一份匿名汇总报告发往主中继 `POST /v1/reports`。
  */
@@ -69,6 +122,7 @@ data class RelayStats(
     data class Day(
         val day: String,
         val regions: MutableMap<String, Region> = LinkedHashMap(),
+        var p2p: P2pDayStats = P2pDayStats(),
     )
 
     /** 记录某区域的一次往返耗时（毫秒）。 */
@@ -86,6 +140,35 @@ data class RelayStats(
         update(id, atMs, zone) { region ->
             if (ok) region.connects += 1 else region.failures += 1
         }
+    }
+
+    /** Records an anonymous WebRTC P2P punch attempt outcome for the current local day. */
+    fun punched(
+        opened: Boolean,
+        reason: P2pFailureReason? = null,
+        atMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ) {
+        roll(atMs, zone)
+        val day = current ?: Day(day = localDay(atMs, zone)).also { current = it }
+        if (day.p2p.attempts >= P2pDayStats.MAX_COUNT) return
+        day.p2p.attempts += 1
+        if (opened) {
+            day.p2p.opened += 1
+        } else {
+            when (reason) {
+                P2pFailureReason.TIMEOUT -> day.p2p.failedTimeout = (day.p2p.failedTimeout ?: 0) + 1
+                P2pFailureReason.SYMMETRIC_NAT -> day.p2p.failedSymmetricNat = (day.p2p.failedSymmetricNat ?: 0) + 1
+                P2pFailureReason.UDP_BLOCKED -> day.p2p.failedUdpBlocked = (day.p2p.failedUdpBlocked ?: 0) + 1
+                P2pFailureReason.ICE_FAILED,
+                P2pFailureReason.RATE_LIMITED,
+                P2pFailureReason.UNSUPPORTED,
+                P2pFailureReason.CLOSED,
+                null,
+                -> Unit
+            }
+        }
+        day.p2p = day.p2p.normalized()
     }
 
     /** 若昨日存在待上报数据且今日尚未上报，返回待提交的 JSON 报文，否则返回 null。 */
@@ -110,13 +193,14 @@ data class RelayStats(
                 ),
             )
         }
-        if (regionsList.isEmpty()) return null
+        val p2p = pendingDay.p2p.normalized()
+        if (regionsList.isEmpty() && p2p.attempts <= 0) return null
         return jsonObj(
             "v" to 1,
             "day" to pendingDay.day,
             "app" to app,
             "regions" to JsonArray(regionsList),
-            "p2p" to jsonObj("attempts" to 0, "opened" to 0),
+            "p2p" to p2p.toJson(),
         )
     }
 
@@ -337,6 +421,8 @@ class RelayRegionService(
     private val regionRepeatedCooldownUntil = HashMap<String, Long>()
     // Verified official regions keyed by normalized origin alongside the highest accepted list serial.
     private val knownByOrigin = LinkedHashMap<String, Pair<Int, ListedRegion>>()
+    // Verified host-forwarded region lists kept newest-serial-first so STUN endpoints survive when main hasn't loaded yet.
+    private val verifiedForwardedLists = ArrayList<RegionList>()
     // Thread-safe mirror of verified official regional origins for synchronous checks (e.g. onKettuRelay).
     private val knownOfficialOrigins = ConcurrentHashMap.newKeySet<String>()
     @Volatile
@@ -401,10 +487,12 @@ class RelayRegionService(
 
                 // Merge forwarded lists using latest-serial-wins semantics so stale lists never downgrade newer entries.
                 for ((_, verified) in boundedForwarded) {
+                    verifiedForwardedLists.add(verified)
                     for (r in verified.regions) {
                         rememberKnownRegionLocked(r, verified.serial)
                     }
                 }
+                verifiedForwardedLists.sortByDescending { it.serial }
 
                 if (dirty) {
                     saveLocked()
@@ -468,6 +556,34 @@ class RelayRegionService(
         val normalized = Relay.origin(origin) ?: origin
         if (Relay.isTrusted(normalized, main)) return true
         return normalized in knownOfficialOrigins
+    }
+
+    /** Returns all known verified official relay origins (including primary main and bare-IP regional nodes). */
+    suspend fun officialOrigins(): Set<String> = mutex.withLock {
+        val set = LinkedHashSet<String>(knownByOrigin.size + 1)
+        set.add(Relay.origin(main) ?: main)
+        set.addAll(knownByOrigin.keys)
+        set
+    }
+
+    /**
+     * Returns signed STUN server entries (`host:port` / `[ipv6]:port`) from the verified region list.
+     * Returns empty when relay access is inactive (e.g. Local-only mode or signed out).
+     */
+    suspend fun stunServers(): List<String> = mutex.withLock {
+        if (!active) return@withLock emptyList()
+        val primary = list?.stun
+        if (!primary.isNullOrEmpty()) return@withLock primary
+        verifiedForwardedLists.firstOrNull { it.stun.isNotEmpty() }?.stun ?: emptyList()
+    }
+
+    /** Records an anonymous WebRTC P2P punch outcome into daily stats when relay service is active. */
+    suspend fun recordP2pPunch(opened: Boolean, reason: P2pFailureReason? = null) {
+        mutex.withLock {
+            if (!active) return
+            saved.stats.punched(opened = opened, reason = reason, atMs = nowMs(), zone = zone)
+            saveLocked()
+        }
     }
 
     /** Returns the verified SPKI pin for [origin] when it matches a known signed official region. */
@@ -1619,6 +1735,12 @@ class RelayRegionService(
             }
             if (saved.forwarded != nextForwarded) {
                 saved.forwarded = nextForwarded
+            }
+            verifiedForwardedLists.removeAll { it.serial == verified.serial && it.stun == verified.stun }
+            verifiedForwardedLists.add(0, verified)
+            verifiedForwardedLists.sortByDescending { it.serial }
+            while (verifiedForwardedLists.size > MAX_FORWARDED_LISTS) {
+                verifiedForwardedLists.removeAt(verifiedForwardedLists.lastIndex)
             }
             if (refreshHostRegionRefsLocked()) stateChanged = true
             val cur = list

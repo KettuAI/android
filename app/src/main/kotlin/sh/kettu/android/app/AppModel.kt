@@ -52,6 +52,7 @@ import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.system.NotificationReplySupport
 import sh.kettu.android.system.PendingWidgetApprovalCache
+import sh.kettu.android.system.WebRtcPeerSystem
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.theme.ThemeStore
@@ -134,6 +135,7 @@ import sh.kettu.kit.remote.NoiseKeyPair
 import sh.kettu.kit.remote.OkHttpRelaySocket
 import sh.kettu.kit.remote.OwnRelayEndpoint
 import sh.kettu.kit.remote.OwnRelayHosts
+import sh.kettu.kit.remote.P2PPeerSystem
 import sh.kettu.kit.remote.PairingCode
 import sh.kettu.kit.remote.ShortPairingCode
 import sh.kettu.kit.remote.PairingDevice
@@ -370,6 +372,9 @@ class AppModel(val context: Context) {
         initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
             .normalizeOfficialOnly(),
     )
+    private val peerSystem: P2PPeerSystem = WebRtcPeerSystem(context.applicationContext) {
+        regions.stunServers()
+    }
 
     val clientInfo: ClientInfo
         get() = ClientInfo(
@@ -716,6 +721,7 @@ class AppModel(val context: Context) {
                     relay = buildRelayAccess(),
                     // Use elapsedRealtime() so Doze sleep counts toward host silence detection.
                     nowMonotonicMs = { SystemClock.elapsedRealtime() },
+                    peers = peerSystem,
                 ).apply {
                     setCellularOnly(lastCellularOnly)
                     start()
@@ -1911,6 +1917,7 @@ class AppModel(val context: Context) {
             store = knownHostStore,
             relay = buildRelayAccess(),
             nowMonotonicMs = { SystemClock.elapsedRealtime() },
+            peers = peerSystem,
         )
         // 先登记待接管通道，防止 ch.pair() 内部落盘后 hostsFlow 触发 rebuildVisibleHosts 创建第二条重复连接
         pendingAdoptedChannels[expectedHostId] = ch

@@ -148,8 +148,32 @@ class RemoteChannel private constructor(
     private val timing: Timing,
     private val nowMonotonicMs: () -> Long,
     private val nowWallMs: () -> Long,
+    private val peers: P2PPeerSystem? = null,
     private val connect: suspend (DirectAddress) -> Transport,
 ) : HostChannel {
+
+    /** Connection parameters snapshot used by [ClientDataLane] to dial an independent `role: "data"` lane. */
+    data class DataLaneContext(
+        val host: KnownHost,
+        val client: ClientInfo,
+        val deviceKey: () -> NoiseKeyPair,
+        val addresses: List<DirectAddress>,
+        val connect: suspend (DirectAddress) -> Transport,
+        val relay: RelayAccess?,
+        val ownRelay: RelayEndpoint?,
+        val currentReach: HostReach?,
+        val isOnOfficialRelay: Boolean,
+        val hostFeatures: Set<String>,
+        val hasLocalPeers: Boolean,
+        val isConnected: Boolean,
+    ) {
+        val supportsDataLane: Boolean
+            get() = DATA_LANE_FEATURE in hostFeatures
+
+        val supportsP2p: Boolean
+            get() = hasLocalPeers &&
+                (P2PConstants.DATA_FEATURE in hostFeatures || P2PConstants.FEATURE in hostFeatures)
+    }
 
     /** Relay access dependencies injected by the application layer. */
     data class RelayAccess(
@@ -448,6 +472,11 @@ class RemoteChannel private constructor(
     private var joinTimerJob: Job? = null
     private var sentPrefer: JsonObject? = null
 
+    // WebRTC P2P signaling & connection state (guarded by `lock`; teardown always happens outside `lock`).
+    private val p2pOffers = HashMap<String, PeerOffer>()
+    private var activePeer: PeerOffer? = null
+    private val p2pBackoff = P2pBackoff()
+
     /** 连接已知主机的构造函数。 */
     constructor(
         host: KnownHost,
@@ -458,6 +487,7 @@ class RemoteChannel private constructor(
         timing: Timing = Timing(),
         nowMonotonicMs: () -> Long = { System.nanoTime() / 1_000_000L },
         nowWallMs: () -> Long = System::currentTimeMillis,
+        peers: P2PPeerSystem? = null,
         connect: suspend (DirectAddress) -> Transport = { TcpTransport.connect(it) },
     ) : this(
         initialHost = host,
@@ -469,6 +499,7 @@ class RemoteChannel private constructor(
         timing = timing,
         nowMonotonicMs = nowMonotonicMs,
         nowWallMs = nowWallMs,
+        peers = peers,
         connect = connect,
     )
 
@@ -483,6 +514,7 @@ class RemoteChannel private constructor(
         timing: Timing = Timing(),
         nowMonotonicMs: () -> Long = { System.nanoTime() / 1_000_000L },
         nowWallMs: () -> Long = System::currentTimeMillis,
+        peers: P2PPeerSystem? = null,
         connect: suspend (DirectAddress) -> Transport = { TcpTransport.connect(it) },
     ) : this(
         initialHost = KnownHost(
@@ -504,6 +536,7 @@ class RemoteChannel private constructor(
         timing = timing,
         nowMonotonicMs = nowMonotonicMs,
         nowWallMs = nowWallMs,
+        peers = peers,
         connect = connect,
     )
 
@@ -679,40 +712,44 @@ class RemoteChannel private constructor(
         }
     }
 
-    /** Notifies the channel of foreground/background transitions (pace, resume TTL, fast probe, and wakeup). */
+    /** Notifies the channel of foreground/background transitions (pace, resume TTL, fast probe, P2P lifecycle, and wakeup). */
     fun setForeground(isForeground: Boolean) {
         var shouldJoinStandby = false
+        var p2pToClose: List<PeerOffer> = emptyList()
         synchronized(lock) {
             if (foreground == isForeground) return
             foreground = isForeground
             if (!isForeground) {
+                p2pToClose = detachP2pConnectionsLocked()
                 sendPaceLocked()
-                return
-            }
-            val now = nowMonotonicMs()
-            cameForwardAtMs = now
-            failures = 0
-            val current = session
-            if (current != null && current.version >= KEEPALIVE_VERSION &&
-                ((now - sentAtMs) >= timing.hostSilenceMs || (now - heardAtMs) >= timing.hostSilenceMs)
-            ) {
-                // Away longer than the host silence threshold (including Doze sleep when backed
-                // by SystemClock.elapsedRealtime): close the stale socket immediately to resume.
-                current.transport.close()
             } else {
-                sendPaceLocked()
+                val now = nowMonotonicMs()
+                cameForwardAtMs = now
+                failures = 0
+                p2pBackoff.reset()
+                val current = session
                 if (current != null && current.version >= KEEPALIVE_VERSION &&
-                    (now - heardAtMs) >= timing.waitingQuietMs
+                    ((now - sentAtMs) >= timing.hostSilenceMs || (now - heardAtMs) >= timing.hostSilenceMs)
                 ) {
-                    // Probe immediately so half-open sockets after brief backgrounding fail fast.
-                    pingNowLocked()
+                    // Away longer than the host silence threshold (including Doze sleep when backed
+                    // by SystemClock.elapsedRealtime): close the stale socket immediately to resume.
+                    current.transport.close()
+                } else {
+                    sendPaceLocked()
+                    if (current != null && current.version >= KEEPALIVE_VERSION &&
+                        (now - heardAtMs) >= timing.waitingQuietMs
+                    ) {
+                        // Probe immediately so half-open sockets after brief backgrounding fail fast.
+                        pingNowLocked()
+                    }
+                    compareSoonLocked(0L)
+                    shouldJoinStandby = true
                 }
-                compareSoonLocked(0L)
-                shouldJoinStandby = true
+                if (quiet) showQuietDropLocked()
+                wakeLocked()
             }
-            if (quiet) showQuietDropLocked()
-            wakeLocked()
         }
+        for (offer in p2pToClose) offer.close()
         if (shouldJoinStandby) {
             scope.launch { joinStandby() }
         }
@@ -737,6 +774,7 @@ class RemoteChannel private constructor(
                 this.cellularOnly = cellularOnly
             }
             if (stopped || ended) return
+            p2pBackoff.reset()
             val kept = listOfNotNull(aside, standby)
             val current = session
             if (current == null) {
@@ -953,6 +991,7 @@ class RemoteChannel private constructor(
         val pairingWaiter: CompletableDeferred<KnownHost>?
         val movedTransport: Transport?
         val asides: List<AsideConnection>
+        val p2pToClose: List<PeerOffer>
         synchronized(lock) {
             if (stopped) return
             stopped = true
@@ -977,13 +1016,14 @@ class RemoteChannel private constructor(
             reconnectingTimerJob = null
             quietTimerJob?.cancel()
             quietTimerJob = null
-            dropLocked(keepingSession = false)
+            p2pToClose = dropLocked(keepingSession = false)
             failQueuedLocked()
             wakeLocked()
         }
         pairingWaiter?.completeExceptionally(CancellationException("通道已停止"))
         movedTransport?.close()
         for (a in asides) a.close()
+        for (offer in p2pToClose) offer.close()
         scope.cancel()
     }
 
@@ -1212,9 +1252,10 @@ class RemoteChannel private constructor(
                     }
 
                     val closingReason = (ending as? Ending.Closing)?.reason
+                    var p2pToClose: List<PeerOffer> = emptyList()
                     val (wasStopped, terminalStop) = synchronized(lock) {
                         val keepSession = resumeToken != null && ending !is Ending.Closing
-                        dropLocked(keepingSession = keepSession)
+                        p2pToClose = dropLocked(keepingSession = keepSession)
                         if (stopped) return@synchronized true to true
                         if (closingReason != null) {
                             hostClosedLocked(closingReason)
@@ -1230,6 +1271,7 @@ class RemoteChannel private constructor(
                         }
                         false to false
                     }
+                    for (offer in p2pToClose) offer.close()
                     if (wasStopped) return
                     if (terminalStop) {
                         endChannel(closingReason, null)
@@ -1399,6 +1441,7 @@ class RemoteChannel private constructor(
                             toolOutputAppend = true,
                             responseStream = true,
                             deviceListWatch = true,
+                            p2p = peers != null,
                         )
                         for (frame in channel.seal(NoiseChannel.Message.Json(hello))) {
                             opened.transport.send(frame)
@@ -2561,6 +2604,7 @@ class RemoteChannel private constructor(
                         toolOutputAppend = true,
                         responseStream = true,
                         deviceListWatch = true,
+                        p2p = peers != null,
                     )
                     try {
                         for (frame in ch.seal(NoiseChannel.Message.Json(hello))) {
@@ -2653,6 +2697,7 @@ class RemoteChannel private constructor(
                 toolOutputAppend = true,
                 responseStream = true,
                 deviceListWatch = true,
+                p2p = peers != null,
             )
             for (frame in channel.seal(NoiseChannel.Message.Json(hello))) {
                 transport.send(frame)
@@ -2704,6 +2749,7 @@ class RemoteChannel private constructor(
 
             var regionsToForward: Pair<RelayRegionService, Pair<String, JsonElement>>? = null
             var ownRelayToForward: Pair<RelayRegionService, Pair<String, RelayOwnMessage>>? = null
+            var p2pToSignal: Pair<PeerOffer, P2pMessage>? = null
             var asidesToCloseOnRelayMove: List<AsideConnection> = emptyList()
             var rejoinStandbyOnRelayMove = false
             var pendingStreamDecode: PendingStreamDecode? = null
@@ -2875,7 +2921,15 @@ class RemoteChannel private constructor(
                                 }
                             }
                             "closing" -> return@synchronized Ending.Closing(ClosingReason.fromRawValue(value.str("reason")))
-                            else -> Unit
+                            else -> {
+                                if (P2pMessage.isP2pMessage(value)) {
+                                    val signal = P2pMessage.fromJson(value)
+                                    val target = signal?.let { p2pOffers[it.id] }
+                                    if (signal != null && target != null) {
+                                        p2pToSignal = target to signal
+                                    }
+                                }
+                            }
                         }
                         null
                     }
@@ -2919,6 +2973,10 @@ class RemoteChannel private constructor(
             if (ownRelayToForward != null) {
                 val (svc, pair) = ownRelayToForward!!
                 scope.launch { svc.hostOwnRelay(pair.first, pair.second) }
+            }
+            if (p2pToSignal != null) {
+                val (targetOffer, signal) = p2pToSignal!!
+                targetOffer.signal(signal)
             }
             if (outcome != null) return outcome
         }
@@ -3605,14 +3663,15 @@ class RemoteChannel private constructor(
 
     // ==================== 状态变更与清理 ====================
 
-    private fun dropLocked(keepingSession: Boolean) {
+    private fun dropLocked(keepingSession: Boolean): List<PeerOffer> {
         if (session != null) lastOnlineWallMs = nowWallMs()
         closeConnectionLocked(closingTransport = true)
         val asides = clearAsidesLocked()
         for (a in asides) a.close()
+        val detachedPeers = detachP2pConnectionsLocked()
         if (!keepingSession) {
             endSessionLocked()
-            return
+            return detachedPeers
         }
         val keepDuration = if (foreground) timing.resumeMs else timing.backgroundResumeMs
         keptUntilMs = nowMonotonicMs() + keepDuration
@@ -3620,6 +3679,165 @@ class RemoteChannel private constructor(
         keptTimerJob = scope.launch {
             delay(keepDuration)
             synchronized(lock) { expireKeptLocked() }
+        }
+        return detachedPeers
+    }
+
+    // ==================== Data Lane & WebRTC P2P ====================
+
+    /** Returns whether the active Control Lane connection currently runs over an official Kettu relay. */
+    fun isOnOfficialRelay(): Boolean = synchronized(lock) { onKettuRelay(session?.reach) }
+
+    /** Returns a snapshot of connection parameters for dialing an independent `role: "data"` lane. */
+    suspend fun dataLaneContext(): DataLaneContext {
+        val mainOrigin = relay?.main ?: Relay.MAIN
+        val knownOfficial = relay?.regions?.officialOrigins() ?: emptySet()
+        return synchronized(lock) {
+            val isOfficial: (String) -> Boolean = { origin ->
+                val norm = Relay.origin(origin) ?: origin
+                Relay.isTrusted(norm, mainOrigin) || norm in knownOfficial || relay?.regions?.isOfficialOrigin(norm) == true
+            }
+            val own = _host.relay?.ownEndpoint(mainOrigin, isOfficial)?.let {
+                RelayEndpoint(origin = it.url, pin = it.pin, sendsToken = false)
+            }
+            DataLaneContext(
+                host = _host,
+                client = client,
+                deviceKey = deviceKey,
+                addresses = filterDirectAddresses(_host.addresses, cellularOnly),
+                connect = connect,
+                relay = relay,
+                ownRelay = own,
+                currentReach = session?.reach,
+                isOnOfficialRelay = onKettuRelay(session?.reach),
+                hostFeatures = session?.features ?: emptySet(),
+                hasLocalPeers = peers != null,
+                isConnected = !stopped && !ended && session != null,
+            )
+        }
+    }
+
+    /**
+     * Opens a WebRTC `kettu-data` DataChannel transport over the active encrypted Control Lane.
+     * Reuses an established [PeerConnection] when possible, enforces backoff unless [bypassBackoff],
+     * sends `p2p.*` signaling in strict FIFO order, and records anonymous daily P2P punch stats.
+     */
+    suspend fun openP2pDataTransport(bypassBackoff: Boolean = false): DataChannelTransport {
+        val (activeFeatures, existingPeer, currentConn) = synchronized(lock) {
+            val active = session
+            if (stopped || ended || active == null) {
+                throw P2pPunchException(P2pFailureReason.CLOSED, "Host session is offline")
+            }
+            Triple(active.features, activePeer, connectionId)
+        }
+        if (P2PConstants.DATA_FEATURE !in activeFeatures && P2PConstants.FEATURE !in activeFeatures) {
+            throw P2pPunchException(P2pFailureReason.UNSUPPORTED, "Host does not support WebRTC P2P")
+        }
+        val system = peers
+            ?: throw P2pPunchException(P2pFailureReason.UNSUPPORTED, "Peer-to-peer transport is unavailable")
+
+        coroutineContext.ensureActive()
+
+        if (existingPeer != null && existingPeer.isReusable) {
+            try {
+                val transport = existingPeer.openChannel(P2pChannelLabel.DATA)
+                try {
+                    coroutineContext.ensureActive()
+                } catch (e: CancellationException) {
+                    transport.close()
+                    throw e
+                }
+                p2pBackoff.recordSuccess()
+                relay?.regions?.recordP2pPunch(opened = true)
+                return transport
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                synchronized(lock) {
+                    if (activePeer === existingPeer) activePeer = null
+                }
+            }
+        }
+
+        if (bypassBackoff) {
+            p2pBackoff.reset()
+        } else if (!p2pBackoff.canAttempt()) {
+            val waitMs = p2pBackoff.retryAfterMs()
+            throw P2pPunchException(
+                reason = P2pFailureReason.RATE_LIMITED,
+                message = "P2P punch cooling down (${waitMs}ms)",
+                retryAfterMs = waitMs,
+            )
+        }
+
+        val outbound = Channel<P2pMessage>(Channel.UNLIMITED)
+        val forwarder = scope.launch {
+            for (msg in outbound) {
+                sendP2pMessage(msg, expectedConnection = currentConn)
+            }
+        }
+        val offer = PeerOffer(system = system, label = P2pChannelLabel.DATA) { msg ->
+            outbound.trySend(msg)
+        }
+        synchronized(lock) { p2pOffers[offer.id] = offer }
+
+        try {
+            val transport = offer.waitForOpen()
+            try {
+                coroutineContext.ensureActive()
+            } catch (e: CancellationException) {
+                transport.close()
+                offer.close()
+                forwarder.cancel()
+                throw e
+            }
+            val replaced = synchronized(lock) {
+                val prev = activePeer
+                activePeer = offer
+                prev?.takeIf { it !== offer }
+            }
+            replaced?.close()
+            p2pBackoff.recordSuccess()
+            relay?.regions?.recordP2pPunch(opened = true)
+            return transport
+        } catch (e: CancellationException) {
+            offer.close()
+            forwarder.cancel()
+            throw e
+        } catch (e: Throwable) {
+            val punchError = (e as? P2pPunchException)
+                ?: P2pPunchException(P2pFailureReason.ICE_FAILED, e.message)
+            p2pBackoff.recordFailure(reason = punchError.reason)
+            relay?.regions?.recordP2pPunch(opened = false, reason = punchError.reason)
+            throw punchError
+        } finally {
+            synchronized(lock) { p2pOffers.remove(offer.id) }
+            outbound.close()
+        }
+    }
+
+    /** Closes any active or in-flight WebRTC P2P connections (e.g. on backgrounding or disconnect). */
+    fun closeP2pConnections() {
+        val toClose = synchronized(lock) { detachP2pConnectionsLocked() }
+        for (offer in toClose) offer.close()
+    }
+
+    private fun detachP2pConnectionsLocked(): List<PeerOffer> {
+        val out = ArrayList<PeerOffer>(p2pOffers.size + 1)
+        out.addAll(p2pOffers.values)
+        p2pOffers.clear()
+        val peer = activePeer
+        activePeer = null
+        if (peer != null && out.none { it === peer }) {
+            out.add(peer)
+        }
+        return out
+    }
+
+    private fun sendP2pMessage(message: P2pMessage, expectedConnection: Int) {
+        synchronized(lock) {
+            if (stopped || ended || connectionId != expectedConnection || session == null) return
+            sendJsonLocked(message.toJson())
         }
     }
 
@@ -3895,15 +4113,8 @@ class RemoteChannel private constructor(
         private fun droppedError(): HostRpcException = HostRpcException("host_restarted", "与主机的连接已断开")
         private fun brokenStreamError(): HostRpcException = HostRpcException("internal", "主机返回的二进制流长度不匹配")
 
-        internal fun parseHostError(error: JsonElement?): HostRpcException {
-            val code = error.str("code")
-            val message = error.str("message")
-            return if (code != null && message != null) {
-                HostRpcException(code, message, reason = error.obj("data").str("reason"))
-            } else {
-                HostRpcException("internal", "主机返回了格式无效的错误")
-            }
-        }
+        internal fun parseHostError(error: JsonElement?): HostRpcException =
+            HostRpcException.fromHostError(error, fallbackMessage = "主机返回了格式无效的错误")
 
         private fun parseStreamId(elem: JsonElement?): UInt? {
             val value = elem.primOrNull()?.takeIf { !it.isString }?.longOrNull ?: return null
