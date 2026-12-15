@@ -95,6 +95,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ProjectIconMark
@@ -604,10 +605,17 @@ fun OverviewScreen(
                             selectedIds = if (allSelected) selectedIds - visibleSafeIds else selectedIds + visibleSafeIds
                         },
                         onOpenRequest = { entry ->
-                            app.requests.openSheet(
-                                entryId = entry.id,
-                                orderedIds = filteredWaitingEntries.map { it.id },
-                            )
+                            if (entry.needItem.kind is sh.kettu.android.app.NeedItem.Kind.BotMain &&
+                                entry.request == null &&
+                                entry.suggestion == null
+                            ) {
+                                onNavigate(entry.needItem.openRoute(allHostStates))
+                            } else {
+                                app.requests.openSheet(
+                                    entryId = entry.id,
+                                    orderedIds = filteredWaitingEntries.map { it.id },
+                                )
+                            }
                         },
                         hostStates = allHostStates,
                         answersByHost = answersByHost,
@@ -857,7 +865,8 @@ private fun OverviewInboxContent(
                         }
                     }
                 } else {
-                    items(visibleEntries, key = { "req/${it.id}" }, contentType = { "overview_inbox_request_row" }) { entry ->
+                    val uniqueVisibleEntries = LazyListKeyUtils.deduplicateByKey(visibleEntries) { it.id }
+                    items(uniqueVisibleEntries, key = { "req/${it.id}" }, contentType = { "overview_inbox_request_row" }) { entry ->
                         val sessionAnswers = entry.sessionId
                             ?.let { sid -> answersByHost[entry.host.id]?.get(sid) }
                             ?: SessionAnswers()
@@ -896,7 +905,8 @@ private fun OverviewInboxContent(
                         modifier = Modifier.padding(horizontal = 0.dp),
                     )
                 }
-                items(ready, key = { "ready/${it.id}" }, contentType = { "overview_work_card" }) { item ->
+                val uniqueReady = LazyListKeyUtils.deduplicateByKey(ready) { it.node.stableListKey }
+                items(uniqueReady, key = { "ready/${it.node.stableListKey}" }, contentType = { "overview_work_card" }) { item ->
                     OverviewWorkCard(
                         item = item,
                         multipleHosts = multipleHosts,
@@ -920,7 +930,8 @@ private fun OverviewInboxContent(
                     )
                 }
                 if (runningExpanded) {
-                    items(running, key = { "run/${it.id}" }, contentType = { "overview_work_card" }) { item ->
+                    val uniqueRunning = LazyListKeyUtils.deduplicateByKey(running) { it.node.stableListKey }
+                    items(uniqueRunning, key = { "run/${it.node.stableListKey}" }, contentType = { "overview_work_card" }) { item ->
                         OverviewWorkCard(
                             item = item,
                             multipleHosts = multipleHosts,
@@ -945,7 +956,8 @@ private fun OverviewInboxContent(
                     )
                 }
                 if (stoppedExpanded) {
-                    items(stopped, key = { "stop/${it.id}" }, contentType = { "overview_work_card" }) { item ->
+                    val uniqueStopped = LazyListKeyUtils.deduplicateByKey(stopped) { it.node.stableListKey }
+                    items(uniqueStopped, key = { "stop/${it.node.stableListKey}" }, contentType = { "overview_work_card" }) { item ->
                         OverviewWorkCard(
                             item = item,
                             multipleHosts = multipleHosts,
@@ -1281,7 +1293,12 @@ private fun OverviewFlowContent(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (grouping == OverviewGrouping.ByProject) {
-                val byProject = filtered.groupBy { it.projectLabel }.entries.sortedBy { it.key.lowercase() }
+                val byProject = LazyListKeyUtils.deduplicateAcrossSections(
+                    sections = filtered.groupBy { it.projectLabel }.entries
+                        .sortedBy { it.key.lowercase() }
+                        .map { it.key to it.value },
+                    keyOf = { it.node.stableListKey },
+                )
                 byProject.forEach { (project, groupItems) ->
                     val sampleNode = groupItems.firstOrNull()?.node
                     val projectIcon = if (sampleNode == null || sampleNode.scratch) {
@@ -1321,7 +1338,7 @@ private fun OverviewFlowContent(
                             )
                         }
                     }
-                    items(groupItems, key = { "flow/${it.id}" }, contentType = { "overview_work_card" }) { item ->
+                    items(groupItems, key = { "flow_proj/$project/${it.node.stableListKey}" }, contentType = { "overview_work_card" }) { item ->
                         OverviewWorkCard(
                             item = item,
                             multipleHosts = multipleHosts,
@@ -1345,7 +1362,7 @@ private fun OverviewFlowContent(
                     OverviewBucket.Stopped to KettuStrings.t("Stopped"),
                 )
                 bucketsOrder.forEach { (bucket, title) ->
-                    val list = filtered.filter { it.bucket == bucket }
+                    val list = LazyListKeyUtils.deduplicateByKey(filtered.filter { it.bucket == bucket }) { it.node.stableListKey }
                     if (list.isNotEmpty()) {
                         item(key = "bucket_hdr/${bucket.name}", contentType = "overview_section_header") {
                             KettuSectionHeader(
@@ -1354,7 +1371,7 @@ private fun OverviewFlowContent(
                                 modifier = Modifier.padding(horizontal = 0.dp),
                             )
                         }
-                        items(list, key = { "flow/${it.id}" }, contentType = { "overview_work_card" }) { item ->
+                        items(list, key = { "flow_${bucket.name}/${it.node.stableListKey}" }, contentType = { "overview_work_card" }) { item ->
                             OverviewWorkCard(
                                 item = item,
                                 multipleHosts = multipleHosts,
@@ -1693,7 +1710,8 @@ private fun OverviewTimelineContent(
             }
         }
 
-        items(sorted, key = { "tl/${it.id}" }, contentType = { "overview_timeline_row" }) { item ->
+        val uniqueSorted = LazyListKeyUtils.deduplicateByKey(sorted) { it.node.stableListKey }
+        items(uniqueSorted, key = { "tl/${it.node.stableListKey}" }, contentType = { "overview_timeline_row" }) { item ->
             val selected = selectedId == item.id
             val barColor = when (item.bucket) {
                 OverviewBucket.Running -> colors.fox

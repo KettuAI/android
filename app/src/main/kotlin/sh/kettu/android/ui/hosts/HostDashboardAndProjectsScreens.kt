@@ -90,6 +90,7 @@ import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
@@ -1866,7 +1867,8 @@ fun HostProjectsScreen(
                     }
                 }
             } else {
-                items(filtered, key = { it.path }) { project ->
+                val uniqueFiltered = LazyListKeyUtils.deduplicateByKey(filtered) { it.path }
+                items(uniqueFiltered, key = { "host_proj_${host.id}_${it.path}" }) { project ->
                     val sessionCount = hostUi.activeUserSessions.count { it.projectPath == project.path && !it.scratch }
                     KettuCard(
                         modifier = Modifier
@@ -2758,7 +2760,8 @@ fun HostSessionsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(filtered, key = { it.id }) { session ->
+                val uniqueSessions = LazyListKeyUtils.deduplicateByKey(filtered) { it.id }
+                items(uniqueSessions, key = { "host_sess_${host.id}_${it.id}" }) { session ->
                     val matchedProject = if (session.scratch) {
                         null
                     } else {
@@ -2936,7 +2939,8 @@ fun ArchivedSessionsScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(archived, key = { it.id }) { s ->
+                val uniqueArchived = LazyListKeyUtils.deduplicateByKey(archived) { it.id }
+                items(uniqueArchived, key = { "host_arch_${host.id}_${it.id}" }) { s ->
                     KettuCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier

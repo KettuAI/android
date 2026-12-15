@@ -84,6 +84,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuGlassStyle
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -490,7 +491,7 @@ fun BotPageScreen(
                     item(key = "section_default_hdr") {
                         BotChatSectionHeader(KettuStrings.t("Default"))
                     }
-                    item(key = "chat_${visibleDefault.id}") {
+                    item(key = "default_chat_${visibleDefault.id}") {
                         BotChatRowItem(
                             bot = bot,
                             host = host,
@@ -521,7 +522,8 @@ fun BotPageScreen(
                     item(key = "section_user_hdr") {
                         BotChatSectionHeader(KettuStrings.t("Your chats"), count = visibleUserChats.size)
                     }
-                    items(visibleUserChats, key = { "chat_${it.id}" }) { chat ->
+                    val uniqueUserChats = LazyListKeyUtils.deduplicateByKey(visibleUserChats) { it.id }
+                    items(uniqueUserChats, key = { "user_chat_${it.id}" }) { chat ->
                         BotChatRowItem(
                             bot = bot,
                             host = host,
@@ -559,7 +561,8 @@ fun BotPageScreen(
                     item(key = "section_channels_hdr") {
                         BotChatSectionHeader(KettuStrings.t("Channels"), count = visibleChannelChats.size)
                     }
-                    items(visibleChannelChats, key = { "chat_${it.id}" }) { chat ->
+                    val uniqueChannelChats = LazyListKeyUtils.deduplicateByKey(visibleChannelChats) { it.id }
+                    items(uniqueChannelChats, key = { "channel_chat_${it.id}" }) { chat ->
                         BotChatRowItem(
                             bot = bot,
                             host = host,
@@ -609,7 +612,8 @@ fun BotPageScreen(
                         }
                     }
                     if (archivedExpanded || trimmedQuery.isNotEmpty()) {
-                        items(visibleArchivedChats, key = { "archived_${it.id}" }) { chat ->
+                        val uniqueArchivedChats = LazyListKeyUtils.deduplicateByKey(visibleArchivedChats) { it.id }
+                        items(uniqueArchivedChats, key = { "archived_chat_${it.id}" }) { chat ->
                             BotChatRowItem(
                                 bot = bot,
                                 host = host,

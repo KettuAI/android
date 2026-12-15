@@ -2847,14 +2847,19 @@ private fun OfficialRegionPickerRow(
     subtitle: String? = null,
     selected: Boolean,
     inUse: Boolean = false,
+    enabled: Boolean = true,
+    locked: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val interactive = enabled && !locked
+    val effectiveSelected = selected && !locked
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = interactive, onClick = onClick)
+            .alpha(if (locked) OfficialRelayRegionEntitlement.LOCKED_ROW_ALPHA else 1f)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2863,13 +2868,13 @@ private fun OfficialRegionPickerRow(
             modifier = Modifier
                 .size(20.dp)
                 .clip(CircleShape)
-                .background(if (selected) colors.control else Color.Transparent)
+                .background(if (effectiveSelected) colors.control else Color.Transparent)
                 .then(
-                    if (selected) Modifier else Modifier.border(1.5.dp, colors.ink3.copy(alpha = 0.6f), CircleShape),
+                    if (effectiveSelected) Modifier else Modifier.border(1.5.dp, colors.ink3.copy(alpha = 0.6f), CircleShape),
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (selected) {
+            if (effectiveSelected) {
                 KettuIconView(icon = KettuIcon.Check, size = 13.dp, tint = colors.card)
             }
         }
@@ -2900,7 +2905,21 @@ private fun OfficialRegionPickerRow(
                 )
             }
         }
-        trailing?.invoke()
+        if (trailing != null || locked) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                trailing?.invoke()
+                if (locked) {
+                    KettuIconView(
+                        icon = KettuIcon.Lock,
+                        size = 14.dp,
+                        tint = colors.ink3,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2914,6 +2933,7 @@ private fun OfficialRegionPickerRow(
 private fun OfficialRelayRegionPickerSheet(
     preference: RelayPreference,
     regionRows: List<RelayDisplay.ConnectionRegionRow>,
+    hasOfficialEntitlement: Boolean,
     measuring: Boolean,
     onTestSpeeds: () -> Unit,
     onSelect: (RelayPreference) -> Unit,
@@ -3070,12 +3090,19 @@ private fun OfficialRelayRegionPickerSheet(
                             ) {
                                 officialGroupRows.forEachIndexed { idx, row ->
                                     if (idx > 0) SettingsRowDivider()
-                                    val selected = normalizedPref == RelayPreference.Official(row.regionId)
+                                    val locked = OfficialRelayRegionEntitlement.isRowLocked(row, hasOfficialEntitlement)
+                                    val selected = OfficialRelayRegionEntitlement.isRowSelected(
+                                        normalizedPreference = normalizedPref,
+                                        row = row,
+                                        hasOfficialEntitlement = hasOfficialEntitlement,
+                                    )
                                     OfficialRegionPickerRow(
                                         title = row.name,
                                         subtitle = if (row.inUse) KettuStrings.t("In use") else KettuStrings.t("Low-latency · Supports Remote Desktop"),
                                         selected = selected,
                                         inUse = row.inUse,
+                                        enabled = !locked,
+                                        locked = locked,
                                         trailing = {
                                             val rtt = row.rtt
                                             if (rtt != null) {
@@ -3092,9 +3119,21 @@ private fun OfficialRelayRegionPickerSheet(
                                                 )
                                             }
                                         },
-                                        onClick = { onSelect(RelayPreference.Official(row.regionId)) },
+                                        onClick = {
+                                            OfficialRelayRegionEntitlement
+                                                .nextPreferenceForTap(row, hasOfficialEntitlement)
+                                                ?.let(onSelect)
+                                        },
                                     )
                                 }
+                            }
+                            if (!hasOfficialEntitlement) {
+                                Text(
+                                    text = KettuStrings.t("Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available."),
+                                    style = KettuType.facts,
+                                    color = colors.ink3,
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                )
                             }
                         }
                     }
@@ -3584,9 +3623,12 @@ private fun ConnectionSettingsSubScreen(
     }
 
     if (showRegionPicker && signedIn && officialOn) {
+        val hasOfficialEntitlement = (accountStatus as? AccountStatus.SignedIn)
+            ?.account?.hasOfficialRelayEntitlement == true
         OfficialRelayRegionPickerSheet(
             preference = preference,
             regionRows = regionRows,
+            hasOfficialEntitlement = hasOfficialEntitlement,
             measuring = measuring,
             onTestSpeeds = ::triggerPingRefresh,
             onSelect = { next ->
