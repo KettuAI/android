@@ -6,6 +6,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -542,6 +543,108 @@ class ThemePackagesTest {
         // Prune and remove clean up cached package folders.
         cache.prunePackages(keeping = emptySet())
         assertFalse(snapshotFile.exists())
+    }
+
+    @Test
+    fun `KettuThemeCache revision digest and invalidation evict stale assets on version or content update`(
+        @TempDir tempDir: Path,
+    ) {
+        val cache = KettuThemeCache(tempDir.toFile())
+        val baseV1 = InstalledTheme(
+            id = "paper",
+            theme = KettuThemeDefinition(
+                format = 2,
+                name = "Paper",
+                version = "1.0.6",
+                backgrounds = mapOf(
+                    "window" to KettuThemeBackground(src = "assets/paper-grain-dark.png", opacity = 0.4),
+                ),
+                dark = KettuThemeVariant(
+                    colors = mapOf("bg-app" to "#111111", "text-primary" to "#eeeeee"),
+                ),
+            ),
+            marketplace = ThemeMarketplaceSource(listingId = "listing-paper", version = "1.0.6"),
+            assets = listOf("assets/paper-grain-dark.png", "assets/font.ttf"),
+        )
+        // Reordered colors/assets and equivalent defaults must yield the exact same revision digest.
+        val equivalentV1 = baseV1.copy(
+            theme = baseV1.theme.copy(
+                dark = KettuThemeVariant(
+                    colors = mapOf("text-primary" to "#eeeeee", "bg-app" to "#111111"),
+                ),
+            ),
+            hasCss = false,
+            assets = listOf("./assets/font.ttf", "assets/paper-grain-dark.png"),
+        )
+        assertEquals(KettuThemeCache.revisionFor(baseV1), KettuThemeCache.revisionFor(equivalentV1))
+
+        val v2VersionBump = baseV1.copy(
+            theme = baseV1.theme.copy(version = "1.0.7"),
+        )
+        val v2MarketplaceBump = baseV1.copy(
+            marketplace = baseV1.marketplace!!.copy(version = "1.0.7"),
+        )
+        val v2ContentEdit = baseV1.copy(
+            theme = baseV1.theme.copy(
+                backgrounds = mapOf(
+                    "window" to KettuThemeBackground(src = "assets/paper-grain-dark.png", opacity = 0.65),
+                ),
+            ),
+        )
+        assertNotEquals(KettuThemeCache.revisionFor(baseV1), KettuThemeCache.revisionFor(v2VersionBump))
+        assertNotEquals(KettuThemeCache.revisionFor(baseV1), KettuThemeCache.revisionFor(v2MarketplaceBump))
+        assertNotEquals(KettuThemeCache.revisionFor(baseV1), KettuThemeCache.revisionFor(v2ContentEdit))
+
+        val pngV1 = fakePngBytes()
+        val pngV2 = fakePngBytes().copyOf().also { it[it.lastIndex] = 0x02 }
+
+        cache.saveThemeSnapshot(baseV1)
+        val savedV1 = cache.saveAsset(
+            data = pngV1,
+            themeId = "paper",
+            relativePath = "assets/paper-grain-dark.png",
+            revision = KettuThemeCache.revisionFor(baseV1),
+        )
+        assertTrue(savedV1.isFile)
+        assertEquals(KettuThemeCache.revisionFor(baseV1), cache.assetRevision("paper"))
+
+        // Unchanged revision keeps existing cached assets intact.
+        assertFalse(cache.invalidateAssetsIfChanged(equivalentV1, previous = baseV1))
+        assertArrayEquals(pngV1, cache.assetFile("paper", "assets/paper-grain-dark.png")?.readBytes())
+
+        // Version change invalidates cached assets while leaving the snapshot file intact.
+        assertTrue(cache.invalidateAssetsIfChanged(v2VersionBump, previous = baseV1))
+        assertNull(cache.assetFile("paper", "assets/paper-grain-dark.png"))
+        assertFalse(cache.hasCachedAssets("paper"))
+        assertNotNull(cache.loadThemeSnapshot("paper"))
+
+        // Re-saving under the new revision writes to a distinct path so downstream caches reload.
+        val savedV2 = cache.saveAsset(
+            data = pngV2,
+            themeId = "paper",
+            relativePath = "assets/paper-grain-dark.png",
+            revision = KettuThemeCache.revisionFor(v2VersionBump),
+        )
+        assertNotEquals(savedV1.absolutePath, savedV2.absolutePath)
+        assertArrayEquals(pngV2, cache.assetFile("paper", "assets/paper-grain-dark.png")?.readBytes())
+
+        // Legacy flat `packages/<id>/assets/...` caches remain readable when unchanged and evict on update.
+        val legacyDir = File(tempDir.toFile(), "packages/legacy-paper")
+        val legacyAsset = File(legacyDir, "assets/paper-grain-dark.png")
+        legacyAsset.parentFile.mkdirs()
+        legacyAsset.writeBytes(pngV1)
+        val legacyV1 = baseV1.copy(id = "legacy-paper")
+        val legacyV2 = v2VersionBump.copy(id = "legacy-paper")
+        cache.saveThemeSnapshot(legacyV1)
+
+        assertArrayEquals(pngV1, cache.assetFile("legacy-paper", "assets/paper-grain-dark.png")?.readBytes())
+        assertFalse(cache.invalidateAssetsIfChanged(legacyV1, previous = legacyV1))
+        assertEquals(KettuThemeCache.revisionFor(legacyV1), cache.assetRevision("legacy-paper"))
+        assertTrue(legacyAsset.isFile)
+
+        assertTrue(cache.invalidateAssetsIfChanged(legacyV2, previous = legacyV1))
+        assertFalse(legacyAsset.exists())
+        assertNull(cache.assetFile("legacy-paper", "assets/paper-grain-dark.png"))
     }
 
     @Test
