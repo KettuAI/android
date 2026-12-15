@@ -38,12 +38,15 @@ import sh.kettu.kit.model.HostSettings
 import sh.kettu.kit.model.HostSettingsPatch
 import sh.kettu.kit.model.HostUpdateStatus
 import sh.kettu.kit.model.LightAgent
+import sh.kettu.kit.model.MemoryBackendStatusResponse
 import sh.kettu.kit.model.MemoryDraft
 import sh.kettu.kit.model.MemoryEntry
 import sh.kettu.kit.model.MemoryImportResult
 import sh.kettu.kit.model.MemoryImportScan
 import sh.kettu.kit.model.MemoryImportSource
+import sh.kettu.kit.model.MemoryListResult
 import sh.kettu.kit.model.MemoryOverview
+import sh.kettu.kit.model.MemoryProvidersConfig
 import sh.kettu.kit.model.MemoryScope
 import sh.kettu.kit.model.ModelJson
 import sh.kettu.kit.model.OwnRelayCheck
@@ -630,6 +633,68 @@ suspend fun HostClient.memoryOverview(): MemoryOverview = call("memory.overview"
 suspend fun HostClient.memoryEntries(scope: MemoryScope): List<MemoryEntry> =
     call("memory.list", buildJsonObject { put("scope", scope.toJson()) })
 
+/**
+ * Paged / semantic memory listing with `hasMore`, `total`, and `mode` metadata (`memory.query`).
+ * Degrades cleanly to `memory.list` on older hosts that do not implement `memory.query`.
+ */
+suspend fun HostClient.queryMemory(
+    scope: MemoryScope,
+    query: String? = null,
+    offset: Int? = null,
+    limit: Int? = null,
+): MemoryListResult = try {
+    call(
+        "memory.query",
+        buildJsonObject {
+            put("scope", scope.toJson())
+            if (query != null) put("query", query)
+            if (offset != null) put("offset", offset)
+            if (limit != null) put("limit", limit)
+        },
+    )
+} catch (e: HostRpcException) {
+    if (!e.isMethodUnavailable) throw e
+    val fallback = memoryEntries(scope)
+    val q = query?.trim().orEmpty()
+    val filtered = if (q.isEmpty()) {
+        fallback
+    } else {
+        fallback.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.description.contains(q, ignoreCase = true) ||
+                it.body.contains(q, ignoreCase = true)
+        }
+    }
+    val start = (offset ?: 0).coerceAtLeast(0).coerceAtMost(filtered.size)
+    val slice = if (limit != null && limit > 0) {
+        filtered.subList(start, (start + limit).coerceAtMost(filtered.size))
+    } else {
+        filtered.subList(start, filtered.size)
+    }
+    MemoryListResult(
+        items = slice,
+        hasMore = start + slice.size < filtered.size,
+        total = filtered.size,
+        mode = "keyword",
+    )
+}
+
+/**
+ * Reads a single memory entry by scope and ID (`memory.get`); returns null when absent
+ * or when connected to an older host that does not implement `memory.get`.
+ */
+suspend fun HostClient.memoryEntry(scope: MemoryScope, id: String): MemoryEntry? = try {
+    callNullable(
+        "memory.get",
+        buildJsonObject {
+            put("scope", scope.toJson())
+            put("id", id)
+        },
+    )
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) null else throw e
+}
+
 suspend fun HostClient.saveMemory(scope: MemoryScope, id: String?, draft: MemoryDraft): MemoryEntry =
     call("memory.save", buildJsonObject {
         put("scope", scope.toJson())
@@ -653,6 +718,14 @@ suspend fun HostClient.moveMemoryToGlobal(project: String, id: String): MemoryEn
 suspend fun HostClient.setMemoryEnabled(enabled: Boolean) {
     send("memory.setEnabled", buildJsonObject { put("enabled", enabled) })
 }
+
+/** Updates default and per-layer memory provider routing (`memory.setProviders`). */
+suspend fun HostClient.setMemoryProviders(providers: MemoryProvidersConfig): MemoryProvidersConfig =
+    call("memory.setProviders", providers.toJson())
+
+/** Probes live health, summary, counts, and quota for a memory backend (`memory.backendStatus`). */
+suspend fun HostClient.memoryBackendStatus(backendId: String): MemoryBackendStatusResponse =
+    call("memory.backendStatus", buildJsonObject { put("backendId", backendId) })
 
 suspend fun HostClient.memoryImportScan(): MemoryImportScan = call("memory.importScan")
 

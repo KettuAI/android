@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -100,6 +101,8 @@ import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.session.SessionBackButton
 import sh.kettu.kit.client.memoryEntries
+import sh.kettu.kit.client.memoryOverview
+import sh.kettu.kit.client.queryMemory
 import sh.kettu.kit.model.BotChat
 import sh.kettu.kit.model.BotChatKind
 import sh.kettu.kit.model.BotMemoryProposal
@@ -109,7 +112,10 @@ import sh.kettu.kit.model.BotSpaceList
 import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.BotTaskSections
 import sh.kettu.kit.model.BotView
+import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.MemoryEntry
+import sh.kettu.kit.model.MemoryLayer
+import sh.kettu.kit.model.MemoryOverview
 import sh.kettu.kit.model.MemoryScope
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSummary
@@ -150,15 +156,32 @@ fun BotPageScreen(
     }
 
     var spaceList by remember(host.id, botId) { mutableStateOf<BotSpaceList?>(null) }
+    var memoryOverview by remember(host.id, botId) { mutableStateOf<MemoryOverview?>(null) }
     var memoryEntries by remember(host.id, botId) { mutableStateOf<List<MemoryEntry>>(emptyList()) }
     var selectedSegment by rememberSaveable(host.id, botId) { mutableStateOf(BotPanelSection.Tasks) }
+
+    suspend fun loadBotMemoryPreview() {
+        val ov = runCatching { host.client.memoryOverview() }.getOrNull()
+        if (ov != null) memoryOverview = ov
+        val botLayer = (ov ?: memoryOverview)?.layerStatus(MemoryLayer.BOT)
+        if (botLayer?.isDegraded == true) {
+            memoryEntries = emptyList()
+            return
+        }
+        val botScope = MemoryScope.Bot(botId)
+        val fetched = if (botLayer != null && !botLayer.isBuiltin) {
+            runCatching { host.client.queryMemory(botScope, limit = 5).items }.getOrNull()
+        } else {
+            runCatching { host.client.memoryEntries(botScope) }.getOrNull()
+        }
+        if (fetched != null) memoryEntries = fetched
+    }
 
     fun reloadMemories() {
         if (!isOnline) return
         scope.launch {
             host.refreshBotMemoryProposals(botId)
-            runCatching { host.client.memoryEntries(MemoryScope.Bot(botId)) }
-                .onSuccess { memoryEntries = it }
+            loadBotMemoryPreview()
             host.refreshBot(botId)
         }
     }
@@ -168,8 +191,20 @@ fun BotPageScreen(
             host.refreshBot(botId)
             host.refreshBotMemoryProposals(botId)
             host.botSpaceList(botId).onSuccess { spaceList = it }
-            runCatching { host.client.memoryEntries(MemoryScope.Bot(botId)) }
-                .onSuccess { memoryEntries = it }
+            loadBotMemoryPreview()
+        }
+    }
+
+    LaunchedEffect(host.id, botId, isOnline) {
+        if (!isOnline) return@LaunchedEffect
+        host.channel.events.collect { raw ->
+            val obj = raw.payload as? JsonObject ?: return@collect
+            when (HostAdminEvent.fromJson(obj)) {
+                HostAdminEvent.MemoryChanged,
+                HostAdminEvent.PluginsChanged,
+                -> loadBotMemoryPreview()
+                else -> Unit
+            }
         }
     }
 
@@ -414,8 +449,10 @@ fun BotPageScreen(
                             taskSections = taskSections,
                             memoryEntries = memoryEntries,
                             memoryProposals = pendingMemoryProposals,
+                            memoryOverview = memoryOverview,
                             spaceList = spaceList,
                             isOnline = isOnline,
+                            onNavigate = onNavigate,
                             onOpenFull = { sec -> onNavigate(AppRoute.BotPanel(host.id, bot.id, sec)) },
                             onOpenTask = { reqId -> onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, reqId)) },
                             onOpenChat = { cid -> onNavigate(AppRoute.BotChat(host.id, bot.id, cid)) },

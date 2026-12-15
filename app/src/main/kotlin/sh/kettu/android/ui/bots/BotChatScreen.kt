@@ -2696,6 +2696,7 @@ fun BotChatScreen(
             onOpenChat = { cid -> selectedChatId = cid },
             onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
             onOpenPausedCalls = { showPausedCalls = true },
+            onNavigate = onNavigate,
             onDismiss = { showBotColumn = false },
         )
     }

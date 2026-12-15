@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
+import sh.kettu.android.app.HostManagePage
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.AgentMark
@@ -57,6 +58,7 @@ import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.hosts.formatMemoryLayersList
 import sh.kettu.kit.client.applyPluginUpdate
 import sh.kettu.kit.client.checkPluginUpdates
 import sh.kettu.kit.client.commandsAndRoles
@@ -652,9 +654,11 @@ fun PluginHomeScreen(
                 }
             }
 
-            // 6. 出现在哪里（Where it shows up）：Bot 渠道直达 Bots、工具按 Agent 分配、@ 提及、链接卡片、侧边面板
+            // 6. Where it shows up: memory provider, Bot channels, agent tools, @ mentions, link cards, side panel views
             val botChannels = current.declaredBotChannels
-            val hasPresence = botChannels.isNotEmpty() ||
+            val memoryBackend = current.contents.memoryBackend
+            val hasPresence = memoryBackend != null ||
+                botChannels.isNotEmpty() ||
                 current.contents.tools.isNotEmpty() ||
                 current.contents.mentions.isNotEmpty() ||
                 current.contents.links.isNotEmpty() ||
@@ -667,9 +671,33 @@ fun PluginHomeScreen(
                     Spacer(Modifier.height(4.dp))
                     KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                         var rowIdx = 0
+                        // Memory provider row linking directly to Settings › Memory
+                        if (memoryBackend != null) {
+                            rowIdx++
+                            val layersSummary = formatMemoryLayersList(memoryBackend.layers)
+                            val subtitle = listOfNotNull(
+                                memoryBackend.shownTitle(locale).takeIf { it.isNotBlank() },
+                                layersSummary.takeIf { it.isNotBlank() }?.let {
+                                    KettuStrings.tf("Supports %@", it)
+                                },
+                            ).joinToString(" · ")
+                            MarketRowItem(
+                                title = KettuStrings.t("Memory provider"),
+                                subtitle = subtitle,
+                                icon = KettuIcon.Brain,
+                                trailing = {
+                                    KettuTag(
+                                        text = KettuStrings.t("Open Memory"),
+                                        color = colors.primaryInk,
+                                        background = colors.primaryBg,
+                                    )
+                                },
+                                onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Memory)) },
+                            )
+                        }
                         // Bot 渠道行 + 直达 Bots 入口
                         if (botChannels.isNotEmpty()) {
-                            rowIdx++
+                            if (rowIdx++ > 0) MarketCardDivider()
                             val names = botChannels.joinToString(", ") { ch ->
                                 val title = ch.shownTitle(locale)
                                 ch.shortLabel?.let { "$title ($it)" } ?: title
@@ -1016,6 +1044,7 @@ fun PluginHomeScreen(
     }
 
     if (confirmUninstall && current != null) {
+        val activeLayers = current.activeMemoryLayers.orEmpty()
         AlertDialog(
             onDismissRequest = { confirmUninstall = false },
             containerColor = colors.card,
@@ -1027,11 +1056,23 @@ fun PluginHomeScreen(
                 )
             },
             text = {
-                Text(
-                    KettuStrings.t("This plugin and every MCP server, skill, command, role, and workflow it brought will be removed from this computer."),
-                    style = KettuType.facts,
-                    color = colors.ink2,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        KettuStrings.t("This plugin and every MCP server, skill, command, role, and workflow it brought will be removed from this computer."),
+                        style = KettuType.facts,
+                        color = colors.ink2,
+                    )
+                    if (activeLayers.isNotEmpty()) {
+                        Text(
+                            KettuStrings.tf(
+                                "Active memory layers using this plugin: %@. After uninstalling, these layers will automatically fall back to Kettu built-in (Markdown). Your local Markdown files and external provider data will not be deleted.",
+                                formatMemoryLayersList(activeLayers),
+                            ),
+                            style = KettuType.facts,
+                            color = colors.warning,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
