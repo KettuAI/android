@@ -507,6 +507,16 @@ data class HostUiState(
         }
     }
 
+    /** Active non-archived Bot main sessions waiting for user approval or input. */
+    val waitingBotMainSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        sessions.filter {
+            it.isBotMain &&
+                it.prepared == null &&
+                !isSessionArchived(it.id) &&
+                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION)
+        }
+    }
+
     /** Number of active waiting Bot work sessions owned by [botId] on this host. */
     fun waitingBotWorkCount(botId: String): Int =
         waitingBotWorkSessions.count { it.bot?.botId == botId }

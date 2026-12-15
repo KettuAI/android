@@ -149,8 +149,9 @@ internal fun countInboxFilters(entries: List<WaitingRequestEntry>): InboxFilterC
  */
 internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
     if (entry.sessionId == null) return false
-    // bot_work 会话权限需经 Bot 主对话转发，不直接参与对工作会话的批量直提
-    if ((entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.isBotWork == true) return false
+    // bot_work 会话权限与 Bot 主会话提问不参与批量直提
+    if (entry.needItem.kind is NeedItem.Kind.BotMain) return false
+    if ((entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.let { it.isBotWork || it.isBotMain } == true) return false
     val req = entry.request as? ThreadRequest.Permission ?: return false
     if (!isBatchSelectablePermission(req.permission, req.tool.toolKind)) return false
     val options = req.permission.options
@@ -271,6 +272,7 @@ private fun resolveInboxRowKind(entry: WaitingRequestEntry): Pair<String, InboxK
         }
         null -> when (entry.needItem.kind) {
             is NeedItem.Kind.Task -> KettuStrings.t("Task") to InboxKindTone.Normal
+            is NeedItem.Kind.BotMain -> KettuStrings.t("Bot") to InboxKindTone.Normal
             else -> KettuStrings.t("Request") to InboxKindTone.Normal
         }
         else -> KettuStrings.t("Request") to InboxKindTone.Normal
