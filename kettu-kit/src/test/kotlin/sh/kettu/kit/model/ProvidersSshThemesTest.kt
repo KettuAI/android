@@ -296,6 +296,247 @@ class ProvidersSshThemesTest {
     }
 
     @Test
+    fun `AgentProviderRouting aligns Pi custom provider thinking levels with desktop`() {
+        val piProvider = HostModelProvider(
+            id = "prov_relay",
+            name = "Relay",
+            endpoints = ProviderEndpoints(anthropic = "https://relay.example.com/anthropic"),
+            models = listOf(
+                ProviderModel(id = "relay-unspecified", reasoning = null, enabled = true),
+                ProviderModel(id = "relay-reasoning", reasoning = true, enabled = true),
+                ProviderModel(id = "relay-no-think", reasoning = false, enabled = true),
+                ProviderModel(
+                    id = "relay-max-tiers",
+                    reasoning = true,
+                    reasoningLevels = listOf("low", "high", "max"),
+                    enabled = true,
+                ),
+                ProviderModel(
+                    id = "relay-full-tiers",
+                    reasoning = null,
+                    reasoningLevels = listOf("none", "low", "xhigh", "max"),
+                    enabled = true,
+                ),
+                ProviderModel(
+                    id = "relay-unknown-tiers",
+                    reasoning = null,
+                    reasoningLevels = listOf("unsupported"),
+                    enabled = true,
+                ),
+            ),
+        )
+        val expectedDefaults = listOf("off", "minimal", "low", "medium", "high")
+
+        // reasoning == null falls back to Pi default levels (off..high)
+        assertEquals(
+            expectedDefaults,
+            AgentProviderRouting.effortLevels("pi", piProvider.models[0]),
+        )
+        assertEquals(
+            expectedDefaults,
+            AgentProviderRouting.effortLevels("pi", null),
+        )
+        val unspecifiedOption = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi",
+            providerView = SessionProviderView("prov_relay", "relay-unspecified", ProviderProtocol.ANTHROPIC),
+            providerRecord = piProvider,
+        )
+        assertEquals("thought_level", unspecifiedOption?.id)
+        assertEquals("Thinking", unspecifiedOption?.name)
+        assertEquals("medium", unspecifiedOption?.stringValue)
+        assertEquals(expectedDefaults, unspecifiedOption?.choices?.map { it.value })
+        assertEquals("Thinking: minimal", unspecifiedOption?.choices?.get(1)?.name)
+
+        // reasoning == true resolves to Pi default levels (off..high)
+        assertEquals(
+            expectedDefaults,
+            AgentProviderRouting.effortLevels("pi", piProvider.models[1]),
+        )
+        val reasoningOption = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi~custom",
+            providerView = SessionProviderView("prov_relay", "relay-reasoning", ProviderProtocol.ANTHROPIC),
+            providerRecord = piProvider,
+        )
+        assertEquals(expectedDefaults, reasoningOption?.choices?.map { it.value })
+        assertEquals("medium", reasoningOption?.stringValue)
+
+        // reasoning == false returns empty levels and null effort option
+        assertEquals(
+            emptyList<String>(),
+            AgentProviderRouting.effortLevels("pi", piProvider.models[2]),
+        )
+        val usableCached = ConfigOption(
+            id = "thought_level",
+            name = "Thinking",
+            category = ConfigOption.Category.THOUGHT_LEVEL,
+            type = "select",
+            value = ConfigValue.Text("high"),
+            choices = listOf(
+                ConfigOption.Choice("off", "Thinking: off"),
+                ConfigOption.Choice("low", "Thinking: low"),
+                ConfigOption.Choice("high", "Thinking: high"),
+            ),
+        )
+        assertNull(
+            AgentProviderRouting.resolveEffortOption(
+                agentId = "pi",
+                providerView = SessionProviderView("prov_relay", "relay-no-think", ProviderProtocol.ANTHROPIC),
+                providerRecord = piProvider,
+                knownLevels = mapOf("relay-no-think" to usableCached),
+                fallbackOption = usableCached,
+            ),
+        )
+
+        // Explicit reasoningLevels preserve max without remapping to xhigh, and remap none -> off
+        assertEquals(
+            listOf("low", "high", "max"),
+            AgentProviderRouting.effortLevels("pi", piProvider.models[3]),
+        )
+        val maxTierOption = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi",
+            providerView = SessionProviderView("prov_relay", "relay-max-tiers", ProviderProtocol.ANTHROPIC),
+            providerRecord = piProvider,
+            pickedValue = "max",
+        )
+        assertEquals(listOf("low", "high", "max"), maxTierOption?.choices?.map { it.value })
+        assertEquals("max", maxTierOption?.stringValue)
+
+        assertEquals(
+            listOf("off", "low", "xhigh", "max"),
+            AgentProviderRouting.effortLevels("pi", piProvider.models[4]),
+        )
+        val fullTierOption = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi",
+            providerView = SessionProviderView("prov_relay", "relay-full-tiers", ProviderProtocol.ANTHROPIC),
+            providerRecord = piProvider,
+            pickedValue = "xhigh",
+        )
+        assertEquals(listOf("off", "low", "xhigh", "max"), fullTierOption?.choices?.map { it.value })
+        assertEquals("xhigh", fullTierOption?.stringValue)
+
+        // Unrecognized reasoningLevels fall back to Pi defaults
+        assertEquals(
+            expectedDefaults,
+            AgentProviderRouting.effortLevels("pi", piProvider.models[5]),
+        )
+    }
+
+    @Test
+    fun `AgentProviderRouting ignores degenerate cached knownLevels and fallbackOption choices`() {
+        val piProvider = HostModelProvider(
+            id = "prov_relay",
+            name = "Relay",
+            endpoints = ProviderEndpoints(anthropic = "https://relay.example.com/anthropic"),
+            models = listOf(
+                ProviderModel(id = "relay-model", reasoning = null, enabled = true),
+            ),
+        )
+        val providerView = SessionProviderView("prov_relay", "relay-model", ProviderProtocol.ANTHROPIC)
+        val expectedDefaults = listOf("off", "minimal", "low", "medium", "high")
+
+        val degenerateOff = ConfigOption(
+            id = "thought_level",
+            name = "Thinking",
+            category = ConfigOption.Category.THOUGHT_LEVEL,
+            type = "select",
+            value = ConfigValue.Text("off"),
+            choices = listOf(ConfigOption.Choice("off", "Thinking: off")),
+        )
+        val degenerateNone = ConfigOption(
+            id = "thought_level",
+            name = "Thinking",
+            category = ConfigOption.Category.THOUGHT_LEVEL,
+            type = "select",
+            value = ConfigValue.Text("none"),
+            choices = listOf(
+                ConfigOption.Choice(" NONE ", "None"),
+                ConfigOption.Choice("Default", "Default"),
+                ConfigOption.Choice("", "Empty"),
+            ),
+        )
+        val nonSelectOption = ConfigOption(
+            id = "thought_level",
+            name = "Thinking",
+            category = ConfigOption.Category.THOUGHT_LEVEL,
+            type = "boolean",
+            value = ConfigValue.Bool(true),
+            choices = listOf(ConfigOption.Choice("high", "High")),
+        )
+        val usableCached = ConfigOption(
+            id = "thought_level",
+            name = "Thinking",
+            category = ConfigOption.Category.THOUGHT_LEVEL,
+            type = "select",
+            value = ConfigValue.Text("high"),
+            choices = listOf(
+                ConfigOption.Choice("off", "Thinking: off"),
+                ConfigOption.Choice("low", "Thinking: low"),
+                ConfigOption.Choice("high", "Thinking: high"),
+            ),
+        )
+
+        assertFalse(AgentProviderRouting.hasUsableEffortChoices(null))
+        assertFalse(AgentProviderRouting.hasUsableEffortChoices(degenerateOff))
+        assertFalse(AgentProviderRouting.hasUsableEffortChoices(degenerateNone))
+        assertFalse(AgentProviderRouting.hasUsableEffortChoices(nonSelectOption))
+        assertTrue(AgentProviderRouting.hasUsableEffortChoices(usableCached))
+
+        // Degenerate cached ["off"] and degenerate fallbackOption are ignored; defaults to medium
+        val resolvedFromDegenerateOff = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi",
+            providerView = providerView,
+            providerRecord = piProvider,
+            knownLevels = mapOf("relay-model" to degenerateOff),
+            fallbackOption = degenerateOff,
+        )
+        assertEquals(expectedDefaults, resolvedFromDegenerateOff?.choices?.map { it.value })
+        assertEquals("medium", resolvedFromDegenerateOff?.stringValue)
+
+        // Degenerate cached [" NONE ", "Default", ""] is ignored
+        val resolvedFromDegenerateNone = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi",
+            providerView = providerView,
+            providerRecord = piProvider,
+            knownLevels = mapOf("relay-model" to degenerateNone),
+        )
+        assertEquals(expectedDefaults, resolvedFromDegenerateNone?.choices?.map { it.value })
+        assertEquals("medium", resolvedFromDegenerateNone?.stringValue)
+
+        // Explicit pickedValue is still respected when fallbackOption is degenerate
+        val resolvedWithExplicitPick = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi",
+            providerView = providerView,
+            providerRecord = piProvider,
+            knownLevels = mapOf("relay-model" to degenerateOff),
+            fallbackOption = degenerateOff,
+            pickedValue = "off",
+        )
+        assertEquals(expectedDefaults, resolvedWithExplicitPick?.choices?.map { it.value })
+        assertEquals("off", resolvedWithExplicitPick?.stringValue)
+
+        // Usable fallbackOption value carries over into synthesized levels
+        val resolvedWithUsableFallback = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi",
+            providerView = providerView,
+            providerRecord = piProvider,
+            knownLevels = mapOf("relay-model" to degenerateOff),
+            fallbackOption = usableCached,
+        )
+        assertEquals(expectedDefaults, resolvedWithUsableFallback?.choices?.map { it.value })
+        assertEquals("high", resolvedWithUsableFallback?.stringValue)
+
+        // Usable cached knownLevels is reused when model declares no explicit reasoningLevels
+        val resolvedFromUsableCache = AgentProviderRouting.resolveEffortOption(
+            agentId = "pi",
+            providerView = providerView,
+            providerRecord = piProvider,
+            knownLevels = mapOf("relay-model" to usableCached),
+        )
+        assertEquals(listOf("off", "low", "high"), resolvedFromUsableCache?.choices?.map { it.value })
+        assertEquals("high", resolvedFromUsableCache?.stringValue)
+    }
+
+    @Test
     fun `AgentProvidersConfig decodes and encodes officialDisabled with backward compatibility`() {
         val legacy = ModelJson.decodeFromJsonElement<AgentProvidersConfig>(
             KettuJson.parseToJsonElement("""{"bindings":[{"providerId":"prov_1"}]}"""),
