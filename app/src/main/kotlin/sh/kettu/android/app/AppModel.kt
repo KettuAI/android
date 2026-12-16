@@ -55,6 +55,7 @@ import sh.kettu.android.system.PendingWidgetApprovalCache
 import sh.kettu.android.system.WebRtcPeerSystem
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
+import sh.kettu.android.theme.ThemeSoundManager
 import sh.kettu.android.theme.ThemeStore
 import sh.kettu.android.ui.common.KettuToast
 import sh.kettu.android.ui.common.SiteIconRegistry
@@ -556,6 +557,7 @@ class AppModel(val context: Context) {
                 HostAttention.Kind.PERMISSION -> choices.permission
                 HostAttention.Kind.TURN_ENDED -> choices.turnEnded
                 HostAttention.Kind.ERROR -> choices.errors
+                HostAttention.Kind.ROUTINE_ENDED -> choices.routines
             }
             if (!wanted || attention.sessionId in choices.muted) return@launch
             val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -568,6 +570,7 @@ class AppModel(val context: Context) {
             }
             val hostName = host.state.value.name
             val agentName = summary?.let { host.state.value.agentName(it.agentId) }
+            val soundScenario = ThemeSoundManager.scenarioFor(attention, summary)
             if (attention.kind == HostAttention.Kind.PERMISSION) {
                 val waitingReqs = requests.state.value
                     .waitingRequestsFor(host.id, attention.sessionId, host.answers.of(attention.sessionId))
@@ -610,6 +613,7 @@ class AppModel(val context: Context) {
                     denyRequestId = denyRequestId,
                     agentName = agentName,
                     questionSpec = questionSpec,
+                    soundScenario = soundScenario,
                 )
             } else {
                 notifications.showSessionNotification(
@@ -621,6 +625,7 @@ class AppModel(val context: Context) {
                     kind = attention.kind,
                     details = choices.details,
                     agentName = agentName,
+                    soundScenario = soundScenario,
                 )
             }
             if (summary != null) notifications.sessionChanged(host.id, summary)

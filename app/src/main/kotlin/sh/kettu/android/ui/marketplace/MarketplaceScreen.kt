@@ -1292,6 +1292,7 @@ fun MarketplaceScreen(
                                     }
                                 },
                                 onOpenWorkflowDetail = { wf -> navigateFromMarketplace(AppRoute.WorkflowDetail(activeHost.id, wf.id)) },
+                                onOpenTheme = { theme -> navigateFromMarketplace(AppRoute.InstalledThemeDetail(activeHost.id, theme.id)) },
                                 onUseTheme = { themeId ->
                                     themeStore.select(themeId, host = activeHost)
                                 },

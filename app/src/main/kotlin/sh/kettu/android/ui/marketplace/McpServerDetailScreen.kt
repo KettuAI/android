@@ -71,8 +71,10 @@ import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.client.acceptMcpTools
 import sh.kettu.kit.client.checkMcp
+import sh.kettu.kit.client.communityInstalled
 import sh.kettu.kit.client.disconnectServer
 import sh.kettu.kit.client.editMarketServers
+import sh.kettu.kit.client.marketCatalog
 import sh.kettu.kit.client.marketConnect
 import sh.kettu.kit.client.marketConnections
 import sh.kettu.kit.client.marketKeys
@@ -96,6 +98,7 @@ import sh.kettu.kit.model.MarketConnection
 import sh.kettu.kit.model.MarketConnectionChange
 import sh.kettu.kit.model.MarketServer
 import sh.kettu.kit.model.MarketSettings
+import sh.kettu.kit.model.MarketVersion
 import sh.kettu.kit.model.McpCallRecord
 import sh.kettu.kit.model.McpCheck
 import sh.kettu.kit.model.McpCheckChange
@@ -165,6 +168,7 @@ fun McpServerDetailScreen(
     var confirmRemove by remember { mutableStateOf(false) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
     var reconnectStage by remember { mutableStateOf<McpInstallFlowStage?>(null) }
+    var availableUpdateVersion by remember(host.id, serverId) { mutableStateOf<String?>(null) }
 
     val server = remember(settings.mcp, serverId) { settings.mcp.firstOrNull { it.id == serverId } }
 
@@ -317,6 +321,50 @@ fun McpServerDetailScreen(
                         containerColor = colors.card,
                     ) {
                         DropdownMenuItem(
+                            text = { Text(KettuStrings.t("Check for updates"), color = colors.ink) },
+                            onClick = {
+                                showOverflowMenu = false
+                                scope.launch {
+                                    busy = true
+                                    error = null
+                                    runCatching {
+                                        val srv = server
+                                        val listingId = CommunityIds.listingOf(serverId)
+                                        var foundUpdate: String? = null
+                                        when {
+                                            listingId != null -> {
+                                                val ci = host.client.communityInstalled(refresh = true)
+                                                host.marketplaceState.update { it.copy(communityInstalledState = ci) }
+                                                foundUpdate = ci.standings[listingId]?.updateFrom(srv?.version)
+                                            }
+                                            srv?.source == "registry" -> {
+                                                val catalog = host.client.marketCatalog(refresh = true)
+                                                val remote = catalog.sections.asSequence()
+                                                    .flatMap { it.items.asSequence() }
+                                                    .firstOrNull { it.id == srv.id }
+                                                val remoteVer = remote?.version?.takeIf { it.isNotBlank() }
+                                                if (remoteVer != null &&
+                                                    (srv.version.isNullOrBlank() || MarketVersion.compare(remoteVer, srv.version!!) > 0)
+                                                ) {
+                                                    foundUpdate = remoteVer
+                                                }
+                                            }
+                                            else -> {
+                                                host.client.checkMcp(serverId)
+                                            }
+                                        }
+                                        reloadDetail()
+                                        availableUpdateVersion = foundUpdate
+                                        app.showToast(
+                                            if (foundUpdate != null) KettuStrings.tf("Update v%@ available", foundUpdate)
+                                            else KettuStrings.t("Up to date"),
+                                        )
+                                    }.onFailure { error = it.message }
+                                    busy = false
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text(KettuStrings.t("Re-check"), color = colors.ink) },
                             onClick = {
                                 showOverflowMenu = false
@@ -370,6 +418,22 @@ fun McpServerDetailScreen(
                                 },
                             )
                         }
+                        val discoverRoute = when {
+                            CommunityIds.listingOf(serverId) != null ->
+                                AppRoute.MarketItem(host.id, "community", CommunityIds.listingOf(serverId)!!)
+                            server?.source == "registry" ->
+                                AppRoute.MarketItem(host.id, "server", serverId)
+                            else -> null
+                        }
+                        if (discoverRoute != null) {
+                            DropdownMenuItem(
+                                text = { Text(KettuStrings.t("View in Discover"), color = colors.ink) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onNavigate(discoverRoute)
+                                },
+                            )
+                        }
                         if (server != null && !server.isFromPlugin) {
                             HorizontalDivider(color = colors.lineSubtle)
                             DropdownMenuItem(
@@ -392,6 +456,47 @@ fun McpServerDetailScreen(
         ) {
             if (!error.isNullOrBlank()) {
                 item(key = "mcp_error") { MarketBanner(text = error!!, tone = "danger") }
+            }
+
+            if (availableUpdateVersion != null) {
+                val updateDiscoverRoute = when {
+                    CommunityIds.listingOf(serverId) != null ->
+                        AppRoute.MarketItem(host.id, "community", CommunityIds.listingOf(serverId)!!)
+                    server?.source == "registry" ->
+                        AppRoute.MarketItem(host.id, "server", serverId)
+                    else -> null
+                }
+                item(key = "mcp_update_banner") {
+                    MarketGroupedCard(padding = PaddingValues(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Update available"),
+                                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
+                                )
+                                Text(
+                                    text = KettuStrings.tf("Update v%@ available", availableUpdateVersion!!),
+                                    style = KettuType.facts.copy(fontSize = 13.sp),
+                                    color = colors.ink2,
+                                )
+                            }
+                            if (updateDiscoverRoute != null) {
+                                MarketTonalSmallButton(
+                                    text = KettuStrings.t("View"),
+                                    onClick = { onNavigate(updateDiscoverRoute) },
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             if (loading && server == null) {

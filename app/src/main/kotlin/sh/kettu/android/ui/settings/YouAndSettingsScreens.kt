@@ -4208,13 +4208,16 @@ private fun AppearanceSettingsSubScreen(
     }
 
     val pinnedMode = themeState.pinnedMode
-    val activeLightPreview = remember(themeState.activeInstalledTheme, pinnedMode) {
-        if (pinnedMode == KettuThemeMode.DARK) ThemePreviewColors.kettu(dark = false)
-        else ThemePreviewColors.from(themeState.activeInstalledTheme, dark = false)
+    val activeOptionValues = remember(themeState.activeInstalledTheme, themeState.optionValuesByTheme) {
+        themeState.activeInstalledTheme?.let { themeState.optionValuesFor(it.id) }.orEmpty()
     }
-    val activeDarkPreview = remember(themeState.activeInstalledTheme, pinnedMode) {
+    val activeLightPreview = remember(themeState.activeInstalledTheme, pinnedMode, activeOptionValues) {
+        if (pinnedMode == KettuThemeMode.DARK) ThemePreviewColors.kettu(dark = false)
+        else ThemePreviewColors.from(themeState.activeInstalledTheme, dark = false, optionValues = activeOptionValues)
+    }
+    val activeDarkPreview = remember(themeState.activeInstalledTheme, pinnedMode, activeOptionValues) {
         if (pinnedMode == KettuThemeMode.LIGHT) ThemePreviewColors.kettu(dark = true)
-        else ThemePreviewColors.from(themeState.activeInstalledTheme, dark = true)
+        else ThemePreviewColors.from(themeState.activeInstalledTheme, dark = true, optionValues = activeOptionValues)
     }
 
     // 7-step text size slider index (defaults to standard Large = index 3 when following system).

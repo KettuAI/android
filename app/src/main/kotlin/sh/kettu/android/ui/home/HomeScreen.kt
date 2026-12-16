@@ -107,6 +107,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.bots.BotPanelSection
@@ -156,6 +157,7 @@ import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
 import sh.kettu.kit.model.HomeProjectStyle
 import sh.kettu.kit.model.HomeTreeProjectMeta
+import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
@@ -264,6 +266,7 @@ fun HomeScreen(
     app: AppModel,
     onNavigate: (AppRoute) -> Unit,
     hideGreeting: Boolean = false,
+    transparentBackground: Boolean = false,
     topHeaderContent: (@Composable () -> Unit)? = null,
 ) {
     @Suppress("UNUSED_VARIABLE")
@@ -679,14 +682,20 @@ fun HomeScreen(
 
     val allowProjectDrag = appState.homeProjectSort == HomeProjectSort.CUSTOM
 
-    LazyColumn(
-        state = listState,
-        userScrollEnabled = reorderState.draggingItemKey == null,
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.app),
-        contentPadding = PaddingValues(top = topBarOverlayPad + 6.dp, bottom = bottomPad),
+            .then(if (transparentBackground) Modifier else Modifier.background(colors.app)),
     ) {
+        if (!transparentBackground) {
+            ThemeBackgroundLayer(region = KettuThemeBackgroundRegion.WINDOW)
+        }
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = reorderState.draggingItemKey == null,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = topBarOverlayPad + 6.dp, bottom = bottomPad),
+        ) {
         if (topHeaderContent != null) {
             item(key = "home_sidebar_sections", contentType = "home_sidebar_sections") {
                 topHeaderContent()
@@ -1088,6 +1097,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
 
     // Per-host picker when opening "Archived sessions" across multiple computers

@@ -29,20 +29,31 @@ import sh.kettu.kit.model.InstalledTheme
 import sh.kettu.kit.model.InstalledThemePlugin
 import sh.kettu.kit.model.KettuColorModePolicy
 import sh.kettu.kit.model.KettuColorModePreference
+import sh.kettu.kit.model.KettuNotificationSoundScenario
 import sh.kettu.kit.model.KettuThemeBackground
 import sh.kettu.kit.model.KettuThemeCache
 import sh.kettu.kit.model.KettuThemeConstants
 import sh.kettu.kit.model.KettuThemeDefinition
 import sh.kettu.kit.model.KettuThemeIcons
+import sh.kettu.kit.model.KettuThemeLocalizedText
 import sh.kettu.kit.model.KettuThemeMode
+import sh.kettu.kit.model.KettuThemeOption
+import sh.kettu.kit.model.KettuThemeOptionChoice
+import sh.kettu.kit.model.KettuThemeOptionPatch
+import sh.kettu.kit.model.KettuThemeOptionValue
+import sh.kettu.kit.model.KettuThemeOptionVariantPatch
 import sh.kettu.kit.model.KettuThemeTokenValue
 import sh.kettu.kit.model.KettuThemeVariant
 import sh.kettu.kit.model.KettuThemeWindowStyle
+import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.ThemeAssetPayload
 import sh.kettu.kit.model.ThemeFileError
 import sh.kettu.kit.model.ThemeInstallResponse
 import sh.kettu.kit.model.ThemeLoadFailure
 import sh.kettu.kit.model.ThemeMarketplaceSource
+import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.remote.ChannelMessage
 import sh.kettu.kit.remote.ConnectionState
 import sh.kettu.kit.remote.KnownHost
@@ -648,5 +659,172 @@ class ThemeEngineTest {
         } finally {
             host.stop()
         }
+    }
+
+    @Test
+    fun declarativeThemeOptionsPersistPerThemeAndApplyImmediately() {
+        val persistence = MemoryPersistence()
+        val themeWithOptions = InstalledTheme(
+            id = "catppuccin",
+            theme = KettuThemeDefinition(
+                format = 2,
+                name = "Catppuccin",
+                dark = KettuThemeVariant(
+                    colors = mapOf(
+                        "bg-app" to "#1e1e2e",
+                        "control-on" to "#cba6f7",
+                    ),
+                ),
+                options = listOf(
+                    KettuThemeOption.Choice(
+                        id = "accent",
+                        label = KettuThemeLocalizedText.Plain("Accent"),
+                        default = "mauve",
+                        choices = listOf(
+                            KettuThemeOptionChoice(
+                                value = "mauve",
+                                label = KettuThemeLocalizedText.Plain("Mauve"),
+                                patch = KettuThemeOptionPatch(
+                                    dark = KettuThemeOptionVariantPatch(colors = mapOf("control-on" to "#cba6f7")),
+                                ),
+                            ),
+                            KettuThemeOptionChoice(
+                                value = "peach",
+                                label = KettuThemeLocalizedText.Plain("Peach"),
+                                patch = KettuThemeOptionPatch(
+                                    dark = KettuThemeOptionVariantPatch(colors = mapOf("control-on" to "#fab387")),
+                                ),
+                            ),
+                        ),
+                    ),
+                    KettuThemeOption.Range(
+                        id = "radius",
+                        label = KettuThemeLocalizedText.Plain("Corners"),
+                        default = 12.0,
+                        min = 0.0,
+                        max = 24.0,
+                        target = "tokens.radius-card",
+                    ),
+                ),
+            ),
+        )
+
+        val store = ThemeStore(persistence)
+        store.applyHostThemesSnapshot(HostThemes(installed = listOf(themeWithOptions)), hostId = "h1", hostName = "Mac")
+        store.select("catppuccin")
+
+        // Defaults apply initially.
+        assertEquals(Color(0xFFCBA6F7), store.state.value.resolveColors(isDark = true).control)
+        assertEquals(12.0, store.state.value.resolveRadii(isDark = true).card, 1e-6)
+
+        // Updating options applies immediately and persists across ThemeStore restarts.
+        store.setThemeOption("catppuccin", "accent", KettuThemeOptionValue.Text("peach"))
+        store.setThemeOption("catppuccin", "radius", KettuThemeOptionValue.Num(20.0))
+        assertEquals(Color(0xFFFAB387), store.state.value.resolveColors(isDark = true).control)
+        assertEquals(20.0, store.state.value.resolveRadii(isDark = true).card, 1e-6)
+
+        val restarted = ThemeStore(persistence)
+        assertEquals(Color(0xFFFAB387), restarted.state.value.resolveColors(isDark = true).control)
+        assertEquals(20.0, restarted.state.value.resolveRadii(isDark = true).card, 1e-6)
+
+        // Reset restores defaults cleanly.
+        restarted.resetThemeOptions("catppuccin")
+        assertEquals(Color(0xFFCBA6F7), restarted.state.value.resolveColors(isDark = true).control)
+        assertEquals(12.0, restarted.state.value.resolveRadii(isDark = true).card, 1e-6)
+    }
+
+    @Test
+    fun tiledBackgroundScaleFollowsDisplayDensityAndGuardsInvalidValues() {
+        assertEquals(1f, tiledBackgroundScale(1f))
+        assertEquals(2.5f, tiledBackgroundScale(2.5f))
+        assertEquals(3f, tiledBackgroundScale(3f))
+        assertEquals(1f, tiledBackgroundScale(0f))
+        assertEquals(1f, tiledBackgroundScale(-2f))
+        assertEquals(1f, tiledBackgroundScale(Float.NaN))
+    }
+
+    @Test
+    fun soundManagerScenarioMappingCoversAllFiveNotificationScenarios() {
+        fun summary(origin: SessionOrigin, parentId: String? = null) = SessionSummary(
+            id = "s1",
+            agentId = "claude-code",
+            projectPath = "/tmp",
+            status = SessionStatus.READY,
+            origin = origin,
+            parentId = parentId,
+        )
+
+        // 1. approval
+        assertEquals(
+            KettuNotificationSoundScenario.APPROVAL,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(HostAttention.Kind.PERMISSION, "s1", "Approve", "Run tool"),
+                summary(SessionOrigin.USER),
+            ),
+        )
+        // 2. turnEnded
+        assertEquals(
+            KettuNotificationSoundScenario.TURN_ENDED,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(HostAttention.Kind.TURN_ENDED, "s1", "Done", "Ready"),
+                summary(SessionOrigin.USER),
+            ),
+        )
+        // 3. bot (both via session origin BOT_MAIN and via explicit soundScenario override)
+        assertEquals(
+            KettuNotificationSoundScenario.BOT,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(HostAttention.Kind.TURN_ENDED, "s1", "Bot", "Reply"),
+                summary(SessionOrigin.BOT_MAIN),
+            ),
+        )
+        assertEquals(
+            KettuNotificationSoundScenario.BOT,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(
+                    kind = HostAttention.Kind.TURN_ENDED,
+                    sessionId = "s1",
+                    title = "Bot",
+                    body = "Reply",
+                    soundScenario = KettuNotificationSoundScenario.BOT,
+                ),
+            ),
+        )
+        // 4. subtask (via ROUTINE_ENDED, BOT_WORK, SUBAGENT, TASK, parentId, or explicit override)
+        assertEquals(
+            KettuNotificationSoundScenario.SUBTASK,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(HostAttention.Kind.ROUTINE_ENDED, "s1", "Routine", "Done"),
+            ),
+        )
+        assertEquals(
+            KettuNotificationSoundScenario.SUBTASK,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(HostAttention.Kind.TURN_ENDED, "s1", "Worker", "Done"),
+                summary(SessionOrigin.BOT_WORK),
+            ),
+        )
+        assertEquals(
+            KettuNotificationSoundScenario.SUBTASK,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(HostAttention.Kind.TURN_ENDED, "s1", "Subagent", "Done"),
+                summary(SessionOrigin.SUBAGENT, parentId = "p1"),
+            ),
+        )
+        assertEquals(
+            KettuNotificationSoundScenario.SUBTASK,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(HostAttention.Kind.TURN_ENDED, "s1", "Child", "Done"),
+                summary(SessionOrigin.USER, parentId = "p1"),
+            ),
+        )
+        // 5. error
+        assertEquals(
+            KettuNotificationSoundScenario.ERROR,
+            ThemeSoundManager.scenarioFor(
+                HostAttention(HostAttention.Kind.ERROR, "s1", "Failed", "Exit 1"),
+                summary(SessionOrigin.BOT_MAIN),
+            ),
+        )
     }
 }

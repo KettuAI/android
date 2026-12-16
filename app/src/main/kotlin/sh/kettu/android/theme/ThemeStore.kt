@@ -40,6 +40,8 @@ import sh.kettu.kit.model.KettuThemeCache
 import sh.kettu.kit.model.KettuThemeConstants
 import sh.kettu.kit.model.KettuThemeManifestParser
 import sh.kettu.kit.model.KettuThemeMode
+import sh.kettu.kit.model.KettuThemeOptionValue
+import sh.kettu.kit.model.KettuThemeOptions
 import sh.kettu.kit.model.KettuThemePackageResult
 import sh.kettu.kit.model.KettuThemeParseResult
 import sh.kettu.kit.model.KettuThemePath
@@ -122,6 +124,7 @@ data class ThemeStoreState(
     val sourceHostId: String? = null,
     val sourceHostName: String? = null,
     val fontPreference: ThemeFontPreference = ThemeFontPreference.Default,
+    val optionValuesByTheme: Map<String, Map<String, KettuThemeOptionValue>> = emptyMap(),
     val generation: Int = 0,
 ) {
     /** Currently active installed theme, or `null` when built-in Kettu is active or broken. */
@@ -152,17 +155,25 @@ data class ThemeStoreState(
     fun installedForListing(listingId: String): InstalledTheme? =
         installed.firstOrNull { it.marketplace?.listingId == listingId }
 
+    /** Returns persisted option overrides for [themeId], or an empty map when defaults apply. */
+    fun optionValuesFor(themeId: String): Map<String, KettuThemeOptionValue> =
+        optionValuesByTheme[themeId].orEmpty()
+
     /** Resolves complete mapped theme tokens, radii, fonts, backgrounds, and sounds for [isDark]. */
     fun resolveTheme(
         isDark: Boolean,
         reduceTransparency: Boolean = false,
         reduceMotion: Boolean = false,
-    ): KettuResolvedTheme = KettuThemeResolver.resolve(
-        installed = activeInstalledTheme,
-        mode = if (isDark) KettuThemeMode.DARK else KettuThemeMode.LIGHT,
-        reduceTransparency = reduceTransparency,
-        reduceMotion = reduceMotion,
-    )
+    ): KettuResolvedTheme {
+        val active = activeInstalledTheme
+        return KettuThemeResolver.resolve(
+            installed = active,
+            mode = if (isDark) KettuThemeMode.DARK else KettuThemeMode.LIGHT,
+            reduceTransparency = reduceTransparency,
+            reduceMotion = reduceMotion,
+            optionValues = active?.let { optionValuesFor(it.id) }.orEmpty(),
+        )
+    }
 
     /** Resolves the effective [KettuColors] palette for light or dark mode. */
     fun resolveColors(isDark: Boolean): KettuColors {
@@ -204,6 +215,7 @@ class ThemeStore(
 
     init {
         val savedFont = ThemeFontPreference.fromKey(persistence.getString(KEY_FONT_PREF))
+        val savedOptions = loadPersistedOptionValues()
         if (cache != null) {
             var loaded = cache.load()
             // One-time migration from v1 SharedPreferences storage when the disk cache is empty.
@@ -275,6 +287,7 @@ class ThemeStore(
                     sourceHostId = loaded.selection.sourceHostId,
                     sourceHostName = loaded.selection.sourceHostName,
                     fontPreference = savedFont,
+                    optionValuesByTheme = savedOptions,
                 ),
             )
             applyAudioForCurrentState()
@@ -297,6 +310,7 @@ class ThemeStore(
                     activeSnapshot = cachedInstalled.firstOrNull { it.id == effectiveId },
                     sourceHostName = savedHostName,
                     fontPreference = savedFont,
+                    optionValuesByTheme = savedOptions,
                 ),
             )
         }
@@ -543,6 +557,42 @@ class ThemeStore(
         _state.update { it.copy(fontPreference = preference, generation = it.generation + 1) }
     }
 
+    /** Updates one declarative theme option value for [themeId], persists it, and applies immediately. */
+    fun setThemeOption(themeId: String, optionId: String, value: KettuThemeOptionValue) {
+        if (themeId.isBlank() || optionId.isBlank()) return
+        val nextAll = LinkedHashMap(_state.value.optionValuesByTheme)
+        val nextForTheme = LinkedHashMap(nextAll[themeId].orEmpty())
+        nextForTheme[optionId] = value
+        nextAll[themeId] = nextForTheme.toMap()
+        val immutable = nextAll.toMap()
+        persistOptionValues(immutable)
+        _state.update { cur ->
+            cur.copy(
+                optionValuesByTheme = immutable,
+                generation = cur.generation + 1,
+            )
+        }
+        if (_state.value.selectedId == themeId) {
+            applyAudioForCurrentState()
+        }
+    }
+
+    /** Resets all persisted declarative option overrides for [themeId] back to their theme defaults. */
+    fun resetThemeOptions(themeId: String) {
+        if (themeId !in _state.value.optionValuesByTheme) return
+        val nextAll = LinkedHashMap(_state.value.optionValuesByTheme).apply { remove(themeId) }.toMap()
+        persistOptionValues(nextAll)
+        _state.update { cur ->
+            cur.copy(
+                optionValuesByTheme = nextAll,
+                generation = cur.generation + 1,
+            )
+        }
+        if (_state.value.selectedId == themeId) {
+            applyAudioForCurrentState()
+        }
+    }
+
     /** Installs or updates a Marketplace theme package on [host] (`themes.installMarketplace`). */
     suspend fun installMarketplace(
         listingId: String,
@@ -712,6 +762,13 @@ class ThemeStore(
             persistSelection(nextSelected, _state.value.sourceHostId, _state.value.sourceHostName)
             soundManager.clear()
         }
+        val nextOptions = if (theme.id in _state.value.optionValuesByTheme) {
+            LinkedHashMap(_state.value.optionValuesByTheme).apply { remove(theme.id) }.toMap().also {
+                persistOptionValues(it)
+            }
+        } else {
+            _state.value.optionValuesByTheme
+        }
         _state.update { cur ->
             cur.copy(
                 selectedId = nextSelected,
@@ -720,6 +777,7 @@ class ThemeStore(
                 activeSnapshot = if (wasSelected) null else cur.activeSnapshot,
                 brokenActiveTheme = if (cur.brokenActiveTheme?.id == theme.id) null else cur.brokenActiveTheme,
                 cachedAssets = if (wasSelected) emptyMap() else cur.cachedAssets,
+                optionValuesByTheme = nextOptions,
                 generation = cur.generation + 1,
             )
         }
@@ -844,6 +902,22 @@ class ThemeStore(
         runCatching { cache?.saveHostThemes(themes) }
     }
 
+    private fun loadPersistedOptionValues(): Map<String, Map<String, KettuThemeOptionValue>> {
+        val raw = persistence.getString(KEY_THEME_OPTIONS) ?: return emptyMap()
+        return runCatching {
+            ThemeJson.decodeFromString<Map<String, Map<String, KettuThemeOptionValue>>>(raw)
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun persistOptionValues(values: Map<String, Map<String, KettuThemeOptionValue>>) {
+        if (values.isEmpty()) {
+            persistence.putString(KEY_THEME_OPTIONS, null)
+            return
+        }
+        val encoded = runCatching { ThemeJson.encodeToString(values) }.getOrNull()
+        persistence.putString(KEY_THEME_OPTIONS, encoded)
+    }
+
     companion object {
         private val ThemeJson = Json {
             ignoreUnknownKeys = true
@@ -853,6 +927,7 @@ class ThemeStore(
         private const val KEY_INSTALLED_CACHE = "kettu.theme.installedCache.v1"
         private const val KEY_SOURCE_HOST_NAME = "kettu.theme.sourceHostName.v1"
         private const val KEY_FONT_PREF = "kettu.theme.fontPref.v1"
+        private const val KEY_THEME_OPTIONS = "kettu.theme.options.v1"
 
         @Volatile
         private var instance: ThemeStore? = null
@@ -972,10 +1047,15 @@ data class ThemePreviewColors(
             )
         }
 
-        fun from(installed: InstalledTheme?, dark: Boolean): ThemePreviewColors {
+        fun from(
+            installed: InstalledTheme?,
+            dark: Boolean,
+            optionValues: Map<String, KettuThemeOptionValue> = emptyMap(),
+        ): ThemePreviewColors {
             if (installed == null) return kettu(dark)
             val mode = if (dark) KettuThemeMode.DARK else KettuThemeMode.LIGHT
-            return from(installed.theme.resolvedColors(mode), dark)
+            val effective = KettuThemeOptions.applyOptions(installed.theme, optionValues)
+            return from(effective.resolvedColors(mode), dark)
         }
 
         fun from(summary: MarketThemeSummary?, dark: Boolean): ThemePreviewColors {

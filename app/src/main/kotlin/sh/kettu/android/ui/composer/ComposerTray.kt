@@ -128,6 +128,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.common.AlertDialog
@@ -166,6 +167,7 @@ import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.GitHubIssue
 import sh.kettu.kit.model.GitHubReference
 import sh.kettu.kit.model.IssueLookup
+import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.kit.model.PastedText
 import sh.kettu.kit.model.PathFilter
 import sh.kettu.kit.model.PlanLimit
@@ -339,7 +341,7 @@ fun KettuGlassComposerTray(
             )
             .padding(bottom = outerBottomPad),
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 5.dp, end = 5.dp, top = 5.dp)
@@ -349,8 +351,16 @@ fun KettuGlassComposerTray(
                     fill = colors.composerCard,
                     borderColor = colors.line,
                 ),
-            content = fieldContent,
-        )
+        ) {
+            ThemeBackgroundLayer(
+                region = KettuThemeBackgroundRegion.COMPOSER,
+                modifier = Modifier.matchParentSize(),
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                content = fieldContent,
+            )
+        }
         // 底行状态栏随软键盘开合平滑展开与收起，避免硬切导致落底时突然弹跳
         if (footer != null) {
             AnimatedVisibility(

@@ -2040,11 +2040,16 @@ private fun TabletSidebarPane(
                     .fillMaxSize()
                     .kettuHazeSource(hazeState),
             ) {
+                ThemeBackgroundLayer(
+                    region = KettuThemeBackgroundRegion.SIDEBAR,
+                    fallbackRegion = KettuThemeBackgroundRegion.WINDOW,
+                )
                 saveableStateHolder.SaveableStateProvider("tablet_sidebar:sessions") {
                     HomeScreen(
                         app = app,
                         onNavigate = onNavigate,
                         hideGreeting = true,
+                        transparentBackground = true,
                         topHeaderContent = {
                             TabletSidebarSectionRows(
                                 selectedSection = selectedSection,

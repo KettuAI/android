@@ -104,6 +104,7 @@ import sh.kettu.kit.model.CommunityListing
 import sh.kettu.kit.model.CommunityWorkflow
 import sh.kettu.kit.model.ConnectStart
 import sh.kettu.kit.model.InstalledKettuPlugin
+import sh.kettu.kit.model.KettuThemeMode
 import sh.kettu.kit.model.MarketAgents
 import sh.kettu.kit.model.MarketConnection
 import sh.kettu.kit.model.MarketConnectionChange
@@ -829,13 +830,31 @@ fun MarketItemScreen(
                     }
                 }
 
-                // 1.5 Theme interactive Light/Dark preview and amber contrast warning
+                // 1.5 Theme interactive Light/Dark preview, live options (when installed), and amber contrast warning
                 if (resolvedKindFilter == DiscoverKindFilter.Themes && themeSummary != null) {
                     item(key = "item_theme_preview") {
                         ThemeDetailPreviewCard(
                             summary = themeSummary,
                             imageUrl = themeImageUrl,
                         )
+                    }
+                    if (installedTheme != null && !installedTheme.theme.options.isNullOrEmpty()) {
+                        item(key = "item_theme_options") {
+                            val currentMode = installedTheme.theme.pinnedMode
+                                ?: if (colors.isDark) KettuThemeMode.DARK else KettuThemeMode.LIGHT
+                            ThemeOptionsSection(
+                                installed = installedTheme,
+                                storedValues = themeState.optionValuesFor(installedTheme.id),
+                                locale = locale,
+                                previewMode = currentMode,
+                                onSetOption = { optionId, value ->
+                                    themeStore.setThemeOption(installedTheme.id, optionId, value)
+                                },
+                                onReset = {
+                                    themeStore.resetThemeOptions(installedTheme.id)
+                                },
+                            )
+                        }
                     }
                     if (themeSummary.totalContrastIssues > 0) {
                         item(key = "item_theme_contrast_warn") {
