@@ -1300,8 +1300,9 @@ class AppModel(val context: Context) {
         val context = buildExternalSessionContext(hostId, sessionId, routineIdHint = routineIdHint)
         val projectStyle = _state.value.homeProjectStyle
         val currentTab = _state.value.section.toExternalTab()
+        val hostStatesById = hostModels.mapValues { it.value.state.value }
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
-            sec.toExternalTab() to list.map { it.toExternalRoute() }
+            sec.toExternalTab() to list.map { it.toExternalRoute(hostStatesById) }
         }
         when (
             val action = ExternalNavigationPlanner.planSession(
@@ -1321,9 +1322,10 @@ class AppModel(val context: Context) {
                 ensureTreeProjectExpandedForExternal(context)
                 pendingBackfillSession = if (action.needsBackfill) hostId to sessionId else null
                 val section = action.tab.toAppSection()
+                val routinesByHost = requests.state.value.routinesByHost
                 val routes = action.stack.map {
                     it.toAppRoute(
-                        hostModels = hostModels,
+                        routinesByHost = routinesByHost,
                         routineNameFallback = routineNameHint,
                     )
                 }
@@ -1348,8 +1350,9 @@ class AppModel(val context: Context) {
             hostState.projects.any { it.path == projectPath && it.archivedAt == null }
         val projectStyle = _state.value.homeProjectStyle
         val currentTab = _state.value.section.toExternalTab()
+        val hostStatesById = hostModels.mapValues { it.value.state.value }
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
-            sec.toExternalTab() to list.map { it.toExternalRoute() }
+            sec.toExternalTab() to list.map { it.toExternalRoute(hostStatesById) }
         }
         when (
             val action = ExternalNavigationPlanner.planTask(
@@ -1372,9 +1375,10 @@ class AppModel(val context: Context) {
                     setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
                 }
                 pendingBackfillSession = null
+                val routinesByHost = requests.state.value.routinesByHost
                 _externalNavQueue.value = ExternalNavCommand(
                     section = action.tab.toAppSection(),
-                    stack = action.stack.map { it.toAppRoute(hostModels = hostModels) },
+                    stack = action.stack.map { it.toAppRoute(routinesByHost = routinesByHost) },
                     needsBackfill = false,
                 )
             }
@@ -1423,17 +1427,19 @@ class AppModel(val context: Context) {
         val projectStyle = _state.value.homeProjectStyle
         ensureTreeProjectExpandedForExternal(context)
         val currentStack = activeTabStacks[section].orEmpty()
+        val hostStatesById = hostModels.mapValues { it.value.state.value }
         val backfilled = ExternalNavigationPlanner.backfillSession(
             tab = section.toExternalTab(),
-            currentStack = currentStack.map { it.toExternalRoute() },
+            currentStack = currentStack.map { it.toExternalRoute(hostStatesById) },
             context = context,
             projectStyle = projectStyle,
         )
         pendingBackfillSession = null
         if (backfilled != null) {
+            val routinesByHost = requests.state.value.routinesByHost
             _externalNavQueue.value = ExternalNavCommand(
                 section = section,
-                stack = backfilled.map { it.toAppRoute(hostModels = hostModels) },
+                stack = backfilled.map { it.toAppRoute(routinesByHost = routinesByHost) },
                 needsBackfill = false,
             )
         }
@@ -1459,48 +1465,14 @@ class AppModel(val context: Context) {
         sessionId: String,
         view: SessionView? = null,
         routineIdHint: String? = null,
-    ): ExternalSessionContext? {
-        val hostState = hostModels[hostId]?.state?.value
-        val summary = hostState?.sessions?.firstOrNull { it.id == sessionId }
-        val routineMatch = requests.state.value.routinesByHost[hostId].orEmpty().firstOrNull { r ->
-            r.activeRun?.sessionId == sessionId || r.lastRun?.sessionId == sessionId
-        }
-        if (summary == null && view == null && routineMatch == null && routineIdHint == null) return null
-
-        val origin = summary?.origin ?: view?.origin ?: if (routineMatch != null || routineIdHint != null) {
-            SessionOrigin.ROUTINE
-        } else {
-            SessionOrigin.USER
-        }
-        val projectPath = summary?.projectPath ?: view?.projectPath ?: routineMatch?.projectPath.orEmpty()
-        val scratch = summary?.scratch ?: (projectPath.isEmpty() && origin != SessionOrigin.ROUTINE && origin != SessionOrigin.BOT_WORK)
-        val parentId = summary?.parentId ?: view?.parentId
-        val taskId = summary?.task?.taskId
-        val botRef = summary?.bot
-        val botHomeId = botRef?.homeHostId ?: hostId
-        val botId = botRef?.botId
-        val botKnown = !botId.isNullOrEmpty() && (
-            hostModels[botHomeId]?.state?.value?.bot(botId) != null ||
-                hostState?.bot(botId) != null
-            )
-        val projectKnown = !scratch && projectPath.isNotEmpty() &&
-            hostState?.projects?.any { it.path == projectPath && it.archivedAt == null } == true
-
-        return ExternalSessionContext(
-            hostId = hostId,
-            sessionId = sessionId,
-            origin = origin,
-            projectPath = projectPath,
-            scratch = scratch,
-            parentId = parentId,
-            taskId = taskId,
-            botId = botId,
-            botHomeHostId = botHomeId,
-            routineId = routineIdHint ?: routineMatch?.id,
-            projectKnown = projectKnown,
-            botKnown = botKnown,
-        )
-    }
+    ): ExternalSessionContext? = resolveExternalSessionContext(
+        hostId = hostId,
+        sessionId = sessionId,
+        hostStatesById = hostModels.mapValues { it.value.state.value },
+        routinesByHost = requests.state.value.routinesByHost,
+        view = view,
+        routineIdHint = routineIdHint,
+    )
 
     /** Total waiting permissions across all paired hosts, minus any [excludedCount] for the current scope. */
     fun waitingPermissionCountElsewhere(excludedCount: Int): Int {
@@ -2771,20 +2743,124 @@ private fun ExternalNavTab.toAppSection(): AppSection = when (this) {
     ExternalNavTab.USAGE -> AppSection.Usage
 }
 
-private fun AppRoute.toExternalRoute(): ExternalNavRoute = when (this) {
+internal fun resolveExternalSessionContext(
+    hostId: String,
+    sessionId: String,
+    hostStatesById: Map<String, HostUiState>,
+    routinesByHost: Map<String, List<sh.kettu.kit.model.Routine>> = emptyMap(),
+    view: SessionView? = null,
+    routineIdHint: String? = null,
+): ExternalSessionContext? {
+    val hostState = hostStatesById[hostId]
+    val summary = hostState?.sessions?.firstOrNull { it.id == sessionId }
+    val routineMatch = routinesByHost[hostId].orEmpty().firstOrNull { r ->
+        r.activeRun?.sessionId == sessionId || r.lastRun?.sessionId == sessionId
+    }
+    val matchedBotBySession = hostState?.bots?.firstOrNull { bot ->
+        bot.chatForSessionId(sessionId) != null || bot.mainSessionId == sessionId
+    }
+    if (
+        summary == null &&
+        view == null &&
+        routineMatch == null &&
+        routineIdHint == null &&
+        matchedBotBySession == null
+    ) {
+        return null
+    }
+
+    val origin = summary?.origin ?: view?.origin ?: when {
+        routineMatch != null || routineIdHint != null -> SessionOrigin.ROUTINE
+        matchedBotBySession != null -> SessionOrigin.BOT_MAIN
+        else -> SessionOrigin.USER
+    }
+    val projectPath = summary?.projectPath ?: view?.projectPath ?: routineMatch?.projectPath.orEmpty()
+    val scratch = summary?.scratch ?: (
+        projectPath.isEmpty() &&
+            origin != SessionOrigin.ROUTINE &&
+            origin != SessionOrigin.BOT_WORK &&
+            origin != SessionOrigin.BOT_MAIN
+        )
+    val parentId = summary?.parentId ?: view?.parentId
+    val taskId = summary?.task?.taskId
+    val botRef = summary?.bot ?: view?.bot
+    val requestedBotHomeId = botRef?.homeHostId ?: hostId
+    val requestedBotId = botRef?.botId
+    val (resolvedBotHomeId, resolvedBot) = when {
+        !requestedBotId.isNullOrEmpty() -> {
+            val onHome = hostStatesById[requestedBotHomeId]?.bot(requestedBotId)
+            if (onHome != null) {
+                requestedBotHomeId to onHome
+            } else {
+                val onLocal = hostState?.bot(requestedBotId)
+                if (onLocal != null) hostId to onLocal else requestedBotHomeId to null
+            }
+        }
+        origin == SessionOrigin.BOT_MAIN && matchedBotBySession != null -> hostId to matchedBotBySession
+        else -> requestedBotHomeId to null
+    }
+    val botId = requestedBotId ?: resolvedBot?.id
+    val botKnown = resolvedBot != null
+    val botChatId = if (origin == SessionOrigin.BOT_MAIN && resolvedBot != null) {
+        resolvedBot.chatForSessionId(sessionId)?.id
+            ?: if (resolvedBot.mainSessionId == sessionId) {
+                resolvedBot.defaultChat?.id ?: "main"
+            } else {
+                null
+            }
+    } else {
+        null
+    }
+    val projectKnown = !scratch && projectPath.isNotEmpty() &&
+        hostState?.projects?.any { it.path == projectPath && it.archivedAt == null } == true
+
+    return ExternalSessionContext(
+        hostId = hostId,
+        sessionId = sessionId,
+        origin = origin,
+        projectPath = projectPath,
+        scratch = scratch,
+        parentId = parentId,
+        taskId = taskId,
+        botId = botId,
+        botHomeHostId = resolvedBotHomeId,
+        botChatId = botChatId,
+        routineId = routineIdHint ?: routineMatch?.id,
+        projectKnown = projectKnown,
+        botKnown = botKnown,
+    )
+}
+
+internal fun AppRoute.toExternalRoute(
+    hostStatesById: Map<String, HostUiState> = emptyMap(),
+): ExternalNavRoute = when (this) {
     is AppRoute.Project -> ExternalNavRoute.Project(hostId, path)
     is AppRoute.NoProject -> ExternalNavRoute.NoProject(hostId)
     is AppRoute.Session -> ExternalNavRoute.Session(ref.hostId, ref.sessionId)
     is AppRoute.Task -> ExternalNavRoute.Task(ref.hostId, ref.taskId)
     is AppRoute.BotPage -> ExternalNavRoute.Bot(hostId, botId)
-    is AppRoute.BotChat -> ExternalNavRoute.Bot(hostId, botId)
+    is AppRoute.BotChat -> {
+        val bot = hostStatesById[hostId]?.bot(botId)
+        val backingSessionId = bot?.chat(chatId)?.sessionId
+            ?: if (bot != null && (bot.chats.isNullOrEmpty() || bot.isDefaultChat(chatId))) {
+                bot.mainSessionId
+            } else {
+                null
+            }
+        ExternalNavRoute.BotChat(
+            hostId = hostId,
+            botId = botId,
+            chatId = chatId,
+            sessionId = backingSessionId,
+        )
+    }
     is AppRoute.RoutineDetail -> ExternalNavRoute.Routine(hostId, routineId)
     is AppRoute.RoutineRun -> ExternalNavRoute.RoutineRun(runRef.hostId, runRef.sessionId)
     else -> ExternalNavRoute.Other
 }
 
-private fun ExternalNavRoute.toAppRoute(
-    hostModels: Map<String, HostModel>,
+internal fun ExternalNavRoute.toAppRoute(
+    routinesByHost: Map<String, List<sh.kettu.kit.model.Routine>> = emptyMap(),
     routineNameFallback: String? = null,
 ): AppRoute = when (this) {
     is ExternalNavRoute.Project -> AppRoute.Project(hostId, path)
@@ -2792,9 +2868,10 @@ private fun ExternalNavRoute.toAppRoute(
     is ExternalNavRoute.Session -> AppRoute.Session(SessionRef(hostId, sessionId))
     is ExternalNavRoute.Task -> AppRoute.Task(TaskRef(hostId, taskId))
     is ExternalNavRoute.Bot -> AppRoute.BotPage(hostId, botId)
+    is ExternalNavRoute.BotChat -> AppRoute.BotChat(hostId = hostId, botId = botId, chatId = chatId)
     is ExternalNavRoute.Routine -> AppRoute.RoutineDetail(hostId, routineId)
     is ExternalNavRoute.RoutineRun -> {
-        val routines = hostModels[hostId]?.app?.requests?.state?.value?.routinesByHost?.get(hostId).orEmpty()
+        val routines = routinesByHost[hostId].orEmpty()
         val matched = routines.firstOrNull {
             it.activeRun?.sessionId == sessionId || it.lastRun?.sessionId == sessionId
         }

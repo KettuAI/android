@@ -272,6 +272,7 @@ fun PluginHomeScreen(
                                 scope.launch {
                                     runCatching {
                                         plugin = host.client.setPluginEnabled(current.id, on)
+                                        host.marketplaceState.markInstalledDirty()
                                     }.onFailure { error = it.message }
                                 }
                             },
@@ -366,6 +367,7 @@ fun PluginHomeScreen(
                                     scope.launch {
                                         runCatching {
                                             plugin = host.client.applyPluginUpdate(current.id)
+                                            host.marketplaceState.markInstalledDirty()
                                             app.showToast(KettuStrings.t("Plugin updated"))
                                         }.onFailure { error = it.message }
                                         busy = false
@@ -1082,6 +1084,7 @@ fun PluginHomeScreen(
                         scope.launch {
                             runCatching {
                                 host.client.uninstallPlugin(current.id)
+                                host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Plugin uninstalled"))
                                 onBack()
                             }.onFailure { error = it.message }

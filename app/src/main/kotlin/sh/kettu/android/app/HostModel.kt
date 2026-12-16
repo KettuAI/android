@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.marketplace.MarketplaceStateHolder
 import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.BotScreens
 import sh.kettu.kit.client.HostClient
@@ -793,6 +794,8 @@ class HostModel(
     /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */
     @Volatile
     internal var homeDerivedCache: Any? = null
+    /** Retained per-host Marketplace UI state and fetched list caches across detail navigation. */
+    internal val marketplaceState = MarketplaceStateHolder()
     val remote: RemoteChannel? = channel as? RemoteChannel
     val client = HostClient(channel)
     val terminals = TerminalClient(channel)
@@ -1446,6 +1449,15 @@ class HostModel(
                 if (parsed is HostEventMessage.BotTargetsChanged || parsed is HostEventMessage.BotHostOnline) {
                     scope.launch { refreshBotTargets() }
                 }
+                if (parsed is HostEventMessage.MarketConnectionChanged) {
+                    marketplaceState.applyConnectionChange(
+                        serverId = parsed.change.serverId,
+                        connection = parsed.change.connection,
+                    )
+                }
+                if (parsed is HostEventMessage.McpCheckChanged || parsed is HostEventMessage.McpToolsChanged) {
+                    marketplaceState.markInstalledDirty()
+                }
                 if (affectsLists) {
                     listEventRevision += 1L
                     if (isOnline) {
@@ -1461,7 +1473,11 @@ class HostModel(
                     } else {
                         parsed
                     }
+                    val preparedBefore = hostCache.prepared?.id
                     hostCache.apply(effectiveEvent)
+                    if (preparedBefore != null && hostCache.prepared == null) {
+                        preparedKey = null
+                    }
                     publishCache()
                     persistLists()
                 }
@@ -1521,6 +1537,7 @@ class HostModel(
                         ?.get("event")
                         ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                     if (otherEventName == "plugins.changed") {
+                        marketplaceState.markInstalledDirty()
                         scope.launch { refreshPluginRefs() }
                         scope.launch { refreshKettuCommands() }
                     }
@@ -1614,6 +1631,7 @@ class HostModel(
 
         // Replace only sections that succeeded; preserve existing data for any failed RPC.
         val keepPrepared = stayedOnlineSinceSync && isOnline
+        val preparedBefore = hostCache.prepared?.id
         fetched.sessions.onSuccess { result ->
             when (result) {
                 is SessionsFetchResult.Delta -> {
@@ -1646,6 +1664,9 @@ class HostModel(
                     sessionsRevision = null
                 }
             }
+        }
+        if (preparedBefore != null && hostCache.prepared == null) {
+            preparedKey = null
         }
         fetched.projects.onSuccess { hostCache.loadProjects(it) }
         fetched.noProject.onSuccess { hostCache.loadNoProject(it) }
@@ -1804,6 +1825,15 @@ class HostModel(
 
     /** Clears local prepared tracking after `sessions.create` adopts the prepared session. */
     fun adoptPrepared(sessionId: String) {
+        if (hostCache.prepared?.id == sessionId) {
+            hostCache.clearPrepared()
+            preparedKey = null
+            publishCache()
+        }
+    }
+
+    /** Clears local prepared tracking when the host drops or rejects [sessionId] with `not_found`. */
+    fun invalidatePrepared(sessionId: String) {
         if (hostCache.prepared?.id == sessionId) {
             hostCache.clearPrepared()
             preparedKey = null

@@ -131,6 +131,7 @@ fun MarketSkillDetailScreen(
             runCatching {
                 val next = settings.skills.map { if (it.id == updated.id) updated else it }
                 settings = host.client.setMarketSkills(next)
+                host.marketplaceState.markInstalledDirty()
             }.onFailure { error = it.message }
             busy = false
         }
@@ -326,6 +327,7 @@ fun MarketSkillDetailScreen(
                                         } else {
                                             host.client.reloadSkill(skill.id)
                                         }
+                                        host.marketplaceState.markInstalledDirty()
                                         updateInfo = null
                                         reload()
                                         app.showToast(KettuStrings.t("Skill updated"))
@@ -664,6 +666,7 @@ fun MarketSkillDetailScreen(
                             busy = true
                             runCatching {
                                 host.client.setMarketSkills(settings.skills.filterNot { it.id == skill.id })
+                                host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Skill uninstalled"))
                                 onBack()
                             }.onFailure { error = it.message }

@@ -234,6 +234,7 @@ fun WorkflowDetailScreen(
                                         scope.launch {
                                             runCatching {
                                                 val updated = host.client.setWorkflowEnabled(workflowId, on)
+                                                host.marketplaceState.markInstalledDirty()
                                                 file = file?.copy(entry = updated)
                                             }.onFailure { error = it.message }
                                         }
@@ -737,6 +738,7 @@ fun WorkflowDetailScreen(
                         scope.launch {
                             runCatching {
                                 host.client.removeWorkflow(workflowId)
+                                host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Workflow removed"))
                                 onBack()
                             }.onFailure { error = it.message }

@@ -226,6 +226,7 @@ fun McpServerDetailScreen(
             error = null
             runCatching {
                 settings = host.client.editMarketServers(put = listOf(updated), kept = settings.mcp)
+                host.marketplaceState.markInstalledDirty()
                 if (triggerRecheck) {
                     runCatching { host.client.checkMcp(updated.id) }
                 }
@@ -695,6 +696,7 @@ fun McpServerDetailScreen(
                                                                 put = listOf(action.updatedServer),
                                                                 kept = settings.mcp,
                                                             )
+                                                            host.marketplaceState.markInstalledDirty()
                                                         }.onFailure { err ->
                                                             error = if (isUnsupportedServerTerminalError(err)) {
                                                                 formatUnsupportedServerTerminalMessage(hostUi.name)
@@ -716,6 +718,7 @@ fun McpServerDetailScreen(
                                                                     put = listOf(toEnable),
                                                                     kept = settings.mcp,
                                                                 )
+                                                                host.marketplaceState.markInstalledDirty()
                                                             }.onFailure { err ->
                                                                 error = if (isUnsupportedServerTerminalError(err)) {
                                                                     formatUnsupportedServerTerminalMessage(hostUi.name)
@@ -1012,6 +1015,7 @@ fun McpServerDetailScreen(
                                                 busy = true
                                                 runCatching {
                                                     host.client.disconnectServer(server.id)
+                                                    host.marketplaceState.markInstalledDirty()
                                                     reloadDetail()
                                                 }.onFailure { error = it.message }
                                                 busy = false
@@ -1317,6 +1321,7 @@ fun McpServerDetailScreen(
                         scope.launch {
                             runCatching {
                                 host.client.editMarketServers(remove = listOf(server.id), kept = settings.mcp)
+                                host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Server removed"))
                                 onBack()
                             }.onFailure { error = it.message }
@@ -1531,6 +1536,7 @@ private fun McpToolDiffSheet(
                         scope.launch {
                             runCatching {
                                 host.client.acceptMcpTools(server.id, acceptList)
+                                host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Tools accepted"))
                                 onAccepted()
                             }.onFailure { error = it.message }

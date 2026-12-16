@@ -482,6 +482,7 @@ fun MarketItemScreen(
                 scope.launch {
                     runCatching {
                         activeHost.client.addSkill(SkillSource.Catalog(sk.id))
+                        activeHost.marketplaceState.markInstalledDirty()
                         reload()
                         snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", sk.shownName(locale)) to {
                             showSkillAgentsSheet = sk.id
@@ -497,6 +498,7 @@ fun MarketItemScreen(
                 scope.launch {
                     runCatching {
                         activeHost.client.addSkill(SkillSource.Kettu(itemId))
+                        activeHost.marketplaceState.markInstalledDirty()
                         reload()
                         val keptId = CommunityIds.kept(itemId)
                         snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", title) to {
@@ -513,6 +515,7 @@ fun MarketItemScreen(
                 scope.launch {
                     runCatching {
                         val addedWf = activeHost.client.addCommunityWorkflow(itemId, approve = true)
+                        activeHost.marketplaceState.markInstalledDirty()
                         reload()
                         snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", addedWf.name) to {
                             onNavigate(AppRoute.WorkflowDetail(activeHost.id, addedWf.id))
@@ -615,6 +618,7 @@ fun MarketItemScreen(
                                             error = null
                                             runCatching {
                                                 activeHost.client.addCommunityWorkflow(itemId, approve = false)
+                                                activeHost.marketplaceState.markInstalledDirty()
                                                 reload()
                                                 app.showToast(KettuStrings.t("Workflow added"))
                                             }.onFailure { error = it.message }
@@ -1087,7 +1091,10 @@ fun MarketItemScreen(
             stage = stage,
             currentServers = settings.mcp,
             onStageChange = { installFlowStage = it },
-            onSettingsUpdated = { settings = it },
+            onSettingsUpdated = {
+                settings = it
+                activeHost.marketplaceState.markInstalledDirty()
+            },
             onDismiss = { installFlowStage = null },
             onTryInNewSession = { prompt ->
                 installFlowStage = null
@@ -1110,6 +1117,7 @@ fun MarketItemScreen(
             onInstalled = { updated ->
                 bundlePlan = null
                 settings = updated
+                activeHost.marketplaceState.markInstalledDirty()
                 app.showToast(KettuStrings.tf("%@ installed", ci.name))
                 scope.launch { reload() }
             },
@@ -1127,6 +1135,7 @@ fun MarketItemScreen(
             },
             onInstalled = { installed ->
                 pluginPlan = null
+                activeHost.marketplaceState.markInstalledDirty()
                 app.showToast(KettuStrings.t("Plugin installed"))
                 scope.launch { reload() }
                 onNavigate(AppRoute.PluginHome(activeHost.id, installed.id))
@@ -1178,6 +1187,7 @@ fun MarketItemScreen(
                                 if (it.id == skId) it.copy(agents = nextAgents) else it
                             }
                             settings = activeHost.client.setMarketSkills(updatedList)
+                            activeHost.marketplaceState.markInstalledDirty()
                             app.showToast(KettuStrings.t("Saved"))
                         }.onFailure { error = it.message }
                     }
