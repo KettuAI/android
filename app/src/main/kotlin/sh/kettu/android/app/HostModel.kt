@@ -825,6 +825,7 @@ class HostModel(
     internal var sessionsRevision: Long? = null
         private set
     private var hasLiveLists = false
+    private var hasLiveTasks = false
     private var lastListsSyncAtMs = 0L
     /** 最近一次收到远端全量刷新或列表类实时事件的时间戳（毫秒），独立于前台全量刷新保鲜窗口。 */
     private var lastLiveSignalAtMs = 0L
@@ -1366,6 +1367,7 @@ class HostModel(
                     browserTabsTracker.resetForConnectionChange()
                     sessionsRevision = null
                     hasLiveLists = false
+                    hasLiveTasks = false
                     lastListsSyncAtMs = 0L
                     lastLiveSignalAtMs = 0L
                     stayedOnlineSinceSync = false
@@ -1480,6 +1482,14 @@ class HostModel(
                     }
                     publishCache()
                     persistLists()
+                }
+                if (parsed is HostEventMessage.TaskChanged) {
+                    app?.requests?.onTaskChanged(id, parsed.task)
+                    app?.taskScreenState?.syncTaskSummary(TaskRef(id, parsed.task.id), parsed.task)
+                }
+                if (parsed is HostEventMessage.TaskRemoved) {
+                    app?.requests?.evictTask(id, parsed.taskId)
+                    app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
                     val eventRev = parsed.rev
@@ -1672,7 +1682,10 @@ class HostModel(
         fetched.noProject.onSuccess { hostCache.loadNoProject(it) }
         fetched.agents.onSuccess { hostCache.loadAgents(it) }
         fetched.options.onSuccess { hostCache.loadAgentOptions(it) }
-        fetched.tasks.onSuccess { hostCache.loadTasks(it) }
+        fetched.tasks.onSuccess {
+            hasLiveTasks = true
+            hostCache.loadTasks(it)
+        }
         fetched.bots.onSuccess {
             hostCache.loadBots(it)
             if (isOnline) {
@@ -1698,6 +1711,16 @@ class HostModel(
         lastLiveSignalAtMs = maxOf(lastLiveSignalAtMs, syncedAt)
         stayedOnlineSinceSync = isOnline
         publishCache()
+        if (fetched.tasks.isSuccess) {
+            val liveTasks = hostCache.tasks
+            app?.requests?.reconcileHostTasks(id, liveTasks)
+            app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
+        }
+        if (fetched.tasks.isSuccess || fetched.sessions.isSuccess) {
+            sessionModels.values.toList().forEach { model ->
+                runCatching { model.onHostTasksSynced() }
+            }
+        }
         persistLists()
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
@@ -1842,6 +1865,13 @@ class HostModel(
     }
 
     fun sessionSummary(sessionId: String): SessionSummary? = hostCache.summaries[sessionId]
+
+    /** Latest known workflow tasks keyed by task id (from live sync, live events, or offline cache). */
+    internal fun tasksById(): Map<String, TaskSummary> = hostCache.tasks
+
+    /** True once `tasks.list` has succeeded on this connection, making task absence authoritative. */
+    internal val hasAuthoritativeTasks: Boolean
+        get() = hasLiveTasks
 
     /** Whether the session's page is open, which shows it while the app is in front. */
     fun isShowing(sessionId: String): Boolean = sessionModels[sessionId]?.isOnScreen == true
