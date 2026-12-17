@@ -194,6 +194,7 @@ class KettuNotificationManager(
             LiveUpdatesController.ensureChannel(context)
         }
         KettuKeepAliveService.ensureChannel(context)
+        AppUpdateDownloadService.ensureChannel(context)
     }
 
     /**
@@ -866,6 +867,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         @Volatile
         var onLiveUpdateDismissed: ((key: String?) -> Unit)? = null
+
+        @Volatile
+        var onCancelUpdateDownload: (() -> Unit)? = null
+
+        @Volatile
+        var onRetryUpdateDownload: (() -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -881,6 +888,32 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (intent.action == KettuKeepAliveService.ACTION_STOP_BROADCAST) {
             KettuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(KettuKeepAliveService.NOTIFICATION_ID) }
+            return
+        }
+        if (intent.action == AppUpdateDownloadService.ACTION_CANCEL_BROADCAST) {
+            val hook = onCancelUpdateDownload
+            if (hook != null) {
+                hook.invoke()
+            } else {
+                val app = (context.applicationContext as? KettuApplication)?.appModel
+                if (app != null) {
+                    app.updater.cancelDownload()
+                } else {
+                    AppUpdateDownloadService.stopDownload(context)
+                    AppUpdateDownloadService.cancelResultNotification(context)
+                }
+            }
+            return
+        }
+        if (intent.action == AppUpdateDownloadService.ACTION_RETRY_BROADCAST) {
+            AppUpdateDownloadService.cancelResultNotification(context)
+            val hook = onRetryUpdateDownload
+            if (hook != null) {
+                hook.invoke()
+            } else {
+                val app = (context.applicationContext as? KettuApplication)?.appModel
+                app?.updater?.retryDownloadFromNotification()
+            }
             return
         }
         val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return
