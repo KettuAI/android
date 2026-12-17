@@ -66,6 +66,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.BatchPermissionTarget
@@ -119,7 +121,6 @@ import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.android.ui.requests.NeedItemMark
 import sh.kettu.android.ui.requests.formatCompactRelativeMs
 import sh.kettu.android.ui.requests.rememberGlobalWaitingEntries
-import sh.kettu.kit.client.sessionOutputs
 import sh.kettu.kit.client.task
 import sh.kettu.kit.model.BlockedReason
 import sh.kettu.kit.model.LastTurn
@@ -217,16 +218,12 @@ internal fun classifyOverviewBucket(
     }
 
     val session = node.session ?: return OverviewBucket.Stopped
-    val failed = session.status == SessionStatus.FAILED ||
-        session.endedReason == LastTurn.Reason.FAILED ||
-        session.endedReason == LastTurn.Reason.LIMIT ||
-        session.endedReason == LastTurn.Reason.CANCELLED
-    if (failed) return OverviewBucket.Stopped
+    if (session.isOverviewFailed()) return OverviewBucket.Stopped
 
     val hasDeliverable = !session.prs.isNullOrEmpty() || session.pr != null ||
         (outputs?.artifacts?.isNotEmpty() == true)
-    val planDone = session.plan != null && session.plan!!.total > 0 && session.plan!!.done >= session.plan!!.total
-    val recentlyActive = (nowMs - session.updatedAt.toLong()) <= 24 * 3600_000L
+    val planDone = session.isOverviewPlanDone()
+    val recentlyActive = (nowMs - session.updatedAt.toLong()) <= OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS
     return if (hasDeliverable || planDone || (session.endedReason == LastTurn.Reason.END_TURN && recentlyActive)) {
         OverviewBucket.Ready
     } else {
@@ -280,18 +277,17 @@ fun OverviewScreen(
     val expandedFlowCards = remember { mutableStateMapOf<String, Boolean>() }
     var selectedTimelineId by remember { mutableStateOf<String?>(null) }
 
-    val scopedHosts = remember(ui.hosts, ui.hostFilter) {
-        val chosen = ui.hostFilter?.let { id -> ui.hosts.firstOrNull { it.id == id } }
-        if (chosen != null) listOf(chosen) else ui.hosts
+    val (scopedHosts, effectiveHostFilter) = remember(ui.hosts, ui.hostFilter) {
+        resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }
     }
     val hostStates = scopedHosts.associate { it.id to it.state.collectAsState().value }
+    val outputsByHost = scopedHosts.associate { it.id to it.sessionOutputs.collectAsState().value }
     val answersByHost = scopedHosts.associate { it.id to it.answers.state.collectAsState().value }
     val multipleHosts = scopedHosts.size > 1
-    val showHostInInboxRows = ui.hostFilter == null && ui.hosts.size > 1
+    val showHostInInboxRows = effectiveHostFilter == null && ui.hosts.size > 1
 
-    val scopedWaitingEntries = remember(globalWaitingEntries, ui.hostFilter) {
-        val filter = ui.hostFilter
-        if (filter == null) globalWaitingEntries else globalWaitingEntries.filter { it.host.id == filter }
+    val scopedWaitingEntries = remember(globalWaitingEntries, effectiveHostFilter) {
+        scopeWaitingEntries(globalWaitingEntries, effectiveHostFilter)
     }
     val filteredWaitingEntries = remember(scopedWaitingEntries, inboxFilter) {
         filterInboxEntries(scopedWaitingEntries, inboxFilter)
@@ -332,50 +328,90 @@ fun OverviewScreen(
         }
     }
 
-    val allNodes = remember(scopedHosts, hostStates) {
-        scopedHosts.flatMap { host ->
-            val st = hostStates[host.id] ?: return@flatMap emptyList()
-            buildHostHomeTree(host, st)
-        }.sortedByDescending { it.updatedAt }
+    val scopedHostPairs = remember(scopedHosts, hostStates) {
+        scopedHosts.mapNotNull { host -> hostStates[host.id]?.let { host to it } }
+    }
+    val allNodes = remember(scopedHostPairs) {
+        buildOverviewNodes(scopedHostPairs)
+    }
+    val nextReadyExpiryMs = remember(allNodes, outputsByHost, nowMs) {
+        nextOverviewReadyExpiryMs(allNodes, outputsByHost, nowMs)
+    }
+    LaunchedEffect(nextReadyExpiryMs) {
+        val expiry = nextReadyExpiryMs ?: return@LaunchedEffect
+        while (true) {
+            val remaining = expiry - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                nowMs = System.currentTimeMillis()
+                break
+            }
+            delay(minOf(remaining, 30_000L))
+            val current = System.currentTimeMillis()
+            if (current >= expiry) {
+                nowMs = current
+                break
+            }
+        }
     }
 
-    // Concurrently fetch outputs/task views for the 24 most recent online nodes.
-    val outputsCache = remember { mutableStateMapOf<String, SessionOutputs>() }
+    // Concurrently fetch outputs/task views for the 24 most recent online nodes into the shared host cache.
     val taskViewCache = remember { mutableStateMapOf<String, TaskView>() }
-    val fetchSignature = remember(allNodes, refreshNonce) {
-        allNodes.take(24).joinToString("|") { "${it.id}:${it.updatedAt.toLong()}" }
+    var lastHandledRefreshNonce by remember { mutableStateOf(0) }
+    val onlineTargets = remember(allNodes) {
+        allNodes
+            .filter { it.hostState.linkVisual == HostLinkVisual.Online }
+            .take(OVERVIEW_OUTPUTS_PREFETCH_LIMIT)
+    }
+    val fetchSignature = remember(onlineTargets, refreshNonce) {
+        buildString {
+            append(refreshNonce)
+            for (node in onlineTargets) {
+                append('|')
+                append(node.stableListKey)
+                append(':')
+                append(node.updatedAt.toLong())
+                append(':')
+                append(node.hostState.connectionEpoch)
+            }
+        }
     }
     LaunchedEffect(fetchSignature) {
-        val targets = allNodes
-            .filter { it.hostState.linkVisual == HostLinkVisual.Online }
-            .take(24)
+        val forceRefresh = refreshNonce != lastHandledRefreshNonce
+        lastHandledRefreshNonce = refreshNonce
+        val limiter = Semaphore(OVERVIEW_OUTPUTS_CONCURRENCY)
         coroutineScope {
-            targets.map { node ->
+            onlineTargets.map { node ->
                 async {
-                    val s = node.session
-                    val t = node.task
-                    if (s != null) {
-                        runCatching { node.host.client.sessionOutputs(s.id) }
-                            .onSuccess { out ->
-                                outputsCache[node.id] = out
+                    limiter.withPermit {
+                        val s = node.session
+                        val t = node.task
+                        if (s != null) {
+                            val out = node.host.fetchSessionOutputsIfNeeded(
+                                sessionId = s.id,
+                                sessionUpdatedAt = s.updatedAt,
+                                force = forceRefresh,
+                                maxAgeMs = OVERVIEW_SCREEN_OUTPUTS_FRESH_MS,
+                            )
+                            if (out != null) {
                                 app.requests.recordLastAgentText(node.host.id, s.id, out.reply)
                             }
-                    } else if (t != null) {
-                        runCatching { node.host.client.task(t.id) }
-                            .onSuccess { taskViewCache[node.id] = it }
+                        } else if (t != null) {
+                            runCatching { node.host.client.task(t.id) }
+                                .onSuccess { taskViewCache[node.id] = it }
+                        }
                     }
                 }
             }.awaitAll()
         }
     }
 
-    val items = remember(allNodes, outputsCache.toMap(), taskViewCache.toMap()) {
+    val items = remember(allNodes, outputsByHost, taskViewCache.toMap(), nowMs) {
         allNodes.map { node ->
-            val out = outputsCache[node.id]
+            val out = sessionOutputsForNode(node, outputsByHost)
             val tv = taskViewCache[node.id]
             OverviewWorkItem(
                 node = node,
-                bucket = classifyOverviewBucket(node, out),
+                bucket = classifyOverviewBucket(node, out, nowMs),
                 outputs = out,
                 taskView = tv,
             )
@@ -443,7 +479,7 @@ fun OverviewScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             SecondaryTopBar(
                 title = KettuStrings.t("Overview"),
-                subtitle = if (ui.hostFilter != null) {
+                subtitle = if (effectiveHostFilter != null) {
                     scopedHosts.firstOrNull()?.let { hostStates[it.id]?.name }
                 } else {
                     null
@@ -897,15 +933,15 @@ private fun OverviewInboxContent(
                 }
             }
 
-            if (ready.isNotEmpty()) {
+            val uniqueReady = LazyListKeyUtils.deduplicateByKey(ready) { it.node.stableListKey }
+            if (uniqueReady.isNotEmpty()) {
                 item(key = "hdr_ready", contentType = "overview_section_header") {
                     KettuSectionHeader(
                         title = KettuStrings.t("Ready to deliver"),
-                        count = ready.size,
+                        count = uniqueReady.size,
                         modifier = Modifier.padding(horizontal = 0.dp),
                     )
                 }
-                val uniqueReady = LazyListKeyUtils.deduplicateByKey(ready) { it.node.stableListKey }
                 items(uniqueReady, key = { "ready/${it.node.stableListKey}" }, contentType = { "overview_work_card" }) { item ->
                     OverviewWorkCard(
                         item = item,
@@ -919,18 +955,18 @@ private fun OverviewInboxContent(
                 }
             }
 
-            if (running.isNotEmpty()) {
+            val uniqueRunning = LazyListKeyUtils.deduplicateByKey(running) { it.node.stableListKey }
+            if (uniqueRunning.isNotEmpty()) {
                 item(key = "fold_running", contentType = "overview_fold_row") {
                     OverviewFoldRow(
                         title = KettuStrings.t("Running"),
-                        count = running.size,
+                        count = uniqueRunning.size,
                         accent = colors.fox,
                         expanded = runningExpanded,
                         onClick = onToggleRunning,
                     )
                 }
                 if (runningExpanded) {
-                    val uniqueRunning = LazyListKeyUtils.deduplicateByKey(running) { it.node.stableListKey }
                     items(uniqueRunning, key = { "run/${it.node.stableListKey}" }, contentType = { "overview_work_card" }) { item ->
                         OverviewWorkCard(
                             item = item,
@@ -945,18 +981,18 @@ private fun OverviewInboxContent(
                 }
             }
 
-            if (stopped.isNotEmpty()) {
+            val uniqueStopped = LazyListKeyUtils.deduplicateByKey(stopped) { it.node.stableListKey }
+            if (uniqueStopped.isNotEmpty()) {
                 item(key = "fold_stopped", contentType = "overview_fold_row") {
                     OverviewFoldRow(
                         title = KettuStrings.t("Stopped"),
-                        count = stopped.size,
+                        count = uniqueStopped.size,
                         accent = colors.ink3,
                         expanded = stoppedExpanded,
                         onClick = onToggleStopped,
                     )
                 }
                 if (stoppedExpanded) {
-                    val uniqueStopped = LazyListKeyUtils.deduplicateByKey(stopped) { it.node.stableListKey }
                     items(uniqueStopped, key = { "stop/${it.node.stableListKey}" }, contentType = { "overview_work_card" }) { item ->
                         OverviewWorkCard(
                             item = item,
@@ -1971,20 +2007,33 @@ fun OverviewDetailScreen(
     }
 
     val hostState by host.state.collectAsState()
+    val hostOutputs by host.sessionOutputs.collectAsState()
     val node = remember(hostState, parentId) {
         buildHostHomeTree(host, hostState).firstOrNull { it.parentId == parentId }
     }
 
-    var outputs by remember { mutableStateOf<SessionOutputs?>(null) }
+    val outputs = node?.session?.id?.let { hostOutputs[it] }
     var taskView by remember { mutableStateOf<TaskView?>(null) }
 
-    LaunchedEffect(hostId, parentId, hostState.linkVisual) {
+    LaunchedEffect(hostId, parentId, hostState.linkVisual, hostState.connectionEpoch) {
         if (hostState.linkVisual != HostLinkVisual.Online) return@LaunchedEffect
         val target = buildHostHomeTree(host, hostState).firstOrNull { it.parentId == parentId } ?: return@LaunchedEffect
         if (target.session != null) {
-            runCatching { host.client.sessionOutputs(target.session.id) }.onSuccess { outputs = it }
+            host.fetchSessionOutputsIfNeeded(
+                sessionId = target.session.id,
+                sessionUpdatedAt = target.session.updatedAt,
+                force = true,
+            )
         } else if (target.task != null) {
             runCatching { host.client.task(target.task.id) }.onSuccess { taskView = it }
+        }
+    }
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
         }
     }
 
@@ -2003,10 +2052,10 @@ fun OverviewDetailScreen(
         return
     }
 
-    val item = remember(node, outputs, taskView) {
+    val item = remember(node, outputs, taskView, nowMs) {
         OverviewWorkItem(
             node = node,
-            bucket = classifyOverviewBucket(node, outputs),
+            bucket = classifyOverviewBucket(node, outputs, nowMs),
             outputs = outputs,
             taskView = taskView,
         )

@@ -462,6 +462,7 @@ class RequestStore(
         scope.launch {
             try {
                 val outputs = host.client.sessionOutputs(sessionId)
+                host.recordSessionOutputs(sessionId, outputs, stamp)
                 fetchedLastAgentStamp[key] = stamp
                 val reply = outputs.reply?.trim()?.takeIf { it.isNotEmpty() }
                 if (reply != null) {

@@ -7,15 +7,28 @@ import sh.kettu.android.app.NeedItem
 import sh.kettu.android.app.RequestStore
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.WaitingRequestEntry
-import sh.kettu.android.ui.home.hostHomeDerivedCache
+import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.LazyListKeyUtils
+import sh.kettu.android.ui.home.HomeNode
+import sh.kettu.android.ui.home.buildHostHomeTree
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.waitingEntrySummaryLine
+import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PermissionRisk
+import sh.kettu.kit.model.SessionOutputs
+import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
 import sh.kettu.kit.model.isBatchSelectablePermission
 import sh.kettu.kit.model.resolvePermissionRisk
+
+internal const val OVERVIEW_OUTPUTS_PREFETCH_LIMIT = 24
+internal const val OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS = 24 * 3600_000L
+internal const val OVERVIEW_OUTPUTS_CONCURRENCY = 4
+internal const val OVERVIEW_SCREEN_OUTPUTS_FRESH_MS = 15_000L
 
 /** Filter chips above Overview Inbox's Needs you list. */
 internal enum class InboxRequestFilter {
@@ -92,15 +105,154 @@ internal fun computeOverviewBadgeState(
     else -> OverviewBadgeState(count = 0, tone = OverviewBadgeTone.None)
 }
 
-/** Counts Ready-to-deliver items across all paired hosts using the per-host derived cache. */
+/**
+ * Resolves the effective hosts and effective filter id for [hostFilter].
+ * When [hostFilter] matches a paired host, returns only that host; when null or stale
+ * (e.g., after removing a computer), falls back consistently to all paired hosts and a null filter.
+ */
+internal fun <H> resolveScopedHosts(
+    hosts: List<H>,
+    hostFilter: String?,
+    idOf: (H) -> String,
+): Pair<List<H>, String?> {
+    if (hostFilter == null) return hosts to null
+    val chosen = hosts.firstOrNull { idOf(it) == hostFilter }
+    return if (chosen != null) listOf(chosen) to hostFilter else hosts to null
+}
+
+/** Filters global waiting entries to [effectiveHostFilter] and deduplicates by entry id. */
+internal fun scopeWaitingEntries(
+    entries: List<WaitingRequestEntry>,
+    effectiveHostFilter: String?,
+): List<WaitingRequestEntry> {
+    val scoped = if (effectiveHostFilter == null) {
+        entries
+    } else {
+        entries.filter { it.host.id == effectiveHostFilter }
+    }
+    return LazyListKeyUtils.deduplicateByKey(scoped) { it.id }
+}
+
+/**
+ * Builds the sorted, `stableListKey`-deduplicated list of top-level Overview nodes across
+ * [hosts], matching the exact node set rendered in [OverviewScreen].
+ */
+internal fun buildOverviewNodes(
+    hosts: List<Pair<HostModel, HostUiState>>,
+): List<HomeNode> {
+    val raw = hosts.flatMap { (host, state) ->
+        buildHostHomeTree(host, state)
+    }.sortedByDescending { it.updatedAt }
+    return LazyListKeyUtils.deduplicateByKey(raw) { it.stableListKey }
+}
+
+/** Resolves cached [SessionOutputs] for a session [HomeNode] from a per-host cache map. */
+internal fun sessionOutputsForNode(
+    node: HomeNode,
+    outputsByHost: Map<String, Map<String, SessionOutputs>>,
+): SessionOutputs? {
+    val sessionId = node.session?.id ?: return null
+    return outputsByHost[node.host.id]?.get(sessionId)
+}
+
+internal fun SessionSummary.isOverviewFailed(): Boolean =
+    status == SessionStatus.FAILED ||
+        endedReason == LastTurn.Reason.FAILED ||
+        endedReason == LastTurn.Reason.LIMIT ||
+        endedReason == LastTurn.Reason.CANCELLED
+
+internal fun SessionSummary.isOverviewPlanDone(): Boolean =
+    plan != null && plan!!.total > 0 && plan!!.done >= plan!!.total
+
+/**
+ * Counts unique Ready-to-deliver items across [hosts] using the exact same bucket rules,
+ * cached [SessionOutputs], timestamp [nowMs], and `stableListKey` deduplication as [OverviewScreen].
+ */
 internal fun computeOverviewReadyCount(
     hosts: List<Pair<HostModel, HostUiState>>,
-): Int {
-    var count = 0
-    for ((host, state) in hosts) {
-        count += hostHomeDerivedCache(host, state).overviewReadyCount
+    outputsByHost: Map<String, Map<String, SessionOutputs>> = emptyMap(),
+    nowMs: Long = System.currentTimeMillis(),
+): Int = computeOverviewReadyCountForNodes(
+    nodes = buildOverviewNodes(hosts),
+    outputsByHost = outputsByHost,
+    nowMs = nowMs,
+)
+
+/**
+ * Counts unique Ready-to-deliver items from [nodes] using [outputsByHost] and [nowMs],
+ * deduplicating by `stableListKey` to match the rendered Overview list.
+ */
+internal fun computeOverviewReadyCountForNodes(
+    nodes: List<HomeNode>,
+    outputsByHost: Map<String, Map<String, SessionOutputs>> = emptyMap(),
+    nowMs: Long = System.currentTimeMillis(),
+): Int = LazyListKeyUtils.deduplicateByKey(nodes) { it.stableListKey }.count { node ->
+    classifyOverviewBucket(
+        node = node,
+        outputs = sessionOutputsForNode(node, outputsByHost),
+        nowMs = nowMs,
+    ) == OverviewBucket.Ready
+}
+
+/**
+ * Returns true when [node] would fall into [OverviewBucket.Stopped] without [SessionOutputs],
+ * meaning non-empty `outputs.artifacts` can promote it to [OverviewBucket.Ready].
+ */
+internal fun needsOutputsForReadyClassification(
+    node: HomeNode,
+    nowMs: Long = System.currentTimeMillis(),
+): Boolean {
+    if (node.needsYou) return false
+    if (node.running || node.task?.status == TaskStatus.RUNNING) return false
+    if (node.task != null) return false
+    val session = node.session ?: return false
+    if (session.isOverviewFailed()) return false
+    if (!session.prs.isNullOrEmpty() || session.pr != null) return false
+    if (session.isOverviewPlanDone()) return false
+    val recentlyActive = (nowMs - session.updatedAt.toLong()) <= OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS
+    if (session.endedReason == LastTurn.Reason.END_TURN && recentlyActive) return false
+    return true
+}
+
+/**
+ * Selects the online session nodes within [OverviewScreen]'s top-[limit] window whose
+ * Ready-bucket status depends on `sessions.outputs` (artifacts).
+ */
+internal fun selectOverviewReadyOutputsCandidates(
+    nodes: List<HomeNode>,
+    nowMs: Long = System.currentTimeMillis(),
+    limit: Int = OVERVIEW_OUTPUTS_PREFETCH_LIMIT,
+): List<HomeNode> = nodes
+    .filter { it.hostState.linkVisual == HostLinkVisual.Online }
+    .take(limit)
+    .filter { needsOutputsForReadyClassification(it, nowMs) }
+
+/**
+ * Returns the earliest epoch timestamp (ms) at which any currently-Ready node in [nodes]
+ * drops out of [OverviewBucket.Ready] due to the 24-hour `END_TURN` recency window expiring,
+ * or null when no Ready node relies solely on that recency window.
+ */
+internal fun nextOverviewReadyExpiryMs(
+    nodes: List<HomeNode>,
+    outputsByHost: Map<String, Map<String, SessionOutputs>> = emptyMap(),
+    nowMs: Long = System.currentTimeMillis(),
+): Long? {
+    var earliest: Long? = null
+    for (node in nodes) {
+        if (node.needsYou || node.running || node.task != null) continue
+        val session = node.session ?: continue
+        if (session.endedReason != LastTurn.Reason.END_TURN) continue
+        if (session.isOverviewFailed()) continue
+        val outputs = sessionOutputsForNode(node, outputsByHost)
+        val hasDeliverable = !session.prs.isNullOrEmpty() || session.pr != null ||
+            (outputs?.artifacts?.isNotEmpty() == true)
+        if (hasDeliverable || session.isOverviewPlanDone()) continue
+        val expiryAt = session.updatedAt.toLong() + OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS + 1L
+        if (expiryAt > nowMs) {
+            earliest = if (earliest == null) expiryAt else minOf(earliest, expiryAt)
+        }
     }
-    return count
+    return earliest
 }
 
 /** Maps a waiting entry to its dedicated filter chip category, or null if shown only under All. */

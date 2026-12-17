@@ -141,8 +141,8 @@ import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.ComputerDot
 import sh.kettu.android.ui.main.pickerConnection
-import sh.kettu.android.ui.overview.OverviewBucket
-import sh.kettu.android.ui.overview.classifyOverviewBucket
+import sh.kettu.android.ui.overview.computeOverviewReadyCountForNodes
+import sh.kettu.android.ui.overview.nextOverviewReadyExpiryMs
 import sh.kettu.android.ui.projects.EditProjectSheet
 import sh.kettu.android.ui.projects.ImportSessionsSheet
 import sh.kettu.android.ui.projects.ProjectRemovalDialog
@@ -290,6 +290,7 @@ fun HomeScreen(
     val visibleHosts = remember(allHosts, filteredHost) {
         if (filteredHost != null) listOf(filteredHost) else allHosts
     }
+    val visibleOutputsByHost = visibleHosts.associate { it.id to it.sessionOutputs.collectAsState().value }
     val visiblePairs = visibleHosts.mapNotNull { h -> allHostStates[h.id]?.let { h to it } }
     val several = allHosts.size > 1 && filteredHost == null
     val isGrouped = several && appState.homeProjectLayout == HomeProjectLayout.COMPUTER
@@ -507,8 +508,37 @@ fun HomeScreen(
     val scopedHostIds = remember(visibleHosts) { visibleHosts.map { it.id }.toSet() }
     val runningNodes = remember(visibleNodes) { visibleNodes.filter { it.group == HomeGroup.Running } }
     val runningAgents = remember(runningNodes) { runningNodes.flatMap { it.runningAgents } }
-    val readyCount = remember(visibleNodes) {
-        visibleNodes.count { classifyOverviewBucket(it) == OverviewBucket.Ready }
+    val nextReadyExpiryMs = remember(visibleNodes, visibleOutputsByHost, nowMs) {
+        nextOverviewReadyExpiryMs(visibleNodes, visibleOutputsByHost, nowMs)
+    }
+    LaunchedEffect(visibleNodes) {
+        val current = System.currentTimeMillis()
+        if (abs(current - nowMs) >= 1_000L) {
+            nowMs = current
+        }
+    }
+    LaunchedEffect(nextReadyExpiryMs) {
+        val expiry = nextReadyExpiryMs ?: return@LaunchedEffect
+        while (true) {
+            val remaining = expiry - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                nowMs = System.currentTimeMillis()
+                break
+            }
+            delay(minOf(remaining, 30_000L))
+            val current = System.currentTimeMillis()
+            if (current >= expiry) {
+                nowMs = current
+                break
+            }
+        }
+    }
+    val readyCount = remember(visibleNodes, visibleOutputsByHost, nowMs) {
+        computeOverviewReadyCountForNodes(
+            nodes = visibleNodes,
+            outputsByHost = visibleOutputsByHost,
+            nowMs = nowMs,
+        )
     }
 
     val reachingPairs = remember(visiblePairs) {

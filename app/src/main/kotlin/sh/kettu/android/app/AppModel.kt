@@ -2566,6 +2566,7 @@ class AppModel(val context: Context) {
                     try {
                         val outputs = runCatching { host.client.sessionOutputs(sessionId) }.getOrNull()
                         if (outputs != null && hostModels[hostId] === host) {
+                            host.recordSessionOutputs(sessionId, outputs)
                             val prev = liveDigestsByKey[leadKey] ?: LiveSessionDigest()
                             liveDigestsByKey[leadKey] = prev.copy(
                                 planItems = outputs.plan.orEmpty(),
@@ -2589,6 +2590,7 @@ class AppModel(val context: Context) {
                     try {
                         val outputs = runCatching { host.client.sessionOutputs(sessionId) }.getOrNull()
                         if (outputs != null && hostModels[hostId] === host) {
+                            host.recordSessionOutputs(sessionId, outputs)
                             val summary = LiveUpdateMarkdown.summarize(outputs.reply, 200).takeIf { it.isNotBlank() }
                             val prev = liveDigestsByKey[leadKey] ?: LiveSessionDigest()
                             liveDigestsByKey[leadKey] = prev.copy(

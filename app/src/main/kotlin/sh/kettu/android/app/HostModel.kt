@@ -113,6 +113,7 @@ import sh.kettu.kit.client.readBotAvatar
 import sh.kettu.kit.client.restartToUpdate
 import sh.kettu.kit.client.retryPendingBotRequest
 import sh.kettu.kit.client.sendBotMain
+import sh.kettu.kit.client.sessionOutputs
 import sh.kettu.kit.client.setBotPaused
 import sh.kettu.kit.client.startBotChannelPairing
 import sh.kettu.kit.client.tasks
@@ -195,6 +196,7 @@ import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionDraft
+import sh.kettu.kit.model.SessionOutputs
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.ThreadEntry
@@ -796,6 +798,9 @@ class HostModel(
     internal var homeDerivedCache: Any? = null
     /** Retained per-host Marketplace UI state and fetched list caches across detail navigation. */
     internal val marketplaceState = MarketplaceStateHolder()
+    /** Shared per-host reactive cache of `sessions.outputs` for Overview, Home, and top-bar badges. */
+    internal val sessionOutputsCache = SessionOutputsCache(nowMs = nowMs)
+    val sessionOutputs: StateFlow<Map<String, SessionOutputs>> get() = sessionOutputsCache.outputs
     val remote: RemoteChannel? = channel as? RemoteChannel
     val client = HostClient(channel)
     val terminals = TerminalClient(channel)
@@ -963,6 +968,37 @@ class HostModel(
 
     val isOnline: Boolean
         get() = _state.value.linkVisual == HostLinkVisual.Online
+
+    /** Records externally fetched [SessionOutputs] into this host's shared reactive cache. */
+    internal fun recordSessionOutputs(
+        sessionId: String,
+        outputs: SessionOutputs,
+        sessionUpdatedAt: Double = _state.value.session(sessionId)?.updatedAt ?: Double.NaN,
+    ) {
+        sessionOutputsCache.put(sessionId, outputs, sessionUpdatedAt)
+    }
+
+    /**
+     * Ensures [SessionOutputs] for [sessionId] is loaded into [sessionOutputs] when online and stale
+     * (or when [force] is true), coalescing concurrent calls on this host's coroutine scope.
+     */
+    internal suspend fun fetchSessionOutputsIfNeeded(
+        sessionId: String,
+        sessionUpdatedAt: Double,
+        force: Boolean = false,
+        maxAgeMs: Long? = null,
+    ): SessionOutputs? {
+        if (!isOnline) return sessionOutputsCache.outputs.value[sessionId]
+        return sessionOutputsCache.fetchIfNeeded(
+            sessionId = sessionId,
+            sessionUpdatedAt = sessionUpdatedAt,
+            force = force,
+            maxAgeMs = maxAgeMs,
+            scope = scope,
+        ) {
+            client.sessionOutputs(sessionId)
+        }
+    }
 
     /** 本主机是否已完成至少一次远端在线列表同步（用于区分冷启动磁盘离线缓存与实时权威快照）。 */
     val hasLiveListsSnapshot: Boolean
@@ -1171,6 +1207,7 @@ class HostModel(
                     )
                 }
                 lastReportedShownIds = null
+                sessionOutputsCache.invalidateStamps()
                 botScreens.reconnected()
                 deviceListWatcher.reconnected()
                 clearUnreadForVisibleBots()
@@ -1374,6 +1411,7 @@ class HostModel(
                     shownSessionIds.clear()
                     lastReportedShownIds = null
                     sessionModels.clear()
+                    sessionOutputsCache.clear()
                     _state.update {
                         it.copy(
                             browserTabsBySession = emptyMap(),
@@ -1389,6 +1427,7 @@ class HostModel(
             }
             is ChannelMessage.Resync -> {
                 stayedOnlineSinceSync = false
+                sessionOutputsCache.invalidateStamps()
                 scheduleRefresh()
                 sessionModels.values.toList().forEach { model ->
                     runCatching { model.resync() }
@@ -1507,6 +1546,7 @@ class HostModel(
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
                     sessionModels.remove(parsed.sessionId)
+                    sessionOutputsCache.remove(parsed.sessionId)
                     browserTabsTracker.removeSession(parsed.sessionId)
                     _state.update { cur ->
                         cur.copy(
@@ -1654,6 +1694,7 @@ class HostModel(
                     )
                     if (!delta.full && delta.removed.isNotEmpty()) {
                         var shownChanged = false
+                        sessionOutputsCache.removeAll(delta.removed)
                         for (removedId in delta.removed) {
                             sessionModels.remove(removedId)
                             if (shownSessionIds.remove(removedId)) shownChanged = true
@@ -1661,6 +1702,9 @@ class HostModel(
                             app?.notifications?.cancelForSession(id, removedId)
                         }
                         if (shownChanged) syncShownSessions()
+                    }
+                    if (delta.full) {
+                        sessionOutputsCache.retainAll(hostCache.summaries.keys)
                     }
                     // Reset baseline on full=true (handles host restarts with smaller revisions and legacy rev=0).
                     sessionsRevision = if (delta.full) {
@@ -1671,6 +1715,7 @@ class HostModel(
                 }
                 is SessionsFetchResult.Legacy -> {
                     hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                    sessionOutputsCache.retainAll(hostCache.summaries.keys)
                     sessionsRevision = null
                 }
             }
@@ -2135,6 +2180,7 @@ class HostModel(
     fun commitDeleteSession(sessionId: String, token: Double) {
         val removed = hostCache.commitDelete(sessionId, at = token)
         if (removed.isEmpty()) return
+        sessionOutputsCache.removeAll(removed)
         for (sid in removed) {
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)
@@ -2151,6 +2197,7 @@ class HostModel(
     fun deleteSessionNow(sessionId: String): Double {
         val token = System.nanoTime().toDouble()
         val removed = hostCache.deleteNow(sessionId, at = token)
+        sessionOutputsCache.removeAll(removed)
         for (sid in removed) {
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)
@@ -2196,6 +2243,7 @@ class HostModel(
     /** Commits removal of a held workflow task once the dust sweep passes the row. */
     fun commitDeleteTask(taskId: String, token: Double) {
         val steps = hostCache.commitDeleteTask(taskId, at = token)
+        sessionOutputsCache.removeAll(steps)
         for (sid in steps) {
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)
@@ -2211,6 +2259,7 @@ class HostModel(
     fun deleteTaskNow(taskId: String): Double {
         val token = System.nanoTime().toDouble()
         val steps = hostCache.deleteTaskNow(taskId, at = token)
+        sessionOutputsCache.removeAll(steps)
         for (sid in steps) {
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)
