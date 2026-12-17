@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,7 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -62,6 +66,7 @@ import sh.kettu.android.ui.hosts.formatMemoryLayersList
 import sh.kettu.kit.client.applyPluginUpdate
 import sh.kettu.kit.client.checkPluginUpdates
 import sh.kettu.kit.client.commandsAndRoles
+import sh.kettu.kit.client.communityInstalled
 import sh.kettu.kit.client.declinePluginUpdate
 import sh.kettu.kit.client.pluginActionRun
 import sh.kettu.kit.client.pluginViewAction
@@ -82,6 +87,7 @@ import sh.kettu.kit.model.PluginNoticeKind
 import sh.kettu.kit.model.PluginPermission
 import sh.kettu.kit.model.PluginRisk
 import sh.kettu.kit.model.PluginSettingValue
+import sh.kettu.kit.model.PluginSource
 import sh.kettu.kit.model.PluginViewActionResult
 import sh.kettu.kit.model.PluginViewContent
 import sh.kettu.kit.model.PluginViewDecl
@@ -112,6 +118,8 @@ fun PluginHomeScreen(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmUninstall by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var communityUpdateVersion by remember(host.id, pluginId) { mutableStateOf<String?>(null) }
     var showToolAgentsSheet by remember { mutableStateOf(false) }
     val textDrafts = remember(plugin?.id, plugin?.values) {
         mutableStateMapOf<String, String>().apply {
@@ -161,38 +169,99 @@ fun PluginHomeScreen(
             subtitle = hostUi.name,
             onBack = onBack,
             trailing = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (current?.development == true) {
+                if (current != null) {
+                    val kettuListingId = (current.source as? PluginSource.Kettu)?.id
+                    Box {
                         MarketIconButton(
-                            icon = KettuIcon.Refresh,
+                            icon = KettuIcon.More,
                             enabled = !busy,
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    runCatching {
-                                        plugin = host.client.reloadPlugin(pluginId)
-                                        app.showToast(KettuStrings.t("Plugin reloaded"))
-                                    }.onFailure { error = it.message }
-                                    busy = false
-                                }
-                            },
+                            onClick = { showOverflowMenu = true },
                         )
-                    } else if (current != null) {
-                        MarketIconButton(
-                            icon = KettuIcon.Refresh,
-                            enabled = !busy,
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    runCatching {
-                                        val updated = host.client.checkPluginUpdates(pluginId)
-                                        plugin = updated.firstOrNull { it.id == pluginId } ?: plugin
-                                        app.showToast(KettuStrings.t("Checked plugin updates"))
-                                    }.onFailure { error = it.message }
-                                    busy = false
-                                }
-                            },
-                        )
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                            containerColor = colors.raised,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(KettuStrings.t("Check for updates"), color = colors.ink) },
+                                leadingIcon = { KettuIconView(KettuIcon.Refresh, size = 18.dp, tint = colors.ink2) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    busy = true
+                                    error = null
+                                    scope.launch {
+                                        runCatching {
+                                            val prevVersion = current.contents.version
+                                            val prevRevision = current.revision
+                                            val updatedList = host.client.checkPluginUpdates(pluginId)
+                                            val next = updatedList.firstOrNull { it.id == pluginId } ?: current
+                                            plugin = next
+                                            host.marketplaceState.markInstalledDirty()
+                                            var standingUpdate: String? = null
+                                            if (kettuListingId != null) {
+                                                val ci = runCatching {
+                                                    host.client.communityInstalled(refresh = true)
+                                                }.getOrNull()
+                                                if (ci != null) {
+                                                    host.marketplaceState.update { it.copy(communityInstalledState = ci) }
+                                                    standingUpdate = ci.standings[kettuListingId]
+                                                        ?.updateFrom(next.contents.version)
+                                                }
+                                            }
+                                            communityUpdateVersion = standingUpdate
+                                            val changed = next.contents.version != prevVersion ||
+                                                next.revision != prevRevision
+                                            val toastText = when {
+                                                next.held != null -> KettuStrings.t("Update available")
+                                                standingUpdate != null -> KettuStrings.tf("Update v%@ available", standingUpdate)
+                                                changed && !next.contents.version.isNullOrBlank() ->
+                                                    KettuStrings.tf("Updated \"%@\"", next.contents.shownTitle(locale))
+                                                changed -> KettuStrings.t("Updated")
+                                                else -> KettuStrings.t("Up to date")
+                                            }
+                                            app.showToast(toastText)
+                                        }.onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                            )
+                            if (current.development) {
+                                DropdownMenuItem(
+                                    text = { Text(KettuStrings.t("Reload"), color = colors.ink) },
+                                    leadingIcon = { KettuIconView(KettuIcon.Refresh, size = 18.dp, tint = colors.ink2) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        busy = true
+                                        scope.launch {
+                                            runCatching {
+                                                plugin = host.client.reloadPlugin(pluginId)
+                                                app.showToast(KettuStrings.t("Plugin reloaded"))
+                                            }.onFailure { error = it.message }
+                                            busy = false
+                                        }
+                                    },
+                                )
+                            }
+                            if (kettuListingId != null) {
+                                DropdownMenuItem(
+                                    text = { Text(KettuStrings.t("View in Discover"), color = colors.ink) },
+                                    leadingIcon = { KettuIconView(KettuIcon.Marketplace, size = 18.dp, tint = colors.ink2) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onNavigate(AppRoute.MarketItem(host.id, "community", kettuListingId))
+                                    },
+                                )
+                            }
+                            HorizontalDivider(color = colors.lineSubtle)
+                            DropdownMenuItem(
+                                text = { Text(KettuStrings.t("Uninstall"), color = colors.dangerStrong) },
+                                leadingIcon = { KettuIconView(KettuIcon.Trash, size = 18.dp, tint = colors.dangerStrong) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    confirmUninstall = true
+                                },
+                            )
+                        }
                     }
                 }
             },
@@ -272,6 +341,7 @@ fun PluginHomeScreen(
                                 scope.launch {
                                     runCatching {
                                         plugin = host.client.setPluginEnabled(current.id, on)
+                                        host.marketplaceState.markInstalledDirty()
                                     }.onFailure { error = it.message }
                                 }
                             },
@@ -303,6 +373,12 @@ fun PluginHomeScreen(
                     if (!current.updateError.isNullOrBlank()) {
                         Spacer(Modifier.height(8.dp))
                         MarketBanner(text = current.updateError!!, tone = "warn")
+                    } else if (communityUpdateVersion != null && current.held == null) {
+                        Spacer(Modifier.height(8.dp))
+                        MarketBanner(
+                            text = KettuStrings.tf("Update v%@ available", communityUpdateVersion!!),
+                            tone = "info",
+                        )
                     }
 
                     if (current.previous != null) {
@@ -366,6 +442,7 @@ fun PluginHomeScreen(
                                     scope.launch {
                                         runCatching {
                                             plugin = host.client.applyPluginUpdate(current.id)
+                                            host.marketplaceState.markInstalledDirty()
                                             app.showToast(KettuStrings.t("Plugin updated"))
                                         }.onFailure { error = it.message }
                                         busy = false
@@ -1082,6 +1159,7 @@ fun PluginHomeScreen(
                         scope.launch {
                             runCatching {
                                 host.client.uninstallPlugin(current.id)
+                                host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Plugin uninstalled"))
                                 onBack()
                             }.onFailure { error = it.message }

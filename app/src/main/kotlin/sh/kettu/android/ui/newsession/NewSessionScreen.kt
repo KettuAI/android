@@ -168,7 +168,6 @@ import sh.kettu.kit.client.gitStatus
 import sh.kettu.kit.client.kettuRoles
 import sh.kettu.kit.client.removeAttachment
 import sh.kettu.kit.client.searchMentions
-import sh.kettu.kit.client.setSessionProvider
 import sh.kettu.kit.client.star
 import sh.kettu.kit.client.starOpened
 import sh.kettu.kit.client.starState
@@ -792,6 +791,9 @@ fun NewSessionScreen(
 
     LaunchedEffect(form.composeKind, selectedHost?.id, effectiveAgentId) {
         form.errorText = null
+    }
+    LaunchedEffect(preparedState.error) {
+        preparedState.error?.let { form.errorText = it }
     }
     LaunchedEffect(form.composeKind) {
         if (form.composeKind == ComposeKind.Workflow && form.activeSheet in setOf(
@@ -2096,18 +2098,7 @@ private fun NewSessionModalSheets(
                                     )
                                 }
                             }
-                            val prepId = preparedState.preparedSessionId
-                            if (prepId != null) {
-                                scope.launch {
-                                    runCatching {
-                                        selectedHost.client.setSessionProvider(
-                                            sessionId = prepId,
-                                            provider = nextArg.viewOrNull,
-                                            sameProtocol = false,
-                                        )
-                                    }
-                                }
-                            }
+                            preparedController.setProvider(selectedHost, nextArg)
                         }
                     },
                     onSetOption = { optId, value ->

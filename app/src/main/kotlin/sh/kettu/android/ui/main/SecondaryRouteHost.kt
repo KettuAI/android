@@ -88,6 +88,7 @@ import sh.kettu.android.ui.marketplace.MarketSkillDetailScreen
 import sh.kettu.android.ui.marketplace.MarketYouScreen
 import sh.kettu.android.ui.marketplace.MarketplaceScreen
 import sh.kettu.android.ui.marketplace.McpServerDetailScreen
+import sh.kettu.android.ui.marketplace.ThemeHomeScreen
 import sh.kettu.android.ui.marketplace.PluginHomeScreen
 import sh.kettu.android.ui.marketplace.WorkflowDetailScreen
 import sh.kettu.android.ui.plugins.PluginPanelScreen
@@ -760,6 +761,19 @@ fun SecondaryRouteHost(
             } else {
                 HostMissingFallback(onBack = onBack)
             }
+        }
+
+        is AppRoute.InstalledThemeDetail -> {
+            val host = route.hostId?.let(::resolveHost)
+                ?: app.state.value.hosts.firstOrNull { it.isOnline }
+                ?: app.state.value.hosts.firstOrNull()
+            ThemeHomeScreen(
+                app = app,
+                host = host,
+                themeId = route.themeId,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
         }
 
         is AppRoute.McpServerDetail -> {

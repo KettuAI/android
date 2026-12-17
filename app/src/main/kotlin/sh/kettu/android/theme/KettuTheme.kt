@@ -317,6 +317,7 @@ fun KettuTheme(
         themeState.installed,
         themeState.activeSnapshot,
         themeState.brokenActiveTheme,
+        themeState.optionValuesByTheme,
         themeState.generation,
     ) {
         themeState.resolveTheme(isDark = isDark)

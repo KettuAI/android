@@ -107,6 +107,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.bots.BotPanelSection
@@ -140,8 +141,8 @@ import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.ComputerDot
 import sh.kettu.android.ui.main.pickerConnection
-import sh.kettu.android.ui.overview.OverviewBucket
-import sh.kettu.android.ui.overview.classifyOverviewBucket
+import sh.kettu.android.ui.overview.computeOverviewReadyCountForNodes
+import sh.kettu.android.ui.overview.nextOverviewReadyExpiryMs
 import sh.kettu.android.ui.projects.EditProjectSheet
 import sh.kettu.android.ui.projects.ImportSessionsSheet
 import sh.kettu.android.ui.projects.ProjectRemovalDialog
@@ -156,6 +157,7 @@ import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
 import sh.kettu.kit.model.HomeProjectStyle
 import sh.kettu.kit.model.HomeTreeProjectMeta
+import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
@@ -264,6 +266,7 @@ fun HomeScreen(
     app: AppModel,
     onNavigate: (AppRoute) -> Unit,
     hideGreeting: Boolean = false,
+    transparentBackground: Boolean = false,
     topHeaderContent: (@Composable () -> Unit)? = null,
 ) {
     @Suppress("UNUSED_VARIABLE")
@@ -287,6 +290,7 @@ fun HomeScreen(
     val visibleHosts = remember(allHosts, filteredHost) {
         if (filteredHost != null) listOf(filteredHost) else allHosts
     }
+    val visibleOutputsByHost = visibleHosts.associate { it.id to it.sessionOutputs.collectAsState().value }
     val visiblePairs = visibleHosts.mapNotNull { h -> allHostStates[h.id]?.let { h to it } }
     val several = allHosts.size > 1 && filteredHost == null
     val isGrouped = several && appState.homeProjectLayout == HomeProjectLayout.COMPUTER
@@ -504,8 +508,37 @@ fun HomeScreen(
     val scopedHostIds = remember(visibleHosts) { visibleHosts.map { it.id }.toSet() }
     val runningNodes = remember(visibleNodes) { visibleNodes.filter { it.group == HomeGroup.Running } }
     val runningAgents = remember(runningNodes) { runningNodes.flatMap { it.runningAgents } }
-    val readyCount = remember(visibleNodes) {
-        visibleNodes.count { classifyOverviewBucket(it) == OverviewBucket.Ready }
+    val nextReadyExpiryMs = remember(visibleNodes, visibleOutputsByHost, nowMs) {
+        nextOverviewReadyExpiryMs(visibleNodes, visibleOutputsByHost, nowMs)
+    }
+    LaunchedEffect(visibleNodes) {
+        val current = System.currentTimeMillis()
+        if (abs(current - nowMs) >= 1_000L) {
+            nowMs = current
+        }
+    }
+    LaunchedEffect(nextReadyExpiryMs) {
+        val expiry = nextReadyExpiryMs ?: return@LaunchedEffect
+        while (true) {
+            val remaining = expiry - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                nowMs = System.currentTimeMillis()
+                break
+            }
+            delay(minOf(remaining, 30_000L))
+            val current = System.currentTimeMillis()
+            if (current >= expiry) {
+                nowMs = current
+                break
+            }
+        }
+    }
+    val readyCount = remember(visibleNodes, visibleOutputsByHost, nowMs) {
+        computeOverviewReadyCountForNodes(
+            nodes = visibleNodes,
+            outputsByHost = visibleOutputsByHost,
+            nowMs = nowMs,
+        )
     }
 
     val reachingPairs = remember(visiblePairs) {
@@ -679,14 +712,20 @@ fun HomeScreen(
 
     val allowProjectDrag = appState.homeProjectSort == HomeProjectSort.CUSTOM
 
-    LazyColumn(
-        state = listState,
-        userScrollEnabled = reorderState.draggingItemKey == null,
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.app),
-        contentPadding = PaddingValues(top = topBarOverlayPad + 6.dp, bottom = bottomPad),
+            .then(if (transparentBackground) Modifier else Modifier.background(colors.app)),
     ) {
+        if (!transparentBackground) {
+            ThemeBackgroundLayer(region = KettuThemeBackgroundRegion.WINDOW)
+        }
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = reorderState.draggingItemKey == null,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = topBarOverlayPad + 6.dp, bottom = bottomPad),
+        ) {
         if (topHeaderContent != null) {
             item(key = "home_sidebar_sections", contentType = "home_sidebar_sections") {
                 topHeaderContent()
@@ -1088,6 +1127,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
 
     // Per-host picker when opening "Archived sessions" across multiple computers

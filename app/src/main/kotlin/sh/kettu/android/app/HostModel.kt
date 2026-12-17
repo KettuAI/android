@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.marketplace.MarketplaceStateHolder
 import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.BotScreens
 import sh.kettu.kit.client.HostClient
@@ -112,6 +113,7 @@ import sh.kettu.kit.client.readBotAvatar
 import sh.kettu.kit.client.restartToUpdate
 import sh.kettu.kit.client.retryPendingBotRequest
 import sh.kettu.kit.client.sendBotMain
+import sh.kettu.kit.client.sessionOutputs
 import sh.kettu.kit.client.setBotPaused
 import sh.kettu.kit.client.startBotChannelPairing
 import sh.kettu.kit.client.tasks
@@ -194,6 +196,7 @@ import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionDraft
+import sh.kettu.kit.model.SessionOutputs
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.ThreadEntry
@@ -793,6 +796,11 @@ class HostModel(
     /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */
     @Volatile
     internal var homeDerivedCache: Any? = null
+    /** Retained per-host Marketplace UI state and fetched list caches across detail navigation. */
+    internal val marketplaceState = MarketplaceStateHolder()
+    /** Shared per-host reactive cache of `sessions.outputs` for Overview, Home, and top-bar badges. */
+    internal val sessionOutputsCache = SessionOutputsCache(nowMs = nowMs)
+    val sessionOutputs: StateFlow<Map<String, SessionOutputs>> get() = sessionOutputsCache.outputs
     val remote: RemoteChannel? = channel as? RemoteChannel
     val client = HostClient(channel)
     val terminals = TerminalClient(channel)
@@ -822,6 +830,7 @@ class HostModel(
     internal var sessionsRevision: Long? = null
         private set
     private var hasLiveLists = false
+    private var hasLiveTasks = false
     private var lastListsSyncAtMs = 0L
     /** 最近一次收到远端全量刷新或列表类实时事件的时间戳（毫秒），独立于前台全量刷新保鲜窗口。 */
     private var lastLiveSignalAtMs = 0L
@@ -959,6 +968,37 @@ class HostModel(
 
     val isOnline: Boolean
         get() = _state.value.linkVisual == HostLinkVisual.Online
+
+    /** Records externally fetched [SessionOutputs] into this host's shared reactive cache. */
+    internal fun recordSessionOutputs(
+        sessionId: String,
+        outputs: SessionOutputs,
+        sessionUpdatedAt: Double = _state.value.session(sessionId)?.updatedAt ?: Double.NaN,
+    ) {
+        sessionOutputsCache.put(sessionId, outputs, sessionUpdatedAt)
+    }
+
+    /**
+     * Ensures [SessionOutputs] for [sessionId] is loaded into [sessionOutputs] when online and stale
+     * (or when [force] is true), coalescing concurrent calls on this host's coroutine scope.
+     */
+    internal suspend fun fetchSessionOutputsIfNeeded(
+        sessionId: String,
+        sessionUpdatedAt: Double,
+        force: Boolean = false,
+        maxAgeMs: Long? = null,
+    ): SessionOutputs? {
+        if (!isOnline) return sessionOutputsCache.outputs.value[sessionId]
+        return sessionOutputsCache.fetchIfNeeded(
+            sessionId = sessionId,
+            sessionUpdatedAt = sessionUpdatedAt,
+            force = force,
+            maxAgeMs = maxAgeMs,
+            scope = scope,
+        ) {
+            client.sessionOutputs(sessionId)
+        }
+    }
 
     /** 本主机是否已完成至少一次远端在线列表同步（用于区分冷启动磁盘离线缓存与实时权威快照）。 */
     val hasLiveListsSnapshot: Boolean
@@ -1167,6 +1207,7 @@ class HostModel(
                     )
                 }
                 lastReportedShownIds = null
+                sessionOutputsCache.invalidateStamps()
                 botScreens.reconnected()
                 deviceListWatcher.reconnected()
                 clearUnreadForVisibleBots()
@@ -1363,12 +1404,14 @@ class HostModel(
                     browserTabsTracker.resetForConnectionChange()
                     sessionsRevision = null
                     hasLiveLists = false
+                    hasLiveTasks = false
                     lastListsSyncAtMs = 0L
                     lastLiveSignalAtMs = 0L
                     stayedOnlineSinceSync = false
                     shownSessionIds.clear()
                     lastReportedShownIds = null
                     sessionModels.clear()
+                    sessionOutputsCache.clear()
                     _state.update {
                         it.copy(
                             browserTabsBySession = emptyMap(),
@@ -1384,6 +1427,7 @@ class HostModel(
             }
             is ChannelMessage.Resync -> {
                 stayedOnlineSinceSync = false
+                sessionOutputsCache.invalidateStamps()
                 scheduleRefresh()
                 sessionModels.values.toList().forEach { model ->
                     runCatching { model.resync() }
@@ -1424,6 +1468,7 @@ class HostModel(
                     is HostEventMessage.MarketConnectionChanged,
                     is HostEventMessage.ProvidersChanged,
                     is HostEventMessage.AgentProvidersChanged,
+                    is HostEventMessage.AgentInboxChanged,
                     is HostEventMessage.Other,
                     -> false
                 }
@@ -1446,6 +1491,18 @@ class HostModel(
                 if (parsed is HostEventMessage.BotTargetsChanged || parsed is HostEventMessage.BotHostOnline) {
                     scope.launch { refreshBotTargets() }
                 }
+                if (parsed is HostEventMessage.MarketConnectionChanged) {
+                    marketplaceState.applyConnectionChange(
+                        serverId = parsed.change.serverId,
+                        connection = parsed.change.connection,
+                    )
+                }
+                if (parsed is HostEventMessage.McpCheckChanged || parsed is HostEventMessage.McpToolsChanged) {
+                    marketplaceState.markInstalledDirty()
+                }
+                if (parsed is HostEventMessage.AgentInboxChanged) {
+                    app?.agentInbox?.receive(id, parsed.payload)
+                }
                 if (affectsLists) {
                     listEventRevision += 1L
                     if (isOnline) {
@@ -1461,9 +1518,21 @@ class HostModel(
                     } else {
                         parsed
                     }
+                    val preparedBefore = hostCache.prepared?.id
                     hostCache.apply(effectiveEvent)
+                    if (preparedBefore != null && hostCache.prepared == null) {
+                        preparedKey = null
+                    }
                     publishCache()
                     persistLists()
+                }
+                if (parsed is HostEventMessage.TaskChanged) {
+                    app?.requests?.onTaskChanged(id, parsed.task)
+                    app?.taskScreenState?.syncTaskSummary(TaskRef(id, parsed.task.id), parsed.task)
+                }
+                if (parsed is HostEventMessage.TaskRemoved) {
+                    app?.requests?.evictTask(id, parsed.taskId)
+                    app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
                     val eventRev = parsed.rev
@@ -1481,6 +1550,7 @@ class HostModel(
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
                     sessionModels.remove(parsed.sessionId)
+                    sessionOutputsCache.remove(parsed.sessionId)
                     browserTabsTracker.removeSession(parsed.sessionId)
                     _state.update { cur ->
                         cur.copy(
@@ -1521,6 +1591,7 @@ class HostModel(
                         ?.get("event")
                         ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                     if (otherEventName == "plugins.changed") {
+                        marketplaceState.markInstalledDirty()
                         scope.launch { refreshPluginRefs() }
                         scope.launch { refreshKettuCommands() }
                     }
@@ -1614,6 +1685,7 @@ class HostModel(
 
         // Replace only sections that succeeded; preserve existing data for any failed RPC.
         val keepPrepared = stayedOnlineSinceSync && isOnline
+        val preparedBefore = hostCache.prepared?.id
         fetched.sessions.onSuccess { result ->
             when (result) {
                 is SessionsFetchResult.Delta -> {
@@ -1626,6 +1698,7 @@ class HostModel(
                     )
                     if (!delta.full && delta.removed.isNotEmpty()) {
                         var shownChanged = false
+                        sessionOutputsCache.removeAll(delta.removed)
                         for (removedId in delta.removed) {
                             sessionModels.remove(removedId)
                             if (shownSessionIds.remove(removedId)) shownChanged = true
@@ -1633,6 +1706,9 @@ class HostModel(
                             app?.notifications?.cancelForSession(id, removedId)
                         }
                         if (shownChanged) syncShownSessions()
+                    }
+                    if (delta.full) {
+                        sessionOutputsCache.retainAll(hostCache.summaries.keys)
                     }
                     // Reset baseline on full=true (handles host restarts with smaller revisions and legacy rev=0).
                     sessionsRevision = if (delta.full) {
@@ -1643,15 +1719,22 @@ class HostModel(
                 }
                 is SessionsFetchResult.Legacy -> {
                     hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                    sessionOutputsCache.retainAll(hostCache.summaries.keys)
                     sessionsRevision = null
                 }
             }
+        }
+        if (preparedBefore != null && hostCache.prepared == null) {
+            preparedKey = null
         }
         fetched.projects.onSuccess { hostCache.loadProjects(it) }
         fetched.noProject.onSuccess { hostCache.loadNoProject(it) }
         fetched.agents.onSuccess { hostCache.loadAgents(it) }
         fetched.options.onSuccess { hostCache.loadAgentOptions(it) }
-        fetched.tasks.onSuccess { hostCache.loadTasks(it) }
+        fetched.tasks.onSuccess {
+            hasLiveTasks = true
+            hostCache.loadTasks(it)
+        }
         fetched.bots.onSuccess {
             hostCache.loadBots(it)
             if (isOnline) {
@@ -1677,7 +1760,18 @@ class HostModel(
         lastLiveSignalAtMs = maxOf(lastLiveSignalAtMs, syncedAt)
         stayedOnlineSinceSync = isOnline
         publishCache()
+        if (fetched.tasks.isSuccess) {
+            val liveTasks = hostCache.tasks
+            app?.requests?.reconcileHostTasks(id, liveTasks)
+            app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
+        }
+        if (fetched.tasks.isSuccess || fetched.sessions.isSuccess) {
+            sessionModels.values.toList().forEach { model ->
+                runCatching { model.onHostTasksSynced() }
+            }
+        }
         persistLists()
+        app?.agentInbox?.scheduleLoad(this)
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
 
@@ -1811,7 +1905,23 @@ class HostModel(
         }
     }
 
+    /** Clears local prepared tracking when the host drops or rejects [sessionId] with `not_found`. */
+    fun invalidatePrepared(sessionId: String) {
+        if (hostCache.prepared?.id == sessionId) {
+            hostCache.clearPrepared()
+            preparedKey = null
+            publishCache()
+        }
+    }
+
     fun sessionSummary(sessionId: String): SessionSummary? = hostCache.summaries[sessionId]
+
+    /** Latest known workflow tasks keyed by task id (from live sync, live events, or offline cache). */
+    internal fun tasksById(): Map<String, TaskSummary> = hostCache.tasks
+
+    /** True once `tasks.list` has succeeded on this connection, making task absence authoritative. */
+    internal val hasAuthoritativeTasks: Boolean
+        get() = hasLiveTasks
 
     /** Whether the session's page is open, which shows it while the app is in front. */
     fun isShowing(sessionId: String): Boolean = sessionModels[sessionId]?.isOnScreen == true
@@ -2075,6 +2185,7 @@ class HostModel(
     fun commitDeleteSession(sessionId: String, token: Double) {
         val removed = hostCache.commitDelete(sessionId, at = token)
         if (removed.isEmpty()) return
+        sessionOutputsCache.removeAll(removed)
         for (sid in removed) {
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)
@@ -2091,6 +2202,7 @@ class HostModel(
     fun deleteSessionNow(sessionId: String): Double {
         val token = System.nanoTime().toDouble()
         val removed = hostCache.deleteNow(sessionId, at = token)
+        sessionOutputsCache.removeAll(removed)
         for (sid in removed) {
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)
@@ -2136,6 +2248,7 @@ class HostModel(
     /** Commits removal of a held workflow task once the dust sweep passes the row. */
     fun commitDeleteTask(taskId: String, token: Double) {
         val steps = hostCache.commitDeleteTask(taskId, at = token)
+        sessionOutputsCache.removeAll(steps)
         for (sid in steps) {
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)
@@ -2151,6 +2264,7 @@ class HostModel(
     fun deleteTaskNow(taskId: String): Double {
         val token = System.nanoTime().toDouble()
         val steps = hostCache.deleteTaskNow(taskId, at = token)
+        sessionOutputsCache.removeAll(steps)
         for (sid in steps) {
             sessionModels.remove(sid)
             shownSessionIds.remove(sid)

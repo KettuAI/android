@@ -267,7 +267,11 @@ internal fun expandWaitingRequestEntries(
         val liveBotRequests = item.host.state.value.botRequests
         val waiting = snapshot.waitingRequestsFor(item.host.id, sid, sessionAnswers, liveBotRequests)
         val waitingSuggestions = open.suggestions
-            ?.filter { it.answer is WorkflowSuggestion.Answer.Waiting }
+            ?.filter {
+                it.purpose != WorkflowSuggestion.Purpose.UNKNOWN &&
+                    it.answer is WorkflowSuggestion.Answer.Waiting &&
+                    !sessionAnswers.hides(ThreadRequest.WorkflowProposal(it))
+            }
             .orEmpty()
         val requestSuggestionIds = waiting
             .filterIsInstance<ThreadRequest.WorkflowProposal>()
@@ -364,7 +368,10 @@ class RequestStore(
 
         fun suggestionFor(hostId: String, sessionId: String): WorkflowSuggestion? =
             asksByKey["$hostId/$sessionId"]?.suggestions
-                ?.firstOrNull { it.answer is WorkflowSuggestion.Answer.Waiting }
+                ?.firstOrNull {
+                    it.purpose != WorkflowSuggestion.Purpose.UNKNOWN &&
+                        it.answer is WorkflowSuggestion.Answer.Waiting
+                }
 
         fun askedAtFor(hostId: String, sessionId: String): Double? {
             val open = asksByKey["$hostId/$sessionId"] ?: return null
@@ -389,8 +396,14 @@ class RequestStore(
         ): Boolean {
             if (answers.hidden.isEmpty()) return false
             val open = asksByKey["$hostId/$sessionId"] ?: return false
-            if (open.suggestions?.any { it.answer is WorkflowSuggestion.Answer.Waiting } == true) return false
-            val raw = waitingRequests(open.entries.map { ThreadEntry.fromJson(it) }, botRequests)
+            val rawSuggestions = open.suggestions
+                .orEmpty()
+                .filter {
+                    it.purpose != WorkflowSuggestion.Purpose.UNKNOWN &&
+                        it.answer is WorkflowSuggestion.Answer.Waiting
+                }
+                .map { ThreadRequest.WorkflowProposal(it) }
+            val raw = waitingRequests(open.entries.map { ThreadEntry.fromJson(it) }, botRequests) + rawSuggestions
             return raw.isNotEmpty() && answers.showing(raw).isEmpty()
         }
     }
@@ -449,6 +462,7 @@ class RequestStore(
         scope.launch {
             try {
                 val outputs = host.client.sessionOutputs(sessionId)
+                host.recordSessionOutputs(sessionId, outputs, stamp)
                 fetchedLastAgentStamp[key] = stamp
                 val reply = outputs.reply?.trim()?.takeIf { it.isNotEmpty() }
                 if (reply != null) {
@@ -475,6 +489,57 @@ class RequestStore(
     fun invalidateSession(hostId: String, sessionId: String) {
         val key = "$hostId/$sessionId"
         fetchedAskStamp.remove(key)
+    }
+
+    /**
+     * Evicts or invalidates a cached [TaskView] when its live [TaskSummary] changes.
+     * Archiving a workflow on desktop does not bump `updatedAt`, so closed/archived tasks must
+     * be evicted immediately instead of remaining cached under the old stamp.
+     */
+    fun onTaskChanged(hostId: String, task: TaskSummary) {
+        val key = "$hostId/${task.id}"
+        if (!task.isActiveWorkflowTask || !task.needsYou) {
+            evictTask(hostId, task.id)
+        } else {
+            fetchedTaskStamp.remove(key)
+        }
+    }
+
+    /** Evicts a cached [TaskView] and its fetch stamp (e.g. when a task is archived, closed, or removed). */
+    fun evictTask(hostId: String, taskId: String) {
+        val key = "$hostId/$taskId"
+        fetchedTaskStamp.remove(key)
+        _state.update { cur ->
+            if (!cur.taskViewsByKey.containsKey(key)) cur
+            else cur.copy(taskViewsByKey = cur.taskViewsByKey - key)
+        }
+    }
+
+    /** Reconciles cached [TaskView] snapshots for [hostId] against an authoritative `tasks.list`. */
+    fun reconcileHostTasks(hostId: String, liveTasks: Map<String, TaskSummary>) {
+        val prefix = "$hostId/"
+        val staleKeys = HashSet<String>()
+        for (key in _state.value.taskViewsByKey.keys) {
+            if (!key.startsWith(prefix)) continue
+            val taskId = key.removePrefix(prefix)
+            val live = liveTasks[taskId]
+            if (live == null || !live.isActiveWorkflowTask || !live.needsYou) {
+                staleKeys.add(key)
+            }
+        }
+        for (key in fetchedTaskStamp.keys.toList()) {
+            if (!key.startsWith(prefix)) continue
+            val taskId = key.removePrefix(prefix)
+            val live = liveTasks[taskId]
+            if (live == null || !live.isActiveWorkflowTask || !live.needsYou) {
+                fetchedTaskStamp.remove(key)
+            }
+        }
+        if (staleKeys.isNotEmpty()) {
+            _state.update { cur ->
+                cur.copy(taskViewsByKey = cur.taskViewsByKey - staleKeys)
+            }
+        }
     }
 
     /** Fetches `sessions.requests` for waiting sessions that haven't been loaded at [updatedAt]. */
