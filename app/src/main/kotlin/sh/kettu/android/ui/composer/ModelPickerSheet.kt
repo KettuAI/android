@@ -2308,6 +2308,24 @@ private fun PickerSearchField(
 // PermissionModeSheet: Floating 1:1 iOS ModeMenu card
 // ============================================================================
 
+/** Short status hint shown beside a pending choice inside the permission mode sheet. */
+internal fun pendingConfigShortHint(pending: ConfigOption.Pending): String =
+    when (pending.wait) {
+        ConfigOption.PendingWait.RESTARTING -> KettuStrings.t("Switching…")
+        ConfigOption.PendingWait.BACKGROUND -> KettuStrings.t("Switches after background work")
+        ConfigOption.PendingWait.TURN -> KettuStrings.t("Switches after this turn")
+    }
+
+/** Full status sentence shown in the composer banner while a mode switch waits to apply. */
+internal fun pendingModeBannerMessage(pending: ConfigOption.Pending, modeName: String): String =
+    when (pending.wait) {
+        ConfigOption.PendingWait.RESTARTING -> KettuStrings.tf("Switching to %@…", modeName)
+        ConfigOption.PendingWait.BACKGROUND ->
+            KettuStrings.tf("Switches to %@ once background work ends.", modeName)
+        ConfigOption.PendingWait.TURN ->
+            KettuStrings.tf("Switches to %@ after this turn.", modeName)
+    }
+
 @Composable
 fun PermissionModeSheet(
     option: ConfigOption,
@@ -2323,6 +2341,10 @@ fun PermissionModeSheet(
     val haptics = rememberKettuHaptics()
     val choices = option.choices.orEmpty()
     val currentVal = (option.value as? ConfigValue.Text)?.value
+    val pending = option.pending
+    val pendingHint = remember(pending, KettuStrings.currentLocale) {
+        pending?.let(::pendingConfigShortHint)
+    }
     val plainChoices = remember(choices) { choices.filterNot { isFullAccessMode(it.value, it.name) } }
     val dangerChoices = remember(choices) { choices.filter { isFullAccessMode(it.value, it.name) } }
     val locked = option.idleOnly == true && running
@@ -2350,15 +2372,19 @@ fun PermissionModeSheet(
             )
             plainChoices.forEach { ch ->
                 val allowed = isAllowed?.invoke(ch.value) ?: true
+                val rowPendingHint = if (pending?.value == ch.value) pendingHint else null
                 PermissionModeRow(
                     choice = ch,
                     selected = currentVal == ch.value,
+                    pendingHint = rowPendingHint,
                     dangerous = false,
                     enabled = !locked && allowed,
                     ceilingLocked = !allowed,
                     onClick = {
                         haptics.segmentTick()
-                        onSelect(ch.value)
+                        if (pending?.value != ch.value) {
+                            onSelect(ch.value)
+                        }
                         dismissAnimated()
                     },
                 )
@@ -2373,15 +2399,19 @@ fun PermissionModeSheet(
                 }
                 dangerChoices.forEach { ch ->
                     val allowed = isAllowed?.invoke(ch.value) ?: true
+                    val rowPendingHint = if (pending?.value == ch.value) pendingHint else null
                     PermissionModeRow(
                         choice = ch,
                         selected = currentVal == ch.value,
+                        pendingHint = rowPendingHint,
                         dangerous = true,
                         enabled = !locked && allowed,
                         ceilingLocked = !allowed,
                         onClick = {
                             haptics.reject()
-                            onSelect(ch.value)
+                            if (pending?.value != ch.value) {
+                                onSelect(ch.value)
+                            }
                             dismissAnimated()
                         },
                     )
@@ -2433,6 +2463,7 @@ fun PermissionModeSheet(
 private fun PermissionModeRow(
     choice: ConfigOption.Choice,
     selected: Boolean,
+    pendingHint: String? = null,
     dangerous: Boolean,
     enabled: Boolean,
     ceilingLocked: Boolean = false,
@@ -2440,6 +2471,12 @@ private fun PermissionModeRow(
 ) {
     val colors = Palette.colors
     val fg = if (dangerous) colors.dangerStrong else colors.ink
+    val isPending = !pendingHint.isNullOrBlank()
+    val subtitle = when {
+        isPending && !choice.description.isNullOrBlank() -> "$pendingHint \u00B7 ${choice.description}"
+        isPending -> pendingHint
+        else -> choice.description
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     Row(
@@ -2475,13 +2512,13 @@ private fun PermissionModeRow(
                 text = choice.name,
                 style = KettuType.body.copy(
                     fontSize = 15.sp,
-                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    fontWeight = if (selected || isPending) FontWeight.Medium else FontWeight.Normal,
                 ),
                 color = fg,
             )
-            if (!choice.description.isNullOrBlank()) {
+            if (!subtitle.isNullOrBlank()) {
                 Text(
-                    text = choice.description!!,
+                    text = subtitle,
                     style = KettuType.facts.copy(fontSize = 12.5.sp),
                     color = if (dangerous) colors.dangerStrong.copy(alpha = 0.85f) else colors.ink3,
                 )
@@ -2500,6 +2537,13 @@ private fun PermissionModeRow(
                 size = 13.dp,
                 tint = colors.control,
                 modifier = Modifier.padding(top = 4.dp),
+            )
+        } else if (isPending) {
+            KettuIconView(
+                icon = KettuIcon.Clock,
+                size = 14.dp,
+                tint = if (dangerous) colors.dangerStrong else colors.control,
+                modifier = Modifier.padding(top = 3.dp),
             )
         }
     }

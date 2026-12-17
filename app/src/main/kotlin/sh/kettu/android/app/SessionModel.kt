@@ -2007,6 +2007,10 @@ class SessionModel(
     }
 
     fun setConfigOption(optionId: String, value: ConfigValue) {
+        val currentOption = _state.value.configOptions.firstOrNull { it.id == optionId }
+        if (currentOption != null && currentOption.matchesPending(value)) {
+            return
+        }
         val agentId = _state.value.sessionView?.agentId ?: _state.value.summary?.agentId
         val agentEntry = agentId?.let { id ->
             host.state.value.agentOptions.firstOrNull { it.agentId == id }
@@ -2042,7 +2046,9 @@ class SessionModel(
                         curPending.filter { (key, pendingVal) ->
                             if (key == optionId && pendingVal == value) return@filter false
                             val updatedOpt = nextConfig.firstOrNull { it.id == key }
-                            if (updatedOpt != null && updatedOpt.value == pendingVal) return@filter false
+                            if (updatedOpt != null && (updatedOpt.value == pendingVal || updatedOpt.matchesPending(pendingVal))) {
+                                return@filter false
+                            }
                             if (isModelSwitch && updatedOpt == null) return@filter false
                             true
                         }
@@ -2090,6 +2096,7 @@ class SessionModel(
                         }
                     }
                 }.onFailure { err ->
+                    if (err is CancellationException) throw err
                     _state.update { cur ->
                         val nextPending = if (cur.pendingConfigPicks[optionId] == value) {
                             cur.pendingConfigPicks - optionId
@@ -2098,7 +2105,7 @@ class SessionModel(
                         }
                         cur.copy(pendingConfigPicks = nextPending)
                     }
-                    host.reportActionError(err.message)
+                    host.reportActionError(failureWords(err, host.state.value.name))
                 }
             }
         }

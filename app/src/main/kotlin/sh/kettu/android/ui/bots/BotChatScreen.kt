@@ -137,6 +137,7 @@ import sh.kettu.android.ui.composer.ComposerFooterMetricsTier
 import sh.kettu.android.ui.composer.ComposerModeIconButton
 import sh.kettu.android.ui.composer.ComposerPlusButton
 import sh.kettu.android.ui.composer.HostSystemIconWithSignal
+import sh.kettu.android.ui.composer.ModeSwitchBanner
 import sh.kettu.android.ui.composer.PermissionModeSheet
 import sh.kettu.android.ui.composer.SessionInfoSheet
 import sh.kettu.android.ui.composer.SuggestionInlineOverlay
@@ -2242,6 +2243,11 @@ fun BotChatScreen(
                         modeOption = resolvedModeOption,
                         modePickerOpen = showModePicker,
                         onOpenModePicker = ::openModePicker,
+                        onCancelPendingMode = if (sessionModel != null && resolvedModeOption?.pending != null) {
+                            { sessionModel.setConfigOption(resolvedModeOption.id, resolvedModeOption.value) }
+                        } else {
+                            null
+                        },
                         modelLabel = activeModelLabel,
                         providerName = activeBotProviderName,
                         modelPickerOpen = showModelPicker,
@@ -3309,6 +3315,7 @@ private fun BotComposerBar(
     modeOption: ConfigOption?,
     modePickerOpen: Boolean,
     onOpenModePicker: () -> Unit,
+    onCancelPendingMode: (() -> Unit)? = null,
     modelLabel: String,
     providerName: String? = null,
     modelPickerOpen: Boolean,
@@ -3517,6 +3524,29 @@ private fun BotComposerBar(
                     },
                     onToggleSummarize = onToggleSummarizeSwitch,
                     onCancel = onCancelAgentSwitch,
+                )
+            }
+        }
+
+        // 3.6. Pending permission mode switch banner (matches Desktop ModeSwitchStrip)
+        val pendingMode = if (pendingSwitchAgentId == null) modeOption?.pending else null
+        AnimatedVisibility(
+            visible = pendingMode != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            if (pendingMode != null && modeOption != null) {
+                ModeSwitchBanner(
+                    pending = pendingMode,
+                    modeName = modeOption.pendingValueName ?: pendingMode.value,
+                    onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING && onCancelPendingMode != null) {
+                        {
+                            haptics.contextClick()
+                            onCancelPendingMode()
+                        }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -3737,6 +3767,8 @@ private fun BotComposerBar(
                     ComposerModeIconButton(
                         modeValue = modeValue,
                         modeName = modeName,
+                        pending = modeOption.pending,
+                        pendingModeName = modeOption.pendingValueName,
                         open = modePickerOpen,
                         enabled = isOnline,
                         onClick = onOpenModePicker,

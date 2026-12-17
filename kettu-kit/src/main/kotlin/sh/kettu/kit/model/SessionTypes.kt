@@ -1469,7 +1469,29 @@ data class ConfigOption(
     val idleOnly: Boolean? = null,
     /** Inherited value of a boolean switch when `value` is `"default"`; null until resolved. */
     val defaultValue: Boolean? = null,
+    /** Scheduled value change waiting on the current turn, background work, or process restart. */
+    val pending: Pending? = null,
 ) {
+    @Serializable(with = PendingConfigWaitSerializer::class)
+    enum class PendingWait(val rawValue: String) {
+        TURN("turn"),
+        BACKGROUND("background"),
+        RESTARTING("restarting");
+
+        companion object {
+            fun fromRaw(raw: String?): PendingWait {
+                val trimmed = raw?.trim()?.lowercase(Locale.ROOT) ?: return TURN
+                return entries.firstOrNull { it.rawValue == trimmed } ?: TURN
+            }
+        }
+    }
+
+    /** Target value scheduled on the host while waiting for the current turn, background work, or restart. */
+    @Serializable
+    data class Pending(
+        val value: String,
+        val wait: PendingWait = PendingWait.TURN,
+    )
     @Serializable(with = ConfigCategorySerializer::class)
     enum class Category(val rawValue: String) {
         MODE("mode"),
@@ -1579,6 +1601,18 @@ data class ConfigOption(
         is ConfigValue.Text -> !isBoolean && choices?.any { it.value == candidate.value } == true
     }
 
+    /** Human-readable display name for [choiceValue], falling back to the raw value. */
+    fun choiceName(choiceValue: String): String =
+        choices?.firstOrNull { it.value == choiceValue }?.name ?: choiceValue
+
+    /** Human-readable display name for the scheduled [pending] value, or null when none is pending. */
+    val pendingValueName: String?
+        get() = pending?.let { choiceName(it.value) }
+
+    /** True when [candidate] matches the host's currently scheduled [pending] value. */
+    fun matchesPending(candidate: ConfigValue): Boolean =
+        candidate is ConfigValue.Text && pending?.value == candidate.value
+
     /** Human-readable display name for the active value. */
     val valueName: String
         get() {
@@ -1587,7 +1621,7 @@ data class ConfigOption(
             }
             return when (value) {
                 is ConfigValue.Bool -> if (value.value) "On" else "Off"
-                is ConfigValue.Text -> choices?.firstOrNull { it.value == value.value }?.name ?: value.value
+                is ConfigValue.Text -> choiceName(value.value)
             }
         }
 
@@ -1653,6 +1687,13 @@ private object ConfigCategorySerializer : KSerializer<ConfigOption.Category> {
     override fun serialize(encoder: Encoder, value: ConfigOption.Category) = encoder.encodeString(value.rawValue)
     override fun deserialize(decoder: Decoder): ConfigOption.Category =
         ConfigOption.Category.fromRaw(decoder.decodeString())
+}
+
+private object PendingConfigWaitSerializer : KSerializer<ConfigOption.PendingWait> {
+    override val descriptor = PrimitiveSerialDescriptor("ConfigOptionPendingWait", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: ConfigOption.PendingWait) = encoder.encodeString(value.rawValue)
+    override fun deserialize(decoder: Decoder): ConfigOption.PendingWait =
+        ConfigOption.PendingWait.fromRaw(decoder.decodeString())
 }
 
 /** Returns all boolean toggle options rendered as switches in the model menu. */
@@ -1850,7 +1891,9 @@ fun List<ConfigOption>.showing(
                 resolveCrossSpeedPick(raw, picks)?.takeIf { raw.takes(it) }
             else -> null
         }
-        return if (resolvedPick != null) raw.copy(value = resolvedPick) else raw
+        if (resolvedPick == null) return raw
+        if (raw.matchesPending(resolvedPick)) return raw
+        return raw.copy(value = resolvedPick, pending = null)
     }
 
     val resolved = ArrayList<ConfigOption>(size + if (addedLevel != null) 1 else 0)

@@ -194,7 +194,7 @@ object KettuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(22294).apply {
+        HashMap<String, String>(22304).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -9566,9 +9566,14 @@ object KettuStrings {
         m["Switched to %@ · summarized"] = "已切换至 %@ · 已总结上下文"
         m["Switched to %@ on this %@."] = "已在这台 %2\$@ 上切换为 %1\$@。"
         m["Switched to compatibility video mode."] = "已切换至兼容视频传输模式。"
+        m["Switches after background work"] = "后台任务结束后切换"
+        m["Switches after this turn"] = "本轮结束后切换"
+        m["Switches to %@ after this turn."] = "本轮结束后将切换为%@。"
         m["Switches to %@ on next turn."] = "下一轮将切换至 %@。"
+        m["Switches to %@ once background work ends."] = "后台任务结束后将切换为%@。"
         m["Switching branches is disabled while the agent is running."] = "Agent 运行时无法切换分支。"
         m["Switching signs out of this account first. Delete account opens kettu.sh, where you can export your data."] = "切换账号会先退出当前账号。“删除账号”会打开 kettu.sh，你可以在那里导出数据。"
+        m["Switching to %@…"] = "正在切换为%@…"
         m["Switching…"] = "正在切换…"
         m["Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching."] = "检测到对称型 NAT（多个 STUN 返回不同外网端口映射），当前网络环境无法完成 P2P UDP 打洞。"
         m["Sync"] = "同步"
@@ -9597,14 +9602,14 @@ object KettuStrings {
         m["System confirmation on %@ failed."] = "%@ 上的系统确认未能完成。"
         m["System confirmation on %@ was cancelled."] = "%@ 上的系统确认已取消。"
         m["System default shell (e.g. /bin/zsh)"] = "系统默认 Shell（例如：/bin/zsh）"
+    }
+
+    private fun fillChunk37(m: MutableMap<String, String>) {
         m["System keychain unavailable on this host; SSH secrets are stored locally without OS encryption."] = "此电脑的系统钥匙串不可用；SSH 密钥将以非系统加密方式保存在本地。"
         m["System live updates permission"] = "系统实时更新权限"
         m["System permissions"] = "系统权限"
         m["System power"] = "整机功耗"
         m["System power %@"] = "整机功耗 %@"
-    }
-
-    private fun fillChunk37(m: MutableMap<String, String>) {
         m["System prompt"] = "系统提示"
         m["System prompt and tools"] = "System prompt 和工具"
         m["System SSH agent"] = "系统 SSH Agent"
@@ -9850,14 +9855,14 @@ object KettuStrings {
         m["The last time it can be sent back"] = "这是最后一次能退回"
         m["The last turn failed"] = "上一轮失败了"
         m["The Marketplace's community listings, and publishing your own"] = "市场里的社区内容，以及发布你自己的"
+    }
+
+    private fun fillChunk38(m: MutableMap<String, String>) {
         m["The MCP Registry couldn't be reached, so the catalog may be out of date."] = "无法连接 MCP Registry，目录可能不是最新的。"
         m["The memory changed after this write, so it stays as it is."] = "这次写入之后记忆又被改过，所以保持原样。"
         m["The merge is committed"] = "合并已提交"
         m["The message is over 20 MB with its attachments. Remove some to send."] = "这条消息连同附件超过 20 MB，请移除一些再发送。"
         m["The name is empty."] = "名字不能为空。"
-    }
-
-    private fun fillChunk38(m: MutableMap<String, String>) {
         m["The name its sessions and menus show, on every device."] = "它的会话和菜单在每台设备上显示的名字。"
         m["The new version asks for extra permissions"] = "新版本请求了额外权限"
         m["The next message reads about %@ tokens again at full price."] = "下一条消息会按全价重新读取约 %@ 个 token。"
@@ -10103,14 +10108,14 @@ object KettuStrings {
         m["This computer doesn't offer its mobile devices to this %@."] = "这台电脑没有把移动设备开放给这台 %@。"
         m["This computer ended the connection"] = "这台电脑断开了连接"
         m["This computer is no longer paired."] = "此电脑已取消配对。"
+    }
+
+    private fun fillChunk39(m: MutableMap<String, String>) {
         m["This computer is offline."] = "此电脑已离线。"
         m["This computer isn't connected to %@"] = "这台电脑没有连到 %@"
         m["This computer isn't signed in to the relay"] = "这台电脑没有登录中继"
         m["This computer’s name"] = "这台电脑的名字"
         m["This content could not be read."] = "无法读取这份内容。"
-    }
-
-    private fun fillChunk39(m: MutableMap<String, String>) {
         m["This copies the full conversation into a new session you control in this project."] = "这会将完整对话复制为该项目下由你直接控制的新会话。"
         m["This copy of Kettu has no bridge program"] = "这份 Kettu 没有桥接程序"
         m["This device"] = "这台设备"
@@ -10356,14 +10361,14 @@ object KettuStrings {
         m["Timeline"] = "时间线"
         m["Tip"] = "提示"
         m["Title"] = "标题"
+    }
+
+    private fun fillChunk40(m: MutableMap<String, String>) {
         m["Title (max 80 chars)"] = "标题（最多 80 字）"
         m["Title (optional — derived from instructions)"] = "标题（可选，默认根据指令生成）"
         m["TLS certificate pin (optional)"] = "TLS 证书指纹（可选）"
         m["TLS certificate verification failed. Provide the server's SPKI pin for self-signed certificates."] = "TLS 证书校验失败。若使用自签名证书，请填写服务器 SPKI 指纹。"
         m["to"] = "改为"
-    }
-
-    private fun fillChunk40(m: MutableMap<String, String>) {
         m["To"] = "发给"
         m["to (swarm)"] = "发给"
         m["to %@"] = "到 %@"
@@ -10609,14 +10614,14 @@ object KettuStrings {
         m["Unknown model"] = "未知模型"
         m["Unlimited"] = "无限制"
         m["Unlimited by default; caps unattended triggers only (your direct chats are never blocked)"] = "默认无限制；仅约束外部渠道、定时任务与 Webhook 等无人值守触发，你当面交代不受限"
+    }
+
+    private fun fillChunk41(m: MutableMap<String, String>) {
         m["Unlimited by default; counts working time only, not time waiting for you or a computer"] = "默认无限制；只算干活的时间，等你和等电脑不算"
         m["Unlimited by default; pauses unattended report wakeups after this many rounds"] = "默认无限制；设上限后超过轮次会暂停自动唤醒，等你说话后恢复"
         m["Unlimited by default; set a cap to queue extra jobs first come, first served"] = "默认无限制；设上限后超出的任务先到先排队"
         m["Unlist"] = "下架"
         m["Unlist %@"] = "下架 %@"
-    }
-
-    private fun fillChunk41(m: MutableMap<String, String>) {
         m["Unlist %@ from the Kettu Marketplace?"] = "把 %@ 从 Kettu 市场下架？"
         m["Unlist %@?"] = "下架 %@？"
         m["Unlist from Marketplace"] = "从市场下架"
@@ -10862,14 +10867,14 @@ object KettuStrings {
         m["Use this avatar"] = "使用此头像"
         m["use this project’s own settings"] = "用这个项目自己的设置"
         m["Use this relay"] = "使用这个中继"
+    }
+
+    private fun fillChunk42(m: MutableMap<String, String>) {
         m["Use this theme"] = "使用此主题"
         m["Use tool"] = "使用工具"
         m["Use your browser tab"] = "使用你的浏览器标签页"
         m["use your device"] = "使用你的设备"
         m["Use your own relay"] = "使用自建中继"
-    }
-
-    private fun fillChunk42(m: MutableMap<String, String>) {
         m["use your tab"] = "使用你的标签页"
         m["Use your tab %@"] = "使用你的标签页 %@"
         m["use your terminal"] = "使用你的终端"
@@ -11115,14 +11120,14 @@ object KettuStrings {
         m["Webhooks (%lld)"] = "Webhooks（%lld）"
         m["Website"] = "网站"
         m["WebView failed to load the page."] = "WebView 加载页面失败。"
+    }
+
+    private fun fillChunk43(m: MutableMap<String, String>) {
         m["WebView is unavailable on this device."] = "此设备上的 WebView 不可用。"
         m["Wednesdays at %@"] = "每周三 %@"
         m["Weekdays at %@"] = "每个工作日 %@"
         m["weekly"] = "每周"
         m["Weekly"] = "每周"
-    }
-
-    private fun fillChunk43(m: MutableMap<String, String>) {
         m["Weekly · %@"] = "每周 · %@"
         m["Weekly · Opus"] = "每周 · Opus"
         m["Weekly · Sonnet"] = "每周 · Sonnet"
@@ -11368,14 +11373,14 @@ object KettuStrings {
         m["You"] = "你"
         m["You › App lock, biometrics and approvals"] = "你 › 应用锁、生物识别与审批确认"
         m["You › Choose Kettu icon style"] = "你 › 选择 Kettu 图标样式"
+    }
+
+    private fun fillChunk44(m: MutableMap<String, String>) {
         m["You › English, 简体中文 or System"] = "你 › 简体中文、English 或跟随系统"
         m["You › Lock screen alerts and sound"] = "你 › 锁屏提醒与提示音"
         m["You › Offline cache and local copies"] = "你 › 离线缓存与本地副本"
         m["You › Relay, local mode and network"] = "你 › 中继、本地模式与网络"
         m["You › Report a problem and documentation"] = "你 › 报告问题与帮助文档"
-    }
-
-    private fun fillChunk44(m: MutableMap<String, String>) {
         m["You › Sign in, profile and plan"] = "你 › 登录、资料与套餐"
         m["You › Theme, dark mode and text size"] = "你 › 主题、深色模式与字号"
         m["You › Version, licenses and links"] = "你 › 版本、开源许可与链接"

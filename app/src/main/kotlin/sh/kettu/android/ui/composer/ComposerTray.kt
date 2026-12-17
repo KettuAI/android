@@ -960,6 +960,31 @@ fun ComposerTray(
             }
         }
 
+        // 4.1. Pending permission mode switch banner (matches Desktop ModeSwitchStrip)
+        val pendingMode = if (switchTargetId == null) modeOption?.pending else null
+        AnimatedVisibility(
+            visible = pendingMode != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            val activeModeOption = modeOption
+            if (pendingMode != null && activeModeOption != null) {
+                val targetModeName = activeModeOption.pendingValueName ?: pendingMode.value
+                ModeSwitchBanner(
+                    pending = pendingMode,
+                    modeName = targetModeName,
+                    onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING) {
+                        {
+                            haptics.contextClick()
+                            sessionModel.setConfigOption(activeModeOption.id, activeModeOption.value)
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+
         // 4.2. Leading `@<handle>` Bot handoff banner (regular sessions only)
         AnimatedVisibility(
             visible = leadingBotHandoff != null,
@@ -1451,6 +1476,8 @@ fun ComposerTray(
                     ComposerModeIconButton(
                         modeValue = modeValue,
                         modeName = modeName,
+                        pending = modeOption.pending,
+                        pendingModeName = modeOption.pendingValueName,
                         open = showModePicker,
                         enabled = !isArchived,
                         showShortLabel = true,
@@ -2719,6 +2746,8 @@ internal fun ComposerPlusButton(
 internal fun ComposerModeIconButton(
     modeValue: String,
     modeName: String,
+    pending: ConfigOption.Pending? = null,
+    pendingModeName: String? = null,
     open: Boolean = false,
     enabled: Boolean = true,
     showShortLabel: Boolean = false,
@@ -2726,10 +2755,16 @@ internal fun ComposerModeIconButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val dangerous = isFullAccessMode(modeValue, modeName)
-    val a11yLabel = KettuStrings.tf("Mode, %@", modeName)
-    val shortLabel = remember(modeValue, modeName, KettuStrings.currentLocale) {
-        compactModeLabel(modeName.ifBlank { modeValue })
+    val shownValue = pending?.value ?: modeValue
+    val shownName = pending?.let { pendingModeName?.takeIf { n -> n.isNotBlank() } ?: it.value } ?: modeName
+    val dangerous = isFullAccessMode(shownValue, shownName)
+    val a11yLabel = if (pending != null) {
+        pendingModeBannerMessage(pending, shownName)
+    } else {
+        KettuStrings.tf("Mode, %@", shownName)
+    }
+    val shortLabel = remember(shownValue, shownName, KettuStrings.currentLocale) {
+        compactModeLabel(shownName.ifBlank { shownValue })
     }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -2739,6 +2774,7 @@ internal fun ComposerModeIconButton(
         val bg = when {
             isPressed || open -> colors.hover
             dangerous -> colors.dangerTint
+            pending != null -> colors.hover
             else -> Color.Transparent
         }
         Box(
@@ -2772,7 +2808,7 @@ internal fun ComposerModeIconButton(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 KettuIconView(
-                    icon = permissionModeIcon(modeValue, modeName),
+                    icon = permissionModeIcon(shownValue, shownName),
                     size = 16.dp,
                     tint = tint,
                 )
@@ -2786,6 +2822,13 @@ internal fun ComposerModeIconButton(
                     maxLines = 1,
                     softWrap = false,
                 )
+                if (pending != null) {
+                    KettuIconView(
+                        icon = KettuIcon.Clock,
+                        size = 12.dp,
+                        tint = tint.copy(alpha = 0.8f),
+                    )
+                }
             }
         }
         return
@@ -2807,6 +2850,12 @@ internal fun ComposerModeIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
+        val iconBg = when {
+            isPressed || open -> colors.hover
+            pending != null && dangerous -> colors.dangerTint
+            pending != null -> colors.hover
+            else -> Color.Transparent
+        }
         Box(
             modifier = Modifier
                 .size(34.dp)
@@ -2816,14 +2865,24 @@ internal fun ComposerModeIconButton(
                     interactionSource = interactionSource,
                 )
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (isPressed || open) colors.hover else Color.Transparent),
+                .background(iconBg),
             contentAlignment = Alignment.Center,
         ) {
             KettuIconView(
-                icon = permissionModeIcon(modeValue, modeName),
+                icon = permissionModeIcon(shownValue, shownName),
                 size = 18.dp,
                 tint = if (dangerous) colors.dangerStrong else colors.ink,
             )
+            if (pending != null) {
+                KettuIconView(
+                    icon = KettuIcon.Clock,
+                    size = 10.dp,
+                    tint = if (dangerous) colors.dangerStrong else colors.control,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp),
+                )
+            }
         }
     }
 }
@@ -3218,6 +3277,53 @@ internal fun ModelComposerPill(
             }
         }
         KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.threadFaint)
+    }
+}
+
+@Composable
+internal fun ModeSwitchBanner(
+    pending: ConfigOption.Pending,
+    modeName: String,
+    onCancel: (() -> Unit)? = null,
+) {
+    val colors = Palette.colors
+    val dangerous = isFullAccessMode(pending.value, modeName)
+    val message = pendingModeBannerMessage(pending, modeName)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.card)
+            .border(0.5.dp, colors.line, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        KettuIconView(
+            icon = permissionModeIcon(pending.value, modeName),
+            size = 16.dp,
+            tint = if (dangerous) colors.dangerStrong else colors.iconInk,
+        )
+        Text(
+            text = message,
+            style = KettuType.facts,
+            color = colors.ink2,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (pending.wait != ConfigOption.PendingWait.RESTARTING && onCancel != null) {
+            Text(
+                text = KettuStrings.t("Cancel"),
+                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                color = colors.control,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onCancel)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
