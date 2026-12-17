@@ -337,6 +337,7 @@ class AppModel(val context: Context) {
     val updater = AppUpdateController(context)
     val fleetUpdates = FleetUpdateController(this)
     val requests = RequestStore(scope)
+    val agentInbox = AgentInboxStore(scope)
     val pairingRequests: PairingRequestsController = PairingRequestsController(
         scope = scope,
         hostsProvider = { hostModels.values.map { HostModelPairingHandle(it) } },
@@ -2086,6 +2087,7 @@ class AppModel(val context: Context) {
     fun removeHost(hostId: String) {
         pairingRequests.onHostDropped(hostId)
         requests.removeHost(hostId)
+        agentInbox.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingDrafts()

@@ -1468,6 +1468,7 @@ class HostModel(
                     is HostEventMessage.MarketConnectionChanged,
                     is HostEventMessage.ProvidersChanged,
                     is HostEventMessage.AgentProvidersChanged,
+                    is HostEventMessage.AgentInboxChanged,
                     is HostEventMessage.Other,
                     -> false
                 }
@@ -1498,6 +1499,9 @@ class HostModel(
                 }
                 if (parsed is HostEventMessage.McpCheckChanged || parsed is HostEventMessage.McpToolsChanged) {
                     marketplaceState.markInstalledDirty()
+                }
+                if (parsed is HostEventMessage.AgentInboxChanged) {
+                    app?.agentInbox?.receive(id, parsed.payload)
                 }
                 if (affectsLists) {
                     listEventRevision += 1L
@@ -1767,6 +1771,7 @@ class HostModel(
             }
         }
         persistLists()
+        app?.agentInbox?.scheduleLoad(this)
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
 

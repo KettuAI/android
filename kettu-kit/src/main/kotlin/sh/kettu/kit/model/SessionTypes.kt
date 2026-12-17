@@ -1017,6 +1017,8 @@ data class SessionSummary(
     val cache: PromptCache? = null,
     /** Lightweight Swarm badge summary when this session coordinates a Swarm; null otherwise. */
     val swarm: SwarmBadgeSummary? = null,
+    /** Whether this session was interrupted by a host restart, update, or crash and can be resumed. */
+    val interrupted: Boolean? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
@@ -3782,6 +3784,8 @@ sealed class HostEventMessage {
     data object ProvidersChanged : HostEventMessage()
     /** One agent's model provider bindings or default selection changed (`agentProviders.changed`). */
     data class AgentProvidersChanged(val agentId: String) : HostEventMessage()
+    /** Non-blocking Agent inbox item created, updated, removed, or all marked read (`agentInbox.changed`). */
+    data class AgentInboxChanged(val payload: AgentInboxChangedPayload) : HostEventMessage()
     data class Other(val type: String, val json: JsonElement?) : HostEventMessage()
 
     companion object {
@@ -3888,6 +3892,12 @@ sealed class HostEventMessage {
                 }
                 "providers.changed" -> ProvidersChanged
                 "agentProviders.changed" -> AgentProvidersChanged(agentId = obj.str("agentId") ?: "")
+                "agentInbox.changed" -> {
+                    val payload = obj?.let {
+                        runCatching { ModelJson.decodeFromJsonElement<AgentInboxChangedPayload>(it) }.getOrNull()
+                    }
+                    if (payload != null) AgentInboxChanged(payload) else Other(type, json)
+                }
                 else -> Other(type, json)
             }
         }

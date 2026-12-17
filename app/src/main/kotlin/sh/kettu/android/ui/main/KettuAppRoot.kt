@@ -66,7 +66,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,13 +100,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import sh.kettu.android.app.AppModel
@@ -167,17 +161,12 @@ import sh.kettu.android.ui.live.ComputerLiveScreen
 import sh.kettu.android.ui.live.SurfaceInitialFocus
 import sh.kettu.android.ui.live.SurfacesPanelScreen
 import sh.kettu.android.ui.newsession.NewSessionScreen
-import sh.kettu.android.ui.overview.OVERVIEW_OUTPUTS_CONCURRENCY
 import sh.kettu.android.ui.overview.OverviewDetailScreen
 import sh.kettu.android.ui.overview.OverviewScreen
-import sh.kettu.android.ui.overview.OverviewBadgeTone
-import sh.kettu.android.ui.overview.buildOverviewNodes
-import sh.kettu.android.ui.overview.computeOverviewBadgeState
-import sh.kettu.android.ui.overview.computeOverviewReadyCountForNodes
-import sh.kettu.android.ui.overview.nextOverviewReadyExpiryMs
+import sh.kettu.android.ui.overview.computeOverviewBlockingBadgeState
+import sh.kettu.android.ui.overview.countOverviewBlockingEntries
 import sh.kettu.android.ui.overview.resolveScopedHosts
 import sh.kettu.android.ui.overview.scopeWaitingEntries
-import sh.kettu.android.ui.overview.selectOverviewReadyOutputsCandidates
 import sh.kettu.android.ui.requests.FloatingRequestBar
 import sh.kettu.android.ui.requests.RequestSheetHost
 import sh.kettu.android.ui.requests.RequestStoreObserver
@@ -1181,86 +1170,22 @@ private fun OverviewGlassActionButton(
     touchSize: Dp = 48.dp,
     iconSize: Dp = 18.dp,
 ) {
-    val colors = Palette.colors
     val hostFilter by app.state.collectSliceAsState { it.hostFilter }
-    val (scopedHosts, effectiveHostFilter) = remember(hosts, hostFilter) {
+    val (_, effectiveHostFilter) = remember(hosts, hostFilter) {
         resolveScopedHosts(hosts, hostFilter) { it.id }
     }
-    val hostPairs = scopedHosts.map { it to it.state.collectAsState().value }
-    val outputsByHost = scopedHosts.associate { it.id to it.sessionOutputs.collectAsState().value }
     val (globalWaitingEntries, _) = rememberGlobalWaitingEntries(app)
     val scopedWaitingEntries = remember(globalWaitingEntries, effectiveHostFilter) {
         scopeWaitingEntries(globalWaitingEntries, effectiveHostFilter)
     }
-    val overviewNodes = remember(hostPairs) { buildOverviewNodes(hostPairs) }
-
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(overviewNodes) {
-        val current = System.currentTimeMillis()
-        if (abs(current - nowMs) >= 1_000L) {
-            nowMs = current
-        }
+    // Strictly blocking-only orange attention badge: non-blocking deliveries, agentInbox
+    // messages, ready items, and unattended failures never inflate or trigger the badge.
+    val blockingCount = remember(scopedWaitingEntries) {
+        countOverviewBlockingEntries(scopedWaitingEntries)
     }
-    val nextExpiryMs = remember(overviewNodes, outputsByHost, nowMs) {
-        nextOverviewReadyExpiryMs(overviewNodes, outputsByHost, nowMs)
+    val badge = remember(blockingCount) {
+        computeOverviewBlockingBadgeState(blockingCount)
     }
-    LaunchedEffect(nextExpiryMs) {
-        val expiry = nextExpiryMs ?: return@LaunchedEffect
-        while (true) {
-            val remaining = expiry - System.currentTimeMillis()
-            if (remaining <= 0L) {
-                nowMs = System.currentTimeMillis()
-                break
-            }
-            delay(minOf(remaining, 30_000L))
-            val current = System.currentTimeMillis()
-            if (current >= expiry) {
-                nowMs = current
-                break
-            }
-        }
-    }
-
-    val outputCandidates = remember(overviewNodes, nowMs) {
-        selectOverviewReadyOutputsCandidates(overviewNodes, nowMs)
-    }
-    val prefetchSignature = remember(outputCandidates) {
-        outputCandidates.joinToString("|") {
-            "${it.stableListKey}:${it.updatedAt.toLong()}:${it.hostState.connectionEpoch}"
-        }
-    }
-    LaunchedEffect(prefetchSignature) {
-        if (outputCandidates.isEmpty()) return@LaunchedEffect
-        val limiter = Semaphore(OVERVIEW_OUTPUTS_CONCURRENCY)
-        coroutineScope {
-            outputCandidates.map { node ->
-                async {
-                    limiter.withPermit {
-                        val s = node.session ?: return@withPermit
-                        node.host.fetchSessionOutputsIfNeeded(
-                            sessionId = s.id,
-                            sessionUpdatedAt = s.updatedAt,
-                        )
-                    }
-                }
-            }.awaitAll()
-        }
-    }
-
-    val readyCount = remember(overviewNodes, outputsByHost, nowMs) {
-        computeOverviewReadyCountForNodes(
-            nodes = overviewNodes,
-            outputsByHost = outputsByHost,
-            nowMs = nowMs,
-        )
-    }
-    val badge = remember(scopedWaitingEntries.size, readyCount) {
-        computeOverviewBadgeState(
-            waitingRequestCount = scopedWaitingEntries.size,
-            readyItemCount = readyCount,
-        )
-    }
-    val readyBg = if (colors.isDark) colors.raised else Color(0xFFE4E4E7)
     KettuGlassIconButton(
         icon = KettuIcon.Overview,
         contentDescription = KettuStrings.t("Overview"),
@@ -1269,8 +1194,6 @@ private fun OverviewGlassActionButton(
         touchSize = touchSize,
         iconSize = iconSize,
         badgeCount = if (badge.visible) badge.count else 0,
-        badgeContainerColor = if (badge.tone == OverviewBadgeTone.Ready) readyBg else Color.Unspecified,
-        badgeContentColor = if (badge.tone == OverviewBadgeTone.Ready) colors.ink2 else Color.Unspecified,
     )
 }
 
@@ -1658,7 +1581,7 @@ private fun TabletMainShell(
             val botName = app.hostById(detailRoute.hostId)?.state?.value?.bot(detailRoute.botId)?.name
             TabletColumn3Context.Bot(hostId = detailRoute.hostId, botId = detailRoute.botId, name = botName)
         }
-        is AppRoute.Overview -> TabletColumn3Context.Overview
+        is AppRoute.Overview -> TabletColumn3Context.None
         else -> TabletColumn3Context.None
     }
 
