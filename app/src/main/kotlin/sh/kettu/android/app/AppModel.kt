@@ -334,7 +334,10 @@ class AppModel(val context: Context) {
         onActiveHeartbeatCheck = { refreshActiveHostsForLiveUpdates() },
     )
     val crashReports = CrashReports(context)
-    val updater = AppUpdateController(context)
+    val updater = AppUpdateController(
+        context = context,
+        isAppInForeground = { !inBackground },
+    )
     val fleetUpdates = FleetUpdateController(this)
     val requests = RequestStore(scope)
     val agentInbox = AgentInboxStore(scope)
@@ -1765,6 +1768,12 @@ class AppModel(val context: Context) {
                 cancelPendingOAuth()
             }
         }
+    }
+
+    /** Handles taps on in-app update progress or completion notifications. */
+    fun openAppUpdateFromNotification(autoLaunchInstaller: Boolean = false) {
+        inBackground = false
+        updater.onNotificationOpened(autoLaunchInstaller = autoLaunchInstaller)
     }
 
     /**
