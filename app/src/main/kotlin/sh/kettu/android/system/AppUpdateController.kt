@@ -1,12 +1,8 @@
 package sh.kettu.android.system
 
 import android.content.Context
-import android.content.Intent
 import android.content.SharedPreferences
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CancellationException
@@ -1206,40 +1202,27 @@ class AppUpdateController internal constructor(
             )
 
         private fun canRequestPackageInstalls(context: Context): Boolean =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.packageManager.canRequestPackageInstalls()
-            } else {
-                true
-            }
+            ApkInstaller.canRequestPackageInstalls(context)
 
         private fun startInstallPermissionSettings(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            val intent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { context.startActivity(intent) }
+            ApkInstaller.openInstallPermissionSettings(context)
         }
 
-        private fun startPackageInstaller(context: Context, apkFile: File): Result<Unit> {
-            val uri = runCatching {
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-            }.getOrElse { err ->
-                return Result.failure(
-                    IllegalStateException(
-                        err.message ?: if (KettuStrings.isChinese()) "无法准备安装包。" else "Unable to prepare installer.",
-                        err,
-                    ),
+        private fun startPackageInstaller(context: Context, apkFile: File): Result<Unit> =
+            when (
+                val result = ApkInstaller.launchSystemInstaller(
+                    context = context,
+                    apkFile = apkFile,
+                    allowedRoots = listOf(context.cacheDir),
+                    displayName = apkFile.name,
+                    mimeType = ApkInstaller.APK_MIME_TYPE,
+                    requireApkArchive = false,
+                )
+            ) {
+                ApkLaunchResult.Launched -> Result.success(Unit)
+                is ApkLaunchResult.Failure -> Result.failure(
+                    IllegalStateException(result.message, result.cause),
                 )
             }
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            return runCatching {
-                context.startActivity(intent)
-            }
-        }
     }
 }

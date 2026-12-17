@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.BuildConfig
 import sh.kettu.android.system.AndroidSecureStore
+import sh.kettu.android.system.ApkInstallController
 import sh.kettu.android.system.AppIconSwitcher
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppShortcutsController
@@ -337,6 +338,10 @@ class AppModel(val context: Context) {
     val updater = AppUpdateController(
         context = context,
         isAppInForeground = { !inBackground },
+    )
+    val apkInstaller = ApkInstallController(
+        context = context,
+        scope = scope,
     )
     val fleetUpdates = FleetUpdateController(this)
     val requests = RequestStore(scope)
@@ -1760,6 +1765,7 @@ class AppModel(val context: Context) {
         KettuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
+        apkInstaller.onActivityResumed()
         val pending = pendingOAuthCallback ?: return
         oauthResumeCancelJob?.cancel()
         oauthResumeCancelJob = scope.launch {
