@@ -8,7 +8,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.ui.composer.formatAttachmentBatchError
@@ -259,9 +261,43 @@ class BotComposerController(
     private val scope = CoroutineScope(SupervisorJob() + host.dispatcher)
     private val _state = MutableStateFlow(BotPreSessionState())
     val state: StateFlow<BotPreSessionState> = _state.asStateFlow()
+    private val uploadHandoffLock = Any()
+    private var uploadHandoffSessionId: String? = null
 
     fun updateDraft(text: String) {
         _state.update { it.copy(draft = text) }
+    }
+
+    /**
+     * Moves any pre-session draft text and uploaded attachments into [sessionModel], clearing
+     * them from pre-session state so [dispose] will not delete transferred attachments on the
+     * host. When [armUploadHandoff] is true and pre-session uploads are still in flight, those
+     * completions are forwarded directly to [sessionModel] once they finish.
+     */
+    fun migrateDraftTo(sessionModel: SessionModel, armUploadHandoff: Boolean = false) {
+        val pending = synchronized(uploadHandoffLock) {
+            val snapshot = _state.getAndUpdate { cur ->
+                if (cur.draft.isEmpty() && cur.attachments.isEmpty()) {
+                    cur
+                } else {
+                    cur.copy(
+                        draft = "",
+                        attachments = emptyList(),
+                        attachmentErrors = emptyList(),
+                    )
+                }
+            }
+            if (armUploadHandoff && snapshot.uploading > 0) {
+                uploadHandoffSessionId = sessionModel.ref.sessionId
+            }
+            snapshot
+        }
+        if (pending.draft.isNotEmpty() || pending.attachments.isNotEmpty()) {
+            sessionModel.adoptPreSessionDraft(
+                text = pending.draft,
+                attachments = pending.attachments,
+            )
+        }
     }
 
     fun dismissAttachmentErrors() {
@@ -398,11 +434,16 @@ class BotComposerController(
             }
             return
         }
-        _state.update {
-            it.copy(
-                uploading = it.uploading + plan.accepted.size,
-                attachmentErrors = initialErrors,
-            )
+        synchronized(uploadHandoffLock) {
+            if (_state.value.uploading == 0) {
+                uploadHandoffSessionId = null
+            }
+            _state.update {
+                it.copy(
+                    uploading = it.uploading + plan.accepted.size,
+                    attachmentErrors = initialErrors,
+                )
+            }
         }
         scope.launch {
             var left = plan.accepted.size
@@ -420,8 +461,15 @@ class BotComposerController(
                     _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
                 }
             } finally {
-                if (left > 0) {
-                    _state.update { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                synchronized(uploadHandoffLock) {
+                    val updated = if (left > 0) {
+                        _state.updateAndGet { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                    } else {
+                        _state.value
+                    }
+                    if (updated.uploading == 0) {
+                        uploadHandoffSessionId = null
+                    }
                 }
             }
             if (addedCount > 0) {
@@ -444,7 +492,20 @@ class BotComposerController(
                 withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mimeType) }
             }
             val record = host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
-            _state.update { it.copy(attachments = it.attachments + record) }
+            val handoffSessionId = synchronized(uploadHandoffLock) {
+                val target = uploadHandoffSessionId
+                if (target == null) {
+                    _state.update { it.copy(attachments = it.attachments + record) }
+                }
+                target
+            }
+            if (handoffSessionId != null) {
+                host.sessionModel(handoffSessionId).adoptPreSessionDraft(
+                    text = "",
+                    attachments = listOf(record),
+                    prepend = false,
+                )
+            }
             null
         } catch (e: CancellationException) {
             throw e
@@ -522,6 +583,8 @@ class BotComposerController(
                 start = startPlan.start,
             )
                 .onSuccess { result ->
+                    val sessionModel = host.sessionModel(result.sessionId)
+                    migrateDraftTo(sessionModel, armUploadHandoff = true)
                     _state.update {
                         it.copy(
                             sending = false,
@@ -531,7 +594,6 @@ class BotComposerController(
                         )
                     }
                     if (startPlan.extraPostPicks.isNotEmpty()) {
-                        val sessionModel = host.sessionModel(result.sessionId)
                         startPlan.extraPostPicks.forEach { (optId, value) ->
                             sessionModel.setConfigOption(optId, value)
                         }
@@ -619,6 +681,8 @@ class BotComposerController(
                 start = startPlan.start,
             )
                 .onSuccess { result ->
+                    val sessionModel = host.sessionModel(result.sessionId)
+                    migrateDraftTo(sessionModel, armUploadHandoff = true)
                     _state.update {
                         it.copy(
                             sending = false,
@@ -628,7 +692,6 @@ class BotComposerController(
                         )
                     }
                     if (startPlan.extraPostPicks.isNotEmpty()) {
-                        val sessionModel = host.sessionModel(result.sessionId)
                         startPlan.extraPostPicks.forEach { (optId, value) ->
                             sessionModel.setConfigOption(optId, value)
                         }
@@ -656,8 +719,10 @@ class BotComposerController(
 
     /** Cleans up any unsent uploaded attachments on the host and cancels in-flight coroutines. */
     fun dispose() {
-        val unsentIds = _state.value.attachments.map { it.id }
-        _state.update { it.copy(attachments = emptyList()) }
+        val unsentIds = synchronized(uploadHandoffLock) {
+            uploadHandoffSessionId = null
+            _state.getAndUpdate { it.copy(attachments = emptyList()) }.attachments.map { it.id }
+        }
         if (unsentIds.isNotEmpty()) {
             val cleanupScope = CoroutineScope(SupervisorJob() + host.dispatcher)
             cleanupScope.launch {

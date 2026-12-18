@@ -1,5 +1,6 @@
 package sh.kettu.android.app
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -8,6 +9,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
+import java.nio.file.Files
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -23,6 +25,7 @@ import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.AgentOptions
+import sh.kettu.kit.model.Attachment
 import sh.kettu.kit.model.BotChat
 import sh.kettu.kit.model.BotChatKind
 import sh.kettu.kit.model.BotGrantLevel
@@ -31,10 +34,14 @@ import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.ContentRef
+import sh.kettu.kit.model.DraftStore
+import sh.kettu.kit.model.PluginMentionRef
 import sh.kettu.kit.model.PromptSuggestion
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionView
+import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.remote.KnownHost
 
 class BotAndSessionComposerParityTest {
@@ -140,7 +147,10 @@ class BotAndSessionComposerParityTest {
         ),
     )
 
-    private fun sampleHost(channel: FixtureChannel): HostModel = HostModel(
+    private fun sampleHost(
+        channel: FixtureChannel,
+        drafts: DraftStore? = null,
+    ): HostModel = HostModel(
         knownHost = KnownHost(
             name = "Studio",
             publicKey = ByteArray(32) { 7 },
@@ -148,6 +158,7 @@ class BotAndSessionComposerParityTest {
         channel = channel,
         deviceCache = null,
         dispatcher = Dispatchers.Unconfined,
+        drafts = drafts,
     )
 
     private fun sessionSnapshotJson(
@@ -528,6 +539,320 @@ class BotAndSessionComposerParityTest {
                 host2.stop()
             }
             botSession.close()
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `BotComposerController migrates pre-session draft, attachments, and in-flight uploads on first send success`() = runBlocking {
+        val bot = BotView(
+            id = "bot-ops",
+            name = "Ops",
+            handle = "ops",
+            agentId = "claude-code",
+            chats = listOf(BotChat(id = "main", kind = BotChatKind.MAIN, sessionId = null)),
+        )
+        val sendChatGate = CompletableDeferred<Unit>()
+        val secondUploadGate = CompletableDeferred<Unit>()
+        var uploadCounter = 0
+        val tempDir = Files.createTempDirectory("kettu-bot-draft-migrate").toFile()
+        val draftStore = DraftStore(folder = tempDir, delayMillis = 0L)
+        val channel = FixtureChannel()
+            .handle("bots.list") { KettuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .handle("bots.sendChat") {
+                sendChatGate.await()
+                KettuJson.parseToJsonElement(
+                    """{"sessionId":"sess-chat-new","bot":{"id":"bot-ops","name":"Ops","handle":"ops","agentId":"claude-code","mainSessionId":"sess-chat-new","chats":[{"id":"main","kind":"main","sessionId":"sess-chat-new"}]}}""",
+                )
+            }
+            .handle("attachments.add") { params ->
+                uploadCounter += 1
+                val name = params.obj("source")?.str("name") ?: "file-$uploadCounter.txt"
+                if (uploadCounter == 2) {
+                    secondUploadGate.await()
+                }
+                KettuJson.encodeToJsonElement(
+                    Attachment(
+                        id = "att-$uploadCounter",
+                        type = "file",
+                        name = name,
+                        mimeType = "text/plain",
+                        size = 4,
+                    ),
+                )
+            }
+            .respondOk("attachments.remove")
+
+        val host = sampleHost(channel, drafts = draftStore)
+        try {
+            host.refreshBots()
+            val controller = BotComposerController(botId = bot.id, host = host)
+            try {
+                controller.updateDraft("First message")
+                var createdSessionId: String? = null
+                controller.sendFirstChatMessage(
+                    bot = bot,
+                    chatId = "main",
+                    agentOptions = emptyList(),
+                    onSuccess = { createdSessionId = it },
+                )
+                assertTrue(controller.state.value.sending)
+                assertEquals("", controller.state.value.draft)
+
+                // User types a follow-up draft and attaches two files while first send is in flight:
+                // att-1 finishes before sendChat returns; att-2 finishes after sendChat returns.
+                controller.updateDraft("Follow-up typed while sending")
+                controller.attachBatch(
+                    listOf(
+                        { Triple("one".toByteArray(), "text/plain", "notes.txt") },
+                        { Triple("two".toByteArray(), "text/plain", "trace.log") },
+                    ),
+                )
+                assertEquals(listOf("att-1"), controller.state.value.attachments.map { it.id })
+                assertEquals(1, controller.state.value.uploading)
+
+                // Complete first message send: draft + already uploaded att-1 migrate immediately.
+                sendChatGate.complete(Unit)
+                assertEquals("sess-chat-new", createdSessionId)
+                assertFalse(controller.state.value.sending)
+                assertEquals("", controller.state.value.draft)
+                assertTrue(controller.state.value.attachments.isEmpty())
+
+                val sessionModel = host.sessionModel("sess-chat-new")
+                assertEquals("Follow-up typed while sending", sessionModel.state.value.draft)
+                assertEquals(listOf("att-1"), sessionModel.state.value.attachments.map { it.id })
+
+                // Complete in-flight second upload: att-2 lands directly on the new SessionModel.
+                secondUploadGate.complete(Unit)
+                assertEquals(0, controller.state.value.uploading)
+                assertTrue(controller.state.value.attachments.isEmpty())
+                assertEquals(listOf("att-1", "att-2"), sessionModel.state.value.attachments.map { it.id })
+
+                // Migrated draft & attachments are persisted to DraftStore.
+                draftStore.flushNow()
+                val persisted = draftStore.read(host.id, "sess-chat-new")
+                assertNotNull(persisted)
+                assertEquals("Follow-up typed while sending", persisted!!.text)
+                assertEquals(listOf("att-1", "att-2"), persisted.attachments.map { it.id })
+            } finally {
+                controller.dispose()
+            }
+
+            // Disposing the pre-session controller must NOT delete migrated attachments on the host.
+            assertTrue(channel.recorded.none { it.method == "attachments.remove" })
+        } finally {
+            host.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `BotComposerController migrates draft on sendFirstMessage and preserves existing session draft`() = runBlocking {
+        val bot = BotView(id = "bot-ops", name = "Ops", handle = "ops", agentId = "claude-code")
+        val sendMainGate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("bots.sendMain") {
+                sendMainGate.await()
+                KettuJson.parseToJsonElement(
+                    """{"sessionId":"sess-main-merge","bot":{"id":"bot-ops","name":"Ops","handle":"ops","agentId":"claude-code","mainSessionId":"sess-main-merge"}}""",
+                )
+            }
+        val host = sampleHost(channel)
+        try {
+            val existingSession = host.sessionModel("sess-main-merge")
+            existingSession.updateDraft("Already in session")
+
+            val controller = BotComposerController(botId = bot.id, host = host)
+            try {
+                controller.updateDraft("Opening question")
+                controller.sendFirstMessage(bot = bot, agentOptions = emptyList())
+                assertTrue(controller.state.value.sending)
+
+                controller.updateDraft("Typed during sendMain")
+                sendMainGate.complete(Unit)
+
+                assertEquals("", controller.state.value.draft)
+                assertEquals("Typed during sendMain\nAlready in session", existingSession.state.value.draft)
+            } finally {
+                controller.dispose()
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `SessionModel preserves failed @Bot handoff as retryable unsent item when composer has a new draft`() = runBlocking {
+        val opsBot = BotView(id = "bot-ops", name = "Ops", handle = "ops")
+        val firstAttemptGate = CompletableDeferred<Unit>()
+        var failHandoff = true
+        var handoffAttempts = 0
+        val tempDir = Files.createTempDirectory("kettu-handoff-unsent").toFile()
+        val draftStore = DraftStore(folder = tempDir, delayMillis = 0L)
+        val channel = FixtureChannel()
+            .handle("bots.list") { KettuJson.encodeToJsonElement(BotList(bots = listOf(opsBot))) }
+            .handle("sessions.watch") { JsonNull }
+            .handle("sessions.open") {
+                sessionSnapshotJson(sessionId = "s-handoff", agentId = "claude-code")
+            }
+            .handle("attachments.add") {
+                KettuJson.encodeToJsonElement(
+                    Attachment(
+                        id = "att-h1",
+                        type = "file",
+                        name = "crash.log",
+                        mimeType = "text/plain",
+                        size = 12,
+                    ),
+                )
+            }
+            .handle("bots.handoff") {
+                handoffAttempts += 1
+                if (handoffAttempts == 1) {
+                    firstAttemptGate.await()
+                }
+                if (failHandoff) throw HostRpcException("internal", "Bot busy")
+                buildJsonObject {
+                    put("botSessionId", "s-bot-main")
+                    put("entryId", "ent-h2")
+                }
+            }
+            .respondOk("sessions.prompt")
+            .respondOk("sessions.queue")
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+
+        val host = sampleHost(channel, drafts = draftStore)
+        try {
+            host.refreshBots()
+            val session = host.sessionModel("s-handoff")
+            session.open()
+
+            val pluginRef = PluginMentionRef(
+                pluginId = "linear",
+                source = "issues",
+                item = "ENG-42",
+                word = "@linear:ENG-42",
+                name = "Fix crash",
+            )
+            val pageRef = ContentRef.Page(tabId = "tab-7", name = "Build log")
+            session.updateDraft("@ops inspect crash")
+            session.addPaste("NullPointerException at Main.kt:12")
+            session.attach({ Triple("stack".toByteArray(), "text/plain", "crash.log") })
+            session.addSharedFile("app/Main.kt")
+            session.addPluginMention(pluginRef)
+            session.addPageRef(pageRef)
+
+            // Start @ops handoff: composer clears while bots.handoff is in flight.
+            session.send()
+            assertEquals("", session.state.value.draft)
+
+            // User starts writing a new draft before the handoff fails.
+            session.updateDraft("Unrelated next message")
+            firstAttemptGate.complete(Unit)
+
+            // New draft stays untouched; failed handoff is kept in unsent with full metadata & refs.
+            assertEquals("Unrelated next message", session.state.value.draft)
+            assertEquals(1, session.state.value.unsent.size)
+            val unsent = session.state.value.unsent.single()
+            assertEquals("bot-ops", unsent.handoffBotId)
+            assertEquals("Demo Session", unsent.handoffContextSummary)
+            assertEquals("Bot busy", unsent.failure)
+            assertTrue(unsent.text.startsWith("@ops inspect crash"))
+            assertTrue(unsent.handoffText!!.contains("inspect crash"))
+            assertTrue(unsent.handoffText!!.contains("NullPointerException at Main.kt:12"))
+            assertTrue(unsent.handoffText!!.contains("app/Main.kt"))
+            val refs = unsent.content.mapNotNull { (it as? UserContent.Ref)?.ref }
+            assertEquals(listOf("att-h1"), refs.mapNotNull { (it as? ContentRef.AttachmentRef)?.attachment?.id })
+            assertEquals(listOf("app/Main.kt"), refs.mapNotNull { (it as? ContentRef.Link)?.uri })
+            assertEquals(listOf(pluginRef), refs.mapNotNull { (it as? ContentRef.Plugin)?.mention })
+            assertEquals(listOf(pageRef), refs.filterIsInstance<ContentRef.Page>())
+
+            // Persisted draft retains handoff target and payload across restarts.
+            draftStore.flushNow()
+            val persisted = draftStore.read(host.id, "s-handoff")
+            assertNotNull(persisted)
+            assertEquals(1, persisted!!.unsent.size)
+            assertEquals("bot-ops", persisted.unsent.single().handoffBotId)
+            assertEquals(unsent.handoffText, persisted.unsent.single().handoffText)
+
+            // Retrying while still failing keeps handoff metadata and never falls back to queue/prompt.
+            session.retryUnsent(unsent.id)
+            assertEquals(2, handoffAttempts)
+            assertEquals(1, session.state.value.unsent.size)
+            assertEquals("bot-ops", session.state.value.unsent.single().handoffBotId)
+            assertTrue(channel.recorded.none { it.method == "sessions.queue" || it.method == "sessions.prompt" })
+
+            // Retrying once Bot recovers calls bots.handoff with exact botId, text, and contextSummary.
+            failHandoff = false
+            session.retryUnsent(unsent.id)
+            assertEquals(3, handoffAttempts)
+            assertTrue(session.state.value.unsent.isEmpty())
+            val retryReq = channel.recorded.last { it.method == "bots.handoff" }
+            assertEquals("bot-ops", retryReq.params.str("botId"))
+            assertEquals("s-handoff", retryReq.params.str("sessionId"))
+            assertEquals(unsent.handoffText, retryReq.params.str("text"))
+            assertEquals("Demo Session", retryReq.params.str("contextSummary"))
+            assertTrue(channel.recorded.none { it.method == "sessions.queue" || it.method == "sessions.prompt" })
+
+            session.close()
+        } finally {
+            host.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `SessionModel editUnsent restores failed @Bot handoff text and references back to composer`() = runBlocking {
+        val opsBot = BotView(id = "bot-ops", name = "Ops", handle = "ops")
+        val attemptGate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("bots.list") { KettuJson.encodeToJsonElement(BotList(bots = listOf(opsBot))) }
+            .handle("sessions.watch") { JsonNull }
+            .handle("sessions.open") {
+                sessionSnapshotJson(sessionId = "s-handoff-edit", agentId = "claude-code")
+            }
+            .handle("attachments.add") {
+                KettuJson.encodeToJsonElement(
+                    Attachment(id = "att-e1", type = "file", name = "spec.md", mimeType = "text/markdown", size = 8),
+                )
+            }
+            .handle("bots.handoff") {
+                attemptGate.await()
+                throw HostRpcException("internal", "Temporarily unavailable")
+            }
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+
+        val host = sampleHost(channel)
+        try {
+            host.refreshBots()
+            val session = host.sessionModel("s-handoff-edit")
+            session.open()
+
+            val pageRef = ContentRef.Page(tabId = "tab-9", name = "Docs")
+            session.updateDraft("@ops review changes")
+            session.attach({ Triple("doc".toByteArray(), "text/markdown", "spec.md") })
+            session.addSharedFile("README.md")
+            session.addPageRef(pageRef)
+            session.send()
+
+            session.updateDraft("Draft already typed")
+            attemptGate.complete(Unit)
+
+            val unsentId = session.state.value.unsent.single().id
+            session.editUnsent(unsentId)
+
+            assertTrue(session.state.value.unsent.isEmpty())
+            assertEquals("@ops review changes\nDraft already typed", session.state.value.draft)
+            assertEquals(listOf("att-e1"), session.state.value.attachments.map { it.id })
+            assertEquals(listOf("README.md"), session.state.value.pendingFiles)
+            assertEquals(listOf(pageRef), session.state.value.pendingPages)
+
+            session.close()
         } finally {
             host.stop()
         }

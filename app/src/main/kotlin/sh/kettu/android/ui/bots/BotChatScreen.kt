@@ -639,10 +639,24 @@ fun BotChatScreen(
         }
     }
 
+    // Migrate any pre-session draft or attachments once a backing session appears (e.g. if a host
+    // update arrives before the first-message RPC settles or another device starts the chat).
+    LaunchedEffect(
+        sessionModel,
+        preSessionState.draft,
+        preSessionState.attachments,
+        preSessionState.uploading,
+    ) {
+        val model = sessionModel ?: return@LaunchedEffect
+        if (preSessionState.draft.isNotEmpty() || preSessionState.attachments.isNotEmpty() || preSessionState.uploading > 0) {
+            botComposer.migrateDraftTo(model, armUploadHandoff = true)
+        }
+    }
+
     val hasMainSession = sessionModel != null && sessionState != null
     val activeDraft = if (hasMainSession) sessionState!!.draft else preSessionState.draft
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
-    val activeUploading = if (hasMainSession) sessionState!!.uploading else preSessionState.uploading
+    val activeUploading = if (hasMainSession) sessionState!!.uploading + preSessionState.uploading else preSessionState.uploading
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
 
