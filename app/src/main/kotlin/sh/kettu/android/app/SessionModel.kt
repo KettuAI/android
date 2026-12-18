@@ -1144,15 +1144,16 @@ class SessionModel(
     }
 
     /**
-     * Merges draft text and uploaded attachments typed in the pre-session Bot composer while the
-     * first message was in flight into this session's persisted draft.
+     * Merges draft text, uploaded attachments, and any failed pre-session unsent items from the
+     * pre-session Bot composer into this session's persisted draft.
      */
     fun adoptPreSessionDraft(
         text: String,
         attachments: List<Attachment>,
+        unsent: List<UnsentMessage> = emptyList(),
         prepend: Boolean = true,
     ) {
-        if (text.isEmpty() && attachments.isEmpty()) return
+        if (text.isEmpty() && attachments.isEmpty() && unsent.isEmpty()) return
         editDraft { cur ->
             val nextDraft = when {
                 text.isEmpty() -> cur.draft
@@ -1165,9 +1166,16 @@ class SessionModel(
                 prepend -> (attachments + cur.attachments).distinctBy { it.id }
                 else -> (cur.attachments + attachments).distinctBy { it.id }
             }
+            val nextUnsent = if (unsent.isEmpty()) {
+                cur.unsent
+            } else {
+                val incomingIds = unsent.mapTo(HashSet()) { it.id }
+                (cur.unsent.filterNot { it.id in incomingIds } + unsent).sortedBy { it.createdAt }
+            }
             cur.copy(
                 draft = nextDraft,
                 attachments = nextAttachments,
+                unsent = nextUnsent,
             )
         }
         if (text.isNotBlank()) {

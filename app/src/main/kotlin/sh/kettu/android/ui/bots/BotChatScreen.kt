@@ -639,16 +639,23 @@ fun BotChatScreen(
         }
     }
 
-    // Migrate any pre-session draft or attachments once a backing session appears (e.g. if a host
-    // update arrives before the first-message RPC settles or another device starts the chat).
+    // Migrate any pre-session draft, attachments, or failed unsent items once a backing session
+    // appears (e.g. if a host update arrives before the first-message RPC settles or another
+    // device starts the chat).
     LaunchedEffect(
         sessionModel,
         preSessionState.draft,
         preSessionState.attachments,
         preSessionState.uploading,
+        preSessionState.unsent,
     ) {
         val model = sessionModel ?: return@LaunchedEffect
-        if (preSessionState.draft.isNotEmpty() || preSessionState.attachments.isNotEmpty() || preSessionState.uploading > 0) {
+        if (
+            preSessionState.draft.isNotEmpty() ||
+            preSessionState.attachments.isNotEmpty() ||
+            preSessionState.uploading > 0 ||
+            preSessionState.unsent.isNotEmpty()
+        ) {
             botComposer.migrateDraftTo(model, armUploadHandoff = true)
         }
     }
@@ -658,6 +665,7 @@ fun BotChatScreen(
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
     val activeUploading = if (hasMainSession) sessionState!!.uploading + preSessionState.uploading else preSessionState.uploading
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
+    val activeUnsent = if (hasMainSession) sessionState!!.unsent else preSessionState.unsent
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
 
     // Session's current agent (for timeline cards, cache, steering) vs composer's effective agent
@@ -2328,11 +2336,52 @@ fun BotChatScreen(
                         isOnline = host.isOnline,
                         replyInsteadBanner = sessionState?.replyInsteadMode == true && mainPendingRequests.isNotEmpty(),
                         onBackToRequestCard = { sessionModel?.setReplyInstead(false) },
-                        unsentMessages = sessionState?.unsent.orEmpty(),
-                        onSendUnsentNow = { sessionModel?.flushOfflineOutbox() },
-                        onRetryUnsent = { sessionModel?.retryUnsent(it) },
-                        onEditUnsent = { sessionModel?.editUnsent(it) },
-                        onRemoveUnsent = { sessionModel?.removeUnsent(it) },
+                        unsentMessages = activeUnsent,
+                        onSendUnsentNow = {
+                            if (sessionModel != null) {
+                                sessionModel.flushOfflineOutbox()
+                            } else {
+                                botComposer.retryNextUnsent(
+                                    bot = bot,
+                                    agentOptions = hostState.agentOptions,
+                                    onSuccess = { haptics.confirm() },
+                                    onFailure = { msg ->
+                                        haptics.reject()
+                                        app.showToast(msg)
+                                    },
+                                )
+                            }
+                        },
+                        onRetryUnsent = { unsentId ->
+                            if (sessionModel != null) {
+                                sessionModel.retryUnsent(unsentId)
+                            } else {
+                                botComposer.retryUnsent(
+                                    id = unsentId,
+                                    bot = bot,
+                                    agentOptions = hostState.agentOptions,
+                                    onSuccess = { haptics.confirm() },
+                                    onFailure = { msg ->
+                                        haptics.reject()
+                                        app.showToast(msg)
+                                    },
+                                )
+                            }
+                        },
+                        onEditUnsent = { unsentId ->
+                            if (sessionModel != null) {
+                                sessionModel.editUnsent(unsentId)
+                            } else {
+                                botComposer.editUnsent(unsentId)
+                            }
+                        },
+                        onRemoveUnsent = { unsentId ->
+                            if (sessionModel != null) {
+                                sessionModel.removeUnsent(unsentId)
+                            } else {
+                                botComposer.removeUnsent(unsentId)
+                            }
+                        },
                         queuedPrompts = sessionState?.queuedPrompts.orEmpty(),
                         queuePaused = sessionState?.sessionView?.queuePaused == true,
                         queueExpanded = queuePresentation.expanded,
@@ -3489,7 +3538,7 @@ private fun BotComposerBar(
             }
         }
 
-        // 2. Offline unsent outbox strip (when backing main session exists)
+        // 2. Offline and failed-send unsent outbox strip
         AnimatedVisibility(
             visible = unsentMessages.isNotEmpty(),
             enter = expandVertically() + fadeIn(),

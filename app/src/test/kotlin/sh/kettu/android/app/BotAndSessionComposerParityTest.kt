@@ -857,4 +857,346 @@ class BotAndSessionComposerParityTest {
             host.stop()
         }
     }
+
+    @Test
+    fun `BotComposerController preserves failed sendFirstChatMessage as retryable unsent item when a new draft was typed`() = runBlocking {
+        val allAgentOptions = listOf(claudeOptions(), codexOptions())
+        val bot = BotView(
+            id = "bot-ops",
+            name = "Ops",
+            handle = "ops",
+            agentId = "claude-code",
+            chats = listOf(BotChat(id = "chat-2", kind = BotChatKind.USER, sessionId = null)),
+        )
+        val firstSendGate = CompletableDeferred<Unit>()
+        var sendAttempts = 0
+        var uploadCounter = 0
+        val tempDir = Files.createTempDirectory("kettu-bot-first-chat-unsent").toFile()
+        val draftStore = DraftStore(folder = tempDir, delayMillis = 0L)
+        val channel = FixtureChannel()
+            .handle("agents.options") { KettuJson.encodeToJsonElement(allAgentOptions) }
+            .handle("bots.list") { KettuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .handle("attachments.add") { params ->
+                uploadCounter += 1
+                val name = params.obj("source")?.str("name") ?: "file-$uploadCounter.txt"
+                KettuJson.encodeToJsonElement(
+                    Attachment(
+                        id = "att-$uploadCounter",
+                        type = "file",
+                        name = name,
+                        mimeType = "text/plain",
+                        size = 4,
+                    ),
+                )
+            }
+            .respondOk("attachments.remove")
+            .handle("bots.sendChat") {
+                sendAttempts += 1
+                when (sendAttempts) {
+                    1 -> {
+                        firstSendGate.await()
+                        throw HostRpcException("internal", "Bot busy")
+                    }
+                    2 -> throw HostRpcException("internal", "Still busy")
+                    else -> KettuJson.parseToJsonElement(
+                        """{"sessionId":"sess-chat-retry","bot":{"id":"bot-ops","name":"Ops","handle":"ops","agentId":"claude-code","chats":[{"id":"chat-2","kind":"user","sessionId":"sess-chat-retry"}]}}""",
+                    )
+                }
+            }
+
+        val host = sampleHost(channel, drafts = draftStore)
+        try {
+            host.refreshAgentOptions()
+            host.refreshBots()
+            val controller = BotComposerController(botId = bot.id, host = host)
+            try {
+                controller.selectPreSessionAgent("codex", bot, allAgentOptions)
+                controller.pickPreSessionOption("model", ConfigValue.Text("gpt-5.3-codex"), "codex", allAgentOptions)
+                controller.updateDraft("First chat question")
+                controller.attachBatch(listOf({ Triple("first".toByteArray(), "text/plain", "first.txt") }))
+                assertEquals(listOf("att-1"), controller.state.value.attachments.map { it.id })
+
+                val failures = mutableListOf<String>()
+                controller.sendFirstChatMessage(
+                    bot = bot,
+                    chatId = "chat-2",
+                    agentOptions = allAgentOptions,
+                    onFailure = { failures += it },
+                )
+                assertTrue(controller.state.value.sending)
+                assertEquals("", controller.state.value.draft)
+
+                // User types a new draft and adds a new attachment while the first send is in flight.
+                controller.updateDraft("Follow-up draft")
+                controller.attachBatch(listOf({ Triple("second".toByteArray(), "text/plain", "second.txt") }))
+                assertEquals(listOf("att-2"), controller.state.value.attachments.map { it.id })
+
+                // First send fails: new draft stays untouched and failed message moves to unsent.
+                firstSendGate.complete(Unit)
+                assertFalse(controller.state.value.sending)
+                assertEquals(listOf("Bot busy"), failures)
+                assertEquals("Follow-up draft", controller.state.value.draft)
+                assertEquals(listOf("att-2"), controller.state.value.attachments.map { it.id })
+                assertEquals(1, controller.state.value.unsent.size)
+                val unsent = controller.state.value.unsent.single()
+                assertEquals("First chat question", unsent.text)
+                assertEquals("Bot busy", unsent.failure)
+                val unsentAttIds = unsent.content.mapNotNull {
+                    ((it as? UserContent.Ref)?.ref as? ContentRef.AttachmentRef)?.attachment?.id
+                }
+                assertEquals(listOf("att-1"), unsentAttIds)
+
+                // Retrying while still failing keeps the unsent item with updated error and leaves composer intact.
+                controller.retryUnsent(
+                    id = unsent.id,
+                    bot = bot,
+                    agentOptions = allAgentOptions,
+                    onFailure = { failures += it },
+                )
+                assertFalse(controller.state.value.sending)
+                assertEquals(listOf("Bot busy", "Still busy"), failures)
+                assertEquals("Follow-up draft", controller.state.value.draft)
+                assertEquals(listOf("att-2"), controller.state.value.attachments.map { it.id })
+                assertEquals("Still busy", controller.state.value.unsent.single().failure)
+
+                // Retrying once recovered sends bots.sendChat with original payload + start picks and migrates draft.
+                var createdSessionId: String? = null
+                controller.retryUnsent(
+                    id = unsent.id,
+                    bot = bot,
+                    agentOptions = allAgentOptions,
+                    onSuccess = { createdSessionId = it },
+                    onFailure = { failures += it },
+                )
+                assertEquals("sess-chat-retry", createdSessionId)
+                assertFalse(controller.state.value.sending)
+                assertTrue(controller.state.value.unsent.isEmpty())
+                assertEquals("", controller.state.value.draft)
+                assertTrue(controller.state.value.attachments.isEmpty())
+
+                val retryReq = channel.recorded.last { it.method == "bots.sendChat" }
+                assertEquals("chat-2", retryReq.params.str("chatId"))
+                assertEquals("First chat question", retryReq.params.str("text"))
+                val retryStart = retryReq.params.obj("start")
+                assertNotNull(retryStart)
+                assertEquals("codex", retryStart!!.str("agentId"))
+                assertEquals("gpt-5.3-codex", retryStart.str("model"))
+
+                val sessionModel = host.sessionModel("sess-chat-retry")
+                assertEquals("Follow-up draft", sessionModel.state.value.draft)
+                assertEquals(listOf("att-2"), sessionModel.state.value.attachments.map { it.id })
+                draftStore.flushNow()
+                val persisted = draftStore.read(host.id, "sess-chat-retry")
+                assertNotNull(persisted)
+                assertEquals("Follow-up draft", persisted!!.text)
+                assertEquals(listOf("att-2"), persisted.attachments.map { it.id })
+            } finally {
+                controller.dispose()
+            }
+
+            // Disposing must NOT remove sent or migrated attachments on the host.
+            assertTrue(channel.recorded.none { it.method == "attachments.remove" })
+        } finally {
+            host.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `BotComposerController preserves failed sendFirstMessage as unsent and migrates it when a later send succeeds`() = runBlocking {
+        val bot = BotView(id = "bot-ops", name = "Ops", handle = "ops", agentId = "claude-code")
+        val firstSendGate = CompletableDeferred<Unit>()
+        var sendAttempts = 0
+        val tempDir = Files.createTempDirectory("kettu-bot-main-unsent-migrate").toFile()
+        val draftStore = DraftStore(folder = tempDir, delayMillis = 0L)
+        val channel = FixtureChannel()
+            .handle("bots.list") { KettuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .handle("attachments.add") {
+                KettuJson.encodeToJsonElement(
+                    Attachment(
+                        id = "att-main-1",
+                        type = "file",
+                        name = "trace.log",
+                        mimeType = "text/plain",
+                        size = 5,
+                    ),
+                )
+            }
+            .respondOk("attachments.remove")
+            .handle("bots.sendMain") {
+                sendAttempts += 1
+                if (sendAttempts == 1) {
+                    firstSendGate.await()
+                    throw HostRpcException("internal", "Agent starting")
+                }
+                KettuJson.parseToJsonElement(
+                    """{"sessionId":"sess-main-2","bot":{"id":"bot-ops","name":"Ops","handle":"ops","agentId":"claude-code","mainSessionId":"sess-main-2"}}""",
+                )
+            }
+            .respondOk("sessions.queue")
+
+        val host = sampleHost(channel, drafts = draftStore)
+        try {
+            host.refreshBots()
+            val controller = BotComposerController(botId = bot.id, host = host)
+            try {
+                controller.updateDraft("Opening question")
+                controller.attachBatch(listOf({ Triple("trace".toByteArray(), "text/plain", "trace.log") }))
+                controller.sendFirstMessage(bot = bot, agentOptions = emptyList())
+                assertTrue(controller.state.value.sending)
+
+                // User types a second message while the first send fails.
+                controller.updateDraft("Second question")
+                firstSendGate.complete(Unit)
+
+                assertFalse(controller.state.value.sending)
+                assertEquals("Second question", controller.state.value.draft)
+                assertEquals(1, controller.state.value.unsent.size)
+                assertEquals("Opening question", controller.state.value.unsent.single().text)
+                assertEquals("Agent starting", controller.state.value.unsent.single().failure)
+
+                // User sends the second message instead; once it creates the session, the failed first
+                // message migrates into SessionModel.unsent and persists to DraftStore.
+                var createdSessionId: String? = null
+                controller.sendFirstMessage(
+                    bot = bot,
+                    agentOptions = emptyList(),
+                    onSuccess = { createdSessionId = it },
+                )
+                assertEquals("sess-main-2", createdSessionId)
+                assertTrue(controller.state.value.unsent.isEmpty())
+
+                val sessionModel = host.sessionModel("sess-main-2")
+                assertEquals(1, sessionModel.state.value.unsent.size)
+                val migrated = sessionModel.state.value.unsent.single()
+                assertEquals("Opening question", migrated.text)
+                assertEquals("Agent starting", migrated.failure)
+                val migratedAttIds = migrated.content.mapNotNull {
+                    ((it as? UserContent.Ref)?.ref as? ContentRef.AttachmentRef)?.attachment?.id
+                }
+                assertEquals(listOf("att-main-1"), migratedAttIds)
+
+                draftStore.flushNow()
+                val persisted = draftStore.read(host.id, "sess-main-2")
+                assertNotNull(persisted)
+                assertEquals(listOf("Opening question"), persisted!!.unsent.map { it.text })
+
+                // Retrying the migrated item on the live session dispatches via sessions.queue.
+                sessionModel.retryUnsent(migrated.id)
+                assertTrue(sessionModel.state.value.unsent.isEmpty())
+                val queueReq = channel.recorded.last { it.method == "sessions.queue" }
+                assertEquals("sess-main-2", queueReq.params.str("sessionId"))
+            } finally {
+                controller.dispose()
+            }
+
+            // Disposing must NOT remove attachments that migrated into SessionModel.unsent.
+            assertTrue(channel.recorded.none { it.method == "attachments.remove" })
+        } finally {
+            host.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `BotComposerController restores failed first message when empty and handles editUnsent, removeUnsent, and dispose cleanup`() = runBlocking {
+        val bot = BotView(
+            id = "bot-ops",
+            name = "Ops",
+            handle = "ops",
+            agentId = "claude-code",
+            chats = listOf(BotChat(id = "main", kind = BotChatKind.MAIN, sessionId = null)),
+        )
+        var uploadCounter = 0
+        var gate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("bots.list") { KettuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .handle("attachments.add") { params ->
+                uploadCounter += 1
+                val name = params.obj("source")?.str("name") ?: "file-$uploadCounter.txt"
+                KettuJson.encodeToJsonElement(
+                    Attachment(
+                        id = "att-$uploadCounter",
+                        type = "file",
+                        name = name,
+                        mimeType = "text/plain",
+                        size = 4,
+                    ),
+                )
+            }
+            .respondOk("attachments.remove")
+            .handle("bots.sendChat") {
+                gate.await()
+                throw HostRpcException("internal", "Temporary error")
+            }
+
+        val host = sampleHost(channel)
+        try {
+            host.refreshBots()
+            val controller = BotComposerController(botId = bot.id, host = host)
+            try {
+                // 1. Empty composer on failure restores draft and attachments directly into the composer.
+                controller.updateDraft("Only draft")
+                controller.attachBatch(listOf({ Triple("a".toByteArray(), "text/plain", "a.txt") }))
+                gate = CompletableDeferred()
+                controller.sendFirstChatMessage(bot = bot, chatId = "main", agentOptions = emptyList())
+                gate.complete(Unit)
+
+                assertEquals("Only draft", controller.state.value.draft)
+                assertEquals(listOf("att-1"), controller.state.value.attachments.map { it.id })
+                assertTrue(controller.state.value.unsent.isEmpty())
+
+                // 2. Non-empty composer on failure creates an unsent item; editUnsent merges it back.
+                gate = CompletableDeferred()
+                controller.sendFirstChatMessage(bot = bot, chatId = "main", agentOptions = emptyList())
+                controller.updateDraft("Newer draft")
+                controller.attachBatch(listOf({ Triple("b".toByteArray(), "text/plain", "b.txt") }))
+                gate.complete(Unit)
+
+                val firstUnsentId = controller.state.value.unsent.single().id
+                controller.editUnsent(firstUnsentId)
+                assertTrue(controller.state.value.unsent.isEmpty())
+                assertEquals("Only draft\nNewer draft", controller.state.value.draft)
+                assertEquals(listOf("att-1", "att-2"), controller.state.value.attachments.map { it.id })
+
+                // 3. removeUnsent discards the failed item and deletes only its own host attachments.
+                controller.updateDraft("Discard me")
+                controller.removeAttachment("att-1")
+                controller.removeAttachment("att-2")
+                controller.attachBatch(listOf({ Triple("c".toByteArray(), "text/plain", "c.txt") }))
+                gate = CompletableDeferred()
+                controller.sendFirstChatMessage(bot = bot, chatId = "main", agentOptions = emptyList())
+                controller.updateDraft("Keep me")
+                controller.attachBatch(listOf({ Triple("d".toByteArray(), "text/plain", "d.txt") }))
+                gate.complete(Unit)
+
+                val discardId = controller.state.value.unsent.single().id
+                controller.removeUnsent(discardId)
+                assertTrue(controller.state.value.unsent.isEmpty())
+                assertEquals("Keep me", controller.state.value.draft)
+                assertEquals(listOf("att-4"), controller.state.value.attachments.map { it.id })
+                val removedAfterRemoveUnsent = channel.recorded
+                    .filter { it.method == "attachments.remove" }
+                    .mapNotNull { it.params.str("id") }
+                assertTrue("att-3" in removedAfterRemoveUnsent)
+                assertFalse("att-4" in removedAfterRemoveUnsent)
+
+                // 4. Un-migrated unsent attachment is also cleaned up when dispose() runs.
+                gate = CompletableDeferred()
+                controller.sendFirstChatMessage(bot = bot, chatId = "main", agentOptions = emptyList())
+                controller.updateDraft("Still unsent before exit")
+                gate.complete(Unit)
+                assertEquals(1, controller.state.value.unsent.size)
+            } finally {
+                controller.dispose()
+            }
+
+            val removedAfterDispose = channel.recorded
+                .filter { it.method == "attachments.remove" }
+                .mapNotNull { it.params.str("id") }
+            assertTrue("att-4" in removedAfterDispose)
+        } finally {
+            host.stop()
+        }
+    }
 }
