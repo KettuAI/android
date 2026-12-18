@@ -10,10 +10,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -956,6 +960,14 @@ class HostModel(
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
 
+    private val _terminalsRestarted = MutableSharedFlow<List<String>>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /** Emits affected terminal IDs whenever the host sends `terminals.restarted`. */
+    val terminalsRestarted: SharedFlow<List<String>> = _terminalsRestarted.asSharedFlow()
+
     /** Answers to this computer's requests, the same whether given in a session, on Home or on a notification. */
     val answers = RequestAnswerer(
         client = client,
@@ -1416,6 +1428,9 @@ class HostModel(
                 }
             }
             is ChannelMessage.Terminal -> _state.update { it.copy(terminalAllowed = msg.allowed) }
+            is ChannelMessage.TerminalsRestarted -> {
+                _terminalsRestarted.tryEmit(msg.ids)
+            }
             is ChannelMessage.Waiting -> _state.update {
                 it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs)
             }
