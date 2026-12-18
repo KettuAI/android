@@ -633,9 +633,16 @@ class StreamMux(
     }
 
     private fun handleAckOk(streamId: UInt, peerWindow: Int) {
+        var sendStaleCancel = false
         val resolved = synchronized(lock) {
             if (closed) return@synchronized null
-            val pending = pendingOpens.remove(streamId) ?: return@synchronized null
+            val pending = pendingOpens.remove(streamId)
+            if (pending == null) {
+                if (role.isLocalStreamId(streamId) && streamId !in streams) {
+                    sendStaleCancel = true
+                }
+                return@synchronized null
+            }
             val stream = MuxStream(
                 id = streamId,
                 target = pending.target,
@@ -647,7 +654,13 @@ class StreamMux(
             )
             streams[streamId] = stream
             Triple(pending, stream, streams.size + pendingOpens.size)
-        } ?: return
+        }
+        if (resolved == null) {
+            if (sendStaleCancel) {
+                runCatching { transport.sendJson(DataLaneControlMessage.Cancel(streamId, null)) }
+            }
+            return
+        }
         val (pending, stream, count) = resolved
         pending.timer.cancel()
         onActiveCountChange?.invoke(count)
@@ -664,11 +677,17 @@ class StreamMux(
     }
 
     private fun cancelPendingOpen(id: UInt) {
-        val pending = removePendingOpen(id) ?: return
-        pending.timer.cancel()
-        notifyActiveCount()
-        runCatching { transport.sendJson(DataLaneControlMessage.Cancel(id, null)) }
-        pending.deferred.cancel()
+        val (pending, openedStream) = synchronized(lock) {
+            pendingOpens.remove(id) to streams[id]
+        }
+        if (pending != null) {
+            pending.timer.cancel()
+            notifyActiveCount()
+            runCatching { transport.sendJson(DataLaneControlMessage.Cancel(id, null)) }
+            pending.deferred.cancel()
+        } else {
+            openedStream?.cancel()
+        }
     }
 
     private fun failPendingOpen(id: UInt, error: HostRpcException, sendCancel: Boolean) {
