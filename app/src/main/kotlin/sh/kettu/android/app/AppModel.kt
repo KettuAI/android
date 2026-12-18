@@ -335,9 +335,12 @@ class AppModel(val context: Context) {
         onActiveHeartbeatCheck = { refreshActiveHostsForLiveUpdates() },
     )
     val crashReports = CrashReports(context)
+    private val foregroundState = AppForegroundState(
+        processLifecycleInForeground = ::isProcessLifecycleForeground,
+    )
     val updater = AppUpdateController(
         context = context,
-        isAppInForeground = { !inBackground },
+        isAppInForeground = { foregroundState.isInForeground() },
     )
     val apkInstaller = ApkInstallController(
         context = context,
@@ -351,8 +354,7 @@ class AppModel(val context: Context) {
         hostsProvider = { hostModels.values.map { HostModelPairingHandle(it) } },
         onToast = { message -> showToast(message) },
         onNotifyDiscovery = { host, requestId, deviceName ->
-            val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            if (!inFront || inBackground) {
+            if (!foregroundState.isInForeground()) {
                 notifications.showDiscoveryRequestNotification(
                     hostId = host.id,
                     hostName = host.displayName,
@@ -425,8 +427,6 @@ class AppModel(val context: Context) {
     private val pendingAdoptedChannels = java.util.concurrent.ConcurrentHashMap<String, RemoteChannel>()
     private val demoHostIds = LinkedHashSet<String>()
     private var demoChannel: FixtureChannel? = null
-    /** 应用当前是否处于后台，用于控制按需后台长连接保活服务启停。 */
-    private var inBackground: Boolean = false
     private val liveUpdateReducer = LiveUpdateReducer()
     private val liveDigestsByKey = LinkedHashMap<String, LiveSessionDigest>()
     private val liveOutlineFetchedTurnByKey = LinkedHashMap<String, String>()
@@ -580,8 +580,7 @@ class AppModel(val context: Context) {
                 HostAttention.Kind.ROUTINE_ENDED -> choices.routines
             }
             if (!wanted || attention.sessionId in choices.muted) return@launch
-            val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            if (inFront && host.isShowing(attention.sessionId)) return@launch
+            if (foregroundState.isInForeground() && host.isShowing(attention.sessionId)) return@launch
             val summary = host.sessionSummary(attention.sessionId)
             if (attention.kind == HostAttention.Kind.TURN_ENDED &&
                 summary != null && summary.attention != SessionAttention.UNREAD
@@ -1833,14 +1832,14 @@ class AppModel(val context: Context) {
 
     /** Activity 回到可见态时调用：立即退出后台态并停止按需保活服务。 */
     fun onActivityStarted() {
-        inBackground = false
+        foregroundState.onActivityStarted()
         KettuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
     }
 
     /** Activity 回到前台时调用：确保保活已停、自动续装已获权的更新包，并复位手动关闭授权浏览器后挂起的登录态。 */
     fun onActivityResumed() {
-        inBackground = false
+        foregroundState.onActivityResumed()
         KettuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
@@ -1857,7 +1856,7 @@ class AppModel(val context: Context) {
 
     /** Handles taps on in-app update progress or completion notifications. */
     fun openAppUpdateFromNotification(autoLaunchInstaller: Boolean = false) {
-        inBackground = false
+        foregroundState.onOpeningFromNotification()
         updater.onNotificationOpened(autoLaunchInstaller = autoLaunchInstaller)
     }
 
@@ -1866,7 +1865,7 @@ class AppModel(val context: Context) {
      * 趁进程仍处于前台退出窗口内评估并按需启动保活服务，避免等到 `ProcessLifecycleOwner.onStop`（约 700ms 后）进入深后台。
      */
     fun onActivityLeavingForeground() {
-        inBackground = true
+        foregroundState.onActivityLeavingForeground()
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = true)
     }
 
@@ -2241,7 +2240,7 @@ class AppModel(val context: Context) {
     }
 
     fun onEnterForeground() {
-        inBackground = false
+        foregroundState.onEnterForeground()
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
         pairingRequests.expire()
@@ -2265,7 +2264,7 @@ class AppModel(val context: Context) {
     }
 
     fun onEnterBackground() {
-        inBackground = true
+        foregroundState.onEnterBackground()
         lock.onEnterBackground()
         scope.launch { regions.setForeground(false) }
         hostModels.values.forEach { it.onEnterBackground() }
@@ -2280,7 +2279,7 @@ class AppModel(val context: Context) {
     fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
         val nowMs = System.currentTimeMillis()
         val allHosts = hostModels.values.toList()
-        val appInForeground = !inBackground
+        val appInForeground = foregroundState.isInForeground()
 
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
@@ -2449,7 +2448,7 @@ class AppModel(val context: Context) {
             notificationsEnabled = notifications.enabled,
             featureEnabled = notifications.keepAliveInBackgroundEnabled,
             hasNotificationPermission = notifications.hasPermission(),
-            inBackground = inBackground,
+            inBackground = !appInForeground,
             allowStart = allowKeepAliveStart,
             runningSessions = liveEligibleRunningSessions.size,
             waitingRequests = liveEligibleTotalWaiting,
@@ -3096,4 +3095,66 @@ internal fun buildAccountDiscoveryEndpoints(
         }
     }
     return endpointsByOrigin.values.toList()
+}
+
+private fun isProcessLifecycleForeground(): Boolean =
+    runCatching {
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    }.getOrDefault(false)
+
+/**
+ * Tracks whether the app currently has a visible foreground Activity.
+ *
+ * Defaults to background for headless cold starts (notification-action broadcasts, push delivery,
+ * or widget refreshes) where no Activity is started, while still recognizing early Activity launch
+ * callbacks (`MainActivity.onCreate()` notification opens and `MainActivity.onStart()` before
+ * `ProcessLifecycleOwner` catches up) and immediate foreground-exit hints (`onUserLeaveHint` /
+ * `onStop`) ahead of `ProcessLifecycleOwner.onStop()`'s ~700ms debounce.
+ */
+internal class AppForegroundState(
+    private val processLifecycleInForeground: () -> Boolean,
+) {
+    @Volatile
+    private var hasForegroundActivity: Boolean = false
+
+    @Volatile
+    private var leavingForeground: Boolean = false
+
+    fun isInForeground(): Boolean {
+        if (leavingForeground) return false
+        return hasForegroundActivity || processLifecycleInForeground()
+    }
+
+    val isInBackground: Boolean
+        get() = !isInForeground()
+
+    fun onOpeningFromNotification() {
+        leavingForeground = false
+        hasForegroundActivity = true
+    }
+
+    fun onActivityStarted() {
+        leavingForeground = false
+        hasForegroundActivity = true
+    }
+
+    fun onActivityResumed() {
+        leavingForeground = false
+        hasForegroundActivity = true
+    }
+
+    fun onEnterForeground() {
+        leavingForeground = false
+        hasForegroundActivity = true
+    }
+
+    fun onActivityLeavingForeground() {
+        leavingForeground = true
+        hasForegroundActivity = false
+    }
+
+    fun onEnterBackground() {
+        leavingForeground = true
+        hasForegroundActivity = false
+    }
 }
