@@ -812,6 +812,9 @@ class HostModel(
     val remoteDesktop = RemoteDesktopClient(channel)
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    /** Parent job inherited by child [SessionModel] scopes so stopping the host cancels them automatically. */
+    internal val scopeJob: Job?
+        get() = scope.coroutineContext[Job]
     val botScreens = BotScreens(client, scope)
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     private val hostCache = HostCache()
@@ -1452,7 +1455,7 @@ class HostModel(
                     stayedOnlineSinceSync = false
                     shownSessionIds.clear()
                     lastReportedShownIds = null
-                    sessionModels.clear()
+                    disposeAllSessionModels()
                     sessionOutputsCache.clear()
                     _state.update {
                         it.copy(
@@ -1591,7 +1594,7 @@ class HostModel(
                     if (eventRev != null && currentRev != null) {
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
-                    sessionModels.remove(parsed.sessionId)
+                    removeSessionModel(parsed.sessionId)
                     sessionOutputsCache.remove(parsed.sessionId)
                     browserTabsTracker.removeSession(parsed.sessionId)
                     _state.update { cur ->
@@ -1742,7 +1745,7 @@ class HostModel(
                         var shownChanged = false
                         sessionOutputsCache.removeAll(delta.removed)
                         for (removedId in delta.removed) {
-                            sessionModels.remove(removedId)
+                            removeSessionModel(removedId)
                             if (shownSessionIds.remove(removedId)) shownChanged = true
                             saveDraft(removedId, SessionDraft())
                             app?.notifications?.cancelForSession(id, removedId)
@@ -2144,7 +2147,7 @@ class HostModel(
                     now - it.value.lastClosedAtMs > STALE_SESSION_TTL_MS
             }
             .map { it.key }
-        expiredKeys.forEach { sessionModels.remove(it)?.releaseThreadIfIdle() }
+        expiredKeys.forEach { removeSessionModel(it, releaseIdleThread = true) }
 
         // 2. 若总数仍超过上限，按最早关闭顺序淘汰离屏闲置模型
         if (sessionModels.size > MAX_RETAINED_SESSION_MODELS) {
@@ -2154,7 +2157,7 @@ class HostModel(
             var excess = sessionModels.size - MAX_RETAINED_SESSION_MODELS
             for (entry in evictable) {
                 if (excess <= 0) break
-                sessionModels.remove(entry.key)?.releaseThreadIfIdle()
+                removeSessionModel(entry.key, releaseIdleThread = true)
                 excess--
             }
         }
@@ -2264,7 +2267,7 @@ class HostModel(
         if (removed.isEmpty()) return
         sessionOutputsCache.removeAll(removed)
         for (sid in removed) {
-            sessionModels.remove(sid)
+            removeSessionModel(sid)
             shownSessionIds.remove(sid)
             saveDraft(sid, SessionDraft())
             app?.notifications?.cancelForSession(id, sid)
@@ -2281,7 +2284,7 @@ class HostModel(
         val removed = hostCache.deleteNow(sessionId, at = token)
         sessionOutputsCache.removeAll(removed)
         for (sid in removed) {
-            sessionModels.remove(sid)
+            removeSessionModel(sid)
             shownSessionIds.remove(sid)
             saveDraft(sid, SessionDraft())
             app?.notifications?.cancelForSession(id, sid)
@@ -2327,7 +2330,7 @@ class HostModel(
         val steps = hostCache.commitDeleteTask(taskId, at = token)
         sessionOutputsCache.removeAll(steps)
         for (sid in steps) {
-            sessionModels.remove(sid)
+            removeSessionModel(sid)
             shownSessionIds.remove(sid)
             app?.notifications?.cancelForSession(id, sid)
             app?.onLiveSessionForgotten(id, sid)
@@ -2343,7 +2346,7 @@ class HostModel(
         val steps = hostCache.deleteTaskNow(taskId, at = token)
         sessionOutputsCache.removeAll(steps)
         for (sid in steps) {
-            sessionModels.remove(sid)
+            removeSessionModel(sid)
             shownSessionIds.remove(sid)
             app?.notifications?.cancelForSession(id, sid)
             app?.onLiveSessionForgotten(id, sid)
@@ -3564,6 +3567,21 @@ class HostModel(
         _state.update { it.copy(actionError = null) }
     }
 
+    private fun removeSessionModel(sessionId: String, releaseIdleThread: Boolean = false) {
+        val removed = sessionModels.remove(sessionId) ?: return
+        if (releaseIdleThread) {
+            removed.releaseThreadIfIdle()
+        }
+        removed.dispose()
+    }
+
+    private fun disposeAllSessionModels() {
+        if (sessionModels.isEmpty()) return
+        val retired = sessionModels.values.toList()
+        sessionModels.clear()
+        retired.forEach { it.dispose() }
+    }
+
     fun stop() {
         app?.onHostDisconnectedForPairing(id)
         sessionsRevision = null
@@ -3571,6 +3589,7 @@ class HostModel(
         refreshJob?.cancel()
         updateAdminRefreshJob?.cancel()
         notificationChoicesPreloadJob?.cancel()
+        disposeAllSessionModels()
         scope.cancel()
         remote?.stop()
     }
