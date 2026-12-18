@@ -518,11 +518,22 @@ class AppModel(val context: Context) {
     }
 
     private fun wireNotificationQuickAnswer() {
-        NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow ->
-            hostModels[hostId]?.answerFromNotification(sessionId, requestId, optionId, allow)
+        NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow, onAccepted ->
+            hostModels[hostId]?.answerFromNotification(
+                sessionId = sessionId,
+                requestId = requestId,
+                allowOptionId = optionId,
+                allow = allow,
+                onAccepted = onAccepted,
+            )
         }
-        NotificationActionReceiver.onQuestionAnswer = { hostId, sessionId, requestId, answer ->
-            hostModels[hostId]?.answerQuestionFromNotification(sessionId, requestId, answer)
+        NotificationActionReceiver.onQuestionAnswer = { hostId, sessionId, requestId, answer, onAccepted ->
+            hostModels[hostId]?.answerQuestionFromNotification(
+                sessionId = sessionId,
+                requestId = requestId,
+                answer = answer,
+                onAccepted = onAccepted,
+            )
         }
     }
 
@@ -1324,6 +1335,24 @@ class AppModel(val context: Context) {
 
     fun showToast(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
         _state.update { it.copy(toast = KettuToast(message = message, actionLabel = actionLabel, onAction = onAction)) }
+    }
+
+    /**
+     * Shows a global toast whose action runs on [AppModel]'s long-lived scope so Undo and similar
+     * actions still execute after the originating screen or dialog leaves composition.
+     */
+    fun showAsyncToast(
+        message: String,
+        actionLabel: String,
+        onAction: suspend () -> Unit,
+    ) {
+        showToast(
+            message = message,
+            actionLabel = actionLabel,
+            onAction = {
+                scope.launch { onAction() }
+            },
+        )
     }
 
     fun dismissToast() {

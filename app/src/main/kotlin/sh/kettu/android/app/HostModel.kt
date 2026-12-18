@@ -1994,41 +1994,63 @@ class HostModel(
      * differently. An answer that does not get through is said in a notification of its own.
      */
     /** Sends an inline notification question reply or concise option choice to this computer. */
-    fun answerQuestionFromNotification(sessionId: String, requestId: String, answer: QuestionAnswer) {
+    fun answerQuestionFromNotification(
+        sessionId: String,
+        requestId: String,
+        answer: QuestionAnswer,
+        onAccepted: () -> Unit = {},
+        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+    ): Boolean {
         val computerName = _state.value.name
-        answers.send(
+        val didNotGet = {
+            onNotSent(KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName))
+        }
+        val accepted = answers.send(
             sessionId = sessionId,
             requestId = requestId,
             allows = false,
             call = { it.respondToQuestions(sessionId, requestId, listOf(answer)) },
-            onFailed = {
-                app?.notifications?.showAnswerNotSent(
-                    hostId = id,
-                    sessionId = sessionId,
-                    text = KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName),
-                )
-            },
+            onAccepted = onAccepted,
+            onFailed = { didNotGet() },
         )
+        if (!accepted) {
+            didNotGet()
+        }
+        return accepted
     }
 
-    fun answerFromNotification(sessionId: String, requestId: String, allowOptionId: String?, allow: Boolean) {
-        val notSent = { words: String -> app?.notifications?.showAnswerNotSent(id, sessionId, words) }
+    fun answerFromNotification(
+        sessionId: String,
+        requestId: String,
+        allowOptionId: String?,
+        allow: Boolean,
+        onAccepted: () -> Unit = {},
+        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+    ) {
         // A notification posted before verification was turned on may still offer Allow.
         if (allow && app?.lock?.confirmApprovals?.value == true) {
-            notSent(KettuStrings.t("Open Kettu to allow this request."))
+            onNotSent(KettuStrings.t("Open Kettu to allow this request."))
             return
         }
         val didNotGet = {
-            notSent(KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", _state.value.name))
+            onNotSent(KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", _state.value.name))
         }
         if (allow && allowOptionId != null) {
-            answers.send(
+            val accepted = answers.send(
                 sessionId = sessionId,
                 requestId = requestId,
                 allows = true,
                 call = { it.respondToPermission(sessionId, requestId, allowOptionId) },
+                onAccepted = onAccepted,
                 onFailed = { didNotGet() },
             )
+            if (!accepted) {
+                didNotGet()
+            }
+            return
+        }
+        if (answers.isSending(sessionId, requestId)) {
+            didNotGet()
             return
         }
         scope.launch {
@@ -2039,13 +2061,26 @@ class HostModel(
             } catch (e: Throwable) {
                 didNotGet()
                 return@launch
-            } ?: return@launch
+            }
+            if (request == null) {
+                onAccepted()
+                return@launch
+            }
             val decision = if (allow) "allow_once" else "reject_once"
             if (answerCall(sessionId, request, decision, emptyMap()) == null) {
                 didNotGet()
                 return@launch
             }
-            answers.answer(sessionId, request, decision, onFailed = { didNotGet() })
+            val accepted = answers.answer(
+                sessionId = sessionId,
+                request = request,
+                decision = decision,
+                onAccepted = onAccepted,
+                onFailed = { didNotGet() },
+            )
+            if (!accepted) {
+                didNotGet()
+            }
         }
     }
 

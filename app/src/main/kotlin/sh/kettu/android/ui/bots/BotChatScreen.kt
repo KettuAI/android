@@ -2679,14 +2679,21 @@ fun BotChatScreen(
                 scope.launch {
                     host.archiveBotChat(bot.id, cid)
                         .onSuccess {
-                            app.showToast(
+                            app.showAsyncToast(
                                 message = if (currentChat.kind == BotChatKind.CHANNEL) {
                                     KettuStrings.t("Chat closed")
                                 } else {
                                     KettuStrings.t("Chat archived")
                                 },
                                 actionLabel = KettuStrings.t("Undo"),
-                                onAction = { scope.launch { host.restoreBotChat(bot.id, cid) } },
+                                onAction = {
+                                    host.restoreBotChat(bot.id, cid)
+                                        .onFailure { err ->
+                                            app.showToast(
+                                                err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Undo failed"),
+                                            )
+                                        }
+                                },
                             )
                             onBack()
                         }
