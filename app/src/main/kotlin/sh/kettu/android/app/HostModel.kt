@@ -2,9 +2,13 @@ package sh.kettu.android.app
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import java.util.EnumMap
+import java.util.EnumSet
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -791,6 +795,8 @@ class HostModel(
         internal const val MAX_RETAINED_SESSION_MODELS = 6
         internal const val MAX_RESIDENT_OFFSCREEN_THREADS = 4
         internal const val STALE_SESSION_TTL_MS = 3 * 60_000L
+        /** Bounded backoff schedule (ms) for retrying domains that stay conflicted across concurrent live events. */
+        internal val CONFLICT_RETRY_BACKOFF_MS = longArrayOf(500L, 1_000L, 2_000L)
 
         private fun isExpectedRestartDisconnect(error: HostRpcException): Boolean =
             error.code == "offline" || error.code == "host_restarted"
@@ -832,7 +838,33 @@ class HostModel(
     private var daemonBackfillJob: Job? = null
     private var daemonBackfillAttempts = 0
     private var daemonBackfillLimitHit = false
-    private var listEventRevision = 0L
+    private enum class ListDomain {
+        SESSIONS,
+        PROJECTS,
+        AGENTS,
+        OPTIONS,
+        TASKS,
+        BOTS,
+    }
+
+    private class ConcurrentEventBuffer(
+        val trackedDomains: Set<ListDomain>,
+    ) {
+        val eventsByDomain: EnumMap<ListDomain, MutableList<HostEventMessage>> =
+            EnumMap(ListDomain::class.java)
+    }
+
+    private val listRevisionLock = Any()
+    private val domainEventRevisions = LongArray(ListDomain.entries.size)
+    private var providersRevision = 0L
+    private var agentProvidersRevision = 0L
+    private var activeEventBuffer: ConcurrentEventBuffer? = null
+    private val conflictRetryLock = Any()
+    private var conflictRetryJob: Job? = null
+    private val refreshResetGeneration = AtomicLong(0L)
+    private val pendingConflictDomains: EnumSet<ListDomain> = EnumSet.noneOf(ListDomain::class.java)
+    private var conflictRetryAttempt = 0
+    private var refreshCycleHasSuccess = false
     /** 已同步到的主机 `sessions.list` 修订号（支持 `session-list-delta` 时用于增量拉取；清空/移除时重置为 null）。 */
     internal var sessionsRevision: Long? = null
         private set
@@ -1250,6 +1282,7 @@ class HostModel(
                 botScreens.reconnected()
                 deviceListWatcher.reconnected()
                 clearUnreadForVisibleBots()
+                cancelConflictRetryJob()
                 scheduleRefresh()
                 scheduleUpdateAdminRefresh()
             } else {
@@ -1259,6 +1292,7 @@ class HostModel(
                 if (_state.value.updateStatus != null || _state.value.isRestartingForUpdate) {
                     scope.launch { refreshUpdateStatus() }
                 }
+                resumePendingConflictRetryIfNeeded()
             }
             if (shownSessionIds.isNotEmpty() || lastReportedShownIds == null) {
                 syncShownSessions()
@@ -1275,6 +1309,7 @@ class HostModel(
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
         } else {
+            cancelConflictRetryJob()
             botScreens.disconnected()
             deviceListWatcher.disconnected()
             daemonBackfillJob?.cancel()
@@ -1447,6 +1482,8 @@ class HostModel(
                         ?: sh.kettu.kit.model.ClosingReason.REMOVED
                     hostCache.closed(modelReason)
                     browserTabsTracker.resetForConnectionChange()
+                    refreshResetGeneration.incrementAndGet()
+                    cancelConflictRetryJob()
                     sessionsRevision = null
                     hasLiveLists = false
                     hasLiveTasks = false
@@ -1487,21 +1524,23 @@ class HostModel(
             channel.events.collect { raw ->
                 // 单条事件解析失败必须安全忽略，绝不能让异常杀死整个主机的实时事件订阅协程
                 val parsed = HostEventMessage.fromJsonOrNull(raw.payload, raw.name) ?: return@collect
-                val affectsLists = when (parsed) {
+                val affectedDomains: List<ListDomain> = when (parsed) {
                     is HostEventMessage.SessionSummaryUpdated,
                     is HostEventMessage.SessionRemoved,
-                    is HostEventMessage.AgentStatusUpdated,
-                    is HostEventMessage.AgentRemoved,
-                    is HostEventMessage.AgentOptionsUpdated,
-                    is HostEventMessage.ProjectsChanged,
+                    -> listOf(ListDomain.SESSIONS)
+                    is HostEventMessage.AgentStatusUpdated -> listOf(ListDomain.AGENTS)
+                    is HostEventMessage.AgentRemoved -> listOf(ListDomain.AGENTS, ListDomain.OPTIONS)
+                    is HostEventMessage.AgentOptionsUpdated -> listOf(ListDomain.OPTIONS)
+                    is HostEventMessage.ProjectsChanged -> listOf(ListDomain.PROJECTS)
                     is HostEventMessage.TaskChanged,
                     is HostEventMessage.TaskRemoved,
+                    -> listOf(ListDomain.TASKS)
                     is HostEventMessage.BotChanged,
                     is HostEventMessage.BotRemoved,
                     is HostEventMessage.BotRequestUpdated,
                     is HostEventMessage.BotChannelsChanged,
+                    -> listOf(ListDomain.BOTS)
                     is HostEventMessage.BotMemoryProposals,
-                    -> true
                     is HostEventMessage.BotTargetsChanged,
                     is HostEventMessage.BotHostOnline,
                     is HostEventMessage.SshVaultChanged,
@@ -1515,12 +1554,15 @@ class HostModel(
                     is HostEventMessage.AgentProvidersChanged,
                     is HostEventMessage.AgentInboxChanged,
                     is HostEventMessage.Other,
-                    -> false
+                    -> emptyList()
                 }
+                val affectsLists = affectedDomains.isNotEmpty() || parsed is HostEventMessage.BotMemoryProposals
                 if (parsed is HostEventMessage.ProvidersChanged) {
+                    synchronized(listRevisionLock) { providersRevision += 1L }
                     scope.launch { refreshProviders() }
                 }
                 if (parsed is HostEventMessage.AgentProvidersChanged) {
+                    synchronized(listRevisionLock) { agentProvidersRevision += 1L }
                     scope.launch { refreshAgentProviders() }
                 }
                 if (parsed is HostEventMessage.BrowserTabs) {
@@ -1549,7 +1591,6 @@ class HostModel(
                     app?.agentInbox?.receive(id, parsed.payload)
                 }
                 if (affectsLists) {
-                    listEventRevision += 1L
                     if (isOnline) {
                         lastLiveSignalAtMs = nowMs()
                     }
@@ -1562,6 +1603,17 @@ class HostModel(
                         HostEventMessage.BotChanged(parsed.bot.copy(unread = false))
                     } else {
                         parsed
+                    }
+                    if (affectedDomains.isNotEmpty()) {
+                        synchronized(listRevisionLock) {
+                            for (domain in affectedDomains) {
+                                domainEventRevisions[domain.ordinal] += 1L
+                                val buffer = activeEventBuffer
+                                if (buffer != null && domain in buffer.trackedDomains) {
+                                    buffer.eventsByDomain.getOrPut(domain) { mutableListOf() }.add(effectiveEvent)
+                                }
+                            }
+                        }
                     }
                     val preparedBefore = hostCache.prepared?.id
                     hostCache.apply(effectiveEvent)
@@ -1668,156 +1720,517 @@ class HostModel(
         }
     }
 
-    /** 拉取主机全部基础列表（会话、项目、Agents、选项、Tasks），带部分容错与实时事件竞态保护。 */
-    suspend fun refreshAll() {
-        refreshMutex.withLock {
-            refreshOnce(allowRetryOnConcurrentEvent = true)
+    private fun cancelConflictRetryJob() {
+        val job = synchronized(conflictRetryLock) {
+            val previous = conflictRetryJob
+            conflictRetryJob = null
+            previous
+        }
+        job?.cancel()
+    }
+
+    private fun hasActiveConflictRetryJob(): Boolean = synchronized(conflictRetryLock) {
+        conflictRetryJob?.isActive == true
+    }
+
+    private fun resumePendingConflictRetryIfNeeded() {
+        scope.launch {
+            refreshMutex.withLock {
+                if (!isOnline || pendingConflictDomains.isEmpty() || hasActiveConflictRetryJob()) {
+                    return@withLock
+                }
+                conflictRetryAttempt = 0
+                scheduleConflictRetryLocked(refreshResetGeneration.get())
+            }
         }
     }
 
-    private suspend fun refreshOnce(allowRetryOnConcurrentEvent: Boolean) {
-        val startRevision = listEventRevision
-        val supportsDelta = channel.hasFeature(SESSION_LIST_DELTA_FEATURE)
+    private fun scheduleConflictRetryLocked(resetGen: Long) {
+        if (!isOnline || pendingConflictDomains.isEmpty()) return
+        if (refreshResetGeneration.get() != resetGen) return
+        val attemptIndex = conflictRetryAttempt
+        val delayMs = CONFLICT_RETRY_BACKOFF_MS[attemptIndex.coerceAtMost(CONFLICT_RETRY_BACKOFF_MS.lastIndex)]
+        val allowFallbackMerge = attemptIndex >= CONFLICT_RETRY_BACKOFF_MS.lastIndex
+        conflictRetryAttempt = attemptIndex + 1
+        lateinit var scheduledJob: Job
+        scheduledJob = scope.launch(start = CoroutineStart.LAZY) {
+            delay(delayMs)
+            runConflictRetry(
+                scheduledJob = scheduledJob,
+                expectedResetGen = resetGen,
+                allowFallbackMerge = allowFallbackMerge,
+            )
+        }
+        val previousJob = synchronized(conflictRetryLock) {
+            val previous = conflictRetryJob
+            conflictRetryJob = scheduledJob
+            previous
+        }
+        previousJob?.cancel()
+        scheduledJob.start()
+    }
+
+    private suspend fun runConflictRetry(
+        scheduledJob: Job,
+        expectedResetGen: Long,
+        allowFallbackMerge: Boolean,
+    ) {
+        refreshMutex.withLock {
+            val isCurrent = synchronized(conflictRetryLock) {
+                if (conflictRetryJob === scheduledJob) {
+                    conflictRetryJob = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!isCurrent) return
+            if (refreshResetGeneration.get() != expectedResetGen) {
+                pendingConflictDomains.clear()
+                conflictRetryAttempt = 0
+                refreshCycleHasSuccess = false
+                return
+            }
+            if (!isOnline) return
+            if (pendingConflictDomains.isEmpty()) return
+            val domains = EnumSet.copyOf(pendingConflictDomains)
+            refreshDomainsLocked(
+                domains = domains,
+                includeProviders = false,
+                allowImmediateRetry = false,
+                allowFallbackMerge = allowFallbackMerge,
+                resetGen = expectedResetGen,
+            )
+        }
+    }
+
+    /** Fetches all host base lists with partial-failure tolerance and per-domain live-event conflict protection. */
+    suspend fun refreshAll() {
+        refreshMutex.withLock {
+            cancelConflictRetryJob()
+            pendingConflictDomains.clear()
+            conflictRetryAttempt = 0
+            refreshCycleHasSuccess = false
+            val resetGen = refreshResetGeneration.get()
+            refreshDomainsLocked(
+                domains = EnumSet.allOf(ListDomain::class.java),
+                includeProviders = true,
+                allowImmediateRetry = true,
+                allowFallbackMerge = false,
+                resetGen = resetGen,
+            )
+        }
+    }
+
+    private suspend fun refreshDomainsLocked(
+        domains: Set<ListDomain>,
+        includeProviders: Boolean,
+        allowImmediateRetry: Boolean,
+        allowFallbackMerge: Boolean,
+        resetGen: Long,
+    ) {
+        val startRevisions = LongArray(ListDomain.entries.size)
+        var startProvidersRev = 0L
+        var startAgentProvidersRev = 0L
+        val eventBuffer = if (allowFallbackMerge) ConcurrentEventBuffer(domains) else null
+        synchronized(listRevisionLock) {
+            for (domain in domains) {
+                startRevisions[domain.ordinal] = domainEventRevisions[domain.ordinal]
+            }
+            startProvidersRev = providersRevision
+            startAgentProvidersRev = agentProvidersRevision
+            if (eventBuffer != null) {
+                activeEventBuffer = eventBuffer
+            }
+        }
+
+        val supportsDelta = ListDomain.SESSIONS in domains && channel.hasFeature(SESSION_LIST_DELTA_FEATURE)
         val requestSince = if (supportsDelta) (sessionsRevision ?: 0L) else null
-        val fetched = coroutineScope {
-            val sessionsDeferred = async {
-                runCatching {
-                    if (requestSince != null) {
-                        SessionsFetchResult.Delta(client.sessionsDelta(since = requestSince))
-                    } else {
-                        SessionsFetchResult.Legacy(client.sessionsAndRunState())
+        val endRevisions = LongArray(ListDomain.entries.size)
+        var endProvidersRev = 0L
+        var endAgentProvidersRev = 0L
+        var recordedEvents: Map<ListDomain, List<HostEventMessage>> = emptyMap()
+        val fetched = try {
+            coroutineScope {
+                val sessionsDeferred = if (ListDomain.SESSIONS in domains) {
+                    async {
+                        runCatching {
+                            if (requestSince != null) {
+                                SessionsFetchResult.Delta(client.sessionsDelta(since = requestSince))
+                            } else {
+                                SessionsFetchResult.Legacy(client.sessionsAndRunState())
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
+                val projectsDeferred = if (ListDomain.PROJECTS in domains) {
+                    async { runCatching { client.projects() } }
+                } else {
+                    null
+                }
+                val noProjectDeferred = if (ListDomain.PROJECTS in domains) {
+                    async { runCatching { client.rpcNoProject() } }
+                } else {
+                    null
+                }
+                val agentsDeferred = if (ListDomain.AGENTS in domains) {
+                    async { runCatching { client.agents() } }
+                } else {
+                    null
+                }
+                val optionsDeferred = if (ListDomain.OPTIONS in domains) {
+                    async { runCatching { client.agentOptions() } }
+                } else {
+                    null
+                }
+                val tasksDeferred = if (ListDomain.TASKS in domains) {
+                    async { runCatching { client.tasks() } }
+                } else {
+                    null
+                }
+                val botsDeferred = if (ListDomain.BOTS in domains) {
+                    async { runCatching { client.bots() } }
+                } else {
+                    null
+                }
+                val providersDeferred = if (includeProviders) {
+                    async { runCatching { client.listProviders() } }
+                } else {
+                    null
+                }
+                val agentProvidersDeferred = if (includeProviders) {
+                    async { runCatching { client.listAllAgentProviders() } }
+                } else {
+                    null
+                }
+                FetchedLists(
+                    sessions = sessionsDeferred?.await(),
+                    projects = projectsDeferred?.await(),
+                    noProject = noProjectDeferred?.await(),
+                    agents = agentsDeferred?.await(),
+                    options = optionsDeferred?.await(),
+                    tasks = tasksDeferred?.await(),
+                    bots = botsDeferred?.await(),
+                    providers = providersDeferred?.await(),
+                    agentProviders = agentProvidersDeferred?.await(),
+                )
+            }.also {
+                synchronized(listRevisionLock) {
+                    for (domain in domains) {
+                        endRevisions[domain.ordinal] = domainEventRevisions[domain.ordinal]
+                    }
+                    endProvidersRev = providersRevision
+                    endAgentProvidersRev = agentProvidersRevision
+                    recordedEvents = eventBuffer?.eventsByDomain?.mapValues { it.value.toList() }.orEmpty()
+                    if (eventBuffer != null && activeEventBuffer === eventBuffer) {
+                        activeEventBuffer = null
                     }
                 }
             }
-            val projectsDeferred = async { runCatching { client.projects() } }
-            val noProjectDeferred = async { runCatching { client.rpcNoProject() } }
-            val agentsDeferred = async { runCatching { client.agents() } }
-            val optionsDeferred = async { runCatching { client.agentOptions() } }
-            val tasksDeferred = async { runCatching { client.tasks() } }
-            val botsDeferred = async { runCatching { client.bots() } }
-            val providersDeferred = async { runCatching { client.listProviders() } }
-            val agentProvidersDeferred = async { runCatching { client.listAllAgentProviders() } }
-            FetchedLists(
-                sessions = sessionsDeferred.await(),
-                projects = projectsDeferred.await(),
-                noProject = noProjectDeferred.await(),
-                agents = agentsDeferred.await(),
-                options = optionsDeferred.await(),
-                tasks = tasksDeferred.await(),
-                bots = botsDeferred.await(),
-                providers = providersDeferred.await(),
-                agentProviders = agentProvidersDeferred.await(),
-            )
+        } finally {
+            if (eventBuffer != null) {
+                synchronized(listRevisionLock) {
+                    if (activeEventBuffer === eventBuffer) {
+                        activeEventBuffer = null
+                    }
+                }
+            }
         }
 
-        // 若拉取在途期间收到实时列表变更事件（如刚删除项目或归档会话），不得用可能陈旧的快照覆盖内存，重拉一轮对齐
-        if (listEventRevision != startRevision) {
-            if (allowRetryOnConcurrentEvent) {
-                refreshOnce(allowRetryOnConcurrentEvent = false)
+        if (refreshResetGeneration.get() != resetGen) {
+            pendingConflictDomains.clear()
+            conflictRetryAttempt = 0
+            refreshCycleHasSuccess = false
+            return
+        }
+
+        // Apply domains that saw no concurrent live events right away; only conflicted domains need a retry
+        // (or snapshot + event replay convergence on the final bounded backoff attempt).
+        val conflictedDomains = EnumSet.noneOf(ListDomain::class.java)
+        val domainsToApply = EnumSet.noneOf(ListDomain::class.java)
+        for (domain in domains) {
+            val changed = endRevisions[domain.ordinal] != startRevisions[domain.ordinal]
+            if (changed && !allowFallbackMerge) {
+                conflictedDomains.add(domain)
             } else {
-                persistLists()
+                domainsToApply.add(domain)
+            }
+        }
+
+        var anyCoreApplied = false
+        var anyDataApplied = false
+        var sessionsApplied = false
+        var tasksApplied = false
+
+        if (ListDomain.SESSIONS in domainsToApply) {
+            val sessionsResult = fetched.sessions
+            if (sessionsResult != null && sessionsResult.isSuccess) {
+                val concurrentSessionEvents = if (
+                    endRevisions[ListDomain.SESSIONS.ordinal] != startRevisions[ListDomain.SESSIONS.ordinal]
+                ) {
+                    recordedEvents[ListDomain.SESSIONS].orEmpty()
+                } else {
+                    emptyList()
+                }
+                applyFetchedSessions(sessionsResult.getOrThrow(), concurrentSessionEvents)
+                sessionsApplied = true
+                anyCoreApplied = true
+                anyDataApplied = true
+            }
+        }
+        if (ListDomain.PROJECTS in domainsToApply) {
+            val projectEvents = if (
+                endRevisions[ListDomain.PROJECTS.ordinal] != startRevisions[ListDomain.PROJECTS.ordinal]
+            ) {
+                recordedEvents[ListDomain.PROJECTS].orEmpty()
+            } else {
+                emptyList()
+            }
+            var projectsUpdated = false
+            fetched.projects?.onSuccess {
+                hostCache.loadProjects(it)
+                projectsUpdated = true
+                anyCoreApplied = true
+                anyDataApplied = true
+            }
+            fetched.noProject?.onSuccess {
+                hostCache.loadNoProject(it)
+                projectsUpdated = true
+                anyDataApplied = true
+            }
+            if (projectsUpdated && projectEvents.isNotEmpty()) {
+                for (event in projectEvents) {
+                    hostCache.apply(event)
+                }
+            }
+        }
+        if (ListDomain.AGENTS in domainsToApply) {
+            fetched.agents?.onSuccess {
+                hostCache.loadAgents(it)
+                if (endRevisions[ListDomain.AGENTS.ordinal] != startRevisions[ListDomain.AGENTS.ordinal]) {
+                    for (event in recordedEvents[ListDomain.AGENTS].orEmpty()) {
+                        hostCache.apply(event)
+                    }
+                }
+                anyCoreApplied = true
+                anyDataApplied = true
+            }
+        }
+        if (ListDomain.OPTIONS in domainsToApply) {
+            fetched.options?.onSuccess {
+                hostCache.loadAgentOptions(it)
+                if (endRevisions[ListDomain.OPTIONS.ordinal] != startRevisions[ListDomain.OPTIONS.ordinal]) {
+                    for (event in recordedEvents[ListDomain.OPTIONS].orEmpty()) {
+                        hostCache.apply(event)
+                    }
+                }
+                anyCoreApplied = true
+                anyDataApplied = true
+            }
+        }
+        if (ListDomain.TASKS in domainsToApply) {
+            fetched.tasks?.onSuccess {
+                hasLiveTasks = true
+                hostCache.loadTasks(it)
+                if (endRevisions[ListDomain.TASKS.ordinal] != startRevisions[ListDomain.TASKS.ordinal]) {
+                    for (event in recordedEvents[ListDomain.TASKS].orEmpty()) {
+                        hostCache.apply(event)
+                    }
+                }
+                tasksApplied = true
+                anyCoreApplied = true
+                anyDataApplied = true
+            }
+        }
+        if (ListDomain.BOTS in domainsToApply) {
+            fetched.bots?.onSuccess {
+                hostCache.loadBots(it)
+                if (endRevisions[ListDomain.BOTS.ordinal] != startRevisions[ListDomain.BOTS.ordinal]) {
+                    for (event in recordedEvents[ListDomain.BOTS].orEmpty()) {
+                        hostCache.apply(event)
+                    }
+                }
+                if (isOnline) {
+                    for (botId in botScreens.shownBotIds) {
+                        hostCache.clearBotUnread(botId)
+                    }
+                }
+                anyCoreApplied = true
+                anyDataApplied = true
+            }
+        }
+
+        if (includeProviders) {
+            val loadedProviders = fetched.providers?.getOrNull()?.takeIf { endProvidersRev == startProvidersRev }
+            val loadedAgentProviders =
+                fetched.agentProviders?.getOrNull()?.takeIf { endAgentProvidersRev == startAgentProvidersRev }
+            if (loadedProviders != null || loadedAgentProviders != null) {
+                _state.update { cur ->
+                    cur.copy(
+                        providers = loadedProviders ?: cur.providers,
+                        agentProviders = loadedAgentProviders ?: cur.agentProviders,
+                    )
+                }
+            }
+        }
+
+        if (anyCoreApplied) {
+            refreshCycleHasSuccess = true
+        }
+        pendingConflictDomains.removeAll(domainsToApply)
+        pendingConflictDomains.addAll(conflictedDomains)
+
+        val cycleSettled = conflictedDomains.isEmpty() && pendingConflictDomains.isEmpty()
+        val canFinalizeLiveSync = cycleSettled &&
+            (anyCoreApplied || (refreshCycleHasSuccess && isOnline))
+
+        if (anyDataApplied || canFinalizeLiveSync) {
+            val syncedAt = nowMs()
+            lastLiveSignalAtMs = maxOf(lastLiveSignalAtMs, syncedAt)
+            if (canFinalizeLiveSync) {
+                hasLiveLists = true
+                lastListsSyncAtMs = syncedAt
+                stayedOnlineSinceSync = isOnline
+                refreshCycleHasSuccess = false
+                conflictRetryAttempt = 0
+            }
+            publishCache()
+            if (tasksApplied) {
+                val liveTasks = hostCache.tasks
+                app?.requests?.reconcileHostTasks(id, liveTasks)
+                app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
+            }
+            if (tasksApplied || sessionsApplied) {
+                sessionModels.values.toList().forEach { model ->
+                    runCatching { model.onHostTasksSynced() }
+                }
+            }
+            persistLists()
+            if (canFinalizeLiveSync) {
+                app?.agentInbox?.scheduleLoad(this)
+            }
+            runCatching { app?.syncWidgetsAndLiveNotifications() }
+            if (canFinalizeLiveSync) return
+        }
+
+        if (conflictedDomains.isNotEmpty()) {
+            if (allowImmediateRetry) {
+                refreshDomainsLocked(
+                    domains = conflictedDomains,
+                    includeProviders = false,
+                    allowImmediateRetry = false,
+                    allowFallbackMerge = false,
+                    resetGen = resetGen,
+                )
+            } else {
+                if (!anyDataApplied) {
+                    persistLists()
+                }
+                scheduleConflictRetryLocked(resetGen)
             }
             return
         }
 
-        val anySucceeded = fetched.sessions.isSuccess ||
-            fetched.projects.isSuccess ||
-            fetched.agents.isSuccess ||
-            fetched.options.isSuccess ||
-            fetched.tasks.isSuccess ||
-            fetched.bots.isSuccess
-        if (!anySucceeded) return
+        if (pendingConflictDomains.isNotEmpty()) {
+            scheduleConflictRetryLocked(resetGen)
+            return
+        }
 
-        // Replace only sections that succeeded; preserve existing data for any failed RPC.
+        conflictRetryAttempt = 0
+        refreshCycleHasSuccess = false
+    }
+
+    private fun applyFetchedSessions(
+        result: SessionsFetchResult,
+        concurrentEvents: List<HostEventMessage>,
+    ) {
         val keepPrepared = stayedOnlineSinceSync && isOnline
         val preparedBefore = hostCache.prepared?.id
-        fetched.sessions.onSuccess { result ->
-            when (result) {
-                is SessionsFetchResult.Delta -> {
-                    val delta = result.delta
-                    hostCache.applySessionsDelta(
-                        full = delta.full,
-                        changed = delta.changed,
-                        removed = delta.removed,
-                        clearPreparedOnFull = !keepPrepared,
-                    )
-                    if (!delta.full && delta.removed.isNotEmpty()) {
-                        var shownChanged = false
-                        sessionOutputsCache.removeAll(delta.removed)
-                        for (removedId in delta.removed) {
-                            removeSessionModel(removedId)
-                            if (shownSessionIds.remove(removedId)) shownChanged = true
-                            saveDraft(removedId, SessionDraft())
-                            app?.notifications?.cancelForSession(id, removedId)
-                        }
-                        if (shownChanged) syncShownSessions()
+        when (result) {
+            is SessionsFetchResult.Delta -> {
+                val delta = result.delta
+                hostCache.applySessionsDelta(
+                    full = delta.full,
+                    changed = delta.changed,
+                    removed = delta.removed,
+                    clearPreparedOnFull = !keepPrepared,
+                )
+                if (!delta.full && delta.removed.isNotEmpty()) {
+                    var shownChanged = false
+                    sessionOutputsCache.removeAll(delta.removed)
+                    for (removedId in delta.removed) {
+                        removeSessionModel(removedId)
+                        if (shownSessionIds.remove(removedId)) shownChanged = true
+                        saveDraft(removedId, SessionDraft())
+                        app?.notifications?.cancelForSession(id, removedId)
                     }
-                    if (delta.full) {
-                        sessionOutputsCache.retainAll(hostCache.summaries.keys)
-                    }
-                    // Reset baseline on full=true (handles host restarts with smaller revisions and legacy rev=0).
-                    sessionsRevision = if (delta.full) {
-                        delta.revision.takeIf { it > 0L }
-                    } else {
-                        maxOf(sessionsRevision ?: 0L, delta.revision)
-                    }
+                    if (shownChanged) syncShownSessions()
                 }
-                is SessionsFetchResult.Legacy -> {
-                    hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                val deltaRev = delta.revision.takeIf { it > 0L }
+                val maxReplayedRev = replayConcurrentSessionEvents(concurrentEvents, deltaRev)
+                if (delta.full) {
                     sessionOutputsCache.retainAll(hostCache.summaries.keys)
-                    sessionsRevision = null
                 }
+                // Reset baseline on full=true (handles host restarts with smaller revisions and legacy rev=0).
+                sessionsRevision = if (delta.full) {
+                    deltaRev?.let { maxOf(it, maxReplayedRev) }
+                } else {
+                    maxOf(sessionsRevision ?: 0L, delta.revision, maxReplayedRev)
+                }
+            }
+            is SessionsFetchResult.Legacy -> {
+                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                replayConcurrentSessionEvents(concurrentEvents, deltaRev = null)
+                sessionOutputsCache.retainAll(hostCache.summaries.keys)
+                sessionsRevision = null
             }
         }
         if (preparedBefore != null && hostCache.prepared == null) {
             preparedKey = null
         }
-        fetched.projects.onSuccess { hostCache.loadProjects(it) }
-        fetched.noProject.onSuccess { hostCache.loadNoProject(it) }
-        fetched.agents.onSuccess { hostCache.loadAgents(it) }
-        fetched.options.onSuccess { hostCache.loadAgentOptions(it) }
-        fetched.tasks.onSuccess {
-            hasLiveTasks = true
-            hostCache.loadTasks(it)
-        }
-        fetched.bots.onSuccess {
-            hostCache.loadBots(it)
-            if (isOnline) {
-                for (botId in botScreens.shownBotIds) {
-                    hostCache.clearBotUnread(botId)
-                }
-            }
-        }
-        val loadedProviders = fetched.providers.getOrNull()
-        val loadedAgentProviders = fetched.agentProviders.getOrNull()
-        if (loadedProviders != null || loadedAgentProviders != null) {
-            _state.update { cur ->
-                cur.copy(
-                    providers = loadedProviders ?: cur.providers,
-                    agentProviders = loadedAgentProviders ?: cur.agentProviders,
-                )
-            }
-        }
+    }
 
-        hasLiveLists = true
-        val syncedAt = nowMs()
-        lastListsSyncAtMs = syncedAt
-        lastLiveSignalAtMs = maxOf(lastLiveSignalAtMs, syncedAt)
-        stayedOnlineSinceSync = isOnline
-        publishCache()
-        if (fetched.tasks.isSuccess) {
-            val liveTasks = hostCache.tasks
-            app?.requests?.reconcileHostTasks(id, liveTasks)
-            app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
-        }
-        if (fetched.tasks.isSuccess || fetched.sessions.isSuccess) {
-            sessionModels.values.toList().forEach { model ->
-                runCatching { model.onHostTasksSynced() }
+    private fun replayConcurrentSessionEvents(
+        concurrentEvents: List<HostEventMessage>,
+        deltaRev: Long?,
+    ): Long {
+        if (concurrentEvents.isEmpty()) return 0L
+        var maxReplayedRev = 0L
+        for (event in concurrentEvents) {
+            when (event) {
+                is HostEventMessage.SessionSummaryUpdated -> {
+                    val eventRev = event.rev
+                    if (deltaRev != null && eventRev != null) {
+                        if (eventRev > deltaRev) {
+                            hostCache.apply(event)
+                            maxReplayedRev = maxOf(maxReplayedRev, eventRev)
+                        }
+                    } else if (event.summary.prepared != null) {
+                        hostCache.apply(event)
+                    } else {
+                        val existing = hostCache.summaries[event.summary.id]
+                        if (existing == null || event.summary.updatedAt >= existing.updatedAt) {
+                            hostCache.apply(event)
+                        }
+                    }
+                }
+                is HostEventMessage.SessionRemoved -> {
+                    val eventRev = event.rev
+                    if (deltaRev != null && eventRev != null) {
+                        if (eventRev > deltaRev) {
+                            hostCache.apply(event)
+                            maxReplayedRev = maxOf(maxReplayedRev, eventRev)
+                        }
+                    } else {
+                        hostCache.apply(event)
+                    }
+                }
+                else -> Unit
             }
         }
-        persistLists()
-        app?.agentInbox?.scheduleLoad(this)
-        runCatching { app?.syncWidgetsAndLiveNotifications() }
+        return maxReplayedRev
     }
 
     private sealed class SessionsFetchResult {
@@ -1826,15 +2239,15 @@ class HostModel(
     }
 
     private data class FetchedLists(
-        val sessions: Result<SessionsFetchResult>,
-        val projects: Result<List<Project>>,
-        val noProject: Result<NoProject>,
-        val agents: Result<List<AgentStatus>>,
-        val options: Result<List<AgentOptions>>,
-        val tasks: Result<List<TaskSummary>>,
-        val bots: Result<BotList>,
-        val providers: Result<List<HostModelProvider>>,
-        val agentProviders: Result<Map<String, AgentProvidersConfig>>,
+        val sessions: Result<SessionsFetchResult>? = null,
+        val projects: Result<List<Project>>? = null,
+        val noProject: Result<NoProject>? = null,
+        val agents: Result<List<AgentStatus>>? = null,
+        val options: Result<List<AgentOptions>>? = null,
+        val tasks: Result<List<TaskSummary>>? = null,
+        val bots: Result<BotList>? = null,
+        val providers: Result<List<HostModelProvider>>? = null,
+        val agentProviders: Result<Map<String, AgentProvidersConfig>>? = null,
     )
 
     /** Bound provider resolved for an agent with its upstream protocol and optional legacy main model. */
@@ -1847,16 +2260,38 @@ class HostModel(
     /** Refreshes cached model providers from `providers.list`. */
     suspend fun refreshProviders() {
         if (!isOnline) return
+        val startRev = synchronized(listRevisionLock) { providersRevision }
         runCatching { client.listProviders() }.onSuccess { loaded ->
-            _state.update { it.copy(providers = loaded) }
+            val shouldApply = synchronized(listRevisionLock) {
+                if (providersRevision != startRev) {
+                    false
+                } else {
+                    providersRevision += 1L
+                    true
+                }
+            }
+            if (shouldApply) {
+                _state.update { it.copy(providers = loaded) }
+            }
         }
     }
 
     /** Refreshes cached agent-provider bindings from `agentProviders.listAll`. */
     suspend fun refreshAgentProviders() {
         if (!isOnline) return
+        val startRev = synchronized(listRevisionLock) { agentProvidersRevision }
         runCatching { client.listAllAgentProviders() }.onSuccess { loaded ->
-            _state.update { it.copy(agentProviders = loaded) }
+            val shouldApply = synchronized(listRevisionLock) {
+                if (agentProvidersRevision != startRev) {
+                    false
+                } else {
+                    agentProvidersRevision += 1L
+                    true
+                }
+            }
+            if (shouldApply) {
+                _state.update { it.copy(agentProviders = loaded) }
+            }
         }
     }
 
@@ -1880,6 +2315,7 @@ class HostModel(
         scope.launch {
             runCatching { client.setAgentDefaultProvider(agentId, choice) }.onSuccess { updated ->
                 if (updated != null) {
+                    synchronized(listRevisionLock) { agentProvidersRevision += 1L }
                     _state.update { cur ->
                         cur.copy(agentProviders = cur.agentProviders + (agentId to updated))
                     }
@@ -3584,6 +4020,8 @@ class HostModel(
 
     fun stop() {
         app?.onHostDisconnectedForPairing(id)
+        refreshResetGeneration.incrementAndGet()
+        cancelConflictRetryJob()
         sessionsRevision = null
         loadRenewJob?.cancel()
         refreshJob?.cancel()
