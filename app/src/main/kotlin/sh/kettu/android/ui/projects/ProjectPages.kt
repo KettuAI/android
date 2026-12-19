@@ -1549,6 +1549,7 @@ private fun ProjectTreeNodeItem(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
+                        val showUnread = node.showsUnreadIndicator(expanded = expanded)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1557,7 +1558,7 @@ private fun ProjectTreeNodeItem(
                             Text(
                                 text = node.title,
                                 style = KettuType.rowTitle.copy(
-                                    fontWeight = if (node.isUnread || node.needsYou) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontWeight = if (showUnread || node.needsYou) FontWeight.SemiBold else FontWeight.Medium,
                                 ),
                                 color = colors.ink,
                                 maxLines = 1,
@@ -1584,7 +1585,7 @@ private fun ProjectTreeNodeItem(
                                     color = colors.ink3,
                                 )
                             }
-                            if (node.isUnread) {
+                            if (showUnread) {
                                 Box(
                                     modifier = Modifier
                                         .size(7.dp)
@@ -1818,6 +1819,7 @@ private fun ProjectTreeChildRow(
 ) {
     val colors = Palette.colors
     val targetSessionId = child.sessionId
+    val showUnread = child.showsUnreadDot
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1834,8 +1836,15 @@ private fun ProjectTreeChildRow(
         child.agentId?.let { AgentMark(agentId = it, size = 14.dp) }
         Text(
             text = child.step?.name ?: child.session?.displayTitle ?: "",
-            style = KettuType.facts.copy(fontSize = 13.5.sp),
-            color = if (child.waits) colors.att else colors.ink2,
+            style = KettuType.facts.copy(
+                fontSize = 13.5.sp,
+                fontWeight = if (showUnread || child.waits) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = when {
+                child.waits -> colors.att
+                showUnread -> colors.ink
+                else -> colors.ink2
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1844,6 +1853,13 @@ private fun ProjectTreeChildRow(
             AttentionDot(size = 7.dp)
         } else if (child.running) {
             DotMatrix(size = 11.dp, color = colors.fox)
+        } else if (showUnread) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(colors.control),
+            )
         }
     }
 }
