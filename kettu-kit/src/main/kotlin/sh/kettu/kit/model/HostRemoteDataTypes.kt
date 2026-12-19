@@ -139,7 +139,13 @@ data class HostSyncKeyHandoffRequest(
     /** `pending`, `approved`, `rejected`, `expired`, `completed`, or `failed`. */
     val status: String = "pending",
     val error: String? = null,
-)
+) {
+    /** True when another device requested the sync key from this host. */
+    val isIncoming: Boolean get() = direction == "incoming"
+
+    /** True when this host requested the sync key from a paired peer computer. */
+    val isOutgoing: Boolean get() = direction == "outgoing"
+}
 
 @Serializable
 data class HostConfigSyncState(

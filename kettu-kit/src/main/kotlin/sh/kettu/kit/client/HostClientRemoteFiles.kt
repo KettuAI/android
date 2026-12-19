@@ -336,7 +336,26 @@ suspend fun HostClient.inboxStatus(): HostInboxStatus = call("inbox.status")
 
 // ----------------------------------------------------------------------------
 // Remote E2EE Cloud Sync management (`sync.*`)
+//
+// Only methods exposed in the host's remote `HOST_ADMIN_METHODS` allowlist are
+// defined here. Executable gate approvals (`sync.resolveGateItems`) and 6-digit
+// SAS key handoff decisions (`sync.approveKeyHandoff`, `sync.rejectKeyHandoff`)
+// are intentionally host-local security boundaries and are never invoked remotely.
 // ----------------------------------------------------------------------------
+
+/** Remote `sync.*` RPC methods exposed by the host's `HOST_ADMIN_METHODS` contract. */
+val REMOTE_SYNC_ADMIN_METHODS: Set<String> = setOf(
+    "sync.status",
+    "sync.now",
+    "sync.setEnabled",
+    "sync.setDomain",
+    "sync.setBotPersonasBackupOnly",
+    "sync.takeoverBot",
+    "sync.setAutoTrustHandoff",
+    "sync.setRequireExecutableGate",
+    "sync.setBackend",
+    "sync.handoff",
+)
 
 suspend fun HostClient.syncStatus(): HostConfigSyncState = call("sync.status")
 
@@ -370,20 +389,3 @@ suspend fun HostClient.requestSyncKeyHandoff(targetHostId: String? = null): Host
             if (targetHostId != null) put("targetHostId", targetHostId)
         },
     )
-
-suspend fun HostClient.resolveSyncGateItems(
-    approveIds: List<String>,
-    rejectIds: List<String>,
-): HostConfigSyncState = call(
-    "sync.resolveGateItems",
-    buildJsonObject {
-        put("approveIds", JsonArray(approveIds.map { JsonPrimitive(it) }))
-        put("rejectIds", JsonArray(rejectIds.map { JsonPrimitive(it) }))
-    },
-)
-
-suspend fun HostClient.approveSyncKeyHandoff(requestId: String): HostConfigSyncState =
-    call("sync.approveKeyHandoff", buildJsonObject { put("requestId", requestId) })
-
-suspend fun HostClient.rejectSyncKeyHandoff(requestId: String): HostConfigSyncState =
-    call("sync.rejectKeyHandoff", buildJsonObject { put("requestId", requestId) })

@@ -738,4 +738,96 @@ class HostRemoteFilesTest {
         assertTrue(error is IllegalArgumentException)
         assertTrue(channel.requests.isEmpty())
     }
+
+    // ------------------------------------------------------------------------
+    // Issue #402: Remote E2EE Cloud Sync RPC contract & host-local boundary
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `remote sync RPC helpers only invoke supported HOST_ADMIN_METHODS with exact payloads`() = runTest {
+        val statePayload = KettuJson.parseToJsonElement(
+            """
+            {
+              "enabled": true,
+              "status": "synced",
+              "keyInitialized": true,
+              "backendId": "kettu-cloud",
+              "autoTrustPairedKeyHandoff": false,
+              "requireExecutableGate": true
+            }
+            """.trimIndent(),
+        )
+        val channel = RecordingHostChannel { _, _ -> statePayload }
+        val client = HostClient(channel)
+
+        val status = client.syncStatus()
+        client.syncNow()
+        client.setSyncEnabled(true)
+        client.setSyncDomain("memory", false)
+        client.setSyncAutoTrustHandoff(false)
+        client.setSyncRequireExecutableGate(true)
+        client.setSyncBackend("kettu-cloud")
+        client.requestSyncKeyHandoff()
+        client.requestSyncKeyHandoff("host-peer-2")
+
+        assertTrue(status.enabled)
+        assertTrue(status.keyInitialized)
+        assertEquals(9, channel.requests.size)
+
+        val expected = listOf(
+            "sync.status" to "{}",
+            "sync.now" to "{}",
+            "sync.setEnabled" to """{"enabled":true}""",
+            "sync.setDomain" to """{"domain":"memory","enabled":false}""",
+            "sync.setAutoTrustHandoff" to """{"enabled":false}""",
+            "sync.setRequireExecutableGate" to """{"enabled":true}""",
+            "sync.setBackend" to """{"backendId":"kettu-cloud"}""",
+            "sync.handoff" to "{}",
+            "sync.handoff" to """{"targetHostId":"host-peer-2"}""",
+        )
+
+        expected.forEachIndexed { index, (expectedMethod, expectedJson) ->
+            val (actualMethod, actualParams) = channel.requests[index]
+            assertEquals(expectedMethod, actualMethod)
+            assertTrue(
+                actualMethod in REMOTE_SYNC_ADMIN_METHODS,
+                "Unexpected sync RPC outside remote HOST_ADMIN_METHODS: $actualMethod",
+            )
+            assertEquals(
+                expectedJson,
+                KettuJson.encodeToString(JsonObject.serializer(), actualParams),
+            )
+        }
+    }
+
+    @Test
+    fun `host-local sync approval and key handoff decision RPCs are excluded from remote client boundary`() {
+        val hostLocalOnlyMethods = setOf(
+            "sync.resolveGateItems",
+            "sync.approveKeyHandoff",
+            "sync.rejectKeyHandoff",
+        )
+        hostLocalOnlyMethods.forEach { method ->
+            assertFalse(
+                method in REMOTE_SYNC_ADMIN_METHODS,
+                "Host-local security boundary RPC must not be listed in REMOTE_SYNC_ADMIN_METHODS: $method",
+            )
+        }
+
+        val forbiddenClientFunctions = setOf(
+            "resolveSyncGateItems",
+            "approveSyncKeyHandoff",
+            "rejectSyncKeyHandoff",
+        )
+        val exposedNames = buildSet {
+            Class.forName("sh.kettu.kit.client.HostClientRemoteFilesKt").declaredMethods.forEach { add(it.name) }
+            HostClient::class.java.declaredMethods.forEach { add(it.name) }
+        }
+        forbiddenClientFunctions.forEach { fn ->
+            assertFalse(
+                fn in exposedNames,
+                "Unsupported remote sync wrapper must not be exposed on HostClient: $fn",
+            )
+        }
+    }
 }
