@@ -529,7 +529,7 @@ internal fun HostFileBrowserScreen(
                         scope.launch {
                             busy = true
                             runCatching {
-                                host.client.fsDelete(entry.path, trash = true)
+                                host.client.fsDelete(entry.path, permanently = false)
                                 withContext(Dispatchers.IO) {
                                     RemoteDownloadCache(context.cacheDir).evictLogicalFile(
                                         hostId = host.id,

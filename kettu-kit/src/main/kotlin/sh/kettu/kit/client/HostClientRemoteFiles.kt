@@ -289,11 +289,29 @@ suspend fun HostClient.fsRename(from: String, to: String) {
     })
 }
 
-suspend fun HostClient.fsDelete(path: String, trash: Boolean = true) {
+/**
+ * Deletes one or more host filesystem paths via `fs.delete`.
+ *
+ * Moves items to the host's Trash by default (`permanently = false`), or removes them
+ * permanently when [permanently] is `true`.
+ */
+suspend fun HostClient.fsDelete(
+    paths: List<String>,
+    permanently: Boolean = false,
+) {
+    require(paths.isNotEmpty()) { "fs.delete requires at least one path" }
     send("fs.delete", buildJsonObject {
-        put("path", path)
-        put("trash", trash)
+        put("paths", JsonArray(paths.map { JsonPrimitive(it) }))
+        put("permanently", permanently)
     })
+}
+
+/** Convenience single-path overload for [fsDelete]. */
+suspend fun HostClient.fsDelete(
+    path: String,
+    permanently: Boolean = false,
+) {
+    fsDelete(paths = listOf(path), permanently = permanently)
 }
 
 // ----------------------------------------------------------------------------

@@ -3,8 +3,10 @@ package sh.kettu.kit.client
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -654,5 +656,86 @@ class HostRemoteFilesTest {
         assertEquals("file", sanitizeDownloadedFileName("   "))
         assertEquals("a_b_c.pdf", sanitizeDownloadedFileName("a/b\\c.pdf"))
         assertEquals("report (final).pdf", sanitizeDownloadedFileName("report (final).pdf"))
+    }
+
+    // ------------------------------------------------------------------------
+    // Issue #394: fs.delete RPC payload contract ({ paths, permanently })
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `fsDelete serializes paths array and permanently flag for trash and permanent deletion`() = runTest {
+        val channel = RecordingHostChannel { _, _ -> JsonObject(emptyMap()) }
+        val client = HostClient(channel)
+
+        client.fsDelete("~/example.txt")
+        client.fsDelete("/Users/alice/report.pdf", permanently = false)
+        client.fsDelete("/Users/alice/report.pdf", permanently = true)
+        client.fsDelete(listOf("/tmp/a.txt", "C:\\Users\\Alice\\b.log"), permanently = false)
+        client.fsDelete(listOf("/tmp/c.txt", "/tmp/d.txt"), permanently = true)
+
+        assertEquals(5, channel.requests.size)
+
+        val (defaultMethod, defaultParams) = channel.requests[0]
+        assertEquals("fs.delete", defaultMethod)
+        assertEquals(
+            buildJsonObject {
+                put("paths", JsonArray(listOf(JsonPrimitive("~/example.txt"))))
+                put("permanently", false)
+            },
+            defaultParams,
+        )
+        assertFalse("path" in defaultParams)
+        assertFalse("trash" in defaultParams)
+        assertEquals(
+            """{"paths":["~/example.txt"],"permanently":false}""",
+            KettuJson.encodeToString(JsonObject.serializer(), defaultParams),
+        )
+
+        val (trashMethod, trashParams) = channel.requests[1]
+        assertEquals("fs.delete", trashMethod)
+        assertEquals(
+            """{"paths":["/Users/alice/report.pdf"],"permanently":false}""",
+            KettuJson.encodeToString(JsonObject.serializer(), trashParams),
+        )
+
+        val (permanentMethod, permanentParams) = channel.requests[2]
+        assertEquals("fs.delete", permanentMethod)
+        assertEquals(
+            """{"paths":["/Users/alice/report.pdf"],"permanently":true}""",
+            KettuJson.encodeToString(JsonObject.serializer(), permanentParams),
+        )
+
+        val (multiTrashMethod, multiTrashParams) = channel.requests[3]
+        assertEquals("fs.delete", multiTrashMethod)
+        assertEquals(
+            buildJsonObject {
+                put(
+                    "paths",
+                    JsonArray(listOf(JsonPrimitive("/tmp/a.txt"), JsonPrimitive("C:\\Users\\Alice\\b.log"))),
+                )
+                put("permanently", false)
+            },
+            multiTrashParams,
+        )
+
+        val (multiPermanentMethod, multiPermanentParams) = channel.requests[4]
+        assertEquals("fs.delete", multiPermanentMethod)
+        assertEquals(
+            buildJsonObject {
+                put("paths", JsonArray(listOf(JsonPrimitive("/tmp/c.txt"), JsonPrimitive("/tmp/d.txt"))))
+                put("permanently", true)
+            },
+            multiPermanentParams,
+        )
+    }
+
+    @Test
+    fun `fsDelete rejects empty paths list before sending RPC`() = runTest {
+        val channel = RecordingHostChannel { _, _ -> JsonObject(emptyMap()) }
+        val client = HostClient(channel)
+
+        val error = runCatching { client.fsDelete(emptyList()) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(channel.requests.isEmpty())
     }
 }
