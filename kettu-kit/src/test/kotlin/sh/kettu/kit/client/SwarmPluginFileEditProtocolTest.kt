@@ -245,7 +245,7 @@ class SwarmPluginFileEditProtocolTest {
                 "sessions.list",
                 """{"revision":5,"full":true,"changed":[{"id":"sess-coord","swarm":{"active":2,"total":3,"title":"Refactor API"}}]}""",
             )
-            .respondOk("sessions.send")
+            .respondJson("sessions.queue", """{"itemId":null}""")
 
         val client = HostClient(channel)
 
@@ -260,12 +260,67 @@ class SwarmPluginFileEditProtocolTest {
         assertEquals(3, badges["sess-coord"]?.total)
 
         client.sendSwarmDirectMessage("sess-worker", "Check the retry path")
-        assertEquals("sessions.send", channel.lastRequest?.method)
+        assertEquals("sessions.queue", channel.lastRequest?.method)
+        assertEquals(setOf("sessionId", "content"), channel.lastRequest?.params?.keys)
         assertEquals("sess-worker", channel.lastRequest?.params?.str("sessionId"))
-        assertEquals(
-            "Check the retry path",
-            channel.lastRequest?.params?.get("content")?.jsonArray?.get(0)?.jsonObject?.str("text"),
-        )
+        val content = channel.lastRequest?.params?.get("content")?.jsonArray
+        assertEquals(1, content?.size)
+        assertEquals("text", content?.get(0)?.jsonObject?.str("type"))
+        assertEquals("Check the retry path", content?.get(0)?.jsonObject?.str("text"))
+    }
+
+    @Test
+    fun `sendSwarmDirectMessage uses sessions queue contract handles idle queued responses and skips blank input`() = runTest {
+        var queueCalls = 0
+        val channel = FixtureChannel()
+            .handle("sessions.queue") { _ ->
+                queueCalls += 1
+                if (queueCalls == 1) {
+                    KettuJson.parseToJsonElement("""{"itemId":null}""")
+                } else {
+                    KettuJson.parseToJsonElement("""{"itemId":"queue-item-1"}""")
+                }
+            }
+
+        val client = HostClient(channel)
+
+        // Blank and whitespace-only messages must not hit the wire.
+        client.sendSwarmDirectMessage("sess-worker", "")
+        client.sendSwarmDirectMessage("sess-worker", "   \n\t  ")
+        assertTrue(channel.recorded.isEmpty())
+
+        // Idle target session: host sends immediately and returns { itemId: null }.
+        client.sendSwarmDirectMessage("sess-worker", "  Check the retry path\n ")
+        // Busy target session: host queues behind active turn and returns { itemId: "queue-item-1" }.
+        client.sendSwarmDirectMessage("sess-worker", "Follow up after tests")
+
+        assertEquals(2, channel.recorded.size)
+        assertTrue(channel.recorded.all { it.method == "sessions.queue" })
+        assertTrue(channel.recorded.none { it.method == "sessions.send" })
+
+        val first = channel.recorded[0]
+        assertEquals(setOf("sessionId", "content"), first.params.keys)
+        assertEquals("sess-worker", first.params.str("sessionId"))
+        val firstContent = first.params["content"]?.jsonArray
+        assertNotNull(firstContent)
+        assertEquals(1, firstContent!!.size)
+        assertEquals("text", firstContent[0].jsonObject.str("type"))
+        assertEquals("Check the retry path", firstContent[0].jsonObject.str("text"))
+
+        val second = channel.recorded[1]
+        assertEquals("sess-worker", second.params.str("sessionId"))
+        assertEquals("Follow up after tests", second.params["content"]?.jsonArray?.get(0)?.jsonObject?.str("text"))
+
+        // Host RPC errors (e.g. restricted non-swarm subagent) propagate without being swallowed.
+        val restrictedChannel = FixtureChannel()
+            .fail("sessions.queue", "restricted", "Subagent cannot accept direct prompts")
+        val restrictedClient = HostClient(restrictedChannel)
+        val err = runCatching {
+            restrictedClient.sendSwarmDirectMessage("sess-subagent", "Ping")
+        }.exceptionOrNull() as? HostRpcException
+        assertNotNull(err)
+        assertEquals("restricted", err!!.code)
+        assertEquals("sessions.queue", restrictedChannel.lastRequest?.method)
     }
 
     @Test
