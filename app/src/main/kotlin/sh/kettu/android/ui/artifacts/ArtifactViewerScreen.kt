@@ -625,6 +625,15 @@ fun ArtifactViewerScreen(
         }
     }
 
+    val exportKind: ArtifactKind? = when (payload) {
+        is ViewerPayload.Document -> ArtifactKind.DOCUMENT
+        is ViewerPayload.Slides -> ArtifactKind.SLIDES
+        is ViewerPayload.Sheet -> ArtifactKind.SHEET
+        is ViewerPayload.Board -> ArtifactKind.CANVAS
+        is ViewerPayload.Page -> if (summary?.kind == ArtifactKind.CANVAS) ArtifactKind.CANVAS else ArtifactKind.WEB
+        is ViewerPayload.Unreadable, null -> summary?.kind
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -639,6 +648,7 @@ fun ArtifactViewerScreen(
             viewingEarlier = viewingEarlier,
             payload = payload,
             summary = summary,
+            exportKind = exportKind,
             desktopView = desktopView,
             showDocumentSource = showDocumentSource,
             activeSheet = activeSheet,
@@ -673,7 +683,8 @@ fun ArtifactViewerScreen(
                 app.showToast(KettuStrings.t("Copied link"))
             },
             onExportFormat = { fmt ->
-                if (!exporting) {
+                val targetKind = exportKind
+                if (!exporting && targetKind != null) {
                     exporting = true
                     scope.launch {
                         exportAndShareArtifact(
@@ -682,7 +693,11 @@ fun ArtifactViewerScreen(
                             artifactId = artifactId,
                             title = titleText,
                             version = shownVersion,
+                            kind = targetKind,
                             format = fmt,
+                            entryPath = (payload as? ViewerPayload.Page)?.entryPath ?: ArtifactPaths.ENTRY,
+                            runtimeScript = runtimeScript,
+                            fileCache = fileCache,
                         ).onFailure { err ->
                             app.showToast(err.message ?: KettuStrings.t("Failed"))
                         }
@@ -988,6 +1003,7 @@ private fun ArtifactViewerTopBar(
     viewingEarlier: Boolean,
     payload: ViewerPayload?,
     summary: ArtifactSummary?,
+    exportKind: ArtifactKind?,
     desktopView: Boolean,
     showDocumentSource: Boolean,
     activeSheet: ViewerSheetKind?,
@@ -1019,13 +1035,6 @@ private fun ArtifactViewerTopBar(
     val isDeleted = summary?.deletedAt != null
     val isPublished = publishedRecord != null
     val publishedAccess = publishedRecord?.access
-    val exportKind = summary?.kind ?: when (payload) {
-        is ViewerPayload.Document -> ArtifactKind.DOCUMENT
-        is ViewerPayload.Slides -> ArtifactKind.SLIDES
-        is ViewerPayload.Sheet -> ArtifactKind.SHEET
-        is ViewerPayload.Board -> ArtifactKind.CANVAS
-        else -> ArtifactKind.WEB
-    }
     val copyPathValue = summary?.copyablePath()
 
     Column(
@@ -1255,7 +1264,7 @@ private fun ArtifactViewerTopBar(
                             onOpenVersions()
                         },
                     )
-                    if (!isDeleted) {
+                    if (!isDeleted && exportKind != null) {
                         exportFormatsForKind(exportKind).forEach { fmt ->
                             DropdownMenuItem(
                                 text = {
