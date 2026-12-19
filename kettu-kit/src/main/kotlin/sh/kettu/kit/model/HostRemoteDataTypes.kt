@@ -282,9 +282,10 @@ data class HostFsListDirResult(
     val truncated: Boolean = false,
 )
 
+/** Result of `fs.write` (`FileWritten`): the saved file's new SHA-256 [version] and byte [size]. */
 @Serializable
 data class HostFsWriteResult(
-    val path: String,
-    val size: Long = 0L,
-    val version: String? = null,
+    val version: String,
+    val size: Long,
+    val path: String? = null,
 )

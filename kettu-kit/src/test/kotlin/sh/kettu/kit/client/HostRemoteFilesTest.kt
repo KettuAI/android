@@ -3,8 +3,10 @@ package sh.kettu.kit.client
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -28,6 +30,9 @@ import sh.kettu.kit.core.str
 import sh.kettu.kit.model.HostFsEntry
 import sh.kettu.kit.model.HostFsRoot
 import sh.kettu.kit.model.HostFsRootsResult
+import sh.kettu.kit.model.HostFsWriteResult
+import sh.kettu.kit.model.ModelJson
+import sh.kettu.kit.remote.NoiseChannel
 import java.io.File
 import java.io.IOException
 import java.nio.file.Path
@@ -828,6 +833,123 @@ class HostRemoteFilesTest {
                 fn in exposedNames,
                 "Unsupported remote sync wrapper must not be exposed on HostClient: $fn",
             )
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Issue #428: fs.write RPC contract ({ path, text, version } -> FileWritten)
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `fsWrite serializes explicit version field and decodes desktop FileWritten response`() = runTest {
+        val channel = RecordingHostChannel { method, params ->
+            assertEquals("fs.write", method)
+            assertFalse("expectedVersion" in params, "fs.write must not send legacy expectedVersion key")
+            assertTrue("version" in params, "fs.write must explicitly send version key (string or null)")
+            val versionElem = params.getValue("version")
+            if (versionElem !is JsonNull) {
+                val prim = versionElem as? JsonPrimitive
+                assertTrue(prim != null && prim.isString && prim.content.isNotEmpty())
+                if (prim!!.content == "sha256-stale") {
+                    throw HostRpcException("conflict", "File changed since read")
+                }
+            }
+            val text = params.str("text") ?: ""
+            buildJsonObject {
+                put("version", "sha256-written-${text.toByteArray().size}")
+                put("size", text.toByteArray().size)
+            }
+        }
+        val client = HostClient(channel)
+
+        // Default expectedVersion = null must serialize explicit `"version":null`.
+        val defaultOverwrite = client.fsWrite("~/notes.md", "hello world")
+        assertEquals("sha256-written-11", defaultOverwrite.version)
+        assertEquals(11L, defaultOverwrite.size)
+        assertNull(defaultOverwrite.path)
+
+        // Explicit expectedVersion = null on empty file (0-byte write).
+        val emptyWrite = client.fsWrite("/Users/alice/empty.txt", "", expectedVersion = null)
+        assertEquals("sha256-written-0", emptyWrite.version)
+        assertEquals(0L, emptyWrite.size)
+        assertNull(emptyWrite.path)
+
+        // Optimistic-lock write with non-null expectedVersion.
+        val versionedWrite = client.fsWrite(
+            path = "C:\\Users\\Alice\\todo.txt",
+            text = "line 1\nline 2",
+            expectedVersion = "sha256-prev",
+        )
+        assertEquals("sha256-written-13", versionedWrite.version)
+        assertEquals(13L, versionedWrite.size)
+        assertNull(versionedWrite.path)
+
+        // Conflict error from stale version propagates cleanly.
+        val conflict = runCatching {
+            client.fsWrite("/tmp/race.txt", "updated", expectedVersion = "sha256-stale")
+        }.exceptionOrNull() as? HostRpcException
+        assertTrue(conflict != null && conflict.isFileConflict)
+
+        assertEquals(4, channel.requests.size)
+
+        val (defaultMethod, defaultParams) = channel.requests[0]
+        assertEquals("fs.write", defaultMethod)
+        assertEquals(JsonNull, defaultParams["version"])
+        assertEquals(
+            """{"path":"~/notes.md","text":"hello world","version":null}""",
+            KettuJson.encodeToString(JsonObject.serializer(), defaultParams),
+        )
+        assertEquals(
+            JsonNull,
+            (NoiseChannel.sortKeys(defaultParams) as JsonObject)["version"],
+        )
+
+        val (emptyMethod, emptyParams) = channel.requests[1]
+        assertEquals("fs.write", emptyMethod)
+        assertEquals(
+            """{"path":"/Users/alice/empty.txt","text":"","version":null}""",
+            KettuJson.encodeToString(JsonObject.serializer(), emptyParams),
+        )
+
+        val (versionedMethod, versionedParams) = channel.requests[2]
+        assertEquals("fs.write", versionedMethod)
+        assertEquals(
+            """{"path":"C:\\Users\\Alice\\todo.txt","text":"line 1\nline 2","version":"sha256-prev"}""",
+            KettuJson.encodeToString(JsonObject.serializer(), versionedParams),
+        )
+
+        val (conflictMethod, conflictParams) = channel.requests[3]
+        assertEquals("fs.write", conflictMethod)
+        assertEquals(
+            """{"path":"/tmp/race.txt","text":"updated","version":"sha256-stale"}""",
+            KettuJson.encodeToString(JsonObject.serializer(), conflictParams),
+        )
+    }
+
+    @Test
+    fun `HostFsWriteResult aligns with desktop FileWritten required fields and optional path`() {
+        val desktopJson =
+            """{"version":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","size":0}"""
+        val fromKettuJson = KettuJson.decodeFromString<HostFsWriteResult>(desktopJson)
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", fromKettuJson.version)
+        assertEquals(0L, fromKettuJson.size)
+        assertNull(fromKettuJson.path)
+
+        val fromModelJson = ModelJson.decodeFromString<HostFsWriteResult>(desktopJson)
+        assertEquals(fromKettuJson, fromModelJson)
+
+        val withOptionalPath = ModelJson.decodeFromString<HostFsWriteResult>(
+            """{"version":"abc123","size":42,"path":"/tmp/file.txt"}""",
+        )
+        assertEquals("abc123", withOptionalPath.version)
+        assertEquals(42L, withOptionalPath.size)
+        assertEquals("/tmp/file.txt", withOptionalPath.path)
+
+        assertThrows(SerializationException::class.java) {
+            ModelJson.decodeFromString<HostFsWriteResult>("""{"path":"/tmp/file.txt","size":42}""")
+        }
+        assertThrows(SerializationException::class.java) {
+            ModelJson.decodeFromString<HostFsWriteResult>("""{"version":"abc123"}""")
         }
     }
 }

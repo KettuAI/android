@@ -5,6 +5,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -265,6 +266,12 @@ suspend fun HostClient.fsListDir(
 suspend fun HostClient.fsRead(path: String): FileContent =
     call("fs.read", buildJsonObject { put("path", path) })
 
+/**
+ * Writes UTF-8 [text] to a host filesystem file via `fs.write`.
+ *
+ * Pass the SHA-256 [expectedVersion] obtained from `fs.read` to detect concurrent edits on the
+ * host (the host rejects with `conflict` if the file changed), or `null` to overwrite anyway.
+ */
 suspend fun HostClient.fsWrite(
     path: String,
     text: String,
@@ -274,7 +281,7 @@ suspend fun HostClient.fsWrite(
     buildJsonObject {
         put("path", path)
         put("text", text)
-        if (expectedVersion != null) put("expectedVersion", expectedVersion)
+        put("version", expectedVersion?.let(::JsonPrimitive) ?: JsonNull)
     },
 )
 
