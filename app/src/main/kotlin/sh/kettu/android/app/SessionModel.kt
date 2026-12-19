@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import sh.kettu.android.system.Traces
 import sh.kettu.android.ui.composer.formatAttachmentBatchError
 import sh.kettu.android.ui.composer.planAttachmentBatch
@@ -49,6 +50,7 @@ import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.ContentDraftPayload
 import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.ContextBreakdown
 import sh.kettu.kit.model.DraftPageRef
@@ -149,6 +151,111 @@ internal fun resolvePendingSwitchOptions(
 ): List<ConfigOption> {
     val entry = agentOptions.firstOrNull { it.agentId == targetAgentId } ?: return emptyList()
     return entry.startConfig(pendingPicks)
+}
+
+/**
+ * Snapshot of composer draft fields at the start of `sessions.putBack` so concurrent edits made
+ * while waiting for the host response are preserved rather than overwritten.
+ */
+internal data class PutBackDraftBaseline(
+    val draft: String,
+    val pastedIds: Set<String>,
+    val annotationIds: Set<String>,
+    val attachmentIds: Set<String>,
+    val pendingFiles: Set<String>,
+    val pendingPluginMentionKeys: Set<Triple<String, String, String>>,
+    val pendingPageIds: Set<String>,
+    val sendGeneration: Long,
+) {
+    companion object {
+        fun capture(state: SessionUiState, sendGeneration: Long): PutBackDraftBaseline = PutBackDraftBaseline(
+            draft = state.draft,
+            pastedIds = state.pasted.mapTo(HashSet()) { it.id },
+            annotationIds = state.annotations.mapTo(HashSet()) { it.id },
+            attachmentIds = state.attachments.mapTo(HashSet()) { it.id },
+            pendingFiles = state.pendingFiles.toHashSet(),
+            pendingPluginMentionKeys = state.pendingPluginMentions.mapTo(HashSet()) {
+                Triple(it.pluginId, it.source, it.item)
+            },
+            pendingPageIds = state.pendingPages.mapTo(HashSet()) { it.tabId },
+            sendGeneration = sendGeneration,
+        )
+    }
+}
+
+/**
+ * Reconciles the host-returned Put back draft [payload] against the [latest] composer state using
+ * the [baseline] captured when `sessions.putBack` started:
+ * - If a send cleared the composer while `putBack` was in flight, leaves [latest] untouched so
+ *   stale pre-rewind content is never injected into a fresh composer.
+ * - If the draft text changed while waiting, preserves [latest.draft] along with its
+ *   [SessionUiState.pasted] and [SessionUiState.annotations] blocks instead of overwriting them
+ *   with [payload.text].
+ * - Otherwise restores [payload.text] while keeping any pasted blocks or annotations added after
+ *   [baseline].
+ * - For attachments, files, plugin mentions, and browser pages, restores [payload] items not
+ *   explicitly removed while waiting and appends any new items added after [baseline].
+ */
+internal fun reconcilePutBackDraft(
+    latest: SessionUiState,
+    baseline: PutBackDraftBaseline,
+    payload: ContentDraftPayload,
+    currentSendGeneration: Long,
+): SessionUiState {
+    if (currentSendGeneration != baseline.sendGeneration) {
+        return latest
+    }
+    val draftEdited = latest.draft != baseline.draft
+    val nextDraft = if (draftEdited) latest.draft else payload.text
+    val nextPasted = if (draftEdited) {
+        latest.pasted
+    } else {
+        latest.pasted.filterNot { it.id in baseline.pastedIds }
+    }
+    val nextAnnotations = if (draftEdited) {
+        latest.annotations
+    } else {
+        latest.annotations.filterNot { it.id in baseline.annotationIds }
+    }
+
+    val latestAttachmentIds = latest.attachments.mapTo(HashSet()) { it.id }
+    val addedAttachments = latest.attachments.filterNot { it.id in baseline.attachmentIds }
+    val removedAttachmentIds = baseline.attachmentIds - latestAttachmentIds
+    val nextAttachments = (
+        payload.attachments.filterNot { it.id in removedAttachmentIds } + addedAttachments
+    ).distinctBy { it.id }
+
+    val latestFiles = latest.pendingFiles.toHashSet()
+    val addedFiles = latest.pendingFiles.filterNot { it in baseline.pendingFiles }
+    val removedFiles = baseline.pendingFiles - latestFiles
+    val nextFiles = (
+        payload.links.filterNot { it in removedFiles } + addedFiles
+    ).distinct()
+
+    fun PluginMentionRef.mentionKey(): Triple<String, String, String> = Triple(pluginId, source, item)
+    val latestPluginKeys = latest.pendingPluginMentions.mapTo(HashSet()) { it.mentionKey() }
+    val addedPlugins = latest.pendingPluginMentions.filterNot { it.mentionKey() in baseline.pendingPluginMentionKeys }
+    val removedPluginKeys = baseline.pendingPluginMentionKeys - latestPluginKeys
+    val nextPlugins = (
+        payload.pluginMentions.filterNot { it.mentionKey() in removedPluginKeys } + addedPlugins
+    ).distinctBy { it.mentionKey() }
+
+    val latestPageIds = latest.pendingPages.mapTo(HashSet()) { it.tabId }
+    val addedPages = latest.pendingPages.filterNot { it.tabId in baseline.pendingPageIds }
+    val removedPageIds = baseline.pendingPageIds - latestPageIds
+    val nextPages = (
+        payload.pages.filterNot { it.tabId in removedPageIds } + addedPages
+    ).distinctBy { it.tabId }
+
+    return latest.copy(
+        draft = nextDraft,
+        pasted = nextPasted,
+        annotations = nextAnnotations,
+        attachments = nextAttachments,
+        pendingFiles = nextFiles,
+        pendingPluginMentions = nextPlugins,
+        pendingPages = nextPages,
+    )
 }
 
 /** 单个会话页完整可观察状态快照。 */
@@ -485,6 +592,8 @@ class SessionModel(
     private var earlyPatchesOverflowed = false
     /** Messages on their way to the host, here or from the unsent list. */
     private var sending = 0
+    /** Monotonic counter incremented each time a send clears the composer draft. */
+    private val composerSendGeneration = AtomicLong(0L)
     private var flushing = false
     /** Unsent outbox message IDs currently in flight so retries/flushes never double-send them. */
     private val inFlightOutboxIds = HashSet<String>()
@@ -1655,6 +1764,7 @@ class SessionModel(
         val shouldQueue = cur.shouldQueueDelivery
         val immediatePrompt = online && message.switchAgentId == null && !shouldQueue
         val suggestionHold = if (online) promptSuggestion.beginSend() else null
+        composerSendGeneration.incrementAndGet()
         editDraft {
             syncSuggestion(
                 it.copy(
@@ -1820,6 +1930,7 @@ class SessionModel(
         )
         val suggestionHold = promptSuggestion.beginSend()
 
+        composerSendGeneration.incrementAndGet()
         editDraft {
             syncSuggestion(
                 it.copy(
@@ -2154,23 +2265,30 @@ class SessionModel(
             host.reportActionError(KettuStrings.t("Host is offline"))
             return
         }
-        val cur = _state.value
-        if (cur.puttingBack || cur.rewinding) return
-        _state.update { it.copy(puttingBack = true) }
+        var baseline: PutBackDraftBaseline? = null
+        _state.update { cur ->
+            if (cur.puttingBack || cur.rewinding) {
+                baseline = null
+                cur
+            } else {
+                baseline = PutBackDraftBaseline.capture(cur, sendGeneration = composerSendGeneration.get())
+                cur.copy(puttingBack = true)
+            }
+        }
+        val capturedBaseline = baseline ?: return
         scope.launch {
             try {
                 val draft = host.client.putBack(ref.sessionId)
                 val payload = extractContentDraftPayload(draft)
-                editDraft { latest ->
-                    latest.copy(
-                        draft = payload.text,
-                        pasted = emptyList(),
-                        annotations = emptyList(),
-                        attachments = payload.attachments,
-                        pendingFiles = payload.links,
-                        pendingPluginMentions = payload.pluginMentions,
-                        pendingPages = payload.pages,
-                    )
+                if (composerSendGeneration.get() == capturedBaseline.sendGeneration) {
+                    editDraft { latest ->
+                        reconcilePutBackDraft(
+                            latest = latest,
+                            baseline = capturedBaseline,
+                            payload = payload,
+                            currentSendGeneration = composerSendGeneration.get(),
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
