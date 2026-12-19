@@ -6,9 +6,11 @@ import java.util.EnumMap
 import java.util.EnumSet
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -111,6 +113,7 @@ import sh.kettu.kit.client.moveProject as rpcMoveProject
 import sh.kettu.kit.client.noProject as rpcNoProject
 import sh.kettu.kit.client.pluginRefs
 import sh.kettu.kit.client.removeProject as rpcRemoveProject
+import sh.kettu.kit.client.updateRoutine as rpcUpdateRoutine
 import sh.kettu.kit.client.updateTask as rpcUpdateTask
 import sh.kettu.kit.model.IssueLookup
 import sh.kettu.kit.model.SessionBrowserTab
@@ -203,6 +206,8 @@ import sh.kettu.kit.model.PluginRefSource
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.QuestionAnswer
+import sh.kettu.kit.model.Routine
+import sh.kettu.kit.model.RoutineChange
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionDraft
 import sh.kettu.kit.model.SessionOutputs
@@ -798,6 +803,8 @@ class HostModel(
     private val foregroundRefreshIntervalMs: Long = FOREGROUND_REFRESH_STALE_MS,
     /** 测试注入的设备 ID 覆盖值（真实运行环境自动取 `remote?.ownDeviceId`）。 */
     private val deviceIdOverride: String? = null,
+    /** Optional global toast sink used in tests when [app] is null. */
+    private val onToast: ((String) -> Unit)? = null,
 ) {
     companion object {
         internal const val FOREGROUND_REFRESH_STALE_MS = 5 * 60_000L
@@ -847,6 +854,8 @@ class HostModel(
     private var daemonBackfillJob: Job? = null
     private var daemonBackfillAttempts = 0
     private var daemonBackfillLimitHit = false
+    private val routineUpdateLock = Any()
+    private val routineUpdateTails = HashMap<String, Job>()
     private enum class ListDomain {
         SESSIONS,
         PROJECTS,
@@ -4258,6 +4267,93 @@ class HostModel(
             updated
         }
 
+    /** Number of routines with active or queued persistent update jobs (internal for testing). */
+    internal fun activeRoutineUpdateCount(): Int = synchronized(routineUpdateLock) {
+        routineUpdateTails.size
+    }
+
+    private fun showGlobalToast(message: String) {
+        val sink = onToast
+        if (sink != null) {
+            sink(message)
+        } else {
+            app?.showToast(message)
+        }
+    }
+
+    /**
+     * Persists [changes] for [routineId] on this host's long-lived [scope] so edits triggered
+     * immediately before or during screen disposal still reach the host after the screen leaves
+     * composition.
+     *
+     * Updates for the same [routineId] run sequentially in submission order so an earlier
+     * in-flight RPC cannot overwrite a newer save, and per-routine tail tracking is evicted as
+     * soon as the last queued job finishes. On RPC failure, a global toast is shown using
+     * [fallbackErrorMessage] when the error has no message.
+     */
+    fun updateRoutine(
+        routineId: String,
+        changes: List<RoutineChange>,
+        fallbackErrorMessage: String = if (KettuStrings.isChinese()) "保存修改失败" else "Failed to save routine",
+    ): Deferred<Result<Routine>> {
+        val result = CompletableDeferred<Result<Routine>>()
+        if (changes.isEmpty()) {
+            result.complete(Result.failure(IllegalArgumentException("Routine changes must not be empty")))
+            return result
+        }
+        if (!isOnline) {
+            result.complete(Result.failure(HostRpcException("offline", "Host is offline")))
+            return result
+        }
+        val changesSnapshot = changes.toList()
+        val job = synchronized(routineUpdateLock) {
+            if (!scope.isActive) {
+                result.cancel(CancellationException("Host scope is stopped"))
+                return result
+            }
+            val previousJob = routineUpdateTails[routineId]
+            val nextJob = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    var prev = previousJob
+                    prev?.join()
+                    prev = null
+                    val outcome = try {
+                        Result.success(client.rpcUpdateRoutine(routineId, changesSnapshot))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
+                    outcome.onFailure { err ->
+                        val message = err.message?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage
+                        showGlobalToast(message)
+                    }
+                    result.complete(outcome)
+                } catch (e: CancellationException) {
+                    result.cancel(e)
+                    throw e
+                }
+            }
+            routineUpdateTails[routineId] = nextJob
+            nextJob
+        }
+        job.invokeOnCompletion { cause ->
+            synchronized(routineUpdateLock) {
+                if (routineUpdateTails[routineId] === job) {
+                    routineUpdateTails.remove(routineId)
+                }
+            }
+            if (!result.isCompleted) {
+                result.cancel(
+                    cause as? CancellationException
+                        ?: CancellationException("Routine update cancelled", cause),
+                )
+            }
+        }
+        job.start()
+        return result
+    }
+
     fun reportActionError(message: String?) {
         if (!message.isNullOrBlank()) {
             _state.update { it.copy(actionError = message) }
@@ -4297,6 +4393,9 @@ class HostModel(
         updateAdminRefreshJob?.cancel()
         notificationChoicesPreloadJob?.cancel()
         clearPendingDeleteDrafts()
+        synchronized(routineUpdateLock) {
+            routineUpdateTails.clear()
+        }
         disposeAllSessionModels()
         scope.cancel()
         remote?.stop()

@@ -85,6 +85,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -1525,9 +1526,20 @@ fun RoutineDetailScreen(
     val isZh = remember(langVersion) { KettuStrings.isChinese() }
     val colors = Palette.colors
     val hState by host.state.collectAsState()
+    val hostOnline = hState.linkVisual == HostLinkVisual.Online
     val scope = rememberCoroutineScope()
-
-    var routine by remember { mutableStateOf<Routine?>(null) }
+    val autoSave = remember(host.id, routineId) {
+        RoutineDetailAutoSaveCoordinator(
+            host = host,
+            routineId = routineId,
+            uiScope = scope,
+            fallbackErrorMessage = {
+                tr(KettuStrings.isChinese(), "Failed to save routine", "保存修改失败")
+            },
+        )
+    }
+    val formState by autoSave.state.collectAsState()
+    val routine = formState.routine
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
@@ -1537,21 +1549,20 @@ fun RoutineDetailScreen(
     var loadingRuns by remember { mutableStateOf(false) }
     var loadingMoreRuns by remember { mutableStateOf(false) }
 
-    // 原地编辑表单状态
-    var editName by remember { mutableStateOf("") }
-    var editPrompt by remember { mutableStateOf("") }
-    var editEnabled by remember { mutableStateOf(true) }
-    var editSchedule by remember { mutableStateOf<Schedule>(Schedule.STANDARD) }
-    var editProjectPath by remember { mutableStateOf<String?>(null) }
-    var editAgentId by remember { mutableStateOf("claude-code") }
-    var editOptions by remember { mutableStateOf<List<RoutineOption>>(emptyList()) }
-    var editScope by remember { mutableStateOf(PermissionScope.STANDARD) }
-    var editTimeLimit by remember { mutableIntStateOf(60) }
-    var formInitialized by remember { mutableStateOf(false) }
+    // In-place editable form state managed by RoutineDetailAutoSaveCoordinator
+    val editName = formState.editName
+    val editPrompt = formState.editPrompt
+    val editEnabled = formState.editEnabled
+    val editSchedule = formState.editSchedule
+    val editProjectPath = formState.editProjectPath
+    val editAgentId = formState.editAgentId
+    val editOptions = formState.editOptions
+    val editScope = formState.editScope
+    val editTimeLimit = formState.editTimeLimit
+    val saving = formState.saving
 
     // 按钮执行状态与弹窗控制
     var runningNow by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
     var cancellingRunId by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
@@ -1565,25 +1576,6 @@ fun RoutineDetailScreen(
         }
     }
 
-    fun syncFormFromRoutine(r: Routine) {
-        editName = r.name
-        editPrompt = r.prompt
-        editEnabled = r.enabled
-        editSchedule = r.schedule
-        editProjectPath = r.projectPath
-        editAgentId = r.agentId
-        editOptions = r.options
-        editScope = r.scope
-        editTimeLimit = r.timeLimitMinutes
-        formInitialized = true
-    }
-
-    // Check whether local text fields have unsubmitted edits
-    val currentRoutine = routine
-    val hasTextEdits = currentRoutine != null && formInitialized && (
-        editName.trim() != currentRoutine.name ||
-            editPrompt.trim() != currentRoutine.prompt
-        )
     var reloading by remember { mutableStateOf(false) }
 
     suspend fun loadRunsPreservingOlder() {
@@ -1612,14 +1604,14 @@ fun RoutineDetailScreen(
             .onSuccess { list ->
                 val found = list.routines.firstOrNull { it.id == routineId }
                 if (found != null) {
-                    routine = found
-                    if (!hasTextEdits) syncFormFromRoutine(found)
+                    autoSave.onRoutineSnapshot(found)
                 } else {
+                    autoSave.markDeleted()
                     loadError = tr(isZh, "Routine no longer exists", "该定时任务已不存在")
                 }
             }
             .onFailure { err ->
-                if (routine == null) {
+                if (autoSave.state.value.routine == null) {
                     loadError = err.message ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
                 }
             }
@@ -1627,62 +1619,13 @@ fun RoutineDetailScreen(
         reloading = false
     }
 
-    fun commitRoutineChanges(changes: List<RoutineChange>) {
-        if (changes.isEmpty() || !host.isOnline) return
-        saving = true
-        scope.launch {
-            runCatching { host.client.updateRoutine(routineId, changes) }
-                .onSuccess { updated ->
-                    routine = updated
-                    // Keep any ongoing typing untouched while syncing non-text fields
-                    editEnabled = updated.enabled
-                    editSchedule = updated.schedule
-                    editProjectPath = updated.projectPath
-                    editAgentId = updated.agentId
-                    editOptions = updated.options
-                    editScope = updated.scope
-                    editTimeLimit = updated.timeLimitMinutes
-                }
-                .onFailure { err ->
-                    routine?.let { syncFormFromRoutine(it) }
-                    app.showToast(err.message ?: tr(isZh, "Failed to save routine", "保存修改失败"))
-                }
-            saving = false
-        }
+    LaunchedEffect(autoSave, hostOnline) {
+        autoSave.onOnlineChanged(hostOnline)
     }
 
-    fun flushTextChanges() {
-        val base = routine ?: return
-        if (!formInitialized || !host.isOnline) return
-        val changes = mutableListOf<RoutineChange>()
-        val trimmedName = editName.trim()
-        val trimmedPrompt = editPrompt.trim()
-        if (trimmedName.isNotEmpty() && trimmedName != base.name) {
-            changes.add(RoutineChange.Name(trimmedName))
-        }
-        if (trimmedPrompt.isNotEmpty() && trimmedPrompt != base.prompt) {
-            changes.add(RoutineChange.Prompt(trimmedPrompt))
-        }
-        if (changes.isNotEmpty()) {
-            commitRoutineChanges(changes)
-        }
-    }
-
-    // Debounced in-place auto-save for Name and Prompt (no bottom Save bar)
-    LaunchedEffect(editName, editPrompt, formInitialized) {
-        if (!formInitialized || !host.isOnline) return@LaunchedEffect
-        val base = routine ?: return@LaunchedEffect
-        val trimmedName = editName.trim()
-        val trimmedPrompt = editPrompt.trim()
-        if (trimmedName == base.name && trimmedPrompt == base.prompt) return@LaunchedEffect
-        if (trimmedName.isEmpty() || trimmedPrompt.isEmpty()) return@LaunchedEffect
-        delay(700L)
-        flushTextChanges()
-    }
-
-    // Flush any pending text edits when leaving the screen
-    DisposableEffect(routineId) {
-        onDispose { flushTextChanges() }
+    // Flush any pending text edits on HostModel's persistent scope when leaving the screen
+    DisposableEffect(autoSave) {
+        onDispose { autoSave.flushOnDispose() }
     }
 
     // Initial load: clear unread badge, fetch routine metadata and first page of runs
@@ -1695,9 +1638,9 @@ fun RoutineDetailScreen(
         listResult.onSuccess { list ->
             val found = list.routines.firstOrNull { it.id == routineId }
             if (found != null) {
-                routine = found
-                syncFormFromRoutine(found)
+                autoSave.onRoutineSnapshot(found, forceSyncForm = true)
             } else {
+                autoSave.markDeleted()
                 loadError = tr(isZh, "Routine no longer exists", "该定时任务已不存在")
             }
         }.onFailure { err ->
@@ -1717,13 +1660,12 @@ fun RoutineDetailScreen(
                         runCatching { KettuJson.decodeFromJsonElement<Routine>(it) }.getOrNull()
                     } ?: return@collect
                     if (updated.id == routineId) {
-                        val dirtyText = hasTextEdits
-                        routine = updated
-                        if (!dirtyText) syncFormFromRoutine(updated)
+                        autoSave.onRoutineSnapshot(updated)
                     }
                 }
                 "routine.removed" -> {
                     if (ev.payload.str("routineId") == routineId) {
+                        autoSave.markDeleted()
                         app.showToast(tr(isZh, "Routine was deleted", "定时任务已被删除"))
                         onBack()
                     }
@@ -1737,7 +1679,7 @@ fun RoutineDetailScreen(
                         val idx = next.indexOfFirst { it.id == run.id }
                         if (idx >= 0) next[idx] = run else next.add(0, run)
                         runs = next
-                        routine = routine?.let { r ->
+                        autoSave.updateRoutineRunMeta { r ->
                             if (run.status.isActive) {
                                 r.copy(activeRun = run)
                             } else {
@@ -1841,7 +1783,7 @@ fun RoutineDetailScreen(
                                     val next = runs.toMutableList()
                                     if (next.none { it.id == newRun.id }) next.add(0, newRun)
                                     runs = next
-                                    routine = routine?.copy(activeRun = newRun)
+                                    autoSave.updateRoutineRunMeta { it.copy(activeRun = newRun) }
                                     app.showToast(tr(isZh, "Run started", "已触发运行"))
                                 }
                                 .onFailure { err ->
@@ -2013,8 +1955,7 @@ fun RoutineDetailScreen(
                                     KettuSwitch(
                                         checked = editEnabled,
                                         onCheckedChange = { next ->
-                                            editEnabled = next
-                                            commitRoutineChanges(listOf(RoutineChange.Enabled(next)))
+                                            autoSave.updateEnabled(next)
                                         },
                                         enabled = host.isOnline,
                                     )
@@ -2026,7 +1967,7 @@ fun RoutineDetailScreen(
                                 LabeledTextField(
                                     label = KettuStrings.t("Name"),
                                     value = editName,
-                                    onValueChange = { editName = it },
+                                    onValueChange = { autoSave.onNameChanged(it) },
                                     placeholder = tr(isZh, "e.g. Morning triage", "例如：晨间巡检"),
                                     singleLine = true,
                                 )
@@ -2035,7 +1976,7 @@ fun RoutineDetailScreen(
                                 LabeledTextField(
                                     label = KettuStrings.t("Prompt"),
                                     value = editPrompt,
-                                    onValueChange = { editPrompt = it },
+                                    onValueChange = { autoSave.onPromptChanged(it) },
                                     placeholder = tr(
                                         isZh,
                                         "Describe what the agent should check or do on each run…",
@@ -2054,10 +1995,7 @@ fun RoutineDetailScreen(
                         ScheduleEditorCard(
                             schedule = editSchedule,
                             onChange = { nextSchedule ->
-                                editSchedule = nextSchedule
-                                if (nextSchedule.problem(nowMs) == null && nextSchedule != routine?.schedule) {
-                                    commitRoutineChanges(listOf(RoutineChange.ScheduleChange(nextSchedule)))
-                                }
+                                autoSave.updateSchedule(nextSchedule, nowMs)
                             },
                             nowMs = nowMs,
                             isZh = isZh,
@@ -2146,8 +2084,7 @@ fun RoutineDetailScreen(
                                                                 )
                                                         }
                                                         val nextOpts = filtered + RoutineOption(agentConfig.id, ConfigValue.Text(choice.value))
-                                                        editOptions = nextOpts
-                                                        commitRoutineChanges(listOf(RoutineChange.Options(nextOpts)))
+                                                        autoSave.updateOptions(nextOpts)
                                                     },
                                                 )
                                             }
@@ -2179,8 +2116,7 @@ fun RoutineDetailScreen(
                                                         val thoughtIds = agentEntry.thoughtLevelIds
                                                         val nextOpts = editOptions.filterNot { it.id in thoughtIds } +
                                                             RoutineOption(effortConfig.id, ConfigValue.Text(choice.value))
-                                                        editOptions = nextOpts
-                                                        commitRoutineChanges(listOf(RoutineChange.Options(nextOpts)))
+                                                        autoSave.updateOptions(nextOpts)
                                                     },
                                                 )
                                             }
@@ -2194,8 +2130,7 @@ fun RoutineDetailScreen(
                                 PermissionScopeSelector(
                                     scope = editScope,
                                     onChange = { nextScope ->
-                                        editScope = nextScope
-                                        commitRoutineChanges(listOf(RoutineChange.Scope(nextScope)))
+                                        autoSave.updateScope(nextScope)
                                     },
                                     isZh = isZh,
                                 )
@@ -2206,8 +2141,7 @@ fun RoutineDetailScreen(
                                 TimeLimitSelector(
                                     minutes = editTimeLimit,
                                     onChange = { nextLimit ->
-                                        editTimeLimit = nextLimit
-                                        commitRoutineChanges(listOf(RoutineChange.TimeLimitMinutes(nextLimit)))
+                                        autoSave.updateTimeLimit(nextLimit)
                                     },
                                     isZh = isZh,
                                 )
@@ -2395,10 +2329,7 @@ fun RoutineDetailScreen(
             isZh = isZh,
             onSelect = { nextPath ->
                 showProjectPicker = false
-                if (nextPath != editProjectPath) {
-                    editProjectPath = nextPath
-                    commitRoutineChanges(listOf(RoutineChange.ProjectPath(nextPath)))
-                }
+                autoSave.updateProjectPath(nextPath)
             },
             onDismiss = { showProjectPicker = false },
         )
@@ -2412,11 +2343,7 @@ fun RoutineDetailScreen(
             isZh = isZh,
             onSelect = { picked ->
                 showAgentPicker = false
-                if (picked != editAgentId) {
-                    editAgentId = picked
-                    editOptions = emptyList()
-                    commitRoutineChanges(listOf(RoutineChange.Agent(picked, emptyList())))
-                }
+                autoSave.updateAgent(picked)
             },
             onDismiss = { showAgentPicker = false },
         )
@@ -2449,6 +2376,7 @@ fun RoutineDetailScreen(
                         scope.launch {
                             runCatching { host.client.deleteRoutine(routineId) }
                                 .onSuccess {
+                                    autoSave.markDeleted()
                                     app.showToast(tr(isZh, "Routine deleted", "已删除定时任务"))
                                     onBack()
                                 }
