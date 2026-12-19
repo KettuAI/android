@@ -336,6 +336,134 @@ class SwarmPluginFileEditProtocolTest {
     }
 
     @Test
+    fun `installedPanelPlugins unwraps plugins list object and feeds collectPluginPanels`() = runTest {
+        val channel = FixtureChannel()
+            .respondJson(
+                "plugins.list",
+                """
+                {
+                  "plugins": [
+                    {
+                      "id": "plg-linear",
+                      "source": { "kind": "kettu", "id": "plg-linear" },
+                      "enabled": true,
+                      "contents": {
+                        "name": "linear",
+                        "title": "Linear",
+                        "views": [
+                          {
+                            "id": "issues",
+                            "kind": "list",
+                            "title": { "en": "Issues" },
+                            "pane": true
+                          },
+                          {
+                            "id": "detail",
+                            "kind": "detail",
+                            "title": { "en": "Issue Detail" },
+                            "pane": false
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "plg-disabled",
+                      "source": { "kind": "local", "path": "/tmp/disabled" },
+                      "enabled": false,
+                      "contents": {
+                        "name": "disabled-panel",
+                        "views": [
+                          { "id": "main", "kind": "list", "pane": true }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            )
+
+        val client = HostClient(channel)
+        val installed = client.installedPanelPlugins()
+        assertEquals(2, installed.size)
+        assertEquals("plg-linear", installed[0].id)
+        assertEquals("Linear", installed[0].contents.title)
+        assertEquals("plg-disabled", installed[1].id)
+
+        val panels = collectPluginPanels(installed)
+        assertEquals(1, panels.size)
+        assertEquals(PluginPanelId("plg-linear", "issues"), panels[0].panelId)
+        assertEquals("Linear", panels[0].displayTitle("en"))
+    }
+
+    @Test
+    fun `installedPanelPlugins handles empty missing malformed payloads and RPC errors safely`() = runTest {
+        val emptyPayloads = listOf(
+            """{"plugins":[]}""",
+            """{}""",
+            """{"plugins":null}""",
+            """{"plugins":"invalid"}""",
+            """{"plugins":{}}""",
+            """null""",
+            """[]""",
+            """"unexpected"""",
+        )
+        for (payload in emptyPayloads) {
+            val client = HostClient(FixtureChannel().respondJson("plugins.list", payload))
+            assertTrue(
+                client.installedPanelPlugins().isEmpty(),
+                "Expected empty list for plugins.list payload: $payload",
+            )
+        }
+
+        val nullResponseClient = HostClient(FixtureChannel().handle("plugins.list") { null })
+        assertTrue(nullResponseClient.installedPanelPlugins().isEmpty())
+
+        val partialMalformedClient = HostClient(
+            FixtureChannel().respondJson(
+                "plugins.list",
+                """
+                {
+                  "plugins": [
+                    { "broken": true },
+                    null,
+                    "not-an-object",
+                    {
+                      "id": "plg-valid",
+                      "source": { "kind": "kettu", "id": "plg-valid" },
+                      "enabled": true,
+                      "contents": {
+                        "name": "valid",
+                        "views": [{ "id": "board", "kind": "list", "pane": true }]
+                      }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        val partial = partialMalformedClient.installedPanelPlugins()
+        assertEquals(1, partial.size)
+        assertEquals("plg-valid", partial[0].id)
+        assertEquals(1, collectPluginPanels(partial).size)
+
+        val methodNotFoundClient = HostClient(
+            FixtureChannel().handle("plugins.list") {
+                throw HostRpcException("method_not_found", "unsupported")
+            },
+        )
+        assertTrue(methodNotFoundClient.installedPanelPlugins().isEmpty())
+
+        val realErrorClient = HostClient(
+            FixtureChannel().handle("plugins.list") {
+                throw HostRpcException("permission_denied", "forbidden")
+            },
+        )
+        val err = runCatching { realErrorClient.installedPanelPlugins() }.exceptionOrNull()
+        assertTrue(err is HostRpcException)
+        assertEquals("permission_denied", (err as HostRpcException).code)
+    }
+
+    @Test
     fun `SessionBrowserTab decodes live fields and browser or computer RPCs encode accurately`() = runTest {
         val tabJson = """
             {
