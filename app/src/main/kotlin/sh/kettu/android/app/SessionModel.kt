@@ -1023,6 +1023,7 @@ class SessionModel(
                 }
             }
             try {
+                val startSummaryVersion = host.sessionSummaryVersion(ref.sessionId)
                 val trace = if (traceOpen) Traces.begin(Traces.OPEN_SESSION) else null
                 val snapshot = try {
                     if (watchAndOpen) {
@@ -1067,6 +1068,12 @@ class SessionModel(
                 hasLiveThread = true
                 threadFromHost = true
 
+                if (!needsResync) {
+                    host.reconcileSessionSummaryFromSnapshot(
+                        view = thread.session,
+                        expectedSummaryVersion = startSummaryVersion,
+                    )
+                }
                 optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
                 toolTimes.observe(thread, nowMs())
                 _state.update { cur ->

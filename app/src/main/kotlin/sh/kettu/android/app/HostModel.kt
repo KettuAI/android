@@ -205,7 +205,9 @@ import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionDraft
 import sh.kettu.kit.model.SessionOutputs
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
@@ -859,10 +861,20 @@ class HostModel(
     private var providersRevision = 0L
     private var agentProvidersRevision = 0L
     private var activeEventBuffer: ConcurrentEventBuffer? = null
+    /** Monotonic change counters used to guard snapshot-to-summary reconciliation against newer live events. */
+    private var sessionSummaryChangeSeq = 0L
+    private var sessionsBaselineChangeSeq = 0L
+    private val sessionSummaryMutationSeqById = HashMap<String, Long>()
     private val conflictRetryLock = Any()
     private var conflictRetryJob: Job? = null
     private val refreshResetGeneration = AtomicLong(0L)
+    /** Incremented on Resync or non-resumed reconnect so an in-flight sessions.list does not mark catch-up done. */
+    private val sessionsSyncEpoch = AtomicLong(0L)
+    /** True until a baseline sessions.list/delta sync completes after startup, reconnect, or Resync. */
+    @Volatile
+    private var sessionsNeedsBaselineSync = true
     private val pendingConflictDomains: EnumSet<ListDomain> = EnumSet.noneOf(ListDomain::class.java)
+    private var pendingConflictResetGen = 0L
     private var conflictRetryAttempt = 0
     private var refreshCycleHasSuccess = false
     /** 已同步到的主机 `sessions.list` 修订号（支持 `session-list-delta` 时用于增量拉取；清空/移除时重置为 null）。 */
@@ -1282,6 +1294,10 @@ class HostModel(
                 botScreens.reconnected()
                 deviceListWatcher.reconnected()
                 clearUnreadForVisibleBots()
+                refreshResetGeneration.incrementAndGet()
+                sessionsSyncEpoch.incrementAndGet()
+                sessionsNeedsBaselineSync = true
+                clearActiveEventBuffer()
                 cancelConflictRetryJob()
                 scheduleRefresh()
                 scheduleUpdateAdminRefresh()
@@ -1310,6 +1326,12 @@ class HostModel(
             app?.onHostConnectedForThemes(this)
         } else {
             cancelConflictRetryJob()
+            if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
+                refreshResetGeneration.incrementAndGet()
+                sessionsSyncEpoch.incrementAndGet()
+                sessionsNeedsBaselineSync = true
+                clearActiveEventBuffer()
+            }
             botScreens.disconnected()
             deviceListWatcher.disconnected()
             daemonBackfillJob?.cancel()
@@ -1483,6 +1505,10 @@ class HostModel(
                     hostCache.closed(modelReason)
                     browserTabsTracker.resetForConnectionChange()
                     refreshResetGeneration.incrementAndGet()
+                    sessionsSyncEpoch.incrementAndGet()
+                    sessionsNeedsBaselineSync = true
+                    clearActiveEventBuffer()
+                    resetSessionSummaryMutationTracking()
                     cancelConflictRetryJob()
                     sessionsRevision = null
                     hasLiveLists = false
@@ -1509,6 +1535,8 @@ class HostModel(
             }
             is ChannelMessage.Resync -> {
                 stayedOnlineSinceSync = false
+                sessionsNeedsBaselineSync = true
+                sessionsSyncEpoch.incrementAndGet()
                 sessionOutputsCache.invalidateStamps()
                 scheduleRefresh()
                 sessionModels.values.toList().forEach { model ->
@@ -1606,6 +1634,17 @@ class HostModel(
                     }
                     if (affectedDomains.isNotEmpty()) {
                         synchronized(listRevisionLock) {
+                            when (parsed) {
+                                is HostEventMessage.SessionSummaryUpdated -> {
+                                    sessionSummaryChangeSeq += 1L
+                                    sessionSummaryMutationSeqById[parsed.summary.id] = sessionSummaryChangeSeq
+                                }
+                                is HostEventMessage.SessionRemoved -> {
+                                    sessionSummaryChangeSeq += 1L
+                                    sessionSummaryMutationSeqById[parsed.sessionId] = sessionSummaryChangeSeq
+                                }
+                                else -> Unit
+                            }
                             for (domain in affectedDomains) {
                                 domainEventRevisions[domain.ordinal] += 1L
                                 val buffer = activeEventBuffer
@@ -1634,8 +1673,9 @@ class HostModel(
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
                     val eventRev = parsed.rev
                     val currentRev = sessionsRevision
-                    // 仅在已完成基线同步后推进修订号，避免首次全量拉取前跳过存量会话
-                    if (eventRev != null && currentRev != null) {
+                    // Only advance sessionsRevision from live events once baseline sync is caught up;
+                    // advancing it before reconnect/Resync catch-up would skip missed transitions for other sessions.
+                    if (eventRev != null && currentRev != null && !sessionsNeedsBaselineSync) {
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
                     app?.notifications?.sessionChanged(id, parsed.summary)
@@ -1643,7 +1683,7 @@ class HostModel(
                 if (parsed is HostEventMessage.SessionRemoved) {
                     val eventRev = parsed.rev
                     val currentRev = sessionsRevision
-                    if (eventRev != null && currentRev != null) {
+                    if (eventRev != null && currentRev != null && !sessionsNeedsBaselineSync) {
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
                     removeSessionModel(parsed.sessionId)
@@ -1720,6 +1760,62 @@ class HostModel(
         }
     }
 
+    private fun clearActiveEventBuffer() {
+        synchronized(listRevisionLock) {
+            activeEventBuffer = null
+        }
+    }
+
+    private fun resetSessionSummaryMutationTracking() {
+        synchronized(listRevisionLock) {
+            sessionSummaryChangeSeq += 1L
+            sessionsBaselineChangeSeq = sessionSummaryChangeSeq
+            sessionSummaryMutationSeqById.clear()
+        }
+    }
+
+    internal fun sessionSummaryVersion(sessionId: String): Long = synchronized(listRevisionLock) {
+        maxOf(sessionsBaselineChangeSeq, sessionSummaryMutationSeqById[sessionId] ?: 0L)
+    }
+
+    /**
+     * Reconciles a cached [SessionSummary] against a freshly fetched live [SessionView]
+     * (such as a terminal `closed` stored snapshot from `sessions.open`) when no newer
+     * session summary/removal event or baseline sync touched that session while loading.
+     */
+    internal fun reconcileSessionSummaryFromSnapshot(
+        view: SessionView,
+        expectedSummaryVersion: Long,
+    ) {
+        if (!isOnline) return
+        val cached = synchronized(listRevisionLock) {
+            val currentVersion = maxOf(
+                sessionsBaselineChangeSeq,
+                sessionSummaryMutationSeqById[view.id] ?: 0L,
+            )
+            if (currentVersion != expectedSummaryVersion) return
+            hostCache.summaries[view.id] ?: return
+        }
+        if (cached.prepared != null) return
+        if (view.updatedAt > 0.0 && view.updatedAt < cached.updatedAt) return
+        val nextTurnStartedAt = if (view.isActivelyRunning) view.turnStartedAt else null
+        val nextPlan = if (view.status == SessionStatus.CLOSED) null else cached.plan
+        val nextUpdatedAt = maxOf(cached.updatedAt, view.updatedAt)
+        val reconciled = cached.copy(
+            status = view.status,
+            turnStartedAt = nextTurnStartedAt,
+            updatedAt = nextUpdatedAt,
+            plan = nextPlan,
+            interrupted = view.interrupted,
+        )
+        if (reconciled == cached) return
+        hostCache.apply(HostEventMessage.SessionSummaryUpdated(reconciled))
+        publishCache()
+        persistLists()
+        app?.notifications?.sessionChanged(id, reconciled)
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
+    }
+
     private fun cancelConflictRetryJob() {
         val job = synchronized(conflictRetryLock) {
             val previous = conflictRetryJob
@@ -1736,11 +1832,19 @@ class HostModel(
     private fun resumePendingConflictRetryIfNeeded() {
         scope.launch {
             refreshMutex.withLock {
+                val currentGen = refreshResetGeneration.get()
+                if (pendingConflictResetGen != currentGen) {
+                    pendingConflictDomains.clear()
+                    pendingConflictResetGen = currentGen
+                    conflictRetryAttempt = 0
+                    refreshCycleHasSuccess = false
+                    return@withLock
+                }
                 if (!isOnline || pendingConflictDomains.isEmpty() || hasActiveConflictRetryJob()) {
                     return@withLock
                 }
                 conflictRetryAttempt = 0
-                scheduleConflictRetryLocked(refreshResetGeneration.get())
+                scheduleConflictRetryLocked(currentGen)
             }
         }
     }
@@ -1787,6 +1891,7 @@ class HostModel(
             if (!isCurrent) return
             if (refreshResetGeneration.get() != expectedResetGen) {
                 pendingConflictDomains.clear()
+                pendingConflictResetGen = refreshResetGeneration.get()
                 conflictRetryAttempt = 0
                 refreshCycleHasSuccess = false
                 return
@@ -1808,10 +1913,11 @@ class HostModel(
     suspend fun refreshAll() {
         refreshMutex.withLock {
             cancelConflictRetryJob()
+            val resetGen = refreshResetGeneration.get()
             pendingConflictDomains.clear()
+            pendingConflictResetGen = resetGen
             conflictRetryAttempt = 0
             refreshCycleHasSuccess = false
-            val resetGen = refreshResetGeneration.get()
             refreshDomainsLocked(
                 domains = EnumSet.allOf(ListDomain::class.java),
                 includeProviders = true,
@@ -1832,7 +1938,15 @@ class HostModel(
         val startRevisions = LongArray(ListDomain.entries.size)
         var startProvidersRev = 0L
         var startAgentProvidersRev = 0L
-        val eventBuffer = if (allowFallbackMerge) ConcurrentEventBuffer(domains) else null
+        val startSessionsSyncEpoch = sessionsSyncEpoch.get()
+        // Always buffer concurrent session events so high-frequency session.summary updates from active
+        // sessions merge cleanly over the baseline snapshot on round 1 instead of discarding sessions.list.
+        val bufferedDomains: Set<ListDomain> = when {
+            allowFallbackMerge -> domains
+            ListDomain.SESSIONS in domains -> EnumSet.of(ListDomain.SESSIONS)
+            else -> emptySet()
+        }
+        val eventBuffer = if (bufferedDomains.isNotEmpty()) ConcurrentEventBuffer(bufferedDomains) else null
         synchronized(listRevisionLock) {
             for (domain in domains) {
                 startRevisions[domain.ordinal] = domainEventRevisions[domain.ordinal]
@@ -1923,9 +2037,11 @@ class HostModel(
                     }
                     endProvidersRev = providersRevision
                     endAgentProvidersRev = agentProvidersRevision
-                    recordedEvents = eventBuffer?.eventsByDomain?.mapValues { it.value.toList() }.orEmpty()
-                    if (eventBuffer != null && activeEventBuffer === eventBuffer) {
+                    recordedEvents = if (eventBuffer != null && activeEventBuffer === eventBuffer) {
                         activeEventBuffer = null
+                        eventBuffer.eventsByDomain.mapValues { it.value.toList() }
+                    } else {
+                        emptyMap()
                     }
                 }
             }
@@ -1941,18 +2057,25 @@ class HostModel(
 
         if (refreshResetGeneration.get() != resetGen) {
             pendingConflictDomains.clear()
+            pendingConflictResetGen = refreshResetGeneration.get()
             conflictRetryAttempt = 0
             refreshCycleHasSuccess = false
             return
         }
+        if (!isOnline) {
+            pendingConflictDomains.addAll(domains)
+            pendingConflictResetGen = resetGen
+            return
+        }
 
-        // Apply domains that saw no concurrent live events right away; only conflicted domains need a retry
-        // (or snapshot + event replay convergence on the final bounded backoff attempt).
+        // Apply SESSIONS immediately via baseline + buffered event replay, and apply non-conflicting
+        // domains right away; only conflicted non-session domains retry with bounded backoff.
         val conflictedDomains = EnumSet.noneOf(ListDomain::class.java)
         val domainsToApply = EnumSet.noneOf(ListDomain::class.java)
         for (domain in domains) {
             val changed = endRevisions[domain.ordinal] != startRevisions[domain.ordinal]
-            if (changed && !allowFallbackMerge) {
+            val mergeable = allowFallbackMerge || domain == ListDomain.SESSIONS
+            if (changed && !mergeable) {
                 conflictedDomains.add(domain)
             } else {
                 domainsToApply.add(domain)
@@ -1974,7 +2097,11 @@ class HostModel(
                 } else {
                     emptyList()
                 }
-                applyFetchedSessions(sessionsResult.getOrThrow(), concurrentSessionEvents)
+                applyFetchedSessions(
+                    result = sessionsResult.getOrThrow(),
+                    concurrentEvents = concurrentSessionEvents,
+                    syncEpochUnchanged = sessionsSyncEpoch.get() == startSessionsSyncEpoch,
+                )
                 sessionsApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
@@ -2081,6 +2208,7 @@ class HostModel(
         }
         pendingConflictDomains.removeAll(domainsToApply)
         pendingConflictDomains.addAll(conflictedDomains)
+        pendingConflictResetGen = resetGen
 
         val cycleSettled = conflictedDomains.isEmpty() && pendingConflictDomains.isEmpty()
         val canFinalizeLiveSync = cycleSettled &&
@@ -2145,12 +2273,18 @@ class HostModel(
     private fun applyFetchedSessions(
         result: SessionsFetchResult,
         concurrentEvents: List<HostEventMessage>,
+        syncEpochUnchanged: Boolean,
     ) {
         val keepPrepared = stayedOnlineSinceSync && isOnline
         val preparedBefore = hostCache.prepared?.id
         when (result) {
             is SessionsFetchResult.Delta -> {
                 val delta = result.delta
+                val removedSet = if (!delta.full && delta.removed.isNotEmpty()) {
+                    delta.removed.toHashSet()
+                } else {
+                    emptySet()
+                }
                 hostCache.applySessionsDelta(
                     full = delta.full,
                     changed = delta.changed,
@@ -2169,23 +2303,49 @@ class HostModel(
                     if (shownChanged) syncShownSessions()
                 }
                 val deltaRev = delta.revision.takeIf { it > 0L }
-                val maxReplayedRev = replayConcurrentSessionEvents(concurrentEvents, deltaRev)
+                val maxReplayedRev = replayConcurrentSessionEvents(
+                    concurrentEvents = concurrentEvents,
+                    deltaRev = deltaRev,
+                    deltaRemovedIds = removedSet,
+                )
                 if (delta.full) {
                     sessionOutputsCache.retainAll(hostCache.summaries.keys)
                 }
                 // Reset baseline on full=true (handles host restarts with smaller revisions and legacy rev=0).
+                // When a Resync or reconnect arrived mid-fetch, cap at delta.revision (never maxReplayedRev)
+                // so the follow-up refresh still fetches any revisions dropped between delta and replay.
                 sessionsRevision = if (delta.full) {
-                    deltaRev?.let { maxOf(it, maxReplayedRev) }
+                    val baseRev = deltaRev ?: maxReplayedRev.takeIf { it > 0L && syncEpochUnchanged }
+                    if (syncEpochUnchanged) {
+                        baseRev?.let { maxOf(it, maxReplayedRev) }
+                    } else {
+                        deltaRev
+                    }
                 } else {
-                    maxOf(sessionsRevision ?: 0L, delta.revision, maxReplayedRev)
+                    if (syncEpochUnchanged) {
+                        maxOf(sessionsRevision ?: 0L, delta.revision, maxReplayedRev)
+                    } else {
+                        maxOf(sessionsRevision ?: 0L, delta.revision)
+                    }
                 }
             }
             is SessionsFetchResult.Legacy -> {
                 hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
-                replayConcurrentSessionEvents(concurrentEvents, deltaRev = null)
+                replayConcurrentSessionEvents(
+                    concurrentEvents = concurrentEvents,
+                    deltaRev = null,
+                    deltaRemovedIds = emptySet(),
+                )
                 sessionOutputsCache.retainAll(hostCache.summaries.keys)
                 sessionsRevision = null
             }
+        }
+        synchronized(listRevisionLock) {
+            sessionSummaryChangeSeq += 1L
+            sessionsBaselineChangeSeq = sessionSummaryChangeSeq
+        }
+        if (syncEpochUnchanged && isOnline) {
+            sessionsNeedsBaselineSync = false
         }
         if (preparedBefore != null && hostCache.prepared == null) {
             preparedKey = null
@@ -2195,6 +2355,7 @@ class HostModel(
     private fun replayConcurrentSessionEvents(
         concurrentEvents: List<HostEventMessage>,
         deltaRev: Long?,
+        deltaRemovedIds: Set<String>,
     ): Long {
         if (concurrentEvents.isEmpty()) return 0L
         var maxReplayedRev = 0L
@@ -2202,17 +2363,20 @@ class HostModel(
             when (event) {
                 is HostEventMessage.SessionSummaryUpdated -> {
                     val eventRev = event.rev
-                    if (deltaRev != null && eventRev != null) {
+                    if (event.summary.prepared != null) {
+                        hostCache.apply(event)
+                    } else if (deltaRev != null && eventRev != null) {
                         if (eventRev > deltaRev) {
                             hostCache.apply(event)
                             maxReplayedRev = maxOf(maxReplayedRev, eventRev)
                         }
-                    } else if (event.summary.prepared != null) {
-                        hostCache.apply(event)
-                    } else {
+                    } else if (event.summary.id !in deltaRemovedIds) {
                         val existing = hostCache.summaries[event.summary.id]
                         if (existing == null || event.summary.updatedAt >= existing.updatedAt) {
                             hostCache.apply(event)
+                            if (eventRev != null && eventRev > 0L) {
+                                maxReplayedRev = maxOf(maxReplayedRev, eventRev)
+                            }
                         }
                     }
                 }
@@ -2222,9 +2386,14 @@ class HostModel(
                         if (eventRev > deltaRev) {
                             hostCache.apply(event)
                             maxReplayedRev = maxOf(maxReplayedRev, eventRev)
+                        } else if (hostCache.prepared?.id == event.sessionId) {
+                            hostCache.apply(event)
                         }
                     } else {
                         hostCache.apply(event)
+                        if (eventRev != null && eventRev > 0L) {
+                            maxReplayedRev = maxOf(maxReplayedRev, eventRev)
+                        }
                     }
                 }
                 else -> Unit
@@ -4021,6 +4190,10 @@ class HostModel(
     fun stop() {
         app?.onHostDisconnectedForPairing(id)
         refreshResetGeneration.incrementAndGet()
+        sessionsSyncEpoch.incrementAndGet()
+        sessionsNeedsBaselineSync = true
+        clearActiveEventBuffer()
+        resetSessionSummaryMutationTracking()
         cancelConflictRetryJob()
         sessionsRevision = null
         loadRenewJob?.cancel()
