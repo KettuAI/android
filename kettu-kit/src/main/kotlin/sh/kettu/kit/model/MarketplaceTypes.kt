@@ -2476,7 +2476,8 @@ data class PluginDenialEntry(
     val after: String? = null,
 )
 
-/** 用户在输入框通过 `@` 选中的插件提及项。 */
+/** Plugin `@` mention reference selected in the composer. */
+@Serializable
 data class PluginMentionRef(
     val pluginId: String,
     val source: String,

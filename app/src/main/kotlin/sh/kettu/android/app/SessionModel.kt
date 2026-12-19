@@ -1145,7 +1145,17 @@ class SessionModel(
     /** Changes what the composer holds and saves it on the device. */
     private fun editDraft(change: (SessionUiState) -> SessionUiState) {
         _state.update(change)
-        val now = _state.value
+        persistDraft(_state.value)
+    }
+
+    private fun persistDraft(now: SessionUiState) {
+        val switchAgentId = now.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+        val switchProvider = if (switchAgentId != null) {
+            (now.pendingSwitchProvider as? SessionProviderArg.Provider)?.view
+        } else {
+            null
+        }
+        val switchProviderOfficial = switchAgentId != null && now.pendingSwitchProvider is SessionProviderArg.Official
         host.saveDraft(
             ref.sessionId,
             SessionDraft(
@@ -1154,10 +1164,13 @@ class SessionModel(
                 annotations = now.annotations,
                 attachments = now.attachments,
                 files = now.pendingFiles,
+                pluginMentions = now.pendingPluginMentions,
                 pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
                 unsent = now.unsent,
-                switchAgentId = now.pendingSwitchAgentId,
-                switchOptions = now.pendingSwitchOptions,
+                switchAgentId = switchAgentId,
+                switchOptions = if (switchAgentId != null) now.pendingSwitchOptions else emptyMap(),
+                switchProvider = switchProvider,
+                switchProviderOfficial = switchProviderOfficial,
                 summarize = now.summarizeBeforeSwitch,
             ),
         )
@@ -2519,8 +2532,10 @@ class SessionModel(
                         picks
                     }
 
+                var clearedStagedSwitch = false
                 _state.update { state ->
                     val clearedSwitch = if (state.pendingSwitchAgentId == currentAgentId) {
+                        clearedStagedSwitch = true
                         state.copy(
                             pendingSwitchAgentId = null,
                             pendingSwitchProvider = null,
@@ -2543,6 +2558,9 @@ class SessionModel(
                         providerSwitchNotice = notice,
                         pendingConfigPicks = nextPicks,
                     )
+                }
+                if (clearedStagedSwitch) {
+                    persistDraft(_state.value)
                 }
 
                 scope.launch {
@@ -2843,15 +2861,20 @@ class SessionModel(
 /** The composer as the device saved it; messages held in an earlier run wait for Retry, not sent unasked. */
 private fun SessionUiState.restoring(saved: SessionDraft?): SessionUiState {
     if (saved == null) return this
+    val restoredSwitchAgentId = saved.switchAgentId?.takeIf { it.isNotBlank() }
     return copy(
         draft = saved.text,
         pasted = saved.pasted,
         annotations = saved.annotations,
         attachments = saved.attachments,
         pendingFiles = saved.files,
+        pendingPluginMentions = saved.pluginMentions.distinctBy {
+            Triple(it.pluginId, it.source, it.item)
+        },
         pendingPages = saved.pages.map { it.toContentRef() },
-        pendingSwitchAgentId = saved.switchAgentId,
-        pendingSwitchOptions = saved.switchOptions,
+        pendingSwitchAgentId = restoredSwitchAgentId,
+        pendingSwitchOptions = if (restoredSwitchAgentId != null) saved.switchOptions else emptyMap(),
+        pendingSwitchProvider = if (restoredSwitchAgentId != null) saved.resolveSwitchProviderArg() else null,
         summarizeBeforeSwitch = saved.summarize,
         unsent = saved.unsent.map { if (it.failure == null) it.copy(failure = KettuStrings.t("Not sent yet")) else it },
     )
