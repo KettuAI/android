@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import sh.kettu.android.system.Traces
 import sh.kettu.android.ui.composer.formatAttachmentBatchError
@@ -263,6 +264,8 @@ data class SessionUiState(
     val ref: SessionRef,
     val summary: SessionSummary? = null,
     val thread: ThreadState? = null,
+    /** True while [thread] is backed by a live watched host snapshot (false after close or cache-only load). */
+    val isThreadLive: Boolean = false,
     /** 每次对话线程状态发生变化递增的修订号，用于原地更新补丁时驱动状态流发射。 */
     val threadRevision: Long = thread?.revision ?: 0L,
     /** 当前帧凝固的不可变对话条目快照。 */
@@ -564,6 +567,7 @@ class SessionModel(
         private set
 
     /** A watch went to the host and no unwatch since, so leaving unwatches even while it opens. */
+    private val watchToken = UUID.randomUUID()
     private var watchSent = false
     private var watching = false
     private var openOnScreen = false
@@ -735,10 +739,16 @@ class SessionModel(
         patchFlushJob = null
         clearEarlyPatches()
         pendingPatches.clear()
+        val hadWatch = watchSent
         openOnScreen = false
         watching = false
         watchSent = false
+        hasLiveThread = false
         awaitingSnapshot = false
+        if (hadWatch) {
+            host.sessionWatches.releaseExternalWatch(watchToken, ref.sessionId)
+        }
+        _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         scope.cancel()
     }
 
@@ -770,7 +780,13 @@ class SessionModel(
         threadFromHost = false
         clearEarlyPatches()
         discardPendingPatches()
-        _state.update { it.withThread(null).copy(contextBreakdown = null, suggestions = emptyList()) }
+        _state.update {
+            it.withThread(null).copy(
+                isThreadLive = false,
+                contextBreakdown = null,
+                suggestions = emptyList(),
+            )
+        }
         return true
     }
 
@@ -811,10 +827,11 @@ class SessionModel(
         suggestionsJob?.cancel()
         suggestionsJob = null
         clearEarlyPatches()
+        _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         host.onSessionHidden(ref.sessionId)
         if (watchSent) {
             watchSent = false
-            scope.launch { runCatching { host.client.unwatch(ref.sessionId) } }
+            host.sessionWatches.releaseExternalWatch(watchToken, ref.sessionId)
         }
     }
 
@@ -827,6 +844,7 @@ class SessionModel(
         val wasActive = openOnScreen || watching
         watching = false
         hasLiveThread = false
+        _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         if (wasActive) {
             open()
         } else {
@@ -861,6 +879,7 @@ class SessionModel(
     fun resync() {
         if (!openOnScreen && !watching) return
         hasLiveThread = false
+        _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         startSnapshotLoad(
             watchAndOpen = !watching && openOnScreen,
             loadCacheIfMissing = false,
@@ -1031,6 +1050,7 @@ class SessionModel(
             }.onFailure {
                 // Sequence gap or patch mismatch: invalidate live state and fetch a fresh snapshot.
                 hasLiveThread = false
+                _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
                 if (triggerReloadOnFailure && (openOnScreen || watching)) {
                     reloadSnapshot(invalidateLiveOnFailure = true)
                 }
@@ -1098,8 +1118,11 @@ class SessionModel(
                 }
             }
         }
-        if (watchAndOpen) {
+        val previousWatchJob = if (watchAndOpen) {
             watchSent = true
+            host.sessionWatches.claimExternalWatch(watchToken, ref.sessionId)
+        } else {
+            null
         }
 
         snapshotJob = scope.launch {
@@ -1136,6 +1159,7 @@ class SessionModel(
                 val trace = if (traceOpen) Traces.begin(Traces.OPEN_SESSION) else null
                 val snapshot = try {
                     if (watchAndOpen) {
+                        previousWatchJob?.join()
                         val s = host.client.watchAndOpen(ref.sessionId)
                         watching = watchSent
                         s
@@ -1189,6 +1213,7 @@ class SessionModel(
                     syncWorkflowSuggestions(
                         syncSuggestion(
                             cur.withThread(thread).copy(
+                                isThreadLive = true,
                                 summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                 loading = false,
                                 error = null,
@@ -1211,10 +1236,14 @@ class SessionModel(
                 throw e
             } catch (err: Throwable) {
                 if (generation != snapshotGeneration) return@launch
+                if (watchAndOpen) {
+                    host.sessionWatches.onExternalWatchFailed(watchToken, ref.sessionId)
+                }
                 awaitingSnapshot = false
                 clearEarlyPatches()
                 if (invalidateLiveOnFailure) {
                     hasLiveThread = false
+                    _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
                 }
                 if (clearError) {
                     _state.update { it.copy(loading = false, error = failureWords(err, host.state.value.name)) }
@@ -2380,6 +2409,7 @@ class SessionModel(
                         _state.update { cur ->
                             syncSuggestion(
                                 cur.withThread(next).copy(
+                                    isThreadLive = true,
                                     summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                     pendingConfigPicks = prunePending(cur.pendingConfigPicks),
                                 ),

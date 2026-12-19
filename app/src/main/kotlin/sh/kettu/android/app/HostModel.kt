@@ -40,6 +40,7 @@ import sh.kettu.kit.client.MobileDeviceClient
 import sh.kettu.kit.client.MobileDeviceListWatcher
 import sh.kettu.kit.client.RemoteDesktopClient
 import sh.kettu.kit.client.SessionListDelta
+import sh.kettu.kit.client.SessionWatchCoordinator
 import sh.kettu.kit.client.TerminalClient
 import sh.kettu.kit.client.answerBotChannelGroup
 import sh.kettu.kit.client.answerBotChannelReply
@@ -337,6 +338,8 @@ data class HostUiState(
     val prepared: SessionSummary? = null,
     /** Increments on each fresh online connection so screens can re-open prepared sessions. */
     val connectionEpoch: Long = 0L,
+    /** Increments whenever the host requests a full session resync after dropping queued patches. */
+    val resyncEpoch: Long = 0L,
     val openRequests: List<OpenRequests> = emptyList(),
     val planLimits: List<PlanLimit> = emptyList(),
     /** Installed plugin `@` mention & link-card sources returned by `plugins.refs`. */
@@ -839,6 +842,7 @@ class HostModel(
         get() = scope.coroutineContext[Job]
     val botScreens = BotScreens(client, scope)
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
+    val sessionWatches = SessionWatchCoordinator(client, scope)
     private val hostCache = HostCache()
     private val browserTabsTracker = SessionBrowserTabsTracker()
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
@@ -1122,6 +1126,7 @@ class HostModel(
         } else {
             botScreens.reconnected()
             deviceListWatcher.reconnected()
+            sessionWatches.reconnected()
             scheduleRefresh()
             scheduleUpdateAdminRefresh()
             app?.onHostConnectedForPairing(this)
@@ -1255,6 +1260,17 @@ class HostModel(
         val failedReason = (st as? ConnectionState.Failed)?.reason
         val failedProblem = (st as? ConnectionState.Failed)?.problem
         val failedDetail = (st as? ConnectionState.Failed)?.failure
+        // Update session watch subscriptions before emitting Online/connectionEpoch so observers
+        // awaiting `sessionWatches.flush(...)` on reconnect always follow the re-sent watch RPC.
+        if (st is ConnectionState.Online) {
+            if (shouldRefreshIfOnline) {
+                sessionWatches.reconnected()
+            } else {
+                sessionWatches.resumed()
+            }
+        } else {
+            sessionWatches.disconnected()
+        }
         _state.update { cur ->
             val nextClosing = when (st) {
                 is ConnectionState.Online,
@@ -1566,6 +1582,7 @@ class HostModel(
                 sessionsNeedsBaselineSync = true
                 sessionsSyncEpoch.incrementAndGet()
                 sessionOutputsCache.invalidateStamps()
+                _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L) }
                 scheduleRefresh()
                 sessionModels.values.toList().forEach { model ->
                     runCatching { model.resync() }
@@ -1714,6 +1731,7 @@ class HostModel(
                     if (eventRev != null && currentRev != null && !sessionsNeedsBaselineSync) {
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
+                    sessionWatches.onSessionRemoved(parsed.sessionId)
                     removeSessionModel(parsed.sessionId)
                     sessionOutputsCache.remove(parsed.sessionId)
                     browserTabsTracker.removeSession(parsed.sessionId)
@@ -4396,6 +4414,7 @@ class HostModel(
         synchronized(routineUpdateLock) {
             routineUpdateTails.clear()
         }
+        sessionWatches.disconnected()
         disposeAllSessionModels()
         scope.cancel()
         remote?.stop()

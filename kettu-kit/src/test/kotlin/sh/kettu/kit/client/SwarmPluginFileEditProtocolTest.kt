@@ -197,6 +197,182 @@ class SwarmPluginFileEditProtocolTest {
     }
 
     @Test
+    fun `SwarmSnapshot fromEvent and isClearedInEvent parse desktop session patches batches`() {
+        val snap1Json = """
+            {
+              "id": "sw-100",
+              "title": "Initial",
+              "status": "active",
+              "members": [
+                {"name": "coordinator", "role": "coordinator", "state": "working", "sessionId": "sess-coord"},
+                {"name": "atlas", "role": "worker", "state": "waiting", "sessionId": "sess-worker"}
+              ],
+              "posts": [
+                {"seq": 1, "from": "coordinator", "text": "Start", "at": 1700000000000}
+              ]
+            }
+        """.trimIndent()
+        val snap2Json = """
+            {
+              "id": "sw-100",
+              "title": "Updated",
+              "status": "active",
+              "members": [
+                {"name": "coordinator", "role": "coordinator", "state": "working", "sessionId": "sess-coord"},
+                {"name": "atlas", "role": "worker", "state": "working", "sessionId": "sess-worker"}
+              ],
+              "posts": [
+                {"seq": 1, "from": "coordinator", "text": "Start", "at": 1700000000000},
+                {"seq": 2, "from": "atlas", "text": "Working on fix", "at": 1700000005000}
+              ]
+            }
+        """.trimIndent()
+
+        // Desktop wire format: {"type":"session.patches","batch":{"sessionId":...,"seq":...,"patches":[...]}}
+        val desktopUpdate = KettuJson.parseToJsonElement(
+            """
+            {
+              "type": "session.patches",
+              "batch": {
+                "sessionId": "sess-coord",
+                "seq": 14,
+                "patches": [
+                  {"op": "entry.add", "entry": {"id": "e1", "kind": "agent"}},
+                  {"op": "session.update", "changes": {"swarm": $snap1Json}}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsed1 = SwarmSnapshot.fromEvent(desktopUpdate, "sess-coord")
+        assertEquals("sw-100", parsed1?.id)
+        assertEquals("Initial", parsed1?.title)
+        assertEquals(1, parsed1?.posts?.size)
+        assertFalse(SwarmSnapshot.isClearedInEvent(desktopUpdate, "sess-coord"))
+        assertNull(SwarmSnapshot.fromEvent(desktopUpdate, "sess-other"))
+        assertFalse(SwarmSnapshot.isClearedInEvent(desktopUpdate, "sess-other"))
+
+        // Event envelope where type is carried by HostEvent.name rather than payload.type
+        val withoutTypeField = KettuJson.parseToJsonElement(
+            """
+            {
+              "batch": {
+                "sessionId": "sess-coord",
+                "seq": 15,
+                "patches": [
+                  {"op": "session.update", "changes": {"swarm": $snap2Json}}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        assertNull(SwarmSnapshot.fromEvent(withoutTypeField, "sess-coord"))
+        assertEquals(
+            "Updated",
+            SwarmSnapshot.fromEvent(withoutTypeField, "sess-coord", eventName = "session.patches")?.title,
+        )
+
+        // Coalesced batch: later session.update supersedes earlier swarm snapshot, and trailing
+        // unrelated session.update preserves the swarm change.
+        val coalescedUpdates = KettuJson.parseToJsonElement(
+            """
+            {
+              "type": "session.patches",
+              "batch": {
+                "sessionId": "sess-coord",
+                "from": 16,
+                "seq": 18,
+                "patches": [
+                  {"op": "session.update", "changes": {"swarm": $snap1Json}},
+                  {"op": "session.update", "changes": {"swarm": $snap2Json}},
+                  {"op": "session.update", "changes": {"title": "Renamed Session"}}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val coalescedParsed = SwarmSnapshot.fromEvent(coalescedUpdates, "sess-coord")
+        assertEquals("Updated", coalescedParsed?.title)
+        assertEquals(2, coalescedParsed?.posts?.size)
+        assertFalse(SwarmSnapshot.isClearedInEvent(coalescedUpdates, "sess-coord"))
+
+        // Explicit swarm clear in session.patches
+        val clearedEvent = KettuJson.parseToJsonElement(
+            """
+            {
+              "type": "session.patches",
+              "batch": {
+                "sessionId": "sess-coord",
+                "seq": 19,
+                "patches": [
+                  {"op": "session.update", "changes": {"swarm": $snap2Json}},
+                  {"op": "session.update", "changes": {"swarm": null}},
+                  {"op": "session.update", "changes": {"updatedAt": 1700000010000}}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        assertNull(SwarmSnapshot.fromEvent(clearedEvent, "sess-coord"))
+        assertTrue(SwarmSnapshot.isClearedInEvent(clearedEvent, "sess-coord"))
+        assertFalse(SwarmSnapshot.isClearedInEvent(clearedEvent, "sess-other"))
+
+        // Clear followed by a fresh swarm snapshot in the same coalesced batch resolves to the snapshot
+        val clearedThenRestored = KettuJson.parseToJsonElement(
+            """
+            {
+              "type": "session.patches",
+              "batch": {
+                "sessionId": "sess-coord",
+                "from": 20,
+                "seq": 21,
+                "patches": [
+                  {"op": "session.update", "changes": {"swarm": null}},
+                  {"op": "session.update", "changes": {"swarm": $snap2Json}}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals("Updated", SwarmSnapshot.fromEvent(clearedThenRestored, "sess-coord")?.title)
+        assertFalse(SwarmSnapshot.isClearedInEvent(clearedThenRestored, "sess-coord"))
+
+        // Unrelated session.update without swarm key and missing batch.sessionId fail closed
+        val unrelatedBatch = KettuJson.parseToJsonElement(
+            """
+            {
+              "type": "session.patches",
+              "batch": {
+                "sessionId": "sess-coord",
+                "seq": 22,
+                "patches": [
+                  {"op": "session.update", "changes": {"title": "No swarm field"}}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        assertNull(SwarmSnapshot.fromEvent(unrelatedBatch, "sess-coord"))
+        assertFalse(SwarmSnapshot.isClearedInEvent(unrelatedBatch, "sess-coord"))
+
+        val missingSessionId = KettuJson.parseToJsonElement(
+            """
+            {
+              "type": "session.patches",
+              "batch": {
+                "seq": 23,
+                "patches": [
+                  {"op": "session.update", "changes": {"swarm": $snap1Json}}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        assertNull(SwarmSnapshot.fromEvent(missingSessionId, "sess-coord"))
+        assertFalse(SwarmSnapshot.isClearedInEvent(missingSessionId, "sess-coord"))
+    }
+
+    @Test
     fun `Swarm RPC helpers load worker fallback badges and send direct messages`() = runTest {
         val channel = FixtureChannel()
             .handle("sessions.snapshot") { params ->
