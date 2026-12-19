@@ -143,6 +143,65 @@ class SessionDraftsTest {
     }
 
     @Test
+    fun `UnsentMessage resolveSwitchProviderArg and DraftStore round-trip preserve provider, official, and default`(
+        @TempDir tempDir: File,
+    ) {
+        val provider = SessionProviderView("prov-openrouter", "anthropic/claude-sonnet-4-6", ProviderProtocol.ANTHROPIC)
+        val customMsg = UnsentMessage(
+            id = "u-custom",
+            text = "custom switch",
+            content = listOf(UserContent.Text("custom switch")),
+            createdAt = 1_000L,
+            switchAgentId = "claude-code",
+            switchOptions = mapOf("effort" to ConfigValue.Text("high")),
+            switchProvider = provider,
+            switchProviderOfficial = false,
+            summarize = false,
+            failure = "Temporary failure",
+        )
+        val officialMsg = UnsentMessage(
+            id = "u-official",
+            text = "official switch",
+            content = listOf(UserContent.Text("official switch")),
+            createdAt = 2_000L,
+            switchAgentId = "claude-code",
+            switchOptions = mapOf("model" to ConfigValue.Text("claude-opus-4-6")),
+            switchProvider = null,
+            switchProviderOfficial = true,
+            summarize = true,
+            failure = "Temporary failure",
+        )
+        val defaultMsg = UnsentMessage(
+            id = "u-default",
+            text = "default switch",
+            content = listOf(UserContent.Text("default switch")),
+            createdAt = 3_000L,
+            switchAgentId = "claude-code",
+            switchProvider = null,
+            switchProviderOfficial = false,
+            summarize = true,
+            failure = "Temporary failure",
+        )
+        val conflictMsg = customMsg.copy(id = "u-conflict", switchProviderOfficial = true)
+
+        assertEquals(SessionProviderArg.Provider(provider), customMsg.resolveSwitchProviderArg())
+        assertEquals(SessionProviderArg.Provider(provider), conflictMsg.resolveSwitchProviderArg())
+        assertEquals(SessionProviderArg.Official, officialMsg.resolveSwitchProviderArg())
+        assertNull(defaultMsg.resolveSwitchProviderArg())
+
+        val store = DraftStore(folder = tempDir, delayMillis = 0L)
+        store.save("host-1", "sess-unsent-prov", SessionDraft(unsent = listOf(customMsg, officialMsg, defaultMsg)))
+        store.flushNow()
+
+        val reloaded = DraftStore(folder = tempDir, delayMillis = 0L).read("host-1", "sess-unsent-prov")
+        assertNotNull(reloaded)
+        assertEquals(3, reloaded!!.unsent.size)
+        assertEquals(SessionProviderArg.Provider(provider), reloaded.unsent[0].resolveSwitchProviderArg())
+        assertEquals(SessionProviderArg.Official, reloaded.unsent[1].resolveSwitchProviderArg())
+        assertNull(reloaded.unsent[2].resolveSwitchProviderArg())
+    }
+
+    @Test
     fun `DraftStore decodes legacy v1 draft JSON without pluginMentions or switchProvider fields`(
         @TempDir tempDir: File,
     ) {

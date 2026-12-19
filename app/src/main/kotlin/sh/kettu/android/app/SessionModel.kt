@@ -1636,14 +1636,19 @@ class SessionModel(
             }
         }
         val sentAt = nowMs()
+        val switchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
         val message = UnsentMessage(
             text = text,
             content = content,
             createdAt = sentAt,
-            switchAgentId = cur.pendingSwitchAgentId,
-            switchOptions = cur.pendingSwitchOptions,
-            switchProvider = (cur.pendingSwitchProvider as? SessionProviderArg.Provider)?.view,
-            switchProviderOfficial = cur.pendingSwitchProvider is SessionProviderArg.Official,
+            switchAgentId = switchAgentId,
+            switchOptions = if (switchAgentId != null) cur.pendingSwitchOptions else emptyMap(),
+            switchProvider = if (switchAgentId != null) {
+                (cur.pendingSwitchProvider as? SessionProviderArg.Provider)?.view
+            } else {
+                null
+            },
+            switchProviderOfficial = switchAgentId != null && cur.pendingSwitchProvider is SessionProviderArg.Official,
             summarize = cur.summarizeBeforeSwitch,
         )
         val online = host.isOnline
@@ -1942,7 +1947,9 @@ class SessionModel(
         val plugins = refs.mapNotNull { (it as? ContentRef.Plugin)?.mention }
         val pages = refs.mapNotNull { it as? ContentRef.Page }
         editDraft { cur ->
-            val restoresSwitch = cur.pendingSwitchAgentId == null && message.switchAgentId != null
+            val currentSwitchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+            val messageSwitchAgentId = message.switchAgentId?.takeIf { it.isNotBlank() }
+            val restoresSwitch = currentSwitchAgentId == null && messageSwitchAgentId != null
             cur.copy(
                 unsent = cur.unsent.filterNot { it.id == id },
                 draft = when {
@@ -1956,8 +1963,10 @@ class SessionModel(
                     Triple(it.pluginId, it.source, it.item)
                 },
                 pendingPages = (pages + cur.pendingPages).distinctBy { it.tabId },
-                pendingSwitchAgentId = if (restoresSwitch) message.switchAgentId else cur.pendingSwitchAgentId,
+                pendingSwitchAgentId = if (restoresSwitch) messageSwitchAgentId else currentSwitchAgentId,
                 pendingSwitchOptions = if (restoresSwitch) message.switchOptions else cur.pendingSwitchOptions,
+                pendingSwitchProvider = if (restoresSwitch) message.resolveSwitchProviderArg() else cur.pendingSwitchProvider,
+                providerSwitchNotice = if (restoresSwitch) null else cur.providerSwitchNotice,
                 summarizeBeforeSwitch = if (restoresSwitch) message.summarize else cur.summarizeBeforeSwitch,
             )
         }
@@ -1987,7 +1996,7 @@ class SessionModel(
     private suspend fun resendKeeping(message: UnsentMessage): ResendOutcome {
         return try {
             val handoffBotId = message.handoffBotId
-            val switchTo = message.switchAgentId
+            val switchTo = message.switchAgentId?.takeIf { it.isNotBlank() }
             if (handoffBotId != null) {
                 val handoffText = message.handoffText?.takeIf { it.isNotBlank() } ?: message.text
                 host.handoffToBot(
