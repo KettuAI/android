@@ -96,6 +96,7 @@ import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AllowLandscapeEffect
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.ImageViewerDialog
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
@@ -622,7 +623,7 @@ fun FilesPanelScreen(
                                 }
                             }
                             groupedContentMatches.forEach { (matchPath, fileMatches) ->
-                                item(key = "hdr_$matchPath") {
+                                item(key = "hdr:$matchPath") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -658,7 +659,7 @@ fun FilesPanelScreen(
                                         KettuTag(text = fileMatches.size.toString(), color = colors.ink2, background = colors.subtle)
                                     }
                                 }
-                                itemsIndexed(fileMatches, key = { idx, m -> "${m.path}:${m.line}:$idx" }) { _, match ->
+                                itemsIndexed(fileMatches, key = { idx, m -> "match:${m.path}:${m.line}:$idx" }) { _, match ->
                                     ContentMatchLineRow(
                                         match = match,
                                         query = contentQuery,
@@ -683,7 +684,7 @@ fun FilesPanelScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(vertical = 4.dp),
                     ) {
-                        items(hits, key = { it.path }) { hit ->
+                        items(LazyListKeyUtils.deduplicateByKey(hits) { it.path }, key = { "hit:${it.path}" }) { hit ->
                             var menuOpen by remember(hit.path) { mutableStateOf(false) }
                             val target = PendingFileTarget(hit.path, isFolder = false)
                             Box {
@@ -743,7 +744,7 @@ fun FilesPanelScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
-                    items(changedPaths, key = { "chg_$it" }) { relPath ->
+                    items(LazyListKeyUtils.deduplicateByKey(changedPaths) { it }, key = { "chg:$it" }) { relPath ->
                         val status = gitStatusByPath[relPath]
                         var menuOpen by remember(relPath) { mutableStateOf(false) }
                         val target = PendingFileTarget(relPath, isFolder = false)
@@ -833,11 +834,16 @@ fun FilesPanelScreen(
                 }
             }
             else -> {
+                val visibleRowKeys = remember(visibleRows) {
+                    LazyListKeyUtils.uniqueScopedKeys("tree", visibleRows) {
+                        "${if (it.isFolder) "d" else "f"}:${it.id}"
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
-                    items(visibleRows, key = { it.id }) { row ->
+                    itemsIndexed(visibleRows, key = { idx, _ -> visibleRowKeys[idx] }) { _, row ->
                         val isOpen = row.isFolder && row.path in openFolders
                         var menuOpen by remember(row.id) { mutableStateOf(false) }
                         val target = PendingFileTarget(row.path, row.isFolder)

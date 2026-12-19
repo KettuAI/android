@@ -118,6 +118,7 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuSegmentedControl
@@ -2396,7 +2397,7 @@ private fun WorkflowTaskConfigSection(
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(text = step.name, style = KettuType.buttonSmall, color = colors.ink)
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        item(key = "${step.id}/auto") {
+                                        item(key = "auto:${step.id}") {
                                             val isAuto = picked == null
                                             Row(
                                                 modifier = Modifier
@@ -2416,7 +2417,10 @@ private fun WorkflowTaskConfigSection(
                                                 )
                                             }
                                         }
-                                        items(agents, key = { "${step.id}/${it.id}" }) { agent ->
+                                        items(
+                                            LazyListKeyUtils.deduplicateByKey(agents) { it.id },
+                                            key = { "agent:${step.id}:${it.id}" },
+                                        ) { agent ->
                                             val isChosen = picked?.agentId == agent.id
                                             Row(
                                                 modifier = Modifier

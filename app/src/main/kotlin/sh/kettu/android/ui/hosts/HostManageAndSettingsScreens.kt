@@ -95,6 +95,7 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMarkdown
@@ -903,7 +904,7 @@ private fun HostHarnessesManagePage(
             } else {
                 if (updatable.isNotEmpty()) {
                     item { KettuSectionHeader(title = KettuStrings.t("Updates available"), count = updatable.size) }
-                    items(updatable, key = { "upd_${it.id}" }) { agent ->
+                    items(LazyListKeyUtils.deduplicateByKey(updatable) { it.id }, key = { "upd_${it.id}" }) { agent ->
                         HarnessItemCard(
                             agent = agent,
                             autoUpdate = settings?.agents?.get(agent.harnessId ?: agent.id)?.autoUpdate ?: true,
@@ -938,7 +939,7 @@ private fun HostHarnessesManagePage(
 
                 if (installed.isNotEmpty()) {
                     item { KettuSectionHeader(title = KettuStrings.t("Installed"), count = installed.size) }
-                    items(installed, key = { "inst_${it.id}" }) { agent ->
+                    items(LazyListKeyUtils.deduplicateByKey(installed) { it.id }, key = { "inst_${it.id}" }) { agent ->
                         HarnessItemCard(
                             agent = agent,
                             autoUpdate = settings?.agents?.get(agent.harnessId ?: agent.id)?.autoUpdate ?: true,
@@ -968,7 +969,7 @@ private fun HostHarnessesManagePage(
 
                 if (available.isNotEmpty()) {
                     item { KettuSectionHeader(title = KettuStrings.t("Available to install"), count = available.size) }
-                    items(available, key = { "avail_${it.id}" }) { agent ->
+                    items(LazyListKeyUtils.deduplicateByKey(available) { it.id }, key = { "avail_${it.id}" }) { agent ->
                         HarnessItemCard(
                             agent = agent,
                             autoUpdate = true,
@@ -5982,7 +5983,7 @@ private fun HostMemoryPage(
                         }
                     }
                 } else {
-                    items(filtered, key = { it.id }) { entry ->
+                    items(LazyListKeyUtils.deduplicateByKey(filtered) { it.id }, key = { "mem:${it.id}" }) { entry ->
                         KettuCard(
                             modifier = Modifier
                                 .fillMaxWidth()

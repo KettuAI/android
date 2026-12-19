@@ -136,6 +136,7 @@ import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AllowLandscapeEffect
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
@@ -3819,7 +3820,7 @@ private fun VersionsBottomSheet(
                     .heightIn(max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(versions, key = { it.version }) { ver ->
+                items(LazyListKeyUtils.deduplicateByKey(versions) { it.version }, key = { it.version }) { ver ->
                     val selected = ver.version == shownVersion
                     val authorSummary = ver.author?.let { host.sessionSummary(it) }
                     Row(
@@ -4025,7 +4026,8 @@ private fun CommentsBottomSheet(
                         )
                     }
                 }
-                itemsIndexed(openThreads, key = { _, t -> t.id }) { idx, thread ->
+                val uniqueOpenThreads = LazyListKeyUtils.deduplicateByKey(openThreads) { it.id }
+                itemsIndexed(uniqueOpenThreads, key = { _, t -> "open:${t.id}" }) { idx, thread ->
                     CommentThreadRow(
                         host = host,
                         thread = thread,
@@ -4059,11 +4061,12 @@ private fun CommentsBottomSheet(
                     )
                 }
                 if (showResolved) {
-                    itemsIndexed(resolvedThreads, key = { _, t -> "res_${t.id}" }) { idx, thread ->
+                    val uniqueResolvedThreads = LazyListKeyUtils.deduplicateByKey(resolvedThreads) { it.id }
+                    itemsIndexed(uniqueResolvedThreads, key = { _, t -> "res:${t.id}" }) { idx, thread ->
                         CommentThreadRow(
                             host = host,
                             thread = thread,
-                            number = openThreads.size + idx + 1,
+                            number = uniqueOpenThreads.size + idx + 1,
                             replying = false,
                             replyDraft = "",
                             onReplyDraftChange = {},

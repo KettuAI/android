@@ -86,6 +86,7 @@ import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuGlassIconButton
@@ -833,8 +834,8 @@ fun RoutinesTabScreen(
                             }
 
                             items(
-                                items = ordered,
-                                key = { r -> "${host.id}:${r.id}" },
+                                items = LazyListKeyUtils.deduplicateByKey(ordered) { it.id },
+                                key = { r -> "routine:${host.id}:${r.id}" },
                                 contentType = { "routine_row_card" },
                             ) { routine ->
                                 RoutineRowCard(
@@ -2298,7 +2299,7 @@ fun RoutineDetailScreen(
                             }
                         }
                     } else {
-                        items(runs, key = { it.id }) { run ->
+                        items(LazyListKeyUtils.deduplicateByKey(runs) { it.id }, key = { "run:${it.id}" }) { run ->
                             RoutineRunRowCard(
                                 run = run,
                                 nowMs = nowMs,

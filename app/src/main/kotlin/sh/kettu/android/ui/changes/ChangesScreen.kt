@@ -81,6 +81,7 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
@@ -2565,7 +2566,7 @@ private fun SwitchBranchModalSheet(
                 item(key = "sec_session") {
                     KettuSectionHeader(title = KettuStrings.t("This session"))
                 }
-                item(key = "own_${ownBranch.name}") {
+                item(key = "own:${ownBranch.name}") {
                     BranchListRow(ownBranch, defaultBranch, busy) { onSwitch(ownBranch.name, false) }
                 }
             }
@@ -2573,7 +2574,7 @@ private fun SwitchBranchModalSheet(
                 item(key = "sec_recent") {
                     KettuSectionHeader(title = KettuStrings.t("Recent"))
                 }
-                items(recentBranches, key = { it.name }) { b ->
+                items(LazyListKeyUtils.deduplicateByKey(recentBranches) { it.name }, key = { "recent:${it.name}" }) { b ->
                     BranchListRow(b, defaultBranch, busy) { onSwitch(b.name, false) }
                 }
             }
