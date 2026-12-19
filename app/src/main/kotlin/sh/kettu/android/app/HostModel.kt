@@ -889,7 +889,15 @@ class HostModel(
     private var resuming = false
     private var loadWatchCount = 0
     private var loadRenewJob: Job? = null
+    private data class PendingSessionDeleteDrafts(
+        val token: Double,
+        val sessionIds: Set<String>,
+    )
+
     private var savesDrafts = true
+    private val pendingDeleteLock = Any()
+    private var lastDeleteToken = 0.0
+    private val pendingSessionDeleteDrafts = HashMap<String, PendingSessionDeleteDrafts>()
     private var notificationChoices: NotificationChoices? = null
     private var notificationChoicesPreloadJob: Job? = null
     /** Target key (`hostId\nagentId\nprojectPath`) associated with the held prepared session. */
@@ -1529,6 +1537,7 @@ class HostModel(
                     }
                     publishCache()
                     deviceCache?.remove(id)
+                    clearPendingDeleteDrafts()
                     stopSavingDrafts()
                     drafts?.remove(id)
                 }
@@ -2854,6 +2863,39 @@ class HostModel(
         }
     }
 
+    private fun nextDeleteToken(): Double = synchronized(pendingDeleteLock) {
+        val now = System.nanoTime().toDouble()
+        val next = if (now > lastDeleteToken) now else Math.nextUp(lastDeleteToken)
+        lastDeleteToken = next
+        next
+    }
+
+    private fun recordPendingDeleteDrafts(sessionId: String, token: Double, sessionIds: Set<String>) {
+        val targets = if (sessionIds.isEmpty()) setOf(sessionId) else sessionIds + sessionId
+        synchronized(pendingDeleteLock) {
+            val previous = pendingSessionDeleteDrafts[sessionId]
+            val merged = if (previous != null) previous.sessionIds + targets else targets
+            pendingSessionDeleteDrafts[sessionId] = PendingSessionDeleteDrafts(
+                token = token,
+                sessionIds = merged,
+            )
+        }
+    }
+
+    private fun consumePendingDeleteDrafts(sessionId: String, token: Double): Set<String>? =
+        synchronized(pendingDeleteLock) {
+            val pending = pendingSessionDeleteDrafts[sessionId] ?: return@synchronized null
+            if (pending.token != token) return@synchronized null
+            pendingSessionDeleteDrafts.remove(sessionId)
+            pending.sessionIds
+        }
+
+    private fun clearPendingDeleteDrafts() {
+        synchronized(pendingDeleteLock) {
+            pendingSessionDeleteDrafts.clear()
+        }
+    }
+
     fun deleteSession(sessionId: String) {
         val token = deleteSessionNow(sessionId)
         deleteSessionWithToken(sessionId, token)
@@ -2861,8 +2903,9 @@ class HostModel(
 
     /** Holds a session tree in cache while its dust-dissolve sweep plays. */
     fun holdDeleteSession(sessionId: String): Pair<Double, Set<String>> {
-        val token = System.nanoTime().toDouble()
+        val token = nextDeleteToken()
         val ids = hostCache.holdDelete(sessionId, at = token)
+        recordPendingDeleteDrafts(sessionId, token, ids)
         return token to ids
     }
 
@@ -2874,7 +2917,6 @@ class HostModel(
         for (sid in removed) {
             removeSessionModel(sid)
             shownSessionIds.remove(sid)
-            saveDraft(sid, SessionDraft())
             app?.notifications?.cancelForSession(id, sid)
             app?.onLiveSessionForgotten(id, sid)
         }
@@ -2885,13 +2927,13 @@ class HostModel(
 
     /** Immediately removes a session tree optimistically and returns its settle token. */
     fun deleteSessionNow(sessionId: String): Double {
-        val token = System.nanoTime().toDouble()
+        val token = nextDeleteToken()
         val removed = hostCache.deleteNow(sessionId, at = token)
+        recordPendingDeleteDrafts(sessionId, token, removed)
         sessionOutputsCache.removeAll(removed)
         for (sid in removed) {
             removeSessionModel(sid)
             shownSessionIds.remove(sid)
-            saveDraft(sid, SessionDraft())
             app?.notifications?.cancelForSession(id, sid)
             app?.onLiveSessionForgotten(id, sid)
         }
@@ -2901,9 +2943,16 @@ class HostModel(
         return token
     }
 
-    /** Settles a pending session deletion after RPC response, restoring on failure. */
+    /** Settles a pending session deletion after RPC response, clearing drafts only once confirmed. */
     fun settleDeleteSession(sessionId: String, token: Double, deleted: Boolean) {
         hostCache.deleteSettled(sessionId, at = token, deleted = deleted)
+        val pendingDraftIds = consumePendingDeleteDrafts(sessionId, token)
+        if (deleted && pendingDraftIds != null) {
+            for (sid in pendingDraftIds) {
+                removeSessionModel(sid)
+                saveDraft(sid, SessionDraft())
+            }
+        }
         publishCache()
         persistLists()
         runCatching { app?.syncWidgetsAndLiveNotifications() }
@@ -2914,11 +2963,13 @@ class HostModel(
         scope.launch {
             runCatching {
                 client.delete(sessionId)
+            }.onSuccess {
                 settleDeleteSession(sessionId, token, deleted = true)
-            }.onFailure {
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
                 settleDeleteSession(sessionId, token, deleted = false)
                 onFailed()
-                reportActionError(it.message)
+                reportActionError(err.message)
             }
         }
     }
@@ -4200,6 +4251,7 @@ class HostModel(
         refreshJob?.cancel()
         updateAdminRefreshJob?.cancel()
         notificationChoicesPreloadJob?.cancel()
+        clearPendingDeleteDrafts()
         disposeAllSessionModels()
         scope.cancel()
         remote?.stop()
