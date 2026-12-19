@@ -2342,8 +2342,6 @@ fun BotChatScreen(
                                 sessionModel.flushOfflineOutbox()
                             } else {
                                 botComposer.retryNextUnsent(
-                                    bot = bot,
-                                    agentOptions = hostState.agentOptions,
                                     onSuccess = { haptics.confirm() },
                                     onFailure = { msg ->
                                         haptics.reject()
@@ -2358,8 +2356,6 @@ fun BotChatScreen(
                             } else {
                                 botComposer.retryUnsent(
                                     id = unsentId,
-                                    bot = bot,
-                                    agentOptions = hostState.agentOptions,
                                     onSuccess = { haptics.confirm() },
                                     onFailure = { msg ->
                                         haptics.reject()
