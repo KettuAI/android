@@ -142,6 +142,7 @@ import sh.kettu.android.ui.main.LocalTabletSidebarDocked
 import sh.kettu.android.ui.main.LocalTabletSidebarOpen
 import sh.kettu.android.ui.main.LocalTabletSidebarToggle
 import sh.kettu.android.ui.main.TabletSidebarToggleButton
+import sh.kettu.android.ui.newsession.resolveNewSessionAgentId
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.requestIcon
 import sh.kettu.android.ui.session.SessionBackButton
@@ -339,10 +340,26 @@ fun ProjectPageScreen(
         }
     }
 
+    LaunchedEffect(host.id, online, hostState.hostSettingsLoaded) {
+        if (online && !hostState.hostSettingsLoaded) {
+            host.refreshHostSettings()
+        }
+    }
+
     // Default agent + model pill for the floating ProjectNewSessionBar
-    val defaultAgentBadge = remember(hostState.agents, hostState.agentOptions) {
+    val defaultAgentBadge = remember(
+        hostState.agents,
+        hostState.agentOptions,
+        hostState.defaultAgentId,
+        hostState.disabledAgentIds,
+    ) {
         val agents = hostState.agents.menuAgents()
-        val picked = agents.firstOrNull { it.id == "claude-code" } ?: agents.firstOrNull()
+        val pickedId = resolveNewSessionAgentId(
+            usableAgents = agents,
+            configuredDefaultAgentId = hostState.defaultAgentId,
+            disabledAgentIds = hostState.disabledAgentIds,
+        )
+        val picked = pickedId?.let { id -> agents.firstOrNull { it.id == id } }
         if (picked != null) {
             val opts = hostState.agentOptions.firstOrNull { it.agentId == picked.id }
             val modelOpt = opts?.config?.firstOrNull { it.category == sh.kettu.kit.model.ConfigOption.Category.MODEL }

@@ -190,6 +190,7 @@ import sh.kettu.kit.model.HostDiagnosticsStatus
 import sh.kettu.kit.model.HostEventMessage
 import sh.kettu.kit.model.HostLoad
 import sh.kettu.kit.model.HostLoadProtocol
+import sh.kettu.kit.model.HostSettings
 import sh.kettu.kit.model.HostUpdateStatus
 import sh.kettu.kit.model.HostUpdateTracker
 import sh.kettu.kit.model.KettuCommand
@@ -296,6 +297,12 @@ data class HostUiState(
     val hostDetails: HostDetails? = null,
     /** Whether Kettu Cloud features are enabled on this host (defaults to true until read). */
     val cloudEnabled: Boolean = true,
+    /** Host `general.defaultAgent` setting (trimmed, null when unset or before settings load). */
+    val defaultAgentId: String? = null,
+    /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
+    val disabledAgentIds: Set<String> = emptySet(),
+    /** Whether host settings have been loaded via `settings.get`, `settings.update`, or `settings.changed`. */
+    val hostSettingsLoaded: Boolean = false,
     /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
     val diagnosticsStatus: HostDiagnosticsStatus? = null,
     /** 远程更新全生命周期客户端状态机（含瞬时操作态、跨断连重启会话与升级完成提示）。 */
@@ -1316,6 +1323,9 @@ class HostModel(
                 if (_state.value.updateStatus != null || _state.value.isRestartingForUpdate) {
                     scope.launch { refreshUpdateStatus() }
                 }
+                if (!_state.value.hostSettingsLoaded) {
+                    scope.launch { refreshHostSettings() }
+                }
                 resumePendingConflictRetryIfNeeded()
             }
             if (shownSessionIds.isNotEmpty() || lastReportedShownIds == null) {
@@ -1725,7 +1735,7 @@ class HostModel(
                     val adminEvent = (parsed.json as? JsonObject)?.let { HostAdminEvent.fromJson(it) }
                     when (adminEvent) {
                         is HostAdminEvent.UpdatesChanged -> applyUpdateStatus(adminEvent.status)
-                        is HostAdminEvent.SettingsChanged -> applyCloudEnabled(adminEvent.settings.cloudEnabled)
+                        is HostAdminEvent.SettingsChanged -> applyHostSettings(adminEvent.settings)
                         is HostAdminEvent.DiagnosticsChanged -> applyDiagnosticsStatus(adminEvent.status)
                         is HostAdminEvent.ThemesChanged -> app?.onHostThemesChanged(this@HostModel, adminEvent.themes)
                         is HostAdminEvent.Discovery,
@@ -3156,17 +3166,46 @@ class HostModel(
         _state.update { cur -> if (cur.cloudEnabled == enabled) cur else cur.copy(cloudEnabled = enabled) }
     }
 
+    /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) in [HostUiState]. */
+    fun applyHostSettings(settings: HostSettings) {
+        val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedDisabled = settings.disabledAgents
+            .mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }
+            .toSet()
+        _state.update { cur ->
+            if (cur.cloudEnabled == settings.cloudEnabled &&
+                cur.defaultAgentId == normalizedDefault &&
+                cur.disabledAgentIds == normalizedDisabled &&
+                cur.hostSettingsLoaded
+            ) {
+                cur
+            } else {
+                cur.copy(
+                    cloudEnabled = settings.cloudEnabled,
+                    defaultAgentId = normalizedDefault,
+                    disabledAgentIds = normalizedDisabled,
+                    hostSettingsLoaded = true,
+                )
+            }
+        }
+    }
+
     /** Updates the cached host diagnostics status in [HostUiState]. */
     fun applyDiagnosticsStatus(status: HostDiagnosticsStatus) {
         _state.update { cur -> cur.copy(diagnosticsStatus = status) }
     }
 
+    /** Refreshes cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) from `settings.get`. */
+    suspend fun refreshHostSettings(): HostSettings? {
+        if (!isOnline) return null
+        val settings = runCatching { client.hostSettings() }.getOrNull() ?: return null
+        applyHostSettings(settings)
+        return settings
+    }
+
     /** Refreshes the host's `cloud.enabled` setting from `settings.get`. */
     suspend fun refreshCloudEnabled(): Boolean {
-        if (!isOnline) return _state.value.cloudEnabled
-        val settings = runCatching { client.hostSettings() }.getOrNull() ?: return _state.value.cloudEnabled
-        applyCloudEnabled(settings.cloudEnabled)
-        return settings.cloudEnabled
+        return refreshHostSettings()?.cloudEnabled ?: _state.value.cloudEnabled
     }
 
     /** Refreshes plugin `@` mention & link-card declarations from `plugins.refs` (ignored on older hosts). */
@@ -3235,7 +3274,11 @@ class HostModel(
 
     /** 并发读取 `host.info` 与 `updates.status`，并对跨断连重启会话执行版本升级和解。 */
     suspend fun refreshUpdateAdminState() {
-        val details = runCatching { client.hostDetails() }.getOrNull()
+        val (details, settings) = coroutineScope {
+            val detailsDeferred = async { runCatching { client.hostDetails() }.getOrNull() }
+            val settingsDeferred = async { runCatching { client.hostSettings() }.getOrNull() }
+            detailsDeferred.await() to settingsDeferred.await()
+        }
         if (details != null) {
             _state.update { cur ->
                 cur.copy(
@@ -3244,7 +3287,9 @@ class HostModel(
                 )
             }
         }
-        runCatching { client.hostSettings() }.getOrNull()?.let { applyCloudEnabled(it.cloudEnabled) }
+        if (settings != null) {
+            applyHostSettings(settings)
+        }
         runCatching { refreshPluginRefs() }
         runCatching { refreshKettuCommands() }
         val supportsUpdates = details?.updates ?: _state.value.hostDetails?.updates ?: true

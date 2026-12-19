@@ -7210,7 +7210,7 @@ private fun HostSharingPage(
             val obj = raw.payload as? JsonObject ?: return@collect
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SharingChanged -> status = ev.status
-                is HostAdminEvent.SettingsChanged -> host.applyCloudEnabled(ev.settings.cloudEnabled)
+                is HostAdminEvent.SettingsChanged -> host.applyHostSettings(ev.settings)
                 else -> Unit
             }
         }
@@ -9170,7 +9170,7 @@ fun HostSettingsScreen(
         runCatching {
             val cfg = host.client.hostSettings()
             settings = cfg
-            host.applyCloudEnabled(cfg.cloudEnabled)
+            host.applyHostSettings(cfg)
             shellDraft = cfg.terminal.shellPath.orEmpty()
             worktreeRootDraft = cfg.git.worktreeRoot.orEmpty()
             (cfg.proxy as? HostSettings.Proxy.Custom)?.let {
@@ -9206,7 +9206,7 @@ fun HostSettingsScreen(
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SettingsChanged -> {
                     settings = ev.settings
-                    host.applyCloudEnabled(ev.settings.cloudEnabled)
+                    host.applyHostSettings(ev.settings)
                 }
                 is HostAdminEvent.DiagnosticsChanged -> {
                     diagnostics = ev.status
@@ -9222,7 +9222,9 @@ fun HostSettingsScreen(
         error = null
         scope.launch {
             runCatching {
-                settings = host.client.updateHostSettings(patch)
+                val updated = host.client.updateHostSettings(patch)
+                settings = updated
+                host.applyHostSettings(updated)
                 if (toast != null) app.showToast(toast)
             }.onFailure { error = it.message ?: KettuStrings.t("Could not save setting") }
             busy = false
@@ -9832,7 +9834,7 @@ fun HostSettingsScreen(
                         diagnostics = diagnostics ?: hostUi.diagnosticsStatus,
                         onSettingsUpdated = { updated ->
                             settings = updated
-                            host.applyCloudEnabled(updated.cloudEnabled)
+                            host.applyHostSettings(updated)
                         },
                         onDiagnosticsUpdated = { updated -> diagnostics = updated },
                         onError = { msg -> error = msg },

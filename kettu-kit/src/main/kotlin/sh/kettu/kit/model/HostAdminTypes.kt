@@ -68,7 +68,7 @@ data class DirectAddress(
 /** 主机侧完整设置（在所有配对设备上生效）。 */
 @Serializable
 data class HostSettings(
-    val general: General,
+    val general: General = General(),
     /** 以 harnessId 为键的配置表。 */
     val agents: Map<String, Harness> = emptyMap(),
     val addedAgents: List<AddedAgent> = emptyList(),
@@ -82,7 +82,7 @@ data class HostSettings(
     val startModes: Map<String, String> = emptyMap(),
     val updates: Updates = Updates(),
     val usage: Usage = Usage(),
-    val remote: Remote,
+    val remote: Remote = Remote(),
     /** 空闲 Claude Code 进程回收策略（0.1.4 之前的主机为 null）。 */
     val idleSessions: IdleSessions? = null,
     /** Workflow 并发执行设置（无 Workflow 能力的主机为 null）。 */
@@ -394,7 +394,7 @@ data class HostSettings(
 
     @Serializable
     data class Workflow(
-        val maxWorkingSteps: Int,
+        val maxWorkingSteps: Int = 3,
     ) {
         companion object {
             val workingStepLimits: List<Int> = (1..12).toList()
