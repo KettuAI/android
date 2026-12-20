@@ -312,9 +312,9 @@ class KettuKeepAliveServiceTest {
                 backoffMs = 20L,
                 maxBackoffMs = 60L,
                 quietMs = 80L,
-                answerMs = 250L,
+                answerMs = 2_000L,
                 waitingQuietMs = 60L,
-                waitingAnswerMs = 150L,
+                waitingAnswerMs = 1_000L,
                 hostSilenceMs = 500L,
             ),
             connect = {

@@ -441,15 +441,29 @@ class RemoteChannelReconnectTest {
                         sendJson(sMem, ch, welcomeJson(resumeToken = "tok_$idx", resumedRequest = resumed))
                         while (true) {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
-                            if (msg.value.str("type") == "ping") {
-                                if (idx == 1 && answerPings.get()) {
-                                    sendJson(sMem, ch, pongMessage())
-                                    healthyProbeAnswered.complete(Unit)
-                                } else if (idx == 1 && !answerPings.get()) {
-                                    staleDozePingReceived.complete(Unit)
-                                } else {
-                                    if (idx == 2) briefPingReceived.complete(Unit)
-                                    if (answerPings.get()) sendJson(sMem, ch, pongMessage())
+                            when (msg.value.str("type")) {
+                                "ping" -> {
+                                    if (idx == 1 && answerPings.get()) {
+                                        sendJson(sMem, ch, pongMessage())
+                                        healthyProbeAnswered.complete(Unit)
+                                    } else if (idx == 1 && !answerPings.get()) {
+                                        staleDozePingReceived.complete(Unit)
+                                    } else {
+                                        if (idx == 2) briefPingReceived.complete(Unit)
+                                        if (answerPings.get()) sendJson(sMem, ch, pongMessage())
+                                    }
+                                }
+                                "request" -> {
+                                    val wireId = msg.value.int("id")!!
+                                    sendJson(
+                                        sMem,
+                                        ch,
+                                        jsonObj(
+                                            "type" to "response",
+                                            "id" to wireId,
+                                            "result" to jsonObj("conn" to idx),
+                                        ),
+                                    )
                                 }
                             }
                         }
@@ -464,6 +478,7 @@ class RemoteChannelReconnectTest {
         try {
             channel.start()
             withTimeout(15_000L) { channel.connectionState.first { it is ConnectionState.Online } }
+            assertEquals(1, withTimeout(5_000L) { channel.request("probe", jsonObj()).int("conn") })
             assertEquals(1, connectionCount.get())
 
             // Case A1: Silence exceeds hostSilenceMs (20s), but the peer is healthy and answers
@@ -473,7 +488,8 @@ class RemoteChannelReconnectTest {
             channel.setForeground(true)
 
             withTimeout(15_000L) { healthyProbeAnswered.await() }
-            delay(250L)
+            // Round-trip an RPC to guarantee serveLoop() processed the pong on connection #1.
+            assertEquals(1, withTimeout(5_000L) { channel.request("probe", jsonObj()).int("conn") })
             assertEquals(1, connectionCount.get())
             assertEquals(ConnectionState.Online, channel.connectionState.value)
 
@@ -489,6 +505,8 @@ class RemoteChannelReconnectTest {
             answerPings.set(true)
             withTimeout(15_000L) {
                 while (connectionCount.get() < 2) delay(15L)
+                // Verify connection #2 completed welcome & installed session (not quiet-Online from #1).
+                assertEquals(2, channel.request("probe", jsonObj()).int("conn"))
                 channel.connectionState.first { it is ConnectionState.Online }
             }
 
@@ -505,6 +523,7 @@ class RemoteChannelReconnectTest {
             answerPings.set(true)
             withTimeout(15_000L) {
                 while (connectionCount.get() < 3) delay(15L)
+                assertEquals(3, channel.request("probe", jsonObj()).int("conn"))
                 channel.connectionState.first { it is ConnectionState.Online }
             }
         } finally {
@@ -1032,9 +1051,9 @@ class RemoteChannelReconnectTest {
                 backoffMs = 20L,
                 maxBackoffMs = 60L,
                 quietMs = 80L,
-                answerMs = 250L,
+                answerMs = 2_000L,
                 waitingQuietMs = 60L,
-                waitingAnswerMs = 150L,
+                waitingAnswerMs = 1_000L,
                 hostSilenceMs = 500L,
             ),
             connect = {
@@ -1156,7 +1175,7 @@ class RemoteChannelReconnectTest {
                 backoffMs = 30L,
                 maxBackoffMs = 60L,
                 quietMs = 10_000L,
-                answerMs = 200L,
+                answerMs = 2_000L,
             ),
             connect = {
                 val idx = connectionCount.incrementAndGet()
@@ -1172,7 +1191,21 @@ class RemoteChannelReconnectTest {
                         sendJson(sMem, ch, welcomeJson(resumeToken = "tok_park_$idx", resumedRequest = resumed))
                         while (true) {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
-                            if (msg.value.str("type") == "ping") sendJson(sMem, ch, pongMessage())
+                            when (msg.value.str("type")) {
+                                "ping" -> sendJson(sMem, ch, pongMessage())
+                                "request" -> {
+                                    val wireId = msg.value.int("id")!!
+                                    sendJson(
+                                        sMem,
+                                        ch,
+                                        jsonObj(
+                                            "type" to "response",
+                                            "id" to wireId,
+                                            "result" to jsonObj("conn" to idx),
+                                        ),
+                                    )
+                                }
+                            }
                         }
                     } catch (_: Throwable) {
                     }
@@ -1185,6 +1218,7 @@ class RemoteChannelReconnectTest {
         try {
             channel.start()
             withTimeout(10_000L) { channel.connectionState.first { it is ConnectionState.Online } }
+            assertEquals(1, withTimeout(5_000L) { channel.request("probe", jsonObj()).int("conn") })
             assertEquals(1, connectionCount.get())
 
             // Background WITHOUT keepalive: dropping the socket must park runLoop cleanly.
@@ -1198,6 +1232,7 @@ class RemoteChannelReconnectTest {
             channel.setBackgroundKeepAlive(true)
             withTimeout(10_000L) {
                 while (connectionCount.get() < 2) delay(15L)
+                assertEquals(2, channel.request("probe", jsonObj()).int("conn"))
                 channel.connectionState.first { it is ConnectionState.Online }
             }
 
@@ -1251,7 +1286,7 @@ class RemoteChannelReconnectTest {
                 waitingQuietMs = 2_000L,
                 quietMs = 80L,
                 answerMs = 5_000L,
-                waitingAnswerMs = 200L,
+                waitingAnswerMs = 1_000L,
             ),
             nowMonotonicMs = { monoClock.get() },
             connect = {
@@ -1264,14 +1299,28 @@ class RemoteChannelReconnectTest {
                         sendJson(sMem, ch, welcomeJson(resumeToken = "tok_stale_ping_$idx"))
                         while (true) {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
-                            if (msg.value.str("type") == "ping") {
-                                val n = pingCount.incrementAndGet()
-                                if (n == 1) {
-                                    firstPingSeen.complete(Unit)
+                            when (msg.value.str("type")) {
+                                "ping" -> {
+                                    val n = pingCount.incrementAndGet()
+                                    if (n == 1) {
+                                        firstPingSeen.complete(Unit)
+                                    }
+                                    if (answerPings.get()) {
+                                        sendJson(sMem, ch, pongMessage())
+                                        if (n >= 2) secondPingAnswered.complete(Unit)
+                                    }
                                 }
-                                if (answerPings.get()) {
-                                    sendJson(sMem, ch, pongMessage())
-                                    if (n >= 2) secondPingAnswered.complete(Unit)
+                                "request" -> {
+                                    val wireId = msg.value.int("id")!!
+                                    sendJson(
+                                        sMem,
+                                        ch,
+                                        jsonObj(
+                                            "type" to "response",
+                                            "id" to wireId,
+                                            "result" to jsonObj("conn" to idx),
+                                        ),
+                                    )
                                 }
                             }
                         }
@@ -1286,6 +1335,7 @@ class RemoteChannelReconnectTest {
         try {
             channel.start()
             withTimeout(10_000L) { channel.connectionState.first { it is ConnectionState.Online } }
+            assertEquals(1, withTimeout(5_000L) { channel.request("probe", jsonObj()).int("conn") })
             channel.setForeground(false)
 
             // Wait for keepAliveJob to send ping #1 without answering yet (simulating suspend right after ping).
@@ -1298,7 +1348,7 @@ class RemoteChannelReconnectTest {
             channel.setForeground(true)
 
             withTimeout(5_000L) { secondPingAnswered.await() }
-            delay(250L)
+            assertEquals(1, withTimeout(5_000L) { channel.request("probe", jsonObj()).int("conn") })
             assertEquals(1, connectionCount.get(), "Fresh foreground probe must preserve healthy live socket")
             assertEquals(ConnectionState.Online, channel.connectionState.value)
         } finally {
