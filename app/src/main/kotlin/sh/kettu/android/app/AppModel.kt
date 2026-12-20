@@ -36,7 +36,6 @@ import sh.kettu.android.system.AndroidSecureStore
 import sh.kettu.android.system.ApkInstallController
 import sh.kettu.android.system.AppIconSwitcher
 import sh.kettu.android.system.AppLockController
-import sh.kettu.android.system.AppShortcutsController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.CachedPendingApproval
 import sh.kettu.android.system.CrashReports
@@ -67,11 +66,11 @@ import sh.kettu.android.ui.files.FilePreviewPreferencesStore
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.tasks.TaskScreenStateBackend
 import sh.kettu.android.ui.tasks.TaskScreenStateStore
-import sh.kettu.android.widget.WidgetPlanAccount
-import sh.kettu.android.widget.WidgetPlanSnapshot
+import sh.kettu.android.widget.WidgetPlanHostInput
 import sh.kettu.android.widget.WidgetSessionItem
 import sh.kettu.android.widget.WidgetSessionsSnapshot
 import sh.kettu.android.widget.WidgetSnapshotStore
+import sh.kettu.android.widget.buildWidgetPlanHostInput
 import sh.kettu.kit.account.AccountClientInfo
 import sh.kettu.kit.account.AccountService
 import sh.kettu.kit.account.AccountServiceException
@@ -111,7 +110,6 @@ import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.ProviderImportLink
 import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.PermissionRisk
-import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionAttention
@@ -439,6 +437,20 @@ class AppModel(val context: Context) {
     @Volatile
     private var keepAliveManuallyStoppedInBackground: Boolean = false
     private var keepAliveGraceTimerJob: Job? = null
+    /** True once visible host models have been populated from [knownHostStore] or demo fixtures. */
+    @Volatile
+    private var visibleHostsInitialized: Boolean = false
+
+    private data class PendingWidgetSync(
+        val sessionsSnapshot: WidgetSessionsSnapshot,
+        val visibleHostsInitialized: Boolean,
+        val planHosts: List<WidgetPlanHostInput>,
+        val planDisplayMode: String,
+    )
+
+    private val widgetSyncLock = Any()
+    private var pendingWidgetSync: PendingWidgetSync? = null
+    private var widgetSyncJob: Job? = null
 
     init {
         KettuStrings.currentLocale = _state.value.language
@@ -787,6 +799,7 @@ class AppModel(val context: Context) {
                 otherAccountHostCount = otherCount,
             )
         }
+        visibleHostsInitialized = true
         syncOwnRelays((toRemove + removedHostIds).distinct())
         syncWidgetsAndLiveNotifications()
     }
@@ -957,6 +970,7 @@ class AppModel(val context: Context) {
             hostModels[linuxModel.id] = linuxModel
         }
 
+        visibleHostsInitialized = true
         _state.update {
             it.copy(
                 phase = AppPhase.Main,
@@ -2645,37 +2659,15 @@ class AppModel(val context: Context) {
                 taskWidgetItems.filterNot { it.waiting }
             ).take(3)
 
-        val planAccounts = allHosts
-            .flatMap { h -> h.state.value.agents.map { h to it } }
-            .filter { (_, agent) -> agent.limits.isNotEmpty() }
-            .take(4)
-            .map { (h, agent) ->
-                val resolved = sh.kettu.kit.model.WidgetWindowResolver.resolve(
-                    limits = agent.limits,
-                    selection = null,
-                    now = nowMs.toDouble(),
-                )
-                val primary = resolved.primaryWindow
-                val tightest = primary?.limit ?: agent.limits.maxByOrNull {
-                    if (it.state == PlanLimit.State.REACHED) 100.0 else (it.usedPercent ?: 0.0)
-                }
-                val usedPct = when {
-                    primary != null -> if (primary.reached) 100 else primary.percent.coerceIn(0, 100)
-                    tightest == null -> 0
-                    tightest.state == PlanLimit.State.REACHED -> 100
-                    else -> (tightest.usedPercent ?: 0.0).toInt().coerceIn(0, 100)
-                }
-                WidgetPlanAccount(
-                    name = agent.name,
-                    plan = agent.account?.tier ?: agent.account?.label.orEmpty(),
-                    windowLabel = tightest?.label ?: "Weekly",
-                    percent = usedPct,
-                    resetText = tightest?.resetsAt?.let { formatResetCountdown(it) }.orEmpty(),
-                    hostId = h.id,
-                    agentId = agent.id,
-                    limits = agent.limits,
-                )
-            }
+        val planHostInputs = allHosts.map { h ->
+            buildWidgetPlanHostInput(
+                hostId = h.id,
+                agents = h.state.value.agents,
+                authoritative = h.hasAuthoritativeAgents || h.isDeviceForgotten,
+                nowMs = nowMs,
+                formatResetCountdown = ::formatResetCountdown,
+            )
+        }
         val planDisplayMode = _state.value.planLimitDisplayMode.rawValue
         val hasPairedHosts = allHosts.isNotEmpty()
         val startOfTodayMs = java.util.Calendar.getInstance().apply {
@@ -2695,30 +2687,53 @@ class AppModel(val context: Context) {
             }
         }
         val combinedWaitingCount = totalWaiting + waitingTasks.size
-        scope.launch(Dispatchers.IO) {
-            AppShortcutsController.sync(
-                context = context,
-                waitingCount = combinedWaitingCount,
-                hasPairedHosts = hasPairedHosts,
-            )
-            WidgetSnapshotStore.saveSessions(
-                context,
-                WidgetSessionsSnapshot(
+        enqueueWidgetSync(
+            PendingWidgetSync(
+                sessionsSnapshot = WidgetSessionsSnapshot(
                     waitingCount = combinedWaitingCount,
                     runningCount = runningSessions.size + runningTasks.size,
                     topSessions = topItems,
                     hasPairedHosts = hasPairedHosts,
                     finishedToday = finishedToday,
                 ),
-            )
-            if (planAccounts.isNotEmpty()) {
-                WidgetSnapshotStore.savePlan(
-                    context,
-                    WidgetPlanSnapshot(
-                        accounts = planAccounts,
-                        displayMode = planDisplayMode,
-                    ),
-                )
+                visibleHostsInitialized = visibleHostsInitialized,
+                planHosts = planHostInputs,
+                planDisplayMode = planDisplayMode,
+            ),
+        )
+    }
+
+    /** Serializes widget snapshot writes on IO with latest-wins conflation so rapid syncs cannot reorder. */
+    private fun enqueueWidgetSync(pending: PendingWidgetSync) {
+        synchronized(widgetSyncLock) {
+            pendingWidgetSync = pending
+            if (widgetSyncJob?.isActive == true) return
+            widgetSyncJob = scope.launch(Dispatchers.IO) {
+                try {
+                    while (true) {
+                        val next = synchronized(widgetSyncLock) {
+                            val current = pendingWidgetSync
+                            pendingWidgetSync = null
+                            if (current == null) {
+                                widgetSyncJob = null
+                            }
+                            current
+                        } ?: break
+                        WidgetSnapshotStore.syncSnapshots(
+                            context = context,
+                            sessions = next.sessionsSnapshot,
+                            visibleHostsInitialized = next.visibleHostsInitialized,
+                            planHosts = next.planHosts,
+                            planDisplayMode = next.planDisplayMode,
+                        )
+                    }
+                } finally {
+                    synchronized(widgetSyncLock) {
+                        if (widgetSyncJob === coroutineContext[Job]) {
+                            widgetSyncJob = null
+                        }
+                    }
+                }
             }
         }
     }

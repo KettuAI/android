@@ -902,6 +902,8 @@ class HostModel(
         private set
     private var hasLiveLists = false
     private var hasLiveTasks = false
+    @Volatile
+    private var hasLiveAgents = false
     private var lastListsSyncAtMs = 0L
     /** 最近一次收到远端全量刷新或列表类实时事件的时间戳（毫秒），独立于前台全量刷新保鲜窗口。 */
     private var lastLiveSignalAtMs = 0L
@@ -1561,6 +1563,7 @@ class HostModel(
                     sessionsRevision = null
                     hasLiveLists = false
                     hasLiveTasks = false
+                    hasLiveAgents = false
                     lastListsSyncAtMs = 0L
                     lastLiveSignalAtMs = 0L
                     stayedOnlineSinceSync = false
@@ -1580,6 +1583,7 @@ class HostModel(
                     clearPendingDeleteDrafts()
                     stopSavingDrafts()
                     drafts?.remove(id)
+                    runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
             }
             is ChannelMessage.Resync -> {
@@ -2186,6 +2190,7 @@ class HostModel(
         }
         if (ListDomain.AGENTS in domainsToApply) {
             fetched.agents?.onSuccess {
+                hasLiveAgents = true
                 hostCache.loadAgents(it)
                 if (endRevisions[ListDomain.AGENTS.ordinal] != startRevisions[ListDomain.AGENTS.ordinal]) {
                     for (event in recordedEvents[ListDomain.AGENTS].orEmpty()) {
@@ -2623,6 +2628,14 @@ class HostModel(
     /** True once `tasks.list` has succeeded on this connection, making task absence authoritative. */
     internal val hasAuthoritativeTasks: Boolean
         get() = hasLiveTasks
+
+    /** True once `agents.list` has succeeded for this host, making agent and plan-limit absence authoritative. */
+    internal val hasAuthoritativeAgents: Boolean
+        get() = hasLiveAgents
+
+    /** True when the paired computer explicitly forgot/removed this device and local caches were wiped. */
+    internal val isDeviceForgotten: Boolean
+        get() = currentKnownHost.wasRemoved || _state.value.closingReason?.forgetsDevice == true
 
     /** Whether the session's page is open, which shows it while the app is in front. */
     fun isShowing(sessionId: String): Boolean = sessionModels[sessionId]?.isOnScreen == true
