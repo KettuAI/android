@@ -89,7 +89,6 @@ import sh.kettu.kit.client.applyPluginUpdate
 import sh.kettu.kit.client.builtinSkills
 import sh.kettu.kit.client.bundleCancel
 import sh.kettu.kit.client.bundlePrepare
-import sh.kettu.kit.client.cancelConnect
 import sh.kettu.kit.client.checkPluginUpdates
 import sh.kettu.kit.client.checkSkillUpdates
 import sh.kettu.kit.client.communityInstalled
@@ -160,6 +159,7 @@ private data class DeviceAuthSession(
     val serverId: String,
     val title: String,
     val device: ConnectStart.Device,
+    val pendingLogin: PendingMcpLoginHandle,
 )
 
 /** MCP import/paste modal payload. */
@@ -560,6 +560,7 @@ fun MarketplaceScreen(
                 if (active != null && active.serverId == change.serverId) {
                     when (val conn = change.connection) {
                         is MarketConnection.Connected -> {
+                            active.pendingLogin.markCompleted()
                             modals.deviceAuth = null
                             app.showToast(KettuStrings.tf("%@ connected", active.title))
                         }
@@ -596,6 +597,7 @@ fun MarketplaceScreen(
             val refreshed = runCatching { activeHost.client.marketConnections() }.getOrNull() ?: continue
             marketStore.update { it.copy(connections = refreshed) }
             if (refreshed[active.serverId] is MarketConnection.Connected) {
+                active.pendingLogin.markCompleted()
                 modals.deviceAuth = null
                 app.showToast(KettuStrings.tf("%@ connected", active.title))
                 break
@@ -623,7 +625,15 @@ fun MarketplaceScreen(
             runCatching { activeHost.client.marketConnect(serverId, openOnHost = true) }
                 .onSuccess { start ->
                     when (start) {
-                        is ConnectStart.Device -> modals.deviceAuth = DeviceAuthSession(serverId = serverId, title = title, device = start)
+                        is ConnectStart.Device -> modals.deviceAuth = DeviceAuthSession(
+                            serverId = serverId,
+                            title = title,
+                            device = start,
+                            pendingLogin = PendingMcpLoginHandle(
+                                loginId = start.loginId,
+                                dispatchCancel = activeHost::cancelMarketConnect,
+                            ),
+                        )
                         is ConnectStart.Browser -> {
                             modals.installFlowStage = McpInstallFlowStage.WaitingBrowser(
                                 serverId = serverId,
@@ -1384,7 +1394,6 @@ fun MarketplaceScreen(
         hostName = hostUi.name,
         agentNames = agentNames,
         settings = settings,
-        connections = connections,
         externalCandidates = externalCandidates,
         modals = modals,
         onSwitchHost = { nextHost ->
@@ -1550,7 +1559,6 @@ private fun MarketplaceModalHost(
     hostName: String,
     agentNames: Map<String, String>,
     settings: MarketSettings,
-    connections: Map<String, MarketConnection>,
     externalCandidates: List<ExternalImportCandidate>,
     modals: MarketplaceModalState,
     onSwitchHost: (HostModel) -> Unit,
@@ -1702,15 +1710,16 @@ private fun MarketplaceModalHost(
     }
 
     modals.deviceAuth?.let { auth ->
-        DisposableEffect(auth.device.loginId) {
+        DisposableEffect(auth.pendingLogin) {
             onDispose {
-                if (connections[auth.serverId] !is MarketConnection.Connected) {
-                    scope.launch { runCatching { activeHost.client.cancelConnect(auth.device.loginId) } }
-                }
+                auth.pendingLogin.cancelIfPending()
             }
         }
         ModalBottomSheet(
-            onDismissRequest = { modals.deviceAuth = null },
+            onDismissRequest = {
+                auth.pendingLogin.cancelIfPending()
+                modals.deviceAuth = null
+            },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.card,
         ) {

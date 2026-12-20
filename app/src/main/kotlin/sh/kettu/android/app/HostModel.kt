@@ -63,6 +63,7 @@ import sh.kettu.kit.client.botWorkspaceRead
 import sh.kettu.kit.client.botWorkspaceReveal
 import sh.kettu.kit.client.bots
 import sh.kettu.kit.client.cancelBotRequest
+import sh.kettu.kit.client.cancelConnect
 import sh.kettu.kit.client.cancelUpdate
 import sh.kettu.kit.client.checkBotFolder
 import sh.kettu.kit.client.checkForUpdate
@@ -4388,6 +4389,24 @@ class HostModel(
         }
         job.start()
         return result
+    }
+
+    /**
+     * Cancels a pending MCP OAuth or device-code login session (`market.cancelConnect`) on this
+     * host's long-lived [scope] so dismissing or disposing a sign-in dialog never aborts the
+     * cancel RPC along with the dialog's local coroutine scope.
+     */
+    fun cancelMarketConnect(loginId: String): Job? {
+        if (loginId.isBlank() || !scope.isActive) return null
+        return scope.launch {
+            try {
+                client.cancelConnect(loginId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort host cleanup; ignore offline or already-finished login errors.
+            }
+        }
     }
 
     fun reportActionError(message: String?) {
