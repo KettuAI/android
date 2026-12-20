@@ -62,6 +62,7 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuDialogTextField
+import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.client.completePath
 import sh.kettu.kit.client.fsMkdir
@@ -591,7 +592,7 @@ private fun ProjectFolderBrowserContent(
                 }
                 atDrives -> {
                     LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                        items(listedDrives.orEmpty(), key = { it }) { drive ->
+                        items(LazyListKeyUtils.deduplicateByKey(listedDrives.orEmpty()) { it }, key = { "drive:$it" }) { drive ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -661,7 +662,7 @@ private fun ProjectFolderBrowserContent(
                                 )
                             }
                         } else {
-                            items(entries, key = { it.name }) { entry ->
+                            items(LazyListKeyUtils.deduplicateByKey(entries) { it.name }, key = { "entry:${it.name}" }) { entry ->
                                 val baseFolder = completion?.folder ?: resolvedFolder
                                 val entryPath = HostFolderPath.join(baseFolder, entry.name)
                                 val isRepo = entry.repo == true
