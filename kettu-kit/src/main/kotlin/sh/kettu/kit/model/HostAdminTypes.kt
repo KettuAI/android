@@ -653,7 +653,8 @@ data class HostSettingsPatch(
         },
     )
 
-    // Protected host-only remote settings (rejected with `forbidden` over paired-device RPC on current hosts).
+    // Protected host-only remote settings (rejected with `invalid_params` over paired-device
+    // `settings.update` RPC for Android clients; see `RemoteAccessPolicy`).
     fun remoteAccess(on: Boolean): HostSettingsPatch = remote(buildJsonObject { put("enabled", on) })
     fun terminal(on: Boolean): HostSettingsPatch = remote(buildJsonObject { put("terminal", on) })
     fun relay(on: Boolean): HostSettingsPatch = remote(buildJsonObject { put("relay", on) })

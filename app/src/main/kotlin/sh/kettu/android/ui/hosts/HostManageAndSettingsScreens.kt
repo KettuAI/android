@@ -44,7 +44,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -112,7 +111,6 @@ import sh.kettu.android.ui.requests.formatProblemReportFailure
 import sh.kettu.kit.client.activateProvider
 import sh.kettu.kit.client.addAgent
 import sh.kettu.kit.client.agentEnvironment
-import sh.kettu.kit.client.answerPairing
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.autoCompact
 import sh.kettu.kit.client.buildReport
@@ -122,7 +120,6 @@ import sh.kettu.kit.client.checkAgents
 import sh.kettu.kit.client.claudeSettings
 import sh.kettu.kit.client.clearApiKey
 import sh.kettu.kit.client.clearUsageRecord
-import sh.kettu.kit.client.closePairing
 import sh.kettu.kit.client.connectCloudflare
 import sh.kettu.kit.client.deviceActivity
 import sh.kettu.kit.client.diagnosticsStatus
@@ -148,7 +145,6 @@ import sh.kettu.kit.client.memoryOverview
 import sh.kettu.kit.client.moveMemoryToGlobal
 import sh.kettu.kit.client.queryMemory
 import sh.kettu.kit.client.newShareCode
-import sh.kettu.kit.client.openPairing
 import sh.kettu.kit.client.openSharedLink
 import sh.kettu.kit.client.refreshAccount
 import sh.kettu.kit.client.reinstallHarness
@@ -162,7 +158,6 @@ import sh.kettu.kit.client.removeDevice
 import sh.kettu.kit.client.removeMemory
 import sh.kettu.kit.client.renameAgent
 import sh.kettu.kit.client.renameDevice
-import sh.kettu.kit.client.resetRemoteAccess
 import sh.kettu.kit.remote.isAgentNameTooLong
 import sh.kettu.kit.remote.normalizedAgentName
 import sh.kettu.kit.client.retryAgent
@@ -192,7 +187,6 @@ import sh.kettu.kit.client.updateAgent
 import sh.kettu.kit.client.updateHostSettings
 import sh.kettu.kit.client.updateProgram
 import sh.kettu.kit.client.usageStatus
-import sh.kettu.kit.client.useOwnRelay
 import sh.kettu.kit.client.workflowSettings
 import sh.kettu.kit.model.AgentProvider
 import sh.kettu.kit.model.AgentStatus
@@ -205,7 +199,6 @@ import sh.kettu.kit.model.CloudflareConnection
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.DeviceActivity
 import sh.kettu.kit.model.DeviceReport
-import sh.kettu.kit.model.DirectAddress
 import sh.kettu.kit.model.DirectStatus
 import sh.kettu.kit.model.DiscoveredLoopbackPort
 import sh.kettu.kit.model.EnvironmentInfo
@@ -214,7 +207,6 @@ import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.HostDetails
 import sh.kettu.kit.model.HostDiagnosticsStatus
 import sh.kettu.kit.model.HostInboxStatus
-import sh.kettu.kit.model.HostPairing
 import sh.kettu.kit.model.HostSettings
 import sh.kettu.kit.model.HostSettingsPatch
 import sh.kettu.kit.model.HostUpdateStatus
@@ -235,8 +227,6 @@ import sh.kettu.kit.model.buildDefaultProviderUpdate
 import sh.kettu.kit.model.buildLayerOverrideUpdate
 import sh.kettu.kit.model.isValidExternalMemoryUrl
 import sh.kettu.kit.model.memoryBackendDisplayName
-import sh.kettu.kit.model.OwnRelayCheck
-import sh.kettu.kit.model.OwnRelayProblem
 import sh.kettu.kit.model.OwnRelayReport
 import sh.kettu.kit.model.PairedDevice
 import sh.kettu.kit.model.PlanLimit
@@ -246,6 +236,7 @@ import sh.kettu.kit.model.RelayDisableWarning
 import sh.kettu.kit.model.RelayLink
 import sh.kettu.kit.model.RelayRegionStatus
 import sh.kettu.kit.model.RelayReport
+import sh.kettu.kit.model.RemoteAccessPolicy
 import sh.kettu.kit.model.RemoteAccessStatus
 import sh.kettu.kit.model.evaluateRelayDisableWarning
 import sh.kettu.kit.model.ReportExtra
@@ -262,7 +253,6 @@ import sh.kettu.kit.model.WorkflowSettings
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.kit.push.NotificationsState
 import sh.kettu.kit.push.NotificationsUpdate
-import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.Relay
@@ -1932,13 +1922,6 @@ fun HarnessLogScreen(
     }
 }
 
-private data class RemoteSafetyConfirm(
-    val title: String,
-    val message: String,
-    val confirmLabel: String,
-    val onConfirm: () -> Unit,
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HostRemoteAccessPage(
@@ -1957,10 +1940,6 @@ private fun HostRemoteAccessPage(
         runCatching { KnownHost.deviceId(app.deviceKeyStore.key().publicKey) }.getOrNull()
     }
     val accountStatus by app.account.status.collectAsState()
-    val activeReach = hostUi.reach ?: host.remote?.reachState?.value
-    val isUsingDirect = activeReach is HostReach.Direct
-    val isUsingOfficialRelay = (activeReach as? HostReach.Relay)?.own == false
-    val isUsingOwnRelay = (activeReach as? HostReach.Relay)?.own == true
     val remoteDesktopStatus = rememberRemoteDesktopStatus(host = host, online = host.isOnline)
 
     var status by remember { mutableStateOf<RemoteAccessStatus?>(null) }
@@ -1977,16 +1956,8 @@ private fun HostRemoteAccessPage(
     // Editable host display name (`remote.name`).
     var hostNameDraft by remember { mutableStateOf("") }
 
-    // Selected device detail sheet, safety confirmation, port/address/own-relay/pairing dialogs.
+    // Selected device detail sheet (rename, 30-day activity, and self-removal only).
     var selectedDevice by remember { mutableStateOf<PairedDevice?>(null) }
-    var pendingConfirm by remember { mutableStateOf<RemoteSafetyConfirm?>(null) }
-    var showEditPortDialog by remember { mutableStateOf(false) }
-    var portDraft by remember { mutableStateOf("") }
-    var showAddAddressDialog by remember { mutableStateOf(false) }
-    var addressHostDraft by remember { mutableStateOf("") }
-    var addressPortDraft by remember { mutableStateOf("") }
-    var showOwnRelaySheet by remember { mutableStateOf(false) }
-    var showAddDeviceSheet by remember { mutableStateOf(false) }
 
     suspend fun reload() {
         loading = true
@@ -2024,6 +1995,7 @@ private fun HostRemoteAccessPage(
     }
 
     fun updateSettings(patch: HostSettingsPatch) {
+        if (!RemoteAccessPolicy.isRemoteSettingsPatchAllowedForAndroid(patch)) return
         busy = true
         error = null
         scope.launch {
@@ -2060,105 +2032,20 @@ private fun HostRemoteAccessPage(
     }
 
     val isDaemon = details?.remoteSwitch == false
-    val isOwner = remember(status?.account, accountStatus) {
+    val isDaemonHost = isDaemon || status?.service == true
+    val isSameAccount = remember(status?.account, accountStatus) {
         val hostAccount = status?.account
         val myAccount = accountStatus.accountOrNull?.profile?.id
         hostAccount == null || myAccount == null || hostAccount == myAccount
     }
+    val capabilities = remember(isSameAccount, details?.remoteDataControl, details?.relayMeasure) {
+        RemoteAccessPolicy.resolveAndroidCapabilities(
+            isSameAccount = isSameAccount,
+            remoteDataControlSupported = details?.remoteDataControl == true,
+            relayMeasureSupported = details?.relayMeasure != false,
+        )
+    }
     val displayHostName = status?.hostName?.takeIf { it.isNotBlank() } ?: hostUi.name
-
-    fun askTurnOffRemoteAccess(st: RemoteAccessStatus?) {
-        val otherCount = ((st?.devices?.size ?: 1) - 1).coerceAtLeast(0)
-        pendingConfirm = RemoteSafetyConfirm(
-            title = KettuStrings.t("Turn off remote access?"),
-            message = KettuStrings.tf(
-                "This phone and %lld other device(s) will disconnect from %@ right away. To reconnect later, turn Remote access back on at %@.",
-                otherCount,
-                displayHostName,
-                displayHostName,
-            ),
-            confirmLabel = KettuStrings.t("Turn off"),
-            onConfirm = { updateSettings(HostSettingsPatch().remoteAccess(false)) },
-        )
-    }
-
-    fun askTurnOffOfficialRelay(ownWillRemainOn: Boolean, legacyOff: Boolean = false) {
-        pendingConfirm = RemoteSafetyConfirm(
-            title = if (legacyOff) KettuStrings.t("Switch to no relay?") else KettuStrings.t("Turn off official Kettu relay?"),
-            message = if (ownWillRemainOn) {
-                KettuStrings.t("This phone is connected through the official Kettu relay right now. Turning it off will disconnect this phone immediately while it switches over to your own relay or local network.")
-            } else {
-                KettuStrings.tf(
-                    "This phone is connected through the official Kettu relay right now and will disconnect immediately. To reconnect, join the same local network or VPN as %@, or turn the relay back on at %@.",
-                    displayHostName,
-                    displayHostName,
-                )
-            },
-            confirmLabel = if (legacyOff) KettuStrings.t("Switch to no relay") else KettuStrings.t("Turn off"),
-            onConfirm = {
-                if (legacyOff) updateSettings(HostSettingsPatch().relay(HostSettings.RelayChoice.OFF))
-                else updateSettings(HostSettingsPatch().relay(false))
-            },
-        )
-    }
-
-    fun askTurnOffOwnRelay(officialWillRemainOn: Boolean, legacyChoice: HostSettings.RelayChoice? = null) {
-        pendingConfirm = RemoteSafetyConfirm(
-            title = KettuStrings.t("Turn off your own relay?"),
-            message = if (officialWillRemainOn) {
-                KettuStrings.t("This phone is connected through your own relay right now. Turning it off will disconnect this phone immediately while it switches to the official Kettu relay or local network.")
-            } else {
-                KettuStrings.tf(
-                    "This phone is connected through your own relay right now and will disconnect immediately. To reconnect, join the same local network or VPN as %@, or turn a relay back on at %@.",
-                    displayHostName,
-                    displayHostName,
-                )
-            },
-            confirmLabel = KettuStrings.t("Turn off"),
-            onConfirm = {
-                if (legacyChoice != null) updateSettings(HostSettingsPatch().relay(legacyChoice))
-                else updateSettings(HostSettingsPatch().ownRelayEnabled(false))
-            },
-        )
-    }
-
-    fun askTurnOffDirect() {
-        pendingConfirm = RemoteSafetyConfirm(
-            title = KettuStrings.t("Turn off direct connections?"),
-            message = KettuStrings.t("This phone is connected over the local network right now. Turning off direct connections will drop this connection immediately and reconnect through a relay if one is reachable."),
-            confirmLabel = KettuStrings.t("Turn off"),
-            onConfirm = { updateSettings(HostSettingsPatch().directEnabled(false)) },
-        )
-    }
-
-    fun askResetRemoteAccess(st: RemoteAccessStatus?) {
-        val count = st?.devices?.size ?: 0
-        val hint = if (isDaemon || st?.service == true) {
-            KettuStrings.tf("Run kettu pair on %@ or connect over SSH to pair again.", displayHostName)
-        } else {
-            KettuStrings.tf("Open Settings › Remote access on %@ to pair devices again.", displayHostName)
-        }
-        pendingConfirm = RemoteSafetyConfirm(
-            title = KettuStrings.t("Reset remote access?"),
-            message = KettuStrings.tf(
-                "All %lld paired device(s) — including this phone — will be cut off immediately and %@ will generate a new identity key. %@",
-                count,
-                displayHostName,
-                hint,
-            ),
-            confirmLabel = KettuStrings.t("Reset"),
-            onConfirm = {
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching { host.client.resetRemoteAccess() }
-                        .onSuccess { app.showToast(KettuStrings.t("Remote access reset")) }
-                        .onFailure { error = it.message ?: KettuStrings.t("Could not reset remote access") }
-                    busy = false
-                }
-            },
-        )
-    }
 
     Column(
         modifier = Modifier
@@ -2216,7 +2103,7 @@ private fun HostRemoteAccessPage(
                 val ownLink = st?.ownRelay?.connection ?: (st?.relay as? RelayReport.On)?.relays?.firstOrNull()?.connection
                 val savedKeyEnd = st?.ownRelay?.keyEnd ?: st?.ownRelayKeyEnd
 
-                // Computer identity, writable display name, and read-only protected switches.
+                // Computer identity, writable display name (`remote.name`), and read-only protected switches.
                 item {
                     KettuSectionHeader(title = KettuStrings.t("Computer identity"))
                     Spacer(Modifier.height(4.dp))
@@ -2255,24 +2142,11 @@ private fun HostRemoteAccessPage(
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            if (isOwner) {
-                                HostSwitchRow(
-                                    title = KettuStrings.t("Remote access"),
-                                    subtitle = KettuStrings.t("Let paired devices connect to this computer"),
-                                    checked = cfg.remote.enabled,
-                                    enabled = !busy,
-                                    onCheckedChange = { next ->
-                                        if (!next) askTurnOffRemoteAccess(st)
-                                        else updateSettings(HostSettingsPatch().remoteAccess(true))
-                                    },
-                                )
-                            } else {
-                                HostReadOnlyStatusRow(
-                                    title = KettuStrings.t("Remote access"),
-                                    subtitle = KettuStrings.t("Let paired devices connect to this computer"),
-                                    on = cfg.remote.enabled,
-                                )
-                            }
+                            HostReadOnlyStatusRow(
+                                title = KettuStrings.t("Remote access"),
+                                subtitle = KettuStrings.t("Let paired devices connect to this computer"),
+                                on = cfg.remote.enabled,
+                            )
                         } else if (isDaemon) {
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -2291,10 +2165,10 @@ private fun HostRemoteAccessPage(
                                 value = hostNameDraft,
                                 onValueChange = { hostNameDraft = it },
                                 placeholder = KettuStrings.t("Display name for this computer"),
-                                enabled = isOwner && !busy,
+                                enabled = capabilities.canEditHostName && !busy,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (isOwner) {
+                            if (capabilities.canEditHostName) {
                                 KettuButton(
                                     text = KettuStrings.t("Save"),
                                     compact = true,
@@ -2314,95 +2188,37 @@ private fun HostRemoteAccessPage(
                                 ownOn = ownOn,
                                 currentChoice = currentChoice,
                             )
-                            if (isOwner) {
-                                HostSwitchRow(
-                                    title = KettuStrings.t("Allow remote terminal"),
-                                    subtitle = KettuStrings.t("Let paired phones open a shell on this computer"),
-                                    checked = cfg.remote.terminal,
-                                    enabled = !busy,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().terminal(on)) },
-                                )
+                            HostReadOnlyStatusRow(
+                                title = KettuStrings.t("Allow remote terminal"),
+                                subtitle = KettuStrings.t("Let paired phones open a shell on this computer"),
+                                on = cfg.remote.terminal,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            HostReadOnlyStatusRow(
+                                title = discoverableDisplay.title,
+                                subtitle = discoverableDisplay.subtitle,
+                                on = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
+                            )
+                            cfg.remote.preventSleep?.let { sleepMode ->
                                 Spacer(Modifier.height(10.dp))
-                                HostSwitchRow(
-                                    title = discoverableDisplay.title,
-                                    subtitle = discoverableDisplay.subtitle,
-                                    checked = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
-                                    enabled = !busy && discoverableDisplay.canDiscover,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().discoverable(on)) },
+                                HostReadOnlyValueRow(
+                                    title = KettuStrings.t("Prevent idle sleep"),
+                                    subtitle = KettuStrings.tf("Keep %@ awake while remote access is on.", displayHostName),
+                                    value = when (sleepMode) {
+                                        "ac" -> KettuStrings.t("On power")
+                                        "always" -> KettuStrings.t("Always")
+                                        else -> KettuStrings.t("Off")
+                                    },
                                 )
-                                cfg.remote.preventSleep?.let { sleepMode ->
-                                    Spacer(Modifier.height(10.dp))
-                                    HostCardDivider(startIndent = 0.dp)
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        text = KettuStrings.t("Prevent idle sleep"),
-                                        style = KettuType.rowTitle,
-                                        color = colors.ink,
-                                    )
-                                    Text(
-                                        text = KettuStrings.tf("Keep %@ awake while remote access is on.", displayHostName),
-                                        style = KettuType.facts,
-                                        color = colors.ink3,
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    KettuSegmentedControl(
-                                        options = listOf(
-                                            "off" to KettuStrings.t("Off"),
-                                            "ac" to KettuStrings.t("On power"),
-                                            "always" to KettuStrings.t("Always"),
-                                        ),
-                                        selected = sleepMode,
-                                        onSelect = { mode -> updateSettings(HostSettingsPatch().preventSleep(mode)) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            } else {
-                                HostReadOnlyStatusRow(
-                                    title = KettuStrings.t("Allow remote terminal"),
-                                    subtitle = KettuStrings.t("Let paired phones open a shell on this computer"),
-                                    on = cfg.remote.terminal,
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                HostReadOnlyStatusRow(
-                                    title = discoverableDisplay.title,
-                                    subtitle = discoverableDisplay.subtitle,
-                                    on = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
-                                )
-                                cfg.remote.preventSleep?.let { sleepMode ->
-                                    Spacer(Modifier.height(10.dp))
-                                    HostReadOnlyValueRow(
-                                        title = KettuStrings.t("Prevent idle sleep"),
-                                        value = when (sleepMode) {
-                                            "ac" -> KettuStrings.t("On power")
-                                            "always" -> KettuStrings.t("Always")
-                                            else -> KettuStrings.t("Off")
-                                        },
-                                    )
-                                }
                             }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    if (!isOwner) {
-                        HostBanner(
-                            text = KettuStrings.tf(
-                                "Only the owner of %@ can change remote access settings.",
-                                displayHostName,
-                            ),
-                            icon = KettuIcon.Lock,
-                            tone = "neutral",
-                        )
-                    } else {
-                        Text(
-                            text = KettuStrings.tf(
-                                "Changes apply on %@ right away and appear on all your devices.",
-                                displayHostName,
-                            ),
-                            style = KettuType.facts,
-                            color = colors.ink3,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
+                    HostBanner(
+                        text = hostOnlyRemoteAccessGuidance(displayHostName, isDaemonHost),
+                        icon = KettuIcon.Lock,
+                        tone = "neutral",
+                    )
                 }
 
                 // Remote Desktop readiness & one-tap launch card (hidden on headless/unsupported hosts).
@@ -2417,28 +2233,22 @@ private fun HostRemoteAccessPage(
                     }
                 }
 
-                // Three-tier multi-relay combination UI for newer hosts; falls back to dual/legacy UI for older hosts.
+                // Read-only three-tier multi-relay combination UI for newer hosts; falls back to dual/legacy UI for older hosts.
                 if (isMultiRelay && cfg != null) {
                     item(key = "multi_relay_host_section") {
                         MultiRelayHostSection(
-                            host = host,
                             displayHostName = displayHostName,
+                            isDaemon = isDaemonHost,
                             remote = cfg.remote,
                             status = st,
                             hasOfficialEntitlement = hasOfficialEntitlement,
-                            isOwner = isOwner,
-                            busy = busy,
-                            thisDeviceId = thisDeviceId,
                             regionSnapshot = regionSnapshot,
                             relayMain = app.regions.main,
-                            onPatchSettings = { patch -> updateSettings(patch) },
-                            onReload = { reload() },
-                            onToast = { msg -> app.showToast(msg) },
                         )
                     }
                     if (officialOn && (st?.relay is RelayReport.On || st?.relay is RelayReport.SignedOut)) {
                         item(key = "multi_relay_regions_section") {
-                            val canMeasure = st.relay is RelayReport.On && details?.relayMeasure != false
+                            val canMeasure = st.relay is RelayReport.On && capabilities.canMeasureRelays
                             KettuSectionHeader(
                                 title = KettuStrings.t("Cloud relay nodes"),
                                 trailing = if (canMeasure) {
@@ -2500,77 +2310,21 @@ private fun HostRemoteAccessPage(
                                 } else {
                                     KettuStrings.t("Run by Kettu, with your Kettu account.")
                                 }
-                                if (isOwner) {
-                                    HostSwitchRow(
-                                        title = KettuStrings.t("Use official Kettu relay"),
-                                        subtitle = officialSub,
-                                        checked = officialOn,
-                                        enabled = !busy,
-                                        onCheckedChange = { next ->
-                                            if (!next && isUsingOfficialRelay) {
-                                                askTurnOffOfficialRelay(ownWillRemainOn = ownOn)
-                                            } else {
-                                                updateSettings(HostSettingsPatch().relay(next))
-                                            }
-                                        },
-                                    )
-                                } else {
-                                    HostReadOnlyStatusRow(
-                                        title = KettuStrings.t("Use official Kettu relay"),
-                                        subtitle = officialSub,
-                                        on = officialOn,
-                                    )
-                                }
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("Use official Kettu relay"),
+                                    subtitle = officialSub,
+                                    on = officialOn,
+                                )
                             }
                             HostCardDivider(startIndent = 0.dp)
                             Box(modifier = Modifier.padding(14.dp)) {
                                 val ownSub = keptOwn?.let { OwnRelay.name(it.url) }
                                     ?: KettuStrings.t("One you run on your own server. No account needed.")
-                                if (isOwner) {
-                                    HostSwitchRow(
-                                        title = KettuStrings.t("Use your own relay"),
-                                        subtitle = ownSub,
-                                        checked = ownOn,
-                                        enabled = !busy,
-                                        onCheckedChange = { next ->
-                                            if (next && keptOwn == null) {
-                                                showOwnRelaySheet = true
-                                            } else if (!next && isUsingOwnRelay) {
-                                                askTurnOffOwnRelay(officialWillRemainOn = officialOn)
-                                            } else {
-                                                updateSettings(HostSettingsPatch().ownRelayEnabled(next))
-                                            }
-                                        },
-                                    )
-                                } else {
-                                    HostReadOnlyStatusRow(
-                                        title = KettuStrings.t("Use your own relay"),
-                                        subtitle = ownSub,
-                                        on = ownOn,
-                                    )
-                                }
-                            }
-                            if (isOwner) {
-                                HostCardDivider(startIndent = 0.dp)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(enabled = !busy) { showOwnRelaySheet = true }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = if (keptOwn == null) {
-                                            KettuStrings.t("Set up your own relay…")
-                                        } else {
-                                            KettuStrings.t("Configure your own relay…")
-                                        },
-                                        style = KettuType.rowTitle,
-                                        color = colors.primaryInk,
-                                    )
-                                    KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
-                                }
+                                HostReadOnlyStatusRow(
+                                    title = KettuStrings.t("Use your own relay"),
+                                    subtitle = ownSub,
+                                    on = ownOn,
+                                )
                             }
                         }
                         if (officialOn && ownOn) {
@@ -2611,11 +2365,17 @@ private fun HostRemoteAccessPage(
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
+                        HostBanner(
+                            text = hostOnlyRelayGuidance(displayHostName, isDaemonHost),
+                            icon = KettuIcon.Lock,
+                            tone = "neutral",
+                        )
                     }
 
                     if (officialOn && (st?.relay is RelayReport.On || st?.relay is RelayReport.SignedOut)) {
                         item {
-                            val canMeasure = st.relay is RelayReport.On && details?.relayMeasure != false
+                            val canMeasure = st.relay is RelayReport.On && capabilities.canMeasureRelays
                             KettuSectionHeader(
                                 title = KettuStrings.t("Automatic regions"),
                                 trailing = if (canMeasure) {
@@ -2719,76 +2479,27 @@ private fun HostRemoteAccessPage(
                         KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             if (supportsOwnRelay) {
                                 Box(modifier = Modifier.padding(14.dp)) {
-                                    if (isOwner) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(text = KettuStrings.t("Relay mode"), style = KettuType.rowTitle, color = colors.ink)
-                                            KettuSegmentedControl(
-                                                options = listOf(
-                                                    HostSettings.RelayChoice.KETTU to KettuStrings.t("Kettu relay"),
-                                                    HostSettings.RelayChoice.OWN to KettuStrings.t("Your own relay"),
-                                                    HostSettings.RelayChoice.OFF to KettuStrings.t("No relay"),
-                                                ),
-                                                selected = currentChoice,
-                                                onSelect = { next ->
-                                                    if (next == currentChoice) return@KettuSegmentedControl
-                                                    when {
-                                                        next == HostSettings.RelayChoice.OWN && cfg?.remote?.ownRelay == null -> {
-                                                            showOwnRelaySheet = true
-                                                        }
-                                                        next == HostSettings.RelayChoice.OFF && isUsingOfficialRelay -> {
-                                                            askTurnOffOfficialRelay(ownWillRemainOn = false, legacyOff = true)
-                                                        }
-                                                        currentChoice == HostSettings.RelayChoice.OWN && isUsingOwnRelay -> {
-                                                            askTurnOffOwnRelay(
-                                                                officialWillRemainOn = next == HostSettings.RelayChoice.KETTU,
-                                                                legacyChoice = next,
-                                                            )
-                                                        }
-                                                        else -> updateSettings(HostSettingsPatch().relay(next))
-                                                    }
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        }
-                                    } else {
-                                        val (modeLabel, modeSubtitle) = when (currentChoice) {
-                                            HostSettings.RelayChoice.KETTU -> KettuStrings.t("Kettu relay") to
-                                                KettuStrings.t("Run by Kettu, with your Kettu account.")
-                                            HostSettings.RelayChoice.OWN -> KettuStrings.t("Your own relay") to
-                                                KettuStrings.t("A kettu-relay you run yourself. No Kettu account needed.")
-                                            HostSettings.RelayChoice.OFF -> KettuStrings.t("No relay") to
-                                                KettuStrings.t("Direct connections over your own network, VPN, or SSH only.")
-                                        }
-                                        HostReadOnlyValueRow(
-                                            title = KettuStrings.t("Relay mode"),
-                                            subtitle = modeSubtitle,
-                                            value = modeLabel,
-                                        )
+                                    val (modeLabel, modeSubtitle) = when (currentChoice) {
+                                        HostSettings.RelayChoice.KETTU -> KettuStrings.t("Kettu relay") to
+                                            KettuStrings.t("Run by Kettu, with your Kettu account.")
+                                        HostSettings.RelayChoice.OWN -> KettuStrings.t("Your own relay") to
+                                            KettuStrings.t("A kettu-relay you run yourself. No Kettu account needed.")
+                                        HostSettings.RelayChoice.OFF -> KettuStrings.t("No relay") to
+                                            KettuStrings.t("Direct connections over your own network, VPN, or SSH only.")
                                     }
+                                    HostReadOnlyValueRow(
+                                        title = KettuStrings.t("Relay mode"),
+                                        subtitle = modeSubtitle,
+                                        value = modeLabel,
+                                    )
                                 }
                             } else if (cfg != null) {
                                 Box(modifier = Modifier.padding(14.dp)) {
-                                    if (isOwner) {
-                                        HostSwitchRow(
-                                            title = KettuStrings.t("Use the Kettu relay"),
-                                            subtitle = KettuStrings.t("Run by Kettu, with your Kettu account."),
-                                            checked = cfg.remote.relay,
-                                            enabled = !busy,
-                                            onCheckedChange = { next ->
-                                                if (!next && isUsingOfficialRelay) {
-                                                    askTurnOffOfficialRelay(ownWillRemainOn = false)
-                                                } else {
-                                                    updateSettings(HostSettingsPatch().relay(next))
-                                                }
-                                            },
-                                        )
-                                    } else {
-                                        HostReadOnlyStatusRow(
-                                            title = KettuStrings.t("Use the Kettu relay"),
-                                            subtitle = KettuStrings.t("Run by Kettu, with your Kettu account."),
-                                            on = cfg.remote.relay,
-                                        )
-                                    }
+                                    HostReadOnlyStatusRow(
+                                        title = KettuStrings.t("Use the Kettu relay"),
+                                        subtitle = KettuStrings.t("Run by Kettu, with your Kettu account."),
+                                        on = cfg.remote.relay,
+                                    )
                                 }
                             }
 
@@ -2838,17 +2549,23 @@ private fun HostRemoteAccessPage(
                                     regionSnapshot = regionSnapshot,
                                     relayMain = app.regions.main,
                                     onRetry = ::retryHostRelay,
-                                    canMeasure = details?.relayMeasure != false,
+                                    canMeasure = capabilities.canMeasureRelays,
                                     measuring = measuringRelays,
                                     onMeasure = ::triggerMeasureRelays,
                                     modifier = Modifier.padding(14.dp),
                                 )
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        HostBanner(
+                            text = hostOnlyRelayGuidance(displayHostName, isDaemonHost),
+                            icon = KettuIcon.Lock,
+                            tone = "neutral",
+                        )
                     }
                 }
 
-                // Direct LAN connections: owner-editable toggles/port/addresses with disconnect confirmation.
+                // Direct LAN connections: read-only host settings with live Retry direct action.
                 item {
                     KettuSectionHeader(title = KettuStrings.t("Direct connections"))
                     Spacer(Modifier.height(4.dp))
@@ -2865,79 +2582,27 @@ private fun HostRemoteAccessPage(
                             } else {
                                 KettuStrings.t("Fastest connection when phone and computer share a network")
                             }
-                            if (isOwner && directCanTurnOff) {
-                                HostSwitchRow(
-                                    title = KettuStrings.t("Allow direct LAN connections"),
-                                    subtitle = directSub,
-                                    checked = cfg.remote.direct.enabled,
-                                    enabled = !busy,
-                                    onCheckedChange = { next ->
-                                        if (!next && isUsingDirect) {
-                                            askTurnOffDirect()
-                                        } else {
-                                            updateSettings(HostSettingsPatch().directEnabled(next))
-                                        }
-                                    },
-                                )
-                            } else {
-                                HostReadOnlyStatusRow(
-                                    title = KettuStrings.t("Allow direct LAN connections"),
-                                    subtitle = directSub,
-                                    on = cfg.remote.direct.enabled,
-                                )
-                            }
+                            HostReadOnlyStatusRow(
+                                title = KettuStrings.t("Allow direct LAN connections"),
+                                subtitle = directSub,
+                                on = cfg.remote.direct.enabled,
+                            )
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            if (isOwner) {
-                                HostSwitchRow(
-                                    title = KettuStrings.t("LAN HTTP web client"),
-                                    subtitle = KettuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
-                                    checked = cfg.remote.direct.web,
-                                    enabled = !busy && (!directCanTurnOff || cfg.remote.direct.enabled),
-                                    onCheckedChange = { next -> updateSettings(HostSettingsPatch().directWeb(next)) },
-                                )
-                            } else {
-                                HostReadOnlyStatusRow(
-                                    title = KettuStrings.t("LAN HTTP web client"),
-                                    subtitle = KettuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
-                                    on = cfg.remote.direct.web,
-                                )
-                            }
+                            HostReadOnlyStatusRow(
+                                title = KettuStrings.t("LAN HTTP web client"),
+                                subtitle = KettuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
+                                on = cfg.remote.direct.web,
+                            )
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(
-                                        if (isOwner) {
-                                            Modifier.clickable(enabled = !busy) {
-                                                portDraft = cfg.remote.direct.port?.toString().orEmpty()
-                                                showEditPortDialog = true
-                                            }
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = KettuStrings.t("Port"),
-                                    style = KettuType.rowTitle,
-                                    color = colors.ink,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = cfg.remote.direct.port?.toString() ?: KettuStrings.t("Automatic"),
-                                    style = if (cfg.remote.direct.port != null) KettuType.code else KettuType.facts,
-                                    color = colors.ink2,
-                                )
-                                if (isOwner) {
-                                    KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
-                                }
-                            }
+                            HostReadOnlyValueRow(
+                                title = KettuStrings.t("Port"),
+                                value = cfg.remote.direct.port?.toString() ?: KettuStrings.t("Automatic"),
+                                mono = cfg.remote.direct.port != null,
+                            )
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
@@ -3011,37 +2676,16 @@ private fun HostRemoteAccessPage(
                             }
                         }
 
-                        // Editable list of custom direct addresses configured on the host.
+                        // Read-only list of custom direct addresses configured on the host.
                         if (cfg != null) {
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = KettuStrings.t("Extra direct addresses (VPN / Tailscale)"),
-                                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink2,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (isOwner) {
-                                    KettuButton(
-                                        text = KettuStrings.t("Add"),
-                                        icon = KettuIcon.Plus,
-                                        style = KettuButtonStyle.Subtle,
-                                        compact = true,
-                                        enabled = !busy,
-                                        onClick = {
-                                            addressHostDraft = ""
-                                            addressPortDraft = (cfg.remote.direct.port ?: (st?.direct as? DirectStatus.Listening)?.port ?: 8877).toString()
-                                            showAddAddressDialog = true
-                                        },
-                                    )
-                                }
-                            }
+                            Text(
+                                text = KettuStrings.t("Extra direct addresses (VPN / Tailscale)"),
+                                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink2,
+                            )
                             if (cfg.remote.direct.addresses.isEmpty()) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(
@@ -3052,39 +2696,25 @@ private fun HostRemoteAccessPage(
                             } else {
                                 Spacer(Modifier.height(6.dp))
                                 cfg.remote.direct.addresses.forEach { extra ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "${extra.host}:${extra.port}",
-                                            style = KettuType.code,
-                                            color = colors.ink,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (isOwner) {
-                                            KettuButton(
-                                                text = KettuStrings.t("Remove"),
-                                                style = KettuButtonStyle.Ghost,
-                                                compact = true,
-                                                enabled = !busy,
-                                                onClick = {
-                                                    val next = cfg.remote.direct.addresses.filterNot { it.key == extra.key }
-                                                    updateSettings(HostSettingsPatch().directAddresses(next))
-                                                },
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = "${extra.host}:${extra.port}",
+                                        style = KettuType.code,
+                                        color = colors.ink,
+                                        modifier = Modifier.padding(vertical = 3.dp),
+                                    )
                                 }
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    HostBanner(
+                        text = hostOnlyDirectGuidance(displayHostName, isDaemonHost),
+                        icon = KettuIcon.Lock,
+                        tone = "neutral",
+                    )
                 }
 
-                // Paired devices list with host-only pairing and management guidance.
+                // Paired devices list with host-only pairing and other-device management guidance.
                 item {
                     val devices = st?.devices.orEmpty()
                     val onlineSet = st?.online.orEmpty().toSet()
@@ -3105,7 +2735,7 @@ private fun HostRemoteAccessPage(
                             devices.forEachIndexed { idx, device ->
                                 if (idx > 0) HostCardDivider()
                                 val isOnline = device.id in onlineSet
-                                val isCurrent = thisDeviceId != null && device.id == thisDeviceId
+                                val isCurrent = RemoteAccessPolicy.canAndroidRemoveDevice(device.id, thisDeviceId)
                                 val devIcon = pairedDeviceIcon(device.kind)
                                 Row(
                                     modifier = Modifier
@@ -3182,26 +2812,6 @@ private fun HostRemoteAccessPage(
                                 }
                             }
                         }
-                        if (isOwner) {
-                            HostCardDivider(startIndent = 0.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !busy) { showAddDeviceSheet = true }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                KettuIconView(icon = KettuIcon.Plus, size = 18.dp, tint = colors.primaryInk)
-                                Text(
-                                    text = KettuStrings.t("Add a device…"),
-                                    style = KettuType.rowTitle,
-                                    color = colors.primaryInk,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
-                            }
-                        }
                     }
 
                     Spacer(Modifier.height(6.dp))
@@ -3210,6 +2820,12 @@ private fun HostRemoteAccessPage(
                         style = KettuType.facts,
                         color = colors.ink3,
                         modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    HostBanner(
+                        text = hostOnlyDevicesGuidance(displayHostName, isDaemonHost),
+                        icon = KettuIcon.Lock,
+                        tone = "neutral",
                     )
                 }
 
@@ -3221,7 +2837,7 @@ private fun HostRemoteAccessPage(
                             val tunnelsAllowed = forwards?.allowed ?: (cfg.remote.allowUserForwards ?: true)
                             val lanAllowed = forwards?.allowLan ?: (cfg.remote.allowLanForwards ?: false)
                             val confirmInbox = inbox?.requireConfirm ?: (cfg.remote.inbox?.requireConfirm ?: false)
-                            if (isOwner) {
+                            if (capabilities.canEditPortForwardsAndInbox) {
                                 HostSwitchRow(
                                     title = KettuStrings.t("Allow loopback port forwarding"),
                                     subtitle = KettuStrings.tf("Paired devices can tunnel localhost ports on %@.", displayHostName),
@@ -3279,7 +2895,7 @@ private fun HostRemoteAccessPage(
                                     },
                                 )
                                 val activeCount = forwards?.activeTunnels?.size ?: 0
-                                if (isOwner && activeCount > 0) {
+                                if (capabilities.canDisconnectAllForwards && activeCount > 0) {
                                     KettuButton(
                                         text = KettuStrings.tf("Disconnect all tunnels (%lld)", activeCount),
                                         style = KettuButtonStyle.Danger,
@@ -3338,516 +2954,36 @@ private fun HostRemoteAccessPage(
                     }
                 }
 
-                // Reset Remote Access danger card (owner only, guarded by safety confirmation).
-                if (isOwner && details?.remoteReset != false) {
+                // Reset Remote Access is strictly host-local (`remote.reset` always returns `forbidden`).
+                if (details?.remoteReset != false) {
                     item {
-                        KettuSectionHeader(title = KettuStrings.t("Danger zone"))
+                        KettuSectionHeader(title = KettuStrings.t("Reset remote access"))
                         Spacer(Modifier.height(4.dp))
-                        KettuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
-                            Text(
-                                text = KettuStrings.tf(
-                                    "Disconnects every paired device, including this phone, and gives %@ a new identity key.",
-                                    displayHostName,
-                                ),
-                                style = KettuType.facts,
-                                color = colors.ink2,
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            KettuButton(
-                                text = KettuStrings.t("Reset remote access…"),
-                                icon = KettuIcon.Trash,
-                                style = KettuButtonStyle.Danger,
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !busy,
-                                onClick = { askResetRemoteAccess(st) },
-                            )
-                        }
+                        HostBanner(
+                            text = hostOnlyResetGuidance(displayHostName, isDaemonHost),
+                            icon = KettuIcon.Lock,
+                            tone = "neutral",
+                        )
                     }
                 }
             }
         }
     }
 
-    // Mandatory disconnect safety confirmation dialog (D2).
-    pendingConfirm?.let { confirm ->
-        AlertDialog(
-            onDismissRequest = { pendingConfirm = null },
-            containerColor = colors.card,
-            title = { Text(confirm.title, style = KettuType.navTitle, color = colors.ink) },
-            text = { Text(confirm.message, style = KettuType.facts, color = colors.ink2) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingConfirm = null
-                        confirm.onConfirm()
-                    },
-                ) { Text(confirm.confirmLabel, color = colors.dangerStrong) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingConfirm = null }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-        )
-    }
-
-    // Edit direct port dialog.
-    if (showEditPortDialog) {
-        AlertDialog(
-            onDismissRequest = { showEditPortDialog = false },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Direct port"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = KettuStrings.tf(
-                            "Choose a TCP port from 1024 to 65535 for direct connections on %@.",
-                            displayHostName,
-                        ),
-                        style = KettuType.facts,
-                        color = colors.ink2,
-                    )
-                    HostTextField(
-                        value = portDraft,
-                        onValueChange = { portDraft = it.filter(Char::isDigit).take(5) },
-                        placeholder = "1024 – 65535",
-                        mono = true,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val port = portDraft.trim().toIntOrNull()
-                        if (port == null || port !in 1024..65535) {
-                            error = KettuStrings.t("Enter a port between 1024 and 65535.")
-                        } else {
-                            showEditPortDialog = false
-                            updateSettings(HostSettingsPatch().directPort(port))
-                        }
-                    },
-                ) { Text(KettuStrings.t("Save"), color = colors.control) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditPortDialog = false }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-        )
-    }
-
-    // Add extra direct address dialog.
-    if (showAddAddressDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddAddressDialog = false },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Add direct address"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HostTextField(
-                        value = addressHostDraft,
-                        onValueChange = { addressHostDraft = it },
-                        placeholder = KettuStrings.t("Hostname or IP (e.g. 100.64.0.10)"),
-                        mono = true,
-                    )
-                    HostTextField(
-                        value = addressPortDraft,
-                        onValueChange = { addressPortDraft = it.filter(Char::isDigit).take(5) },
-                        placeholder = KettuStrings.t("Port (1 – 65535)"),
-                        mono = true,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val h = addressHostDraft.trim()
-                        val p = addressPortDraft.trim().toIntOrNull()
-                        if (h.isEmpty() || p == null || p !in 1..65535) {
-                            error = KettuStrings.t("Enter a valid hostname and port.")
-                        } else {
-                            showAddAddressDialog = false
-                            val current = settings?.remote?.direct?.addresses.orEmpty()
-                            val nextAddr = DirectAddress(h, p)
-                            if (current.none { it.key == nextAddr.key }) {
-                                updateSettings(HostSettingsPatch().directAddresses(current + nextAddr))
-                            }
-                        }
-                    },
-                ) { Text(KettuStrings.t("Add"), color = colors.control) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddAddressDialog = false }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-        )
-    }
-
-    // Own relay configuration sheet.
-    if (showOwnRelaySheet) {
-        OwnRelayConfigSheet(
-            host = host,
-            hostName = displayHostName,
-            initialUrl = settings?.remote?.ownRelay?.url.orEmpty(),
-            initialPin = settings?.remote?.ownRelay?.pin.orEmpty(),
-            onDismiss = { showOwnRelaySheet = false },
-            onSaved = {
-                showOwnRelaySheet = false
-                app.showToast(KettuStrings.t("Own relay updated"))
-                scope.launch { reload() }
-            },
-        )
-    }
-
-    // Owner host-side Add a device pairing sheet.
-    if (showAddDeviceSheet) {
-        HostAddDeviceSheet(
-            app = app,
-            host = host,
-            hostName = displayHostName,
-            isDaemon = isDaemon,
-            onDismiss = { showAddDeviceSheet = false },
-            onDeviceAdded = {
-                showAddDeviceSheet = false
-                scope.launch { reload() }
-            },
-        )
-    }
-
-    // Paired device detail sheet (rename, 30-day activity, owner & self-removal).
+    // Paired device detail sheet (rename, 30-day activity, and self-removal only).
     selectedDevice?.let { device ->
         PairedDeviceSheet(
             host = host,
             hostName = displayHostName,
-            isDaemon = isDaemon,
-            isOwner = isOwner,
+            isDaemon = isDaemonHost,
             device = device,
-            isThisDevice = thisDeviceId != null && device.id == thisDeviceId,
+            thisDeviceId = thisDeviceId,
             onDismiss = { selectedDevice = null },
             onMutated = {
                 selectedDevice = null
                 scope.launch { reload() }
             },
         )
-    }
-}
-
-/** Bottom sheet for owners to configure and verify their own relay on this computer (`remote.useOwnRelay`). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun OwnRelayConfigSheet(
-    host: HostModel,
-    hostName: String,
-    initialUrl: String,
-    initialPin: String,
-    onDismiss: () -> Unit,
-    onSaved: () -> Unit,
-) {
-    val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    var url by remember { mutableStateOf(initialUrl) }
-    var accessKey by remember { mutableStateOf("") }
-    var pin by remember { mutableStateOf(initialPin) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(text = KettuStrings.t("Your own relay"), style = KettuType.navTitle, color = colors.ink)
-            Text(
-                text = KettuStrings.tf("Connect %@ to a kettu-relay server you run yourself.", hostName),
-                style = KettuType.facts,
-                color = colors.ink3,
-            )
-            if (!error.isNullOrBlank()) {
-                HostBanner(text = error!!, tone = "danger")
-            }
-            HostTextField(
-                value = url,
-                onValueChange = { url = it },
-                placeholder = "https://relay.example.com",
-                mono = true,
-            )
-            HostTextField(
-                value = accessKey,
-                onValueChange = { accessKey = it },
-                placeholder = KettuStrings.t("Access key (blank keeps saved key)"),
-                mono = true,
-                secret = true,
-            )
-            HostTextField(
-                value = pin,
-                onValueChange = { pin = it },
-                placeholder = KettuStrings.t("TLS certificate pin (optional)"),
-                mono = true,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                KettuButton(
-                    text = KettuStrings.t("Cancel"),
-                    style = KettuButtonStyle.Ghost,
-                    enabled = !saving,
-                    onClick = onDismiss,
-                )
-                Spacer(Modifier.width(8.dp))
-                KettuButton(
-                    text = if (saving) KettuStrings.t("Checking…") else KettuStrings.t("Save"),
-                    enabled = !saving && url.trim().isNotEmpty(),
-                    onClick = {
-                        saving = true
-                        error = null
-                        scope.launch {
-                            runCatching {
-                                host.client.useOwnRelay(
-                                    url = url.trim(),
-                                    key = accessKey.trim().ifBlank { null },
-                                    pin = pin.trim().ifBlank { null },
-                                )
-                            }.onSuccess { result ->
-                                when (result) {
-                                    is OwnRelayCheck.Ok -> onSaved()
-                                    is OwnRelayCheck.Failed -> {
-                                        error = when (result.problem) {
-                                            OwnRelayProblem.ADDRESS, OwnRelayProblem.KETTU, OwnRelayProblem.HTTP ->
-                                                KettuStrings.t("Enter a valid relay URL.")
-                                            OwnRelayProblem.KEY, OwnRelayProblem.NO_ACCESS_KEY ->
-                                                KettuStrings.t("Enter the relay access key.")
-                                            OwnRelayProblem.UNREACHABLE ->
-                                                KettuStrings.t("Could not reach the relay server.")
-                                            OwnRelayProblem.KEY_REFUSED ->
-                                                KettuStrings.t("The relay refused the access key.")
-                                            OwnRelayProblem.CERTIFICATE ->
-                                                KettuStrings.t("The server certificate does not match the pin.")
-                                            OwnRelayProblem.NOT_KETTU, OwnRelayProblem.PROTOCOL ->
-                                                KettuStrings.t("That address is not a Kettu relay.")
-                                            OwnRelayProblem.DUPLICATE ->
-                                                KettuStrings.t("A self-hosted relay with this URL is already configured.")
-                                            OwnRelayProblem.LIMIT_REACHED ->
-                                                KettuStrings.t("Maximum number of self-hosted relays reached.")
-                                            OwnRelayProblem.NOT_FOUND ->
-                                                KettuStrings.t("This self-hosted relay entry no longer exists on the computer.")
-                                            OwnRelayProblem.INVALID_NAME ->
-                                                KettuStrings.t("Display name must be 1–64 characters without control characters.")
-                                            OwnRelayProblem.OTHER ->
-                                                KettuStrings.t("Could not verify your relay.")
-                                        }
-                                    }
-                                }
-                            }.onFailure {
-                                error = it.message ?: KettuStrings.t("Could not configure your own relay.")
-                            }
-                            saving = false
-                        }
-                    },
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-}
-
-/** Bottom sheet for owners to generate a pairing link and approve a connecting device (`remote.pair`). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HostAddDeviceSheet(
-    app: AppModel,
-    host: HostModel,
-    hostName: String,
-    isDaemon: Boolean,
-    onDismiss: () -> Unit,
-    onDeviceAdded: () -> Unit,
-) {
-    val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    var codeId by remember { mutableStateOf<Int?>(null) }
-    var pairingState by remember { mutableStateOf<HostPairing?>(null) }
-    var deviceNameDraft by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(host.id) {
-        loading = true
-        error = null
-        runCatching {
-            val id = host.client.openPairing()
-            if (id == null) {
-                error = KettuStrings.t("Remote access must be on before pairing a new device.")
-            } else {
-                codeId = id
-            }
-        }.onFailure { err ->
-            error = if (err.message?.contains("forbidden", ignoreCase = true) == true) {
-                if (isDaemon) {
-                    KettuStrings.tf("Run kettu pair on %@ to pair another device.", hostName)
-                } else {
-                    KettuStrings.tf("Open Settings › Remote access on %@ to pair another device.", hostName)
-                }
-            } else {
-                err.message ?: KettuStrings.t("Could not start pairing")
-            }
-        }
-        loading = false
-    }
-
-    LaunchedEffect(host.id, codeId) {
-        val activeId = codeId ?: return@LaunchedEffect
-        host.channel.events.collect { raw ->
-            val obj = raw.payload as? JsonObject ?: return@collect
-            val ev = HostAdminEvent.fromJson(obj) as? HostAdminEvent.Pairing ?: return@collect
-            if (ev.codeId != activeId) return@collect
-            pairingState = ev.pairing
-            when (val st = ev.pairing) {
-                is HostPairing.Confirm -> {
-                    if (deviceNameDraft.isBlank()) deviceNameDraft = st.device.name
-                }
-                is HostPairing.Added -> {
-                    app.showToast(KettuStrings.tf("%@ added", st.device.name))
-                    onDeviceAdded()
-                }
-                else -> Unit
-            }
-        }
-    }
-
-    DisposableEffect(codeId) {
-        val idToClose = codeId
-        onDispose {
-            if (idToClose != null) {
-                scope.launch { runCatching { host.client.closePairing(idToClose) } }
-            }
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(text = KettuStrings.t("Add a device"), style = KettuType.navTitle, color = colors.ink)
-            if (!error.isNullOrBlank()) {
-                HostBanner(text = error!!, tone = "danger")
-            } else if (loading) {
-                HostLoadingCard(KettuStrings.t("Opening pairing code…"))
-            } else {
-                when (val st = pairingState) {
-                    is HostPairing.Waiting -> {
-                        Text(
-                            text = KettuStrings.tf("Copy this one-time link to pair another device with %@.", hostName),
-                            style = KettuType.facts,
-                            color = colors.ink2,
-                        )
-                        KettuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
-                            SelectionContainer {
-                                Text(text = st.link, style = KettuType.code, color = colors.ink)
-                            }
-                        }
-                        KettuButton(
-                            text = KettuStrings.t("Copy pairing link"),
-                            icon = KettuIcon.Copy,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                clipboard.setText(AnnotatedString(st.link))
-                                app.showToast(KettuStrings.t("Copied"))
-                            },
-                        )
-                    }
-                    is HostPairing.Confirm -> {
-                        Text(
-                            text = KettuStrings.tf("%@ wants to connect to %@.", st.device.name, hostName),
-                            style = KettuType.rowTitle,
-                            color = colors.ink,
-                        )
-                        st.code?.let { code ->
-                            KettuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.primaryBg) {
-                                Text(
-                                    text = KettuStrings.t("Verification code"),
-                                    style = KettuType.facts,
-                                    color = colors.primaryInk,
-                                )
-                                Text(
-                                    text = "${code.take(3)} ${code.drop(3)}",
-                                    style = KettuType.code.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
-                                    color = colors.primaryInk,
-                                )
-                            }
-                        }
-                        HostTextField(
-                            value = deviceNameDraft,
-                            onValueChange = { deviceNameDraft = it },
-                            placeholder = KettuStrings.t("Device name"),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            KettuButton(
-                                text = KettuStrings.t("Decline"),
-                                style = KettuButtonStyle.Subtle,
-                                modifier = Modifier.weight(1f),
-                                enabled = !busy,
-                                onClick = {
-                                    val id = codeId ?: return@KettuButton
-                                    busy = true
-                                    scope.launch {
-                                        runCatching { host.client.answerPairing(id, add = false, name = deviceNameDraft.trim().ifBlank { st.device.name }) }
-                                            .onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                },
-                            )
-                            KettuButton(
-                                text = KettuStrings.t("Approve"),
-                                modifier = Modifier.weight(1f),
-                                enabled = !busy,
-                                onClick = {
-                                    val id = codeId ?: return@KettuButton
-                                    busy = true
-                                    scope.launch {
-                                        runCatching { host.client.answerPairing(id, add = true, name = deviceNameDraft.trim().ifBlank { st.device.name }) }
-                                            .onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                },
-                            )
-                        }
-                    }
-                    is HostPairing.Void -> {
-                        HostBanner(
-                            text = KettuStrings.tf("Pairing ended (%@).", st.reason),
-                            tone = "neutral",
-                        )
-                    }
-                    else -> {
-                        HostLoadingCard(KettuStrings.t("Waiting for pairing link…"))
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
     }
 }
 
@@ -4032,14 +3168,17 @@ private fun PairedDeviceSheet(
     host: HostModel,
     hostName: String,
     isDaemon: Boolean,
-    isOwner: Boolean = false,
     device: PairedDevice,
-    isThisDevice: Boolean,
+    thisDeviceId: String?,
     onDismiss: () -> Unit,
     onMutated: () -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val canRemoveThisDevice = RemoteAccessPolicy.canAndroidRemoveDevice(
+        targetDeviceId = device.id,
+        thisDeviceId = thisDeviceId,
+    )
     var nameDraft by remember(device.id) { mutableStateOf(device.name) }
     var activities by remember(device.id) { mutableStateOf<List<DeviceActivity>>(emptyList()) }
     var loadingActivity by remember(device.id) { mutableStateOf(true) }
@@ -4153,10 +3292,10 @@ private fun PairedDeviceSheet(
                 }
             }
 
-            // Owner may remove any paired device; non-owner may only remove itself.
-            if (isThisDevice || isOwner) {
+            // Paired Android clients may only remove themselves (`remote.removeDevice` rejects other IDs with `forbidden`).
+            if (canRemoveThisDevice) {
                 KettuButton(
-                    text = if (isThisDevice) KettuStrings.t("Remove this device") else KettuStrings.t("Remove device"),
+                    text = KettuStrings.t("Remove this device"),
                     icon = KettuIcon.Trash,
                     style = KettuButtonStyle.Danger,
                     modifier = Modifier.fillMaxWidth(),
@@ -4165,11 +3304,7 @@ private fun PairedDeviceSheet(
                 )
             } else {
                 HostBanner(
-                    text = if (isDaemon) {
-                        KettuStrings.tf("Manage or remove other devices on %@ using the kettu CLI.", hostName)
-                    } else {
-                        KettuStrings.tf("Other devices can only be removed on %@.", hostName)
-                    },
+                    text = hostOnlyRemoveOtherDeviceGuidance(hostName, isDaemon),
                     icon = KettuIcon.Lock,
                     tone = "neutral",
                 )
@@ -4178,18 +3313,14 @@ private fun PairedDeviceSheet(
         }
     }
 
-    if (confirmRemove && (isThisDevice || isOwner)) {
+    if (confirmRemove && canRemoveThisDevice) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
             containerColor = colors.card,
             title = { Text(KettuStrings.tf("Remove %@?", device.name), style = KettuType.navTitle, color = colors.ink) },
             text = {
                 Text(
-                    text = if (isThisDevice) {
-                        KettuStrings.t("This device will immediately lose remote access to this computer.")
-                    } else {
-                        KettuStrings.tf("%@ will lose remote access to %@ right away.", device.name, hostName)
-                    },
+                    text = KettuStrings.t("This device will immediately lose remote access to this computer."),
                     style = KettuType.facts,
                     color = colors.ink2,
                 )
@@ -10602,5 +9733,83 @@ internal fun resolveHostDiscoverableStatus(
         canDiscover = canDiscover,
         title = title,
         subtitle = subtitle,
+    )
+}
+
+/** Read-only guidance banner explaining that host-local remote access settings must be changed on the host. */
+internal fun hostOnlyRemoteAccessGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    KettuStrings.tf(
+        "Remote access settings, device pairing, and device management can only be changed on %@ (for example with kettu pair).",
+        hostName,
+    )
+} else {
+    KettuStrings.tf(
+        "Remote access settings, device pairing, and device management can only be changed on %@.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner for multi-relay, dual-relay, and legacy relay settings. */
+internal fun hostOnlyRelayGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    KettuStrings.tf(
+        "Relay settings, routing policy, and self-hosted relays can only be changed on %@.",
+        hostName,
+    )
+} else {
+    KettuStrings.tf(
+        "Relay settings, routing policy, and self-hosted relays can only be changed locally on %@ in Settings › Remote access.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner for direct LAN switches, port, and extra addresses. */
+internal fun hostOnlyDirectGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    KettuStrings.tf(
+        "Direct connection switches, port, and extra addresses can only be changed on %@.",
+        hostName,
+    )
+} else {
+    KettuStrings.tf(
+        "Direct connection switches, port, and extra addresses can only be changed locally on %@ in Settings › Remote access.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner below Paired devices explaining how to add or remove other devices on the host. */
+internal fun hostOnlyDevicesGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    KettuStrings.tf(
+        "To add or remove other devices, run kettu pair or manage devices on %@.",
+        hostName,
+    )
+} else {
+    KettuStrings.tf(
+        "To add or remove other devices, open Settings › Remote access on %@.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner shown in PairedDeviceSheet when viewing another paired device. */
+internal fun hostOnlyRemoveOtherDeviceGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    KettuStrings.tf(
+        "Manage or remove other devices on %@ using the kettu CLI.",
+        hostName,
+    )
+} else {
+    KettuStrings.tf(
+        "Other devices can only be removed on %@.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner explaining that resetting remote access must be performed on the host. */
+internal fun hostOnlyResetGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    KettuStrings.tf(
+        "Resetting remote access can only be done directly on %@.",
+        hostName,
+    )
+} else {
+    KettuStrings.tf(
+        "Resetting remote access can only be done locally on %@ in Settings › Remote access.",
+        hostName,
     )
 }
