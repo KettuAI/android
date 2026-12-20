@@ -92,6 +92,7 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ViewerImage
+import sh.kettu.android.ui.common.collectKeyedHostStates
 import sh.kettu.android.ui.requests.formatProblemReportFailure
 import sh.kettu.kit.account.AccountNetworkException
 import sh.kettu.kit.account.AccountNotSignedInException
@@ -1031,7 +1032,7 @@ fun PhoneReportScreen(
     val scope = rememberCoroutineScope()
 
     val signedIn = accountStatus is AccountStatus.SignedIn
-    val hostPairs = ui.hosts.map { it to it.state.collectAsState().value }
+    val hostPairs = collectKeyedHostStates(ui.hosts)
     val onlineHosts = remember(hostPairs) {
         hostPairs.filter { it.second.linkVisual == HostLinkVisual.Online }
     }

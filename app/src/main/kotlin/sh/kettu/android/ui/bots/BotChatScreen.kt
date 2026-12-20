@@ -189,6 +189,7 @@ import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectFolderMark
 import sh.kettu.android.ui.common.ViewerImage
+import sh.kettu.android.ui.common.collectKeyedHostStates
 import sh.kettu.android.ui.common.createRemoteMediaViewerImage
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuHazeSource
@@ -391,7 +392,7 @@ fun BotChatScreen(
     val sessionState = sessionModel?.state?.collectAsState()?.value
 
     // Resolve all paired hosts so cross-computer dispatches and approvals can target remote hosts.
-    val allHostPairs = appState.hosts.map { it to it.state.collectAsState().value }
+    val allHostPairs = collectKeyedHostStates(appState.hosts)
     fun resolveTargetHost(targetHostId: String?): HostModel? =
         if (targetHostId.isNullOrBlank()) host else app.hostById(targetHostId)
 
