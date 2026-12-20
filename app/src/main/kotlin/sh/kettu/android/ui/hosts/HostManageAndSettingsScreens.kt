@@ -176,6 +176,7 @@ import sh.kettu.kit.client.setMemoryEnabled
 import sh.kettu.kit.client.setMemoryProviders
 import sh.kettu.kit.client.setProviderKey
 import sh.kettu.kit.client.setShareAccess
+import sh.kettu.kit.client.setShareCode
 import sh.kettu.kit.client.setShellPath
 import sh.kettu.kit.client.setWorkflowSettings
 import sh.kettu.kit.client.sharingStatus
@@ -244,6 +245,7 @@ import sh.kettu.kit.model.evaluateRelayDisableWarning
 import sh.kettu.kit.model.ReportExtra
 import sh.kettu.kit.model.ReportRange
 import sh.kettu.kit.model.ShareAccess
+import sh.kettu.kit.model.ShareAccessCode
 import sh.kettu.kit.model.SharingStatus
 import sh.kettu.kit.model.SharingTarget
 import sh.kettu.kit.model.SubmittedReport
@@ -6323,6 +6325,8 @@ private fun HostSharingPage(
     var confirmUnpublish by remember { mutableStateOf<PublishedArtifact?>(null) }
     var confirmRemoveCf by remember { mutableStateOf(false) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
+    var editingCodeItem by remember { mutableStateOf<PublishedArtifact?>(null) }
+    var editingCodeDraft by remember { mutableStateOf("") }
 
     suspend fun reload() {
         loading = true
@@ -6541,19 +6545,33 @@ private fun HostSharingPage(
                                                 text = KettuStrings.tf("Passcode: %@", item.code!!),
                                                 style = KettuType.code,
                                                 color = colors.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
                                             )
                                             if (itemChangeable) {
-                                                KettuButton(
-                                                    text = KettuStrings.t("New code"),
-                                                    style = KettuButtonStyle.Ghost,
-                                                    compact = true,
-                                                    onClick = {
-                                                        scope.launch {
-                                                            runCatching { status = host.client.newShareCode(item.id) }
-                                                                .onFailure { error = it.message }
-                                                        }
-                                                    },
-                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    KettuButton(
+                                                        text = KettuStrings.t("Edit"),
+                                                        style = KettuButtonStyle.Ghost,
+                                                        compact = true,
+                                                        onClick = {
+                                                            editingCodeItem = item
+                                                            editingCodeDraft = item.code.orEmpty()
+                                                        },
+                                                    )
+                                                    KettuButton(
+                                                        text = KettuStrings.t("Regenerate"),
+                                                        style = KettuButtonStyle.Ghost,
+                                                        compact = true,
+                                                        onClick = {
+                                                            scope.launch {
+                                                                runCatching { status = host.client.newShareCode(item.id) }
+                                                                    .onFailure { error = it.message }
+                                                            }
+                                                        },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -6714,6 +6732,64 @@ private fun HostSharingPage(
                 }
             }
         }
+    }
+
+    editingCodeItem?.let { item ->
+        val parsed = ShareAccessCode.parse(editingCodeDraft)
+        val dirty = ShareAccessCode.normalize(editingCodeDraft) != item.code.orEmpty()
+        val invalid = editingCodeDraft.isNotEmpty() && parsed == null
+        AlertDialog(
+            onDismissRequest = { editingCodeItem = null },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Edit access code"), style = KettuType.navTitle, color = colors.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HostTextField(
+                        value = editingCodeDraft,
+                        onValueChange = { next ->
+                            if (next.length <= ShareAccessCode.MAX_LENGTH) editingCodeDraft = next
+                        },
+                        placeholder = KettuStrings.t("4–16 letters or numbers"),
+                        mono = true,
+                    )
+                    Text(
+                        text = if (invalid) {
+                            KettuStrings.t("Use 4–16 letters (A–Z) and numbers (0–9).")
+                        } else {
+                            KettuStrings.t("4–16 letters or numbers, case-insensitive.")
+                        },
+                        style = KettuType.facts,
+                        color = if (invalid) colors.dangerStrong else colors.ink3,
+                    )
+                    KettuButton(
+                        text = KettuStrings.t("Random"),
+                        style = KettuButtonStyle.Ghost,
+                        compact = true,
+                        onClick = { editingCodeDraft = ShareAccessCode.random() },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = parsed != null && dirty,
+                    onClick = {
+                        val valid = parsed ?: return@TextButton
+                        editingCodeItem = null
+                        scope.launch {
+                            runCatching { status = host.client.setShareCode(item.id, valid) }
+                                .onFailure { error = it.message }
+                        }
+                    },
+                ) {
+                    Text(KettuStrings.t("Save"), color = colors.control)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingCodeItem = null }) {
+                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+        )
     }
 
     confirmUnpublish?.let { item ->

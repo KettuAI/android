@@ -50,6 +50,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
@@ -101,6 +103,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -167,6 +172,7 @@ import sh.kettu.kit.client.reply
 import sh.kettu.kit.client.resolve
 import sh.kettu.kit.client.restoreArtifactVersion
 import sh.kettu.kit.client.setShareAccess
+import sh.kettu.kit.client.setShareCode
 import sh.kettu.kit.client.shareVisitors
 import sh.kettu.kit.client.sharingStatus
 import sh.kettu.kit.client.undeleteArtifact
@@ -201,6 +207,7 @@ import sh.kettu.kit.model.LocalFileLink
 import sh.kettu.kit.model.PublishedArtifact
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.ShareAccess
+import sh.kettu.kit.model.ShareAccessCode
 import sh.kettu.kit.model.SharingFailureException
 import sh.kettu.kit.model.SharingStatus
 import sh.kettu.kit.model.SharingTarget
@@ -4462,8 +4469,11 @@ private fun ShareBottomSheet(
     }
     var chosenTarget by remember(availableTargets) { mutableStateOf(availableTargets.firstOrNull() ?: SharingTarget.KETTU) }
     var chosenAccess by remember { mutableStateOf(ShareAccess.PRIVATE) }
+    var publishCode by remember(artifactId) { mutableStateOf("") }
+    var editCode by remember(page?.id, page?.code) { mutableStateOf(page?.code.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    var codeCopied by remember { mutableStateOf(false) }
     var visitors by remember { mutableStateOf<Int?>(null) }
     var confirmUnpublish by remember { mutableStateOf(false) }
 
@@ -4483,7 +4493,15 @@ private fun ShareBottomSheet(
             runCatching { block() }
                 .onSuccess { onSharingUpdated(it) }
                 .onFailure { err ->
-                    val msg = if (err is SharingFailureException) err.detailMessage ?: err.reason else err.message
+                    val msg = if (err is SharingFailureException) {
+                        if (err.reason == "invalid_code") {
+                            KettuStrings.t("Use 4–16 letters (A–Z) and numbers (0–9).")
+                        } else {
+                            err.detailMessage ?: err.reason
+                        }
+                    } else {
+                        err.message
+                    }
                     app.showToast(msg ?: KettuStrings.t("Something went wrong. Try again."))
                 }
             busy = false
@@ -4588,41 +4606,142 @@ private fun ShareBottomSheet(
                     )
                 }
 
-                // 访问码方块与重置
+                // Editable custom access code & one-click regenerate
                 if (page.access == ShareAccess.CODE && !page.code.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(text = KettuStrings.t("Access code"), style = KettuType.rowTitle, color = colors.ink)
-                        Spacer(Modifier.weight(1f))
+                    val activeCode = page.code!!
+                    val normalizedEdit = ShareAccessCode.normalize(editCode)
+                    val parsedEdit = ShareAccessCode.parse(editCode)
+                    val editDirty = normalizedEdit != activeCode
+                    val editInvalid = editDirty && parsedEdit == null
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.clickable {
-                                clipboard.setText(AnnotatedString(page.code!!))
-                                app.showToast(KettuStrings.t("Copied"))
-                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            page.code!!.forEach { ch ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 26.dp, height = 30.dp)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(colors.subtle),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(text = ch.toString(), style = KettuType.mono, color = colors.ink)
-                                }
+                            Text(text = KettuStrings.t("Access code"), style = KettuType.section, color = colors.ink3)
+                            if (!locked) {
+                                KettuButton(
+                                    text = KettuStrings.t("Regenerate"),
+                                    style = KettuButtonStyle.Ghost,
+                                    compact = true,
+                                    enabled = !busy,
+                                    onClick = { runShare { host.client.newShareCode(artifactId) } },
+                                )
                             }
                         }
-                        KettuButton(
-                            text = KettuStrings.t("New code"),
-                            style = KettuButtonStyle.Subtle,
-                            compact = true,
-                            enabled = !locked,
-                            onClick = { runShare { host.client.newShareCode(artifactId) } },
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.subtle)
+                                .border(
+                                    width = if (editInvalid) 1.dp else 0.5.dp,
+                                    color = if (editInvalid) colors.dangerStrong else colors.line,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            KettuIconView(icon = KettuIcon.Key, size = 16.dp, tint = colors.ink3)
+                            if (locked) {
+                                Text(
+                                    text = activeCode,
+                                    style = KettuType.code,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (editCode.isEmpty()) {
+                                        Text(
+                                            text = KettuStrings.t("4–16 letters or numbers"),
+                                            style = KettuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = editCode,
+                                        onValueChange = { next ->
+                                            if (next.length <= ShareAccessCode.MAX_LENGTH) editCode = next
+                                        },
+                                        singleLine = true,
+                                        enabled = !busy,
+                                        textStyle = KettuType.code.copy(color = colors.ink),
+                                        cursorBrush = SolidColor(colors.control),
+                                        keyboardOptions = KeyboardOptions(
+                                            capitalization = KeyboardCapitalization.None,
+                                            autoCorrectEnabled = false,
+                                            keyboardType = KeyboardType.Ascii,
+                                            imeAction = ImeAction.Done,
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onDone = {
+                                                if (editDirty && parsedEdit != null && !busy) {
+                                                    runShare { host.client.setShareCode(artifactId, parsedEdit) }
+                                                }
+                                            },
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                            if (!locked && editDirty) {
+                                KettuButton(
+                                    text = KettuStrings.t("Save"),
+                                    style = KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    enabled = !busy && parsedEdit != null,
+                                    onClick = {
+                                        val valid = parsedEdit ?: return@KettuButton
+                                        runShare { host.client.setShareCode(artifactId, valid) }
+                                    },
+                                )
+                            } else {
+                                Text(
+                                    text = if (codeCopied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
+                                    style = KettuType.buttonSmall,
+                                    color = if (codeCopied) colors.success else colors.control,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(activeCode))
+                                            codeCopied = true
+                                            scope.launch {
+                                                delay(2000L)
+                                                codeCopied = false
+                                            }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                        if (editInvalid) {
+                            Text(
+                                text = KettuStrings.t("Use 4–16 letters (A–Z) and numbers (0–9)."),
+                                style = KettuType.facts,
+                                color = colors.dangerStrong,
+                            )
+                        } else if (!locked) {
+                            Text(
+                                text = KettuStrings.t("4–16 letters or numbers, case-insensitive."),
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                            )
+                        }
+                        if (page.codeLocked) {
+                            Text(
+                                text = KettuStrings.t(
+                                    "Too many wrong codes were entered, so the page takes none for now. A new code lets people in again.",
+                                ),
+                                style = KettuType.facts,
+                                color = colors.warning,
+                            )
+                        }
                     }
                 }
 
@@ -4696,6 +4815,14 @@ private fun ShareBottomSheet(
                     color = colors.ink3,
                 )
             } else {
+                val trimmedPublishCode = publishCode.trim()
+                val parsedPublishCode = if (trimmedPublishCode.isEmpty()) null else ShareAccessCode.parse(trimmedPublishCode)
+                val publishCodeInvalid =
+                    chosenTarget == SharingTarget.KETTU &&
+                        chosenAccess == ShareAccess.CODE &&
+                        trimmedPublishCode.isNotEmpty() &&
+                        parsedPublishCode == null
+
                 if (availableTargets.size > 1) {
                     KettuSegmentedControl(
                         options = availableTargets.map {
@@ -4711,8 +4838,81 @@ private fun ShareBottomSheet(
                     ShareAccessCards(
                         selected = chosenAccess,
                         enabled = !busy,
-                        onSelect = { chosenAccess = it },
+                        onSelect = { next ->
+                            chosenAccess = next
+                            if (next != ShareAccess.CODE) publishCode = ""
+                        },
                     )
+                    if (chosenAccess == ShareAccess.CODE) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(text = KettuStrings.t("Access code"), style = KettuType.section, color = colors.ink3)
+                                KettuButton(
+                                    text = KettuStrings.t("Random"),
+                                    style = KettuButtonStyle.Ghost,
+                                    compact = true,
+                                    enabled = !busy,
+                                    onClick = { publishCode = ShareAccessCode.random() },
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.subtle)
+                                    .border(
+                                        width = if (publishCodeInvalid) 1.dp else 0.5.dp,
+                                        color = if (publishCodeInvalid) colors.dangerStrong else colors.line,
+                                        shape = RoundedCornerShape(12.dp),
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KettuIconView(icon = KettuIcon.Key, size = 16.dp, tint = colors.ink3)
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (publishCode.isEmpty()) {
+                                        Text(
+                                            text = KettuStrings.t("Leave blank for random"),
+                                            style = KettuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = publishCode,
+                                        onValueChange = { next ->
+                                            if (next.length <= ShareAccessCode.MAX_LENGTH) publishCode = next
+                                        },
+                                        singleLine = true,
+                                        enabled = !busy,
+                                        textStyle = KettuType.code.copy(color = colors.ink),
+                                        cursorBrush = SolidColor(colors.control),
+                                        keyboardOptions = KeyboardOptions(
+                                            capitalization = KeyboardCapitalization.None,
+                                            autoCorrectEnabled = false,
+                                            keyboardType = KeyboardType.Ascii,
+                                            imeAction = ImeAction.Done,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    publishCodeInvalid -> KettuStrings.t("Use 4–16 letters (A–Z) and numbers (0–9).")
+                                    trimmedPublishCode.isEmpty() ->
+                                        KettuStrings.t("Leave blank for a random 4-character code, or enter 4–16 letters or numbers.")
+                                    else -> KettuStrings.t("4–16 letters or numbers, case-insensitive.")
+                                },
+                                style = KettuType.facts,
+                                color = if (publishCodeInvalid) colors.dangerStrong else colors.ink3,
+                            )
+                        }
+                    }
                 } else {
                     Text(
                         text = KettuStrings.t("Pages on Cloudflare are public: anyone with the link can open them."),
@@ -4722,14 +4922,20 @@ private fun ShareBottomSheet(
                 }
                 KettuButton(
                     text = if (busy) KettuStrings.t("Publishing…") else KettuStrings.t("Publish"),
-                    enabled = !busy,
+                    enabled = !busy && !publishCodeInvalid,
                     onClick = {
+                        if (publishCodeInvalid) return@KettuButton
                         runShare {
                             host.client.publish(
                                 id = artifactId,
                                 version = headVersion ?: shownVersion,
                                 access = chosenAccess,
                                 target = chosenTarget,
+                                code = if (chosenTarget == SharingTarget.KETTU && chosenAccess == ShareAccess.CODE) {
+                                    parsedPublishCode
+                                } else {
+                                    null
+                                },
                             )
                         }
                     },
