@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.kit.model.LastTurn
+import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.push.HostAttention
@@ -241,5 +242,64 @@ class LiveUpdateReducerTest {
         assertTrue(mixedThree.isHeterogeneous)
         assertEquals(LiveTapTarget.Session("h-pub", "s-3"), mixedThree.tapTarget)
         assertEquals(listOf("h-pub:s-3", "h-pub:s-1", "h-priv:s-2"), mixedThree.activeItems.map { it.key })
+    }
+
+    @Test
+    fun `single session plan lifecycle propagates matching leadPlan, activeItems plan, and digest items`() {
+        val reducer = LiveUpdateReducer()
+        val midPlan = PlanProgress(
+            done = 4,
+            total = 6,
+            current = PlanProgress.Step(index = 4, text = "Verify export path"),
+        )
+        val midItems = listOf(
+            PlanItem(content = "Step 1", status = PlanItem.Status.COMPLETED),
+            PlanItem(content = "Step 2", status = PlanItem.Status.COMPLETED),
+            PlanItem(content = "Step 3", status = PlanItem.Status.COMPLETED),
+            PlanItem(content = "Step 4", status = PlanItem.Status.COMPLETED),
+            PlanItem(content = "Verify export path", status = PlanItem.Status.IN_PROGRESS),
+            PlanItem(content = "Summary", status = PlanItem.Status.PENDING),
+        )
+        val runningMid = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    title = "Export check",
+                    turnStartedAtMs = 1_000L,
+                    plan = midPlan,
+                ),
+            ),
+            digests = mapOf(
+                "host-1:s-plan" to LiveSessionDigest(
+                    planItems = midItems,
+                    planSignature = LiveUpdateReducer.planSignature(midPlan),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 2_000L,
+        )
+        assertEquals(LiveUpdatePhase.RUNNING, runningMid.phase)
+        assertEquals(midPlan, runningMid.leadPlan)
+        assertEquals(midPlan, runningMid.activeItems.single().plan)
+        assertEquals(midItems, runningMid.leadPlanItems)
+
+        val finished = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    title = "Export check",
+                    status = SessionStatus.READY,
+                    turnStartedAtMs = 1_000L,
+                    plan = PlanProgress(done = 6, total = 6),
+                    lastTurn = LastTurn(reason = LastTurn.Reason.END_TURN, endedAt = 3_000.0),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 3_500L,
+        )
+        assertEquals(LiveUpdatePhase.DONE, finished.phase)
+        assertEquals(PlanProgress(done = 6, total = 6), finished.leadPlan)
     }
 }

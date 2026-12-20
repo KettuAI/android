@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.kit.model.LastTurn
+import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.push.HostAttention
@@ -78,7 +80,7 @@ class LiveUpdatesControllerTest {
             assertEquals("Step 1/3 · Inspect callback state", content.body)
             assertEquals("Step 1/3 · Inspect callback state", content.expandedBody)
             assertEquals("Claude Code · MacBook Pro", content.subText)
-            assertEquals("0/3", content.chipText)
+            assertEquals("1/3", content.chipText)
             assertEquals(LiveNotificationActionsSpec.None, resolveLiveNotificationActions(withPlan))
 
             val progressBar = resolveLiveProgressBarSpec(withPlan) as LiveProgressBarSpec.Segmented
@@ -144,7 +146,7 @@ class LiveUpdatesControllerTest {
             assertEquals("2 run", content.chipText)
             assertEquals("Fix OAuth callback race · Refactor SQLite parser", content.body)
             assertEquals(
-                "• Fix OAuth callback race · 0/3 · Reproduce timeout\n• Refactor SQLite parser · 1/3",
+                "• Fix OAuth callback race · 1/3 · Reproduce timeout\n• Refactor SQLite parser · 2/3",
                 content.expandedBody,
             )
             assertEquals("Claude Code · MacBook Pro", content.subText)
@@ -157,7 +159,7 @@ class LiveUpdatesControllerTest {
             assertEquals("2运行中", content.chipText)
             assertEquals("Fix OAuth callback race · Refactor SQLite parser", content.body)
             assertEquals(
-                "• Fix OAuth callback race · 0/3 · Reproduce timeout\n• Refactor SQLite parser · 1/3",
+                "• Fix OAuth callback race · 1/3 · Reproduce timeout\n• Refactor SQLite parser · 2/3",
                 content.expandedBody,
             )
             assertEquals("打开总览", resolveOverviewActionLabel(state))
@@ -230,8 +232,8 @@ class LiveUpdatesControllerTest {
             assertEquals("Auth fix · Test cleanup · +1 more", content.body)
             assertEquals(
                 listOf(
-                    "• Auth fix · 0/3",
-                    "• Test cleanup · 1/3",
+                    "• Auth fix · 1/3",
+                    "• Test cleanup · 2/3",
                     "• Build docs · Working…",
                 ),
                 content.expandedBody.lines(),
@@ -252,8 +254,8 @@ class LiveUpdatesControllerTest {
             assertEquals("Auth fix · Test cleanup · +3 more", content.body)
             assertEquals(
                 listOf(
-                    "• Auth fix · 0/3",
-                    "• Test cleanup · 1/3",
+                    "• Auth fix · 1/3",
+                    "• Test cleanup · 2/3",
                     "• Build docs · Working…",
                     "+2 more",
                 ),
@@ -270,8 +272,8 @@ class LiveUpdatesControllerTest {
             assertEquals("Auth fix · Test cleanup · 另有 3 个", content.body)
             assertEquals(
                 listOf(
-                    "• Auth fix · 0/3",
-                    "• Test cleanup · 1/3",
+                    "• Auth fix · 1/3",
+                    "• Test cleanup · 2/3",
                     "• Build docs · 工作中…",
                     "另有 2 个",
                 ),
@@ -330,7 +332,7 @@ class LiveUpdatesControllerTest {
             assertEquals(
                 listOf(
                     "• Deploy script · 待审批 · pnpm deploy",
-                    "• Auth fix · 0/3",
+                    "• Auth fix · 1/3",
                     "• Test cleanup · 工作中…",
                 ),
                 content.expandedBody.lines(),
@@ -343,7 +345,7 @@ class LiveUpdatesControllerTest {
             assertEquals(
                 listOf(
                     "• Deploy script · Needs OK · pnpm deploy",
-                    "• Auth fix · 0/3",
+                    "• Auth fix · 1/3",
                     "• Test cleanup · Working…",
                 ),
                 content.expandedBody.lines(),
@@ -477,7 +479,7 @@ class LiveUpdatesControllerTest {
             assertEquals("Public task · Work Mac", content.body)
             assertEquals(
                 listOf(
-                    "• Public task · 1/3",
+                    "• Public task · 2/3",
                     "• Work Mac · Session running",
                 ),
                 content.expandedBody.lines(),
@@ -485,6 +487,7 @@ class LiveUpdatesControllerTest {
             assertFalse(content.body.contains("Confidential"))
             assertFalse(content.expandedBody.contains("Confidential"))
             assertFalse(content.expandedBody.contains("2/4"))
+            assertFalse(content.expandedBody.contains("3/4"))
         }
     }
 
@@ -505,6 +508,339 @@ class LiveUpdatesControllerTest {
             assertEquals("2 run", content.chipText)
             assertTrue(content.body.contains("Fix build"))
             assertTrue(content.expandedBody.contains("Fix build"))
+            assertTrue(content.body.contains("Step 2/4"))
+        }
+    }
+
+    @Test
+    fun `single session plan step stays consistent across collapsed chip and expanded body from 0 of 6 to 6 of 6`() {
+        val reducer = LiveUpdateReducer()
+
+        // 0/6 starting with step text -> both chip and body report step 1/6.
+        val startingWithText = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    agentId = "codex~main",
+                    agentName = "Codex",
+                    title = "Export pipeline verification",
+                    plan = PlanProgress(
+                        done = 0,
+                        total = 6,
+                        current = PlanProgress.Step(index = 0, text = "Inspect schema"),
+                    ),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 5_000L,
+        )
+        withLocale("en") {
+            val content = buildLiveUpdateContent(startingWithText, nowMs = 5_000L)
+            assertEquals("1/6", content.chipText)
+            assertEquals("Step 1/6 · Inspect schema", content.body)
+            assertEquals("Step 1/6 · Inspect schema", content.expandedBody)
+        }
+        withLocale("zh-CN") {
+            val content = buildLiveUpdateContent(startingWithText, nowMs = 5_000L)
+            assertEquals("1/6", content.chipText)
+            assertEquals("第 1/6 步 · Inspect schema", content.body)
+            assertEquals("第 1/6 步 · Inspect schema", content.expandedBody)
+        }
+
+        // 0/6 starting without step text -> both chip and fallback body report step 1/6.
+        val startingNoText = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    agentId = "codex~main",
+                    agentName = "Codex",
+                    title = "Export pipeline verification",
+                    plan = PlanProgress(done = 0, total = 6),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 6_000L,
+        )
+        withLocale("en") {
+            val content = buildLiveUpdateContent(startingNoText, nowMs = 6_000L)
+            assertEquals("1/6", content.chipText)
+            assertEquals("Step 1/6", content.body)
+            assertEquals("Step 1/6", content.expandedBody)
+        }
+        withLocale("zh-CN") {
+            val content = buildLiveUpdateContent(startingNoText, nowMs = 6_000L)
+            assertEquals("1/6", content.chipText)
+            assertEquals("第 1/6 步", content.body)
+            assertEquals("第 1/6 步", content.expandedBody)
+        }
+
+        // 4/6 running step 5 (reported android#325 case) -> both chip and body report 5/6.
+        val midWithText = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    agentId = "codex~main",
+                    agentName = "Codex",
+                    title = "Export pipeline verification",
+                    plan = PlanProgress(
+                        done = 4,
+                        total = 6,
+                        current = PlanProgress.Step(index = 4, text = "写路径与导出核验"),
+                    ),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 7_000L,
+        )
+        withLocale("zh-CN") {
+            val content = buildLiveUpdateContent(midWithText, nowMs = 7_000L)
+            assertEquals("5/6", content.chipText)
+            assertEquals("第 5/6 步 · 写路径与导出核验", content.body)
+            assertEquals("第 5/6 步 · 写路径与导出核验", content.expandedBody)
+        }
+        withLocale("en") {
+            val content = buildLiveUpdateContent(midWithText, nowMs = 7_000L)
+            assertEquals("5/6", content.chipText)
+            assertEquals("Step 5/6 · 写路径与导出核验", content.body)
+            assertEquals("Step 5/6 · 写路径与导出核验", content.expandedBody)
+        }
+        val midBar = resolveLiveProgressBarSpec(midWithText) as LiveProgressBarSpec.Segmented
+        assertEquals(
+            listOf(
+                LiveProgressSegmentKind.COMPLETED,
+                LiveProgressSegmentKind.COMPLETED,
+                LiveProgressSegmentKind.COMPLETED,
+                LiveProgressSegmentKind.COMPLETED,
+                LiveProgressSegmentKind.ACTIVE,
+                LiveProgressSegmentKind.PENDING,
+            ),
+            midBar.segments,
+        )
+
+        // 4/6 running step 5 without step text -> fallback body still reports Step 5/6 (not 4/6 steps).
+        val midNoText = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    agentId = "codex~main",
+                    agentName = "Codex",
+                    title = "Export pipeline verification",
+                    plan = PlanProgress(done = 4, total = 6),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 8_000L,
+        )
+        withLocale("zh-CN") {
+            val content = buildLiveUpdateContent(midNoText, nowMs = 8_000L)
+            assertEquals("5/6", content.chipText)
+            assertEquals("第 5/6 步", content.body)
+        }
+        withLocale("en") {
+            val content = buildLiveUpdateContent(midNoText, nowMs = 8_000L)
+            assertEquals("5/6", content.chipText)
+            assertEquals("Step 5/6", content.body)
+        }
+
+        // Redacted single-session RUNNING hides step ratio and step text completely.
+        val midRedacted = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    agentId = "codex~main",
+                    agentName = "Codex",
+                    title = "Export pipeline verification",
+                    plan = PlanProgress(
+                        done = 4,
+                        total = 6,
+                        current = PlanProgress.Step(index = 4, text = "写路径与导出核验"),
+                    ),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = false,
+            nowMs = 8_500L,
+        )
+        withLocale("zh-CN") {
+            val content = buildLiveUpdateContent(midRedacted, nowMs = 8_500L)
+            assertNull(content.chipText)
+            assertFalse(content.body.contains("5/6"))
+            assertFalse(content.body.contains("写路径"))
+        }
+
+        // 5/6 running final step 6 -> both chip and body report 6/6.
+        val lastStep = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    agentId = "codex~main",
+                    agentName = "Codex",
+                    title = "Export pipeline verification",
+                    plan = PlanProgress(
+                        done = 5,
+                        total = 6,
+                        current = PlanProgress.Step(index = 5, text = "Summarize results"),
+                    ),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 9_000L,
+        )
+        withLocale("en") {
+            val content = buildLiveUpdateContent(lastStep, nowMs = 9_000L)
+            assertEquals("6/6", content.chipText)
+            assertEquals("Step 6/6 · Summarize results", content.body)
+        }
+
+        // 6/6 finished while still RUNNING (wrapping up) -> chip yields to Chronometer and body falls back cleanly.
+        val wrappedRunning = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-plan",
+                    agentId = "codex~main",
+                    agentName = "Codex",
+                    title = "Export pipeline verification",
+                    plan = PlanProgress(done = 6, total = 6),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 10_000L,
+        )
+        assertNull(resolveLiveActivePlanStep(wrappedRunning.leadPlan, wrappedRunning.leadPlanItems))
+        assertEquals(LiveProgressBarSpec.Indeterminate, resolveLiveProgressBarSpec(wrappedRunning))
+        withLocale("en") {
+            val content = buildLiveUpdateContent(wrappedRunning, nowMs = 10_000L)
+            assertNull(content.chipText)
+            assertEquals("Working…", content.body)
+        }
+
+        // 6/6 finished in DONE phase -> Done chip and explicit Completed 6/6 steps summary.
+        val doneState = reducer.reduce(
+            sessions = listOf(
+                LiveSessionSnapshot(
+                    hostId = "host-1",
+                    hostName = "MacBook Pro",
+                    sessionId = "s-plan",
+                    agentId = "codex~main",
+                    agentName = "Codex",
+                    title = "Export pipeline verification",
+                    status = SessionStatus.READY,
+                    turnStartedAtMs = 1_000L,
+                    plan = PlanProgress(done = 6, total = 6),
+                    lastTurn = LastTurn(reason = LastTurn.Reason.END_TURN, endedAt = 11_000.0),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 11_500L,
+        )
+        assertEquals(LiveUpdatePhase.DONE, doneState.phase)
+        assertEquals(LiveTerminalBarSpec.FullSuccess, resolveTerminalProgressBarSpec(doneState))
+        withLocale("en") {
+            val content = buildLiveUpdateContent(doneState, nowMs = 11_500L)
+            assertEquals("Done", content.chipText)
+            assertEquals("Completed 6/6 steps", content.body)
+        }
+        withLocale("zh-CN") {
+            val content = buildLiveUpdateContent(doneState, nowMs = 11_500L)
+            assertEquals("完成", content.chipText)
+            assertEquals("已完成 6/6 步", content.body)
+        }
+    }
+
+    @Test
+    fun `resolveLiveActivePlanStep handles single-step, out-of-order, digest items fallback, and bounds`() {
+        // Single-step plan (0 done of 1) -> step 1/1.
+        val singleStep = resolveLiveActivePlanStep(
+            PlanProgress(done = 0, total = 1, current = PlanProgress.Step(index = 0, text = "Apply hotfix")),
+        )
+        assertEquals(LiveActivePlanStep(stepNumber = 1, total = 1, stepText = "Apply hotfix"), singleStep)
+        assertEquals("1/1", singleStep?.ratioLabel)
+
+        // Out-of-order current step index (done = 1, current at index 3 of 6) -> aligns chip and body on 4/6.
+        val outOfOrderState = LiveUpdateState(
+            phase = LiveUpdatePhase.RUNNING,
+            leadKey = "h1:s1",
+            leadHostName = "MacBook Pro",
+            leadTitle = "Non-sequential plan",
+            leadPlan = PlanProgress(
+                done = 1,
+                total = 6,
+                current = PlanProgress.Step(index = 3, text = "Verify exports"),
+            ),
+            runningSessionCount = 1,
+            totalActiveCount = 1,
+        )
+        withLocale("en") {
+            val content = buildLiveUpdateContent(outOfOrderState, nowMs = 5_000L)
+            assertEquals("4/6", content.chipText)
+            assertEquals("Step 4/6 · Verify exports", content.body)
+        }
+
+        // Missing plan.current falls back to matching leadPlanItems IN_PROGRESS index and text.
+        val digestFallback = resolveLiveActivePlanStep(
+            plan = PlanProgress(done = 1, total = 4, current = null),
+            planItems = listOf(
+                PlanItem(content = "One", status = PlanItem.Status.COMPLETED),
+                PlanItem(content = "Two", status = PlanItem.Status.PENDING),
+                PlanItem(content = "Three\nwith newline", status = PlanItem.Status.IN_PROGRESS),
+                PlanItem(content = "Four", status = PlanItem.Status.PENDING),
+            ),
+        )
+        assertEquals(LiveActivePlanStep(stepNumber = 3, total = 4, stepText = "Three with newline"), digestFallback)
+
+        // Out-of-bounds current.index and negative done clamp safely to done + 1 within 1..total.
+        assertEquals(
+            LiveActivePlanStep(stepNumber = 1, total = 3, stepText = "Recover"),
+            resolveLiveActivePlanStep(
+                PlanProgress(done = -2, total = 3, current = PlanProgress.Step(index = 99, text = "Recover")),
+            ),
+        )
+        assertNull(resolveLiveActivePlanStep(PlanProgress(done = 0, total = 0)))
+        assertNull(resolveLiveActivePlanStep(PlanProgress(done = 3, total = 3)))
+        assertNull(resolveLiveActivePlanStep(null))
+    }
+
+    @Test
+    fun `notification title, subText, and step text sanitize multiline whitespace cleanly`() {
+        val state = LiveUpdateState(
+            phase = LiveUpdatePhase.RUNNING,
+            leadKey = "h1:s1",
+            leadHostName = "  MacBook\nPro\tM6  ",
+            leadAgentName = "Codex\r\nCLI",
+            leadTitle = "  Fix OAuth\r\ncallback\t  race\u2028now  ",
+            leadPlan = PlanProgress(
+                done = 4,
+                total = 6,
+                current = PlanProgress.Step(index = 4, text = "Write\npath\tand\u2028export check"),
+            ),
+            runningSessionCount = 1,
+            totalActiveCount = 1,
+        )
+        withLocale("en") {
+            val content = buildLiveUpdateContent(state, nowMs = 5_000L)
+            assertEquals("Fix OAuth callback race now", content.title)
+            assertEquals("Codex CLI · MacBook Pro M6", content.subText)
+            assertEquals("5/6", content.chipText)
+            assertEquals("Step 5/6 · Write path and export check", content.body)
+            assertFalse(content.title.any { it == '\n' || it == '\r' || it == '\t' || it == '\u2028' })
+            assertFalse(content.subText.orEmpty().any { it == '\n' || it == '\r' || it == '\t' || it == '\u2028' })
+            assertFalse(content.body.any { it == '\n' || it == '\r' || it == '\t' || it == '\u2028' })
+        }
+
+        // Whitespace-only title falls back cleanly to Untitled session.
+        val blankTitleState = state.copy(leadTitle = " \n\t\r ")
+        withLocale("en") {
+            assertEquals("Untitled session", buildLiveUpdateContent(blankTitleState, nowMs = 5_000L).title)
+        }
+        withLocale("zh-CN") {
+            assertEquals("未命名会话", buildLiveUpdateContent(blankTitleState, nowMs = 5_000L).title)
         }
     }
 }

@@ -9553,6 +9553,7 @@ object KettuStrings {
         m["Step %lld of %lld"] = "第 %1\$lld 步，共 %2\$lld 步"
         m["Step %lld of %lld · %@"] = "第 %1\$lld 步，共 %2\$lld 步 · %3\$@"
         m["Step %lld of %lld · %lld artifacts"] = "第 %1\$lld/%2\$lld 步 · %3\$lld 个产物"
+        m["Step %lld/%lld"] = "第 %1\$lld/%2\$lld 步"
         m["Step %lld/%lld · %@"] = "第 %1\$lld/%2\$lld 步 · %3\$@"
         m["Step did not pick an agent for the next step."] = "此步骤未为下一步选择智能体。"
         m["Step finished without calling report_step."] = "此步骤结束时未调用 report_step。"

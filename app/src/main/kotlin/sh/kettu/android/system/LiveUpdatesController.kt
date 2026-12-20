@@ -24,6 +24,7 @@ import sh.kettu.android.theme.DarkKettuColors
 import sh.kettu.android.theme.KettuColors
 import sh.kettu.android.theme.LightKettuColors
 import sh.kettu.kit.model.PlanItem
+import sh.kettu.kit.model.PlanProgress
 
 /**
  * Renders Android 16+ (API 36) standard Promoted Ongoing Live Updates (`POST_PROMOTED_NOTIFICATIONS`
@@ -791,6 +792,77 @@ internal sealed interface LiveProgressBarSpec {
 }
 
 /**
+ * Single source of truth for an active (in-progress) multi-step plan's 1-based current step.
+ * Shared across the collapsed capsule chip, expanded single-session body, multi-session bullet
+ * lines, and Settings preview card so every surface reports the exact same `N/M` step number
+ * (matching iOS Live Activity and the in-app PlanStrip).
+ */
+internal data class LiveActivePlanStep(
+    /** 1-based current step number (`1..total`). */
+    val stepNumber: Int,
+    /** Total number of steps (`>= 1`). */
+    val total: Int,
+    /** Sanitized single-line description of the active step, or null when unavailable. */
+    val stepText: String?,
+) {
+    /** Compact `N/M` ratio (e.g. `5/6`) used by the collapsed capsule chip and multi-session lines. */
+    val ratioLabel: String get() = "$stepNumber/$total"
+}
+
+/**
+ * Resolves the 1-based current step for an in-progress plan, or returns null when there is no
+ * active incomplete plan (`plan == null`, `total <= 0`, or `done >= total`).
+ */
+internal fun resolveLiveActivePlanStep(
+    plan: PlanProgress?,
+    planItems: List<PlanItem> = emptyList(),
+): LiveActivePlanStep? {
+    if (plan == null || plan.total <= 0) return null
+    val safeDone = plan.done.coerceAtLeast(0)
+    if (safeDone >= plan.total) return null
+
+    val inProgressItemIndex = planItems
+        .takeIf { it.size == plan.total }
+        ?.indexOfFirst { it.status == PlanItem.Status.IN_PROGRESS }
+        ?.takeIf { it >= 0 }
+
+    val currentIndex = plan.current?.index?.takeIf { it in 0 until plan.total }
+        ?: inProgressItemIndex
+    val stepNumber = if (currentIndex != null) {
+        (currentIndex + 1).coerceIn(1, plan.total)
+    } else {
+        (safeDone + 1).coerceIn(1, plan.total)
+    }
+
+    val rawStepText = plan.current?.text?.takeIf { it.isNotBlank() }
+        ?: inProgressItemIndex?.let { planItems[it].content.takeIf { text -> text.isNotBlank() } }
+        ?: planItems.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }?.content?.takeIf { it.isNotBlank() }
+
+    return LiveActivePlanStep(
+        stepNumber = stepNumber,
+        total = plan.total,
+        stepText = rawStepText?.let { LiveUpdateMarkdown.cleanSingleLine(it, 96) }?.takeIf { it.isNotBlank() },
+    )
+}
+
+/** Formats an active plan step for single-session expanded notification body copy. */
+internal fun formatLiveActivePlanStepBody(activeStep: LiveActivePlanStep): String =
+    if (!activeStep.stepText.isNullOrBlank()) {
+        KettuStrings.tf(
+            "Step %lld/%lld · %@",
+            activeStep.stepNumber,
+            activeStep.total,
+            activeStep.stepText,
+        )
+    } else {
+        KettuStrings.tf(
+            "Step %lld/%lld",
+            activeStep.stepNumber,
+            activeStep.total,
+        )
+    }
+
+/**
  * Resolves notification copy for Android 16 / Fluid Cloud Live Updates:
  * - Single active session: leads with the session title, step/request detail, and ProgressStyle bar.
  * - 2+ concurrent active sessions: shows explicit aggregate counts in the title and capsule chip,
@@ -801,7 +873,7 @@ internal sealed interface LiveProgressBarSpec {
  *   session titles, plans, or approval details.
  */
 internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUpdateRenderedContent {
-    val hostName = state.leadHostName.orEmpty().ifBlank { KettuStrings.t("Kettu") }
+    val hostName = LiveUpdateMarkdown.cleanSingleLine(state.leadHostName, 48).ifBlank { KettuStrings.t("Kettu") }
     val chip = buildLiveShortCriticalChip(state, nowMs)
     val redactedTitle = buildLiveRedactedTitle(state, hostName)
     val redactedBody = buildLiveRedactedBody(state, nowMs)
@@ -818,15 +890,16 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
         )
     }
 
-    val sessionTitle = state.leadTitle.orEmpty().ifBlank { KettuStrings.t("Untitled session") }
-    val agentLabel = state.leadAgentName?.takeIf { it.isNotBlank() }
+    val sessionTitle = LiveUpdateMarkdown.cleanSingleLine(state.leadTitle, 120)
+        .ifBlank { KettuStrings.t("Untitled session") }
+    val agentLabel = LiveUpdateMarkdown.cleanSingleLine(state.leadAgentName, 32).takeIf { it.isNotBlank() }
     val distinctHosts = state.activeItems
-        .mapNotNull { it.hostName.takeIf { name -> name.isNotBlank() } }
+        .mapNotNull { LiveUpdateMarkdown.cleanSingleLine(it.hostName, 48).takeIf { name -> name.isNotBlank() } }
         .distinct()
     val hostSummary = when {
         state.isMultiAgent && distinctHosts.size > 1 -> KettuStrings.tf("%lld computers", distinctHosts.size)
         state.isMultiAgent && distinctHosts.size == 1 -> distinctHosts[0]
-        else -> state.leadHostName?.takeIf { it.isNotBlank() }
+        else -> LiveUpdateMarkdown.cleanSingleLine(state.leadHostName, 48).takeIf { it.isNotBlank() }
     }
     val subText = listOfNotNull(
         agentLabel.takeIf { !state.isHeterogeneous },
@@ -885,20 +958,10 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
         }
 
         LiveUpdatePhase.RUNNING -> {
-            val plan = state.leadPlan
-            val hasActivePlan = plan != null && plan.total > 0 && plan.done < plan.total
-            val currentStepText = plan?.current?.text?.takeIf { it.isNotBlank() }
-                ?: state.leadPlanItems.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }?.content
+            val activeStep = resolveLiveActivePlanStep(state.leadPlan, state.leadPlanItems)
             val singleBody = when {
-                hasActivePlan && !currentStepText.isNullOrBlank() ->
-                    KettuStrings.tf(
-                        "Step %lld/%lld · %@",
-                        (plan.done + 1).coerceAtMost(plan.total),
-                        plan.total,
-                        LiveUpdateMarkdown.cleanSingleLine(currentStepText, 96),
-                    )
-                hasActivePlan ->
-                    KettuStrings.tf("%lld/%lld steps", plan.done, plan.total)
+                activeStep != null ->
+                    formatLiveActivePlanStepBody(activeStep)
                 !state.leadUserPrompt.isNullOrBlank() ->
                     LiveUpdateMarkdown.cleanSingleLine(state.leadUserPrompt, 140)
                 !state.leadDescription.isNullOrBlank() ->
@@ -934,8 +997,10 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
 
         LiveUpdatePhase.DONE -> {
             val summary = state.leadReplySummary?.takeIf { it.isNotBlank() }
+                ?.let { LiveUpdateMarkdown.cleanSingleLine(it, 200) }
+                ?.takeIf { it.isNotBlank() }
                 ?: state.leadPlan?.takeIf { it.total > 0 }?.let {
-                    KettuStrings.tf("Completed %lld/%lld steps", it.done, it.total)
+                    KettuStrings.tf("Completed %lld/%lld steps", it.done.coerceIn(0, it.total), it.total)
                 }
                 ?: KettuStrings.t("Turn finished")
             val expandedParts = buildList {
@@ -1061,12 +1126,16 @@ internal fun buildLiveShortCriticalChip(state: LiveUpdateState, nowMs: Long): St
         else -> KettuStrings.t("Needs OK")
     }
     LiveUpdatePhase.RUNNING -> {
-        val plan = state.leadPlan
+        val activeStep = if (!state.redacted) {
+            resolveLiveActivePlanStep(state.leadPlan, state.leadPlanItems)
+        } else {
+            null
+        }
         when {
             state.totalActiveCount >= 2 ->
                 KettuStrings.tf("%lld run", state.totalActiveCount)
-            !state.redacted && plan != null && plan.total > 0 && plan.done < plan.total ->
-                "${plan.done}/${plan.total}"
+            activeStep != null ->
+                activeStep.ratioLabel
             else ->
                 null
         }
@@ -1095,7 +1164,7 @@ private fun buildMultiSessionTitle(state: LiveUpdateState): String = when (state
         }
     }
     LiveUpdatePhase.RUNNING -> KettuStrings.tf("%lld sessions running", state.totalActiveCount.coerceAtLeast(2))
-    else -> state.leadHostName.orEmpty().ifBlank { KettuStrings.t("Kettu") }
+    else -> LiveUpdateMarkdown.cleanSingleLine(state.leadHostName, 48).ifBlank { KettuStrings.t("Kettu") }
 }
 
 private fun formatCollapsedActiveItemLabel(item: LiveActiveSessionItem): String = if (item.redacted) {
@@ -1159,19 +1228,13 @@ private fun formatExpandedActiveItemLine(
         }
     }
 
-    val plan = item.plan
-    val hasActivePlan = plan != null && plan.total > 0 && plan.done < plan.total
-    val stepText = plan?.current?.text?.takeIf { it.isNotBlank() }
-        ?: if (item.key == state.leadKey) {
-            state.leadPlanItems.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }?.content
-        } else {
-            null
-        }
+    val itemPlanItems = if (item.key == state.leadKey) state.leadPlanItems else emptyList()
+    val activeStep = resolveLiveActivePlanStep(item.plan, itemPlanItems)
     return when {
-        hasActivePlan && !stepText.isNullOrBlank() ->
-            "• $itemTitle · ${plan.done}/${plan.total} · ${LiveUpdateMarkdown.cleanSingleLine(stepText, 44)}"
-        hasActivePlan ->
-            "• $itemTitle · ${plan.done}/${plan.total}"
+        activeStep != null && !activeStep.stepText.isNullOrBlank() ->
+            "• $itemTitle · ${activeStep.ratioLabel} · ${LiveUpdateMarkdown.cleanSingleLine(activeStep.stepText, 44)}"
+        activeStep != null ->
+            "• $itemTitle · ${activeStep.ratioLabel}"
         else ->
             "• $itemTitle · ${KettuStrings.t("Working…")}"
     }

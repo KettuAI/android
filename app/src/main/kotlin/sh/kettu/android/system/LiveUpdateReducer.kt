@@ -178,7 +178,7 @@ object LiveUpdateMarkdown {
     private val EMPHASIS_REGEX = Regex("""(\*\*|__|~~|\*|_)""")
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
     private val HORIZONTAL_RULE_REGEX = Regex("""(?m)^\s*([-*_]){3,}\s*$""")
-    private val MULTISPACE_REGEX = Regex("""\s+""")
+    private val MULTISPACE_REGEX = Regex("""[\s\u0085\u2028\u2029]+""")
 
     /** Strips Markdown syntax and collapses whitespace into a concise single-line summary. */
     fun summarize(raw: String?, maxChars: Int = 180): String {
