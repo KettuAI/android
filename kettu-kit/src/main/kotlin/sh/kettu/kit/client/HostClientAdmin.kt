@@ -417,7 +417,7 @@ suspend fun HostClient.clearVerboseRecords() {
 
 /** Restarts the desktop app normally (leaving debug mode); never enables debug mode. */
 suspend fun HostClient.restartNormally() {
-    send("diagnostics.restartNormally")
+    channel.requestNull("diagnostics.restartNormally")
 }
 
 suspend fun HostClient.buildReport(
