@@ -81,6 +81,8 @@ import sh.kettu.kit.client.dismissUpdate
 import sh.kettu.kit.client.dispatchBot
 import sh.kettu.kit.client.downloadUpdate
 import sh.kettu.kit.client.exportBot
+import sh.kettu.kit.client.gitStatus as rpcGitStatus
+import sh.kettu.kit.client.gitUnwatch as rpcGitUnwatch
 import sh.kettu.kit.client.handoffToBot
 import sh.kettu.kit.client.moveBotHome
 import sh.kettu.kit.client.moveBotRequest
@@ -187,6 +189,7 @@ import sh.kettu.kit.model.CachedThread
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
 import sh.kettu.kit.model.FieldPatch
+import sh.kettu.kit.model.GitStatus
 import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.HostCache
 import sh.kettu.kit.model.HostDetails
@@ -860,6 +863,12 @@ class HostModel(
     private var daemonBackfillLimitHit = false
     private val routineUpdateLock = Any()
     private val routineUpdateTails = HashMap<String, Job>()
+    private data class GitWatchKey(
+        val projectPath: String,
+        val watcher: String?,
+    )
+    private val gitWatchLock = Any()
+    private val gitWatchTails = HashMap<GitWatchKey, Job>()
     private enum class ListDomain {
         SESSIONS,
         PROJECTS,
@@ -2885,6 +2894,115 @@ class HostModel(
         }
     }
 
+    /** Number of `(projectPath, watcher)` keys with active or queued Git watch/unwatch jobs (internal for testing). */
+    internal fun activeGitWatchOperationCount(): Int = synchronized(gitWatchLock) {
+        gitWatchTails.size
+    }
+
+    /**
+     * Reads `git.status` with an optional [watcher] token on this host's long-lived [scope],
+     * serialized per `(projectPath, watcher)` key against [unwatchGit] so closing a screen while
+     * `git.status` is still in flight cannot deliver `git.unwatch` ahead of the watch registration.
+     */
+    internal fun watchGitStatusAsync(
+        projectPath: String,
+        watcher: String? = null,
+        shouldSend: () -> Boolean = { true },
+    ): Deferred<Result<GitStatus>> {
+        val result = CompletableDeferred<Result<GitStatus>>()
+        val key = GitWatchKey(projectPath, watcher)
+        val job = synchronized(gitWatchLock) {
+            if (!scope.isActive) {
+                result.cancel(CancellationException("Host scope is stopped"))
+                return result
+            }
+            val previousJob = gitWatchTails[key]
+            val nextJob = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    var prev = previousJob
+                    prev?.join()
+                    prev = null
+                    if (!shouldSend()) {
+                        result.cancel(CancellationException("Git watch cancelled before dispatch"))
+                        return@launch
+                    }
+                    val outcome = try {
+                        Result.success(client.rpcGitStatus(projectPath, watcher = watcher))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
+                    result.complete(outcome)
+                } catch (e: CancellationException) {
+                    result.cancel(e)
+                    throw e
+                }
+            }
+            gitWatchTails[key] = nextJob
+            nextJob
+        }
+        job.invokeOnCompletion { cause ->
+            synchronized(gitWatchLock) {
+                if (gitWatchTails[key] === job) {
+                    gitWatchTails.remove(key)
+                }
+            }
+            if (!result.isCompleted) {
+                result.cancel(
+                    cause as? CancellationException
+                        ?: CancellationException("Git watch status cancelled", cause),
+                )
+            }
+        }
+        job.start()
+        return result
+    }
+
+    /** Convenience suspending wrapper around [watchGitStatusAsync]. */
+    suspend fun watchGitStatus(projectPath: String, watcher: String? = null): GitStatus =
+        watchGitStatusAsync(projectPath, watcher).await().getOrThrow()
+
+    /**
+     * Releases a host-side Git watcher (`git.unwatch`) on this host's long-lived [scope] so
+     * panel disposal or target switches reliably unregister the watcher after the screen's
+     * composition scope has been cancelled.
+     *
+     * Runs strictly after any in-flight operation for the same `(projectPath, watcher)` key so an
+     * immediate exit cannot send `git.unwatch` before an in-flight `git.status` finishes registering.
+     */
+    fun unwatchGit(projectPath: String, watcher: String? = null): Job? {
+        if (projectPath.isBlank()) return null
+        val key = GitWatchKey(projectPath, watcher)
+        val job = synchronized(gitWatchLock) {
+            if (!scope.isActive) return null
+            val previousJob = gitWatchTails[key]
+            val nextJob = scope.launch(start = CoroutineStart.LAZY) {
+                var prev = previousJob
+                prev?.join()
+                prev = null
+                try {
+                    client.rpcGitUnwatch(projectPath, watcher = watcher)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort cleanup; the host also releases watches when the link drops.
+                }
+            }
+            gitWatchTails[key] = nextJob
+            nextJob
+        }
+        job.invokeOnCompletion {
+            synchronized(gitWatchLock) {
+                if (gitWatchTails[key] === job) {
+                    gitWatchTails.remove(key)
+                }
+            }
+        }
+        job.start()
+        return job
+    }
+
     fun archiveSession(sessionId: String, cascadeChildren: Boolean = true) {
         val at = System.currentTimeMillis().toDouble()
         hostCache.archiveNow(sessionId, subSessions = cascadeChildren, at = at)
@@ -4431,6 +4549,9 @@ class HostModel(
         clearPendingDeleteDrafts()
         synchronized(routineUpdateLock) {
             routineUpdateTails.clear()
+        }
+        synchronized(gitWatchLock) {
+            gitWatchTails.clear()
         }
         sessionWatches.disconnected()
         disposeAllSessionModels()
