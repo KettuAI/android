@@ -4,6 +4,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.unit.dp
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -13,8 +14,11 @@ import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.YouSubPage
+import sh.kettu.android.theme.DarkKettuColors
 import sh.kettu.android.theme.KettuIcon
+import sh.kettu.android.theme.LightKettuColors
 import sh.kettu.android.ui.bots.BotPanelSection
+import sh.kettu.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
 import sh.kettu.android.ui.workbench.WorkbenchPanel
 import sh.kettu.android.ui.workbench.toSessionPanelKind
 import sh.kettu.kit.model.PluginPanelId
@@ -577,5 +581,31 @@ class TabletLayoutLogicTest {
         assertEquals("Mac Studio", overviewDetail.subtitle)
         assertFalse(overviewDetail.showBackButton)
         assertTrue(overviewDetail.acceptsContribution)
+    }
+
+    @Test
+    fun `resolveTabletWorkbenchHeaderStyle aligns docked chrome with columns 1 and 2 while preserving floating cards`() {
+        val docked = resolveTabletWorkbenchHeaderStyle(floating = false)
+        assertEquals(PHONE_TOP_BAR_HEIGHT_DP, docked.heightDp)
+        assertEquals(54, docked.heightDp)
+        assertEquals(TabletWorkbenchHeaderSurfaceRole.App, docked.surfaceRole)
+        assertEquals(TabletWorkbenchHeaderDividerRole.LineSubtle, docked.dividerRole)
+        assertTrue(docked.applyTopSafeInset)
+        assertEquals(LightKettuColors.app, docked.surfaceColor(LightKettuColors))
+        assertEquals(DarkKettuColors.app, docked.surfaceColor(DarkKettuColors))
+        assertNotEquals(DarkKettuColors.card, docked.surfaceColor(DarkKettuColors))
+        assertEquals(LightKettuColors.lineSubtle, docked.dividerColor(LightKettuColors))
+        assertEquals(DarkKettuColors.lineSubtle, docked.dividerColor(DarkKettuColors))
+
+        val floating = resolveTabletWorkbenchHeaderStyle(floating = true)
+        assertEquals(TABLET_WORKBENCH_FLOATING_HEADER_HEIGHT_DP, floating.heightDp)
+        assertEquals(52, floating.heightDp)
+        assertEquals(TabletWorkbenchHeaderSurfaceRole.Card, floating.surfaceRole)
+        assertEquals(TabletWorkbenchHeaderDividerRole.Line, floating.dividerRole)
+        assertFalse(floating.applyTopSafeInset)
+        assertEquals(LightKettuColors.card, floating.surfaceColor(LightKettuColors))
+        assertEquals(DarkKettuColors.card, floating.surfaceColor(DarkKettuColors))
+        assertEquals(LightKettuColors.line, floating.dividerColor(LightKettuColors))
+        assertEquals(DarkKettuColors.line, floating.dividerColor(DarkKettuColors))
     }
 }

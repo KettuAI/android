@@ -87,6 +87,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.theme.KettuBrandIcon
+import sh.kettu.android.theme.KettuColors
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -97,6 +98,7 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
 import sh.kettu.android.ui.common.kettuShadow
 import sh.kettu.kit.model.PluginPanelId
 
@@ -521,6 +523,68 @@ val LocalTabletDetailHasBack = staticCompositionLocalOf { false }
  * slot before the Column 3 close toggle, keeping the 360–402dp header uncrowded.
  */
 internal const val TABLET_WORKBENCH_HEADER_MAX_ACTIONS = 2
+
+/** Floating Column 3 card header height in dp (distinct from the docked top bar height). */
+internal const val TABLET_WORKBENCH_FLOATING_HEADER_HEIGHT_DP = 52
+
+/** Surface token role for [TabletWorkbenchHeader] and [TabletBotTabStrip]. */
+internal enum class TabletWorkbenchHeaderSurfaceRole {
+    /** Docked Column 3 header aligns with Column 1 and Column 2 top bars (`colors.app`). */
+    App,
+    /** Floating Column 3 card header retains elevated card chrome (`colors.card`). */
+    Card,
+}
+
+/** Divider token role beneath [TabletWorkbenchHeader] and [TabletBotTabStrip]. */
+internal enum class TabletWorkbenchHeaderDividerRole {
+    /** Docked Column 3 divider aligns with Column 2 top bars (`colors.lineSubtle`). */
+    LineSubtle,
+    /** Floating Column 3 card divider matches the floating card outline (`colors.line`). */
+    Line,
+}
+
+/** Pure height, surface, divider, and top safe-inset style resolved for Column 3 header chrome. */
+internal data class TabletWorkbenchHeaderStyle(
+    val heightDp: Int,
+    val surfaceRole: TabletWorkbenchHeaderSurfaceRole,
+    val dividerRole: TabletWorkbenchHeaderDividerRole,
+    val applyTopSafeInset: Boolean,
+)
+
+/**
+ * Resolves height, surface, divider, and top safe-inset tokens for Column 3 header chrome:
+ * - Docked (`floating == false`): aligns strictly with Column 1 & 2 top bars
+ *   ([PHONE_TOP_BAR_HEIGHT_DP], `colors.app`, `colors.lineSubtle`, owns top safe inset).
+ * - Floating (`floating == true`): preserves floating card styling
+ *   ([TABLET_WORKBENCH_FLOATING_HEADER_HEIGHT_DP], `colors.card`, `colors.line`, top safe inset
+ *   owned by the outer floating card wrapper).
+ */
+internal fun resolveTabletWorkbenchHeaderStyle(floating: Boolean): TabletWorkbenchHeaderStyle =
+    if (floating) {
+        TabletWorkbenchHeaderStyle(
+            heightDp = TABLET_WORKBENCH_FLOATING_HEADER_HEIGHT_DP,
+            surfaceRole = TabletWorkbenchHeaderSurfaceRole.Card,
+            dividerRole = TabletWorkbenchHeaderDividerRole.Line,
+            applyTopSafeInset = false,
+        )
+    } else {
+        TabletWorkbenchHeaderStyle(
+            heightDp = PHONE_TOP_BAR_HEIGHT_DP,
+            surfaceRole = TabletWorkbenchHeaderSurfaceRole.App,
+            dividerRole = TabletWorkbenchHeaderDividerRole.LineSubtle,
+            applyTopSafeInset = true,
+        )
+    }
+
+internal fun TabletWorkbenchHeaderStyle.surfaceColor(colors: KettuColors): Color = when (surfaceRole) {
+    TabletWorkbenchHeaderSurfaceRole.App -> colors.app
+    TabletWorkbenchHeaderSurfaceRole.Card -> colors.card
+}
+
+internal fun TabletWorkbenchHeaderStyle.dividerColor(colors: KettuColors): Color = when (dividerRole) {
+    TabletWorkbenchHeaderDividerRole.LineSubtle -> colors.lineSubtle
+    TabletWorkbenchHeaderDividerRole.Line -> colors.line
+}
 
 /**
  * Declarative icon button contributed by an embedded Column 3 panel into [TabletWorkbenchHeader].
@@ -1419,6 +1483,9 @@ fun TabletWorkbenchColumn(
 ) {
     val colors = Palette.colors
     val headerSlot = remember { TabletWorkbenchHeaderSlot() }
+    val headerStyle = resolveTabletWorkbenchHeaderStyle(floating = floating)
+    val headerSurfaceColor = headerStyle.surfaceColor(colors)
+    val headerDividerColor = headerStyle.dividerColor(colors)
     val cardShape = RoundedCornerShape(if (floating) 24.dp else 0.dp)
     val containerMod = modifier
         .then(if (floating) Modifier.kettuShadow(elevation = 18.dp, shape = cardShape) else Modifier)
@@ -1441,8 +1508,9 @@ fun TabletWorkbenchColumn(
                 state = state,
                 floating = floating,
                 headerSlot = headerSlot,
+                headerStyle = headerStyle,
             )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+            HorizontalDivider(thickness = 0.5.dp, color = headerDividerColor)
             // TabletWorkbenchHeader (or the floating card wrapper) solely owns the top safe inset;
             // mark top statusBars + displayCutout consumed so nested screens never stack a second gap.
             Box(
@@ -1494,9 +1562,10 @@ fun TabletWorkbenchColumn(
                         Column(modifier = Modifier.fillMaxSize()) {
                             TabletBotTabStrip(
                                 selected = state.selectedBotTab,
+                                surfaceColor = headerSurfaceColor,
                                 onSelect = { state.selectedBotTab = it },
                             )
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                            HorizontalDivider(thickness = 0.5.dp, color = headerDividerColor)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1546,6 +1615,7 @@ private fun TabletWorkbenchHeader(
     state: TabletWorkbenchState,
     floating: Boolean,
     headerSlot: TabletWorkbenchHeaderSlot,
+    headerStyle: TabletWorkbenchHeaderStyle,
 ) {
     val colors = Palette.colors
     val contribution = headerSlot.contribution
@@ -1562,9 +1632,9 @@ private fun TabletWorkbenchHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.card)
-            .then(if (floating) Modifier else Modifier.topSafeInsetPadding())
-            .height(52.dp)
+            .background(headerStyle.surfaceColor(colors))
+            .then(if (headerStyle.applyTopSafeInset) Modifier.topSafeInsetPadding() else Modifier)
+            .height(headerStyle.heightDp.dp)
             .padding(
                 start = if (headerModel.showBackButton) 8.dp else 14.dp,
                 end = 10.dp,
@@ -1683,13 +1753,14 @@ private fun TabletWorkbenchHeader(
 @Composable
 private fun TabletBotTabStrip(
     selected: BotPanelSection,
+    surfaceColor: Color,
     onSelect: (BotPanelSection) -> Unit,
 ) {
     val colors = Palette.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.card)
+            .background(surfaceColor)
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(colors.subtle)
