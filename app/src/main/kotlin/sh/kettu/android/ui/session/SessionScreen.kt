@@ -164,6 +164,7 @@ import sh.kettu.android.ui.common.collectSessionProjectRoots
 import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PlanProgressRing
+import sh.kettu.android.ui.common.SessionIdCopyActions
 import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.createRemoteMediaViewerImage
@@ -2416,9 +2417,15 @@ fun SessionScreen(
             },
             onCopySessionId = {
                 showTitleMenu = false
-                val targetId = summary?.acpSessionId?.takeIf { it.isNotBlank() } ?: sessionRef.sessionId
-                clipboard.setText(AnnotatedString(targetId))
-                app.showToast(KettuStrings.t("Session ID copied"))
+                val targetId = SessionIdCopyActions.sessionIdToCopy(
+                    sessionId = sessionRef.sessionId,
+                    view = sessionState.sessionView,
+                    summary = summary,
+                )
+                if (targetId != null) {
+                    clipboard.setText(AnnotatedString(targetId))
+                    app.showToast(KettuStrings.t("Session ID copied"))
+                }
             },
             onCopyResumeCommand = {
                 showTitleMenu = false
