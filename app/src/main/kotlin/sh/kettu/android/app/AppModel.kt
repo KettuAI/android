@@ -1366,6 +1366,13 @@ class AppModel(val context: Context) {
     }
 
     /**
+     * Runs a user-triggered action (such as Undo or an optimistic inbox decision) on [AppModel]'s
+     * long-lived [SupervisorJob] scope so closing a detail sheet or leaving a screen cannot cancel
+     * the in-flight RPC.
+     */
+    internal fun launchPersistentAction(block: suspend () -> Unit): Job = scope.launch { block() }
+
+    /**
      * Shows a global toast whose action runs on [AppModel]'s long-lived scope so Undo and similar
      * actions still execute after the originating screen or dialog leaves composition.
      */
@@ -1378,7 +1385,7 @@ class AppModel(val context: Context) {
             message = message,
             actionLabel = actionLabel,
             onAction = {
-                scope.launch { onAction() }
+                launchPersistentAction(onAction)
             },
         )
     }
