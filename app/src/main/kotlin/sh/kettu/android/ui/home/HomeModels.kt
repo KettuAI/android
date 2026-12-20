@@ -28,6 +28,7 @@ import sh.kettu.kit.model.HOME_TREE_ROWS_SHOWN
 import sh.kettu.kit.model.HomeSortableProject
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
+import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.ProjectSessionOrder
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSort
@@ -423,7 +424,7 @@ internal fun ProjectTile(
         if (project != null) {
             ProjectIconMark(
                 icon = project.icon,
-                size = 19.dp,
+                size = if (project.icon is ProjectIcon.Image) 26.dp else 19.dp,
                 isRepository = project.isRepository,
             )
         } else {

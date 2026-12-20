@@ -19,6 +19,28 @@ import kotlinx.serialization.json.put
 /** Maximum UTF-16 code-unit length for a single emoji grapheme cluster (ZWJ/skin-tone sequences). */
 const val PROJECT_ICON_EMOJI_MAX: Int = 32
 
+/** Maximum raw byte size for a cached raster project icon image (PNG or WebP). */
+const val PROJECT_ICON_IMAGE_MAX_BYTES: Int = 32768
+
+/** Maximum raw byte size for a cached sanitized SVG project icon image. */
+const val PROJECT_ICON_SVG_MAX_BYTES: Int = 16384
+
+/** Maximum character length of a cached raster base64 `data:` URL. */
+const val PROJECT_ICON_IMAGE_DATA_URL_MAX_CHARS: Int = ((PROJECT_ICON_IMAGE_MAX_BYTES + 2) / 3) * 4 + 64
+
+/** Maximum character length of a cached sanitized SVG base64 `data:` URL. */
+const val PROJECT_ICON_SVG_DATA_URL_MAX_CHARS: Int = ((PROJECT_ICON_SVG_MAX_BYTES + 2) / 3) * 4 + 64
+
+private val PROJECT_ICON_IMAGE_FILE_RE = Regex("^[0-9a-f]{16,64}\\.(?:png|webp|svg)$")
+private val PROJECT_ICON_IMAGE_DATA_URL_RE =
+    Regex("^data:(image/(?:png|webp|svg\\+xml));base64,([A-Za-z0-9+/]*={0,2})$")
+
+/** Parsed envelope of a cached project icon `data:` URL. */
+data class ProjectIconImageDataUrl(
+    val mimeType: String,
+    val base64: String,
+)
+
 /**
  * Curated built-in project icon names persisted on host ProjectRecord and shared across clients.
  * Kept in the exact canonical order defined in desktop `src/shared/project-icon.ts`.
@@ -132,6 +154,12 @@ sealed class ProjectIcon {
         val value: String,
     ) : ProjectIcon()
 
+    /** Cached image icon (`<hex>.png|webp|svg`) persisted on the host, optionally hydrated with a `data:` URL. */
+    data class Image(
+        val value: String,
+        val dataUrl: String? = null,
+    ) : ProjectIcon()
+
     /** Serializes this icon into the canonical JSON object expected by `projects.update`. */
     fun toWireJson(): JsonObject = when (this) {
         is Icon -> buildJsonObject {
@@ -143,9 +171,71 @@ sealed class ProjectIcon {
             put("kind", "emoji")
             put("value", value)
         }
+        is Image -> buildJsonObject {
+            put("kind", "image")
+            put("value", value)
+            if (!dataUrl.isNullOrEmpty()) put("dataUrl", dataUrl)
+        }
     }
 
     companion object {
+        /** Returns true when [value] is a safe cached project icon filename (`<hex>.png|webp|svg`). */
+        fun isValidImageFile(value: String?): Boolean =
+            value != null && PROJECT_ICON_IMAGE_FILE_RE.matches(value)
+
+        /** Parses a cached project icon `data:` URL envelope and enforces MIME, base64, and decoded byte limits. */
+        fun parseImageDataUrl(value: String?): ProjectIconImageDataUrl? {
+            if (value.isNullOrEmpty() || value.length > PROJECT_ICON_IMAGE_DATA_URL_MAX_CHARS) return null
+            val match = PROJECT_ICON_IMAGE_DATA_URL_RE.matchEntire(value) ?: return null
+            val mimeType = match.groupValues[1]
+            val base64 = match.groupValues[2]
+            if (base64.isEmpty() || base64.length % 4 != 0) return null
+            val maxBytes = if (mimeType == "image/svg+xml") {
+                PROJECT_ICON_SVG_MAX_BYTES
+            } else {
+                PROJECT_ICON_IMAGE_MAX_BYTES
+            }
+            val maxChars = if (mimeType == "image/svg+xml") {
+                PROJECT_ICON_SVG_DATA_URL_MAX_CHARS
+            } else {
+                PROJECT_ICON_IMAGE_DATA_URL_MAX_CHARS
+            }
+            if (value.length > maxChars) return null
+            val padding = when {
+                base64.endsWith("==") -> 2
+                base64.endsWith("=") -> 1
+                else -> 0
+            }
+            val decodedBytes = (base64.length / 4) * 3 - padding
+            if (decodedBytes !in 1..maxBytes) return null
+            return ProjectIconImageDataUrl(mimeType = mimeType, base64 = base64)
+        }
+
+        /** Returns true when [value] is a valid cached project icon `data:` URL. */
+        fun isValidImageDataUrl(value: String?): Boolean = parseImageDataUrl(value) != null
+
+        /** Verifies PNG or WebP magic bytes match the declared raster [mimeType]. */
+        fun matchesRasterMagic(mimeType: String, bytes: ByteArray): Boolean = when (mimeType) {
+            "image/png" -> bytes.size >= 8 &&
+                bytes[0] == 0x89.toByte() &&
+                bytes[1] == 0x50.toByte() &&
+                bytes[2] == 0x4E.toByte() &&
+                bytes[3] == 0x47.toByte() &&
+                bytes[4] == 0x0D.toByte() &&
+                bytes[5] == 0x0A.toByte() &&
+                bytes[6] == 0x1A.toByte() &&
+                bytes[7] == 0x0A.toByte()
+            "image/webp" -> bytes.size >= 12 &&
+                bytes[0] == 'R'.code.toByte() &&
+                bytes[1] == 'I'.code.toByte() &&
+                bytes[2] == 'F'.code.toByte() &&
+                bytes[3] == 'F'.code.toByte() &&
+                bytes[8] == 'W'.code.toByte() &&
+                bytes[9] == 'E'.code.toByte() &&
+                bytes[10] == 'B'.code.toByte() &&
+                bytes[11] == 'P'.code.toByte()
+            else -> false
+        }
         /**
          * Returns the trimmed single emoji grapheme when [raw] is a valid custom project emoji, or null
          * when it is empty, too long, contains control characters, has multiple graphemes, or is not emoji.
@@ -184,7 +274,31 @@ sealed class ProjectIcon {
                         ?: return ProjectIconValidation.Invalid("icon.value must be a single valid emoji")
                     ProjectIconValidation.Valid(Emoji(emoji))
                 }
-                else -> ProjectIconValidation.Invalid("icon.kind must be \"icon\" or \"emoji\"")
+                "image" -> {
+                    val colorEl = obj["color"]
+                    if (colorEl != null && colorEl !is JsonNull) {
+                        return ProjectIconValidation.Invalid("image icons do not accept a color")
+                    }
+                    val rawValue = obj["value"].stringOrNull()
+                        ?: return ProjectIconValidation.Invalid("icon.value must be a cached icon filename")
+                    val dataUrlEl = obj["dataUrl"]
+                    if (dataUrlEl != null && dataUrlEl !is JsonNull) {
+                        val dataUrl = dataUrlEl.stringOrNull()
+                        if (!isValidImageDataUrl(dataUrl)) {
+                            return ProjectIconValidation.Invalid("icon.dataUrl must be a valid lightweight image data URL")
+                        }
+                        if (rawValue.isNotEmpty() && !isValidImageFile(rawValue)) {
+                            return ProjectIconValidation.Invalid("icon.value must be a valid cached icon filename")
+                        }
+                        ProjectIconValidation.Valid(Image(value = rawValue, dataUrl = dataUrl))
+                    } else {
+                        if (!isValidImageFile(rawValue)) {
+                            return ProjectIconValidation.Invalid("icon.value must be a valid cached icon filename")
+                        }
+                        ProjectIconValidation.Valid(Image(value = rawValue, dataUrl = null))
+                    }
+                }
+                else -> ProjectIconValidation.Invalid("icon.kind must be \"icon\", \"emoji\", or \"image\"")
             }
         }
 
@@ -205,6 +319,16 @@ sealed class ProjectIcon {
                     val emoji = extractSingleEmoji(raw) ?: return null
                     Emoji(emoji)
                 }
+                "image" -> {
+                    val rawValue = obj["value"].stringOrNull() ?: ""
+                    val rawDataUrl = obj["dataUrl"].stringOrNull()?.takeIf { isValidImageDataUrl(it) }
+                    val validFile = isValidImageFile(rawValue)
+                    if (!validFile && rawDataUrl == null) return null
+                    Image(
+                        value = if (validFile) rawValue else "",
+                        dataUrl = rawDataUrl,
+                    )
+                }
                 else -> null
             }
         }
@@ -216,6 +340,7 @@ sealed class ProjectIcon {
             return when {
                 a is Icon && b is Icon -> a.value == b.value && a.color == b.color
                 a is Emoji && b is Emoji -> a.value == b.value
+                a is Image && b is Image -> a.value == b.value && a.dataUrl == b.dataUrl
                 else -> false
             }
         }

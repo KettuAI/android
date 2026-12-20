@@ -149,7 +149,7 @@ fun EditProjectSheet(
         project.icon,
     ) {
         displayName.trim() != initialName ||
-            draftIcon != project.icon ||
+            !ProjectIcon.equalsNormalized(draftIcon, project.icon) ||
             draftFolders != initialFolders ||
             draftIgnored != initialIgnored
     }
@@ -176,12 +176,13 @@ fun EditProjectSheet(
         val trimmed = displayName.trim()
         val ignoredChanged = draftIgnored != initialIgnored
         scope.launch {
+            val iconChanged = !ProjectIcon.equalsNormalized(draftIcon, project.icon)
             ProjectRpcActions.updateProjectFull(
                 host = host,
                 path = project.path,
                 name = FieldPatch.Set(trimmed.ifEmpty { null }),
                 folders = draftFolders,
-                icon = FieldPatch.Set(draftIcon),
+                icon = if (iconChanged) FieldPatch.Set(draftIcon) else FieldPatch.Unchanged,
                 ignoreRepositories = if (ignoredChanged || draftIgnored.isNotEmpty()) draftIgnored else null,
             ).onSuccess {
                 saving = false
@@ -361,7 +362,7 @@ fun EditProjectSheet(
                             ) {
                                 ProjectIconMark(
                                     icon = draftIcon,
-                                    size = 28.dp,
+                                    size = if (draftIcon is ProjectIcon.Image) 42.dp else 28.dp,
                                     isRepository = isPrimaryRepo,
                                 )
                             }
