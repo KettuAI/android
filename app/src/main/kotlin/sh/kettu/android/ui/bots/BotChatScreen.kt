@@ -244,9 +244,11 @@ import sh.kettu.android.ui.session.VisibleTranscriptRow
 import sh.kettu.android.ui.session.WAITING_CARD_HIGHLIGHT_DURATION_MS
 import sh.kettu.android.ui.session.WaitingBelowChip
 import sh.kettu.android.ui.session.WaitingCardHighlightFrame
+import sh.kettu.android.ui.session.activeWorkGroupSpinnerStepId
 import sh.kettu.android.ui.session.distanceToEnd
 import sh.kettu.android.ui.session.findFirstWaitingCardTarget
 import sh.kettu.android.ui.session.findTranscriptIndexForEntry
+import sh.kettu.android.ui.session.rememberActiveTurnSpinnerOwner
 import sh.kettu.android.ui.session.resolveHistoryScrollAnchor
 import sh.kettu.android.ui.session.resolveNoticeCardActionsMap
 import sh.kettu.android.ui.session.resolveThreadJumpControl
@@ -255,6 +257,8 @@ import sh.kettu.android.ui.session.scrollToEnd
 import sh.kettu.android.ui.session.scrollToWaitingCard
 import sh.kettu.android.ui.session.settleToBottom
 import sh.kettu.android.ui.session.shouldAutoLoadOlder
+import sh.kettu.android.ui.session.showsAgentReplySpinner
+import sh.kettu.android.ui.session.showsWorkingFooter
 import sh.kettu.android.ui.session.timelineItemMatchesEntryId
 import sh.kettu.android.ui.session.waitingCardViewportPosition
 import sh.kettu.android.ui.session.SessionTimelineItem
@@ -1172,6 +1176,13 @@ fun BotChatScreen(
         onOpenUrl = { url -> pendingExternalUrl = url },
     )
     val isMainRunning = sessionState?.isRunning == true || preSessionState.sending
+    val turnSpinnerOwner = rememberActiveTurnSpinnerOwner(
+        sessionKey = scrollStateKey,
+        timelineItems = timelineItems,
+        entries = sessionState?.entries.orEmpty(),
+        isRunning = isMainRunning,
+        hasPendingRequests = mainPendingRequests.isNotEmpty(),
+    )
     val waitingCapsuleCount = waitingWorkApprovals.size +
         (bot.grantAsks?.size ?: 0) +
         (bot.channelReplies?.size ?: 0)
@@ -1574,6 +1585,7 @@ fun BotChatScreen(
                                         onNavigate(AppRoute.BotPanel(host.id, bot.id, BotPanelSection.Memory))
                                     },
                                     disclosures = sessionModel.disclosures,
+                                    activeSpinnerStepId = turnSpinnerOwner.activeWorkGroupSpinnerStepId(item.id),
                                 )
 
                                 is SessionTimelineItem.Changes -> ChangesCard(
@@ -1652,6 +1664,7 @@ fun BotChatScreen(
                                             onOpenImage = openImage,
                                             onAddAnnotation = { _, _ -> },
                                             onAskSideChat = { _ -> },
+                                            showStreamingSpinner = turnSpinnerOwner.showsAgentReplySpinner(entry.id),
                                         )
 
                                         is ThreadEntry.BotDispatch -> BotDispatchCard(
@@ -2108,7 +2121,7 @@ fun BotChatScreen(
                             }
                         }
 
-                        if (isMainRunning && mainPendingRequests.isEmpty()) {
+                        if (turnSpinnerOwner.showsWorkingFooter()) {
                             item(key = "bot_working_footer", contentType = "working_footer") {
                                 Row(
                                     modifier = Modifier

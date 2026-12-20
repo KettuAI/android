@@ -521,6 +521,14 @@ fun SessionScreen(
     }
     val timelineItems = timelineGroupResult.items
     val localOutline = timelineGroupResult.localOutline
+    val scrollStateKey = "${sessionRef.hostId}:${sessionRef.sessionId}"
+    val turnSpinnerOwner = rememberActiveTurnSpinnerOwner(
+        sessionKey = scrollStateKey,
+        timelineItems = timelineItems,
+        entries = sessionState.entries,
+        isRunning = sessionState.isRunning,
+        hasPendingRequests = pendingRequests.isNotEmpty(),
+    )
 
     // 按需加载的完整工具条目缓存（针对 isDigested 摘要条目）
     val expandedTools = remember(sessionRef) { mutableStateMapOf<String, ToolEntry>() }
@@ -544,7 +552,6 @@ fun SessionScreen(
 
     // Conversation scroll state with deterministic follow-bottom, history anchoring, and
     // saveable state across secondary navigation pushes (e.g. FileViewer / panels).
-    val scrollStateKey = "${sessionRef.hostId}:${sessionRef.sessionId}"
     val listState = rememberSaveable(scrollStateKey, saver = LazyListState.Saver) { LazyListState() }
     var initialScrollDone by rememberSaveable(scrollStateKey) { mutableStateOf(false) }
     var followBottom by rememberSaveable(scrollStateKey) { mutableStateOf(true) }
@@ -1399,6 +1406,7 @@ fun SessionScreen(
                                     toolDurationMillis = { sessionModel.toolDurationMillis(it) },
                                     disclosures = sessionModel.disclosures,
                                     projectRoots = sessionProjectRoots,
+                                    activeSpinnerStepId = turnSpinnerOwner.activeWorkGroupSpinnerStepId(item.id),
                                 )
                             }
 
@@ -1505,6 +1513,7 @@ fun SessionScreen(
                                             sideChatInitialQuote = quote
                                             showSideChat = true
                                         },
+                                        showStreamingSpinner = turnSpinnerOwner.showsAgentReplySpinner(entry.id),
                                     )
 
                                     is ThreadEntry.Subagent -> SubagentCard(
@@ -2020,8 +2029,8 @@ fun SessionScreen(
                         }
                     }
 
-                    // 底部正在工作状态指示
-                    if (sessionState.isRunning && pendingRequests.isEmpty()) {
+                    // Fallback running footer shown only when no tail transcript item owns the turn spinner
+                    if (turnSpinnerOwner.showsWorkingFooter()) {
                         item(key = "working_footer", contentType = "working_footer") {
                             Row(
                                 modifier = Modifier
