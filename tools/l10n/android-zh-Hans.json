@@ -2980,6 +2980,7 @@
   "Visibility updated": "可见性已更新",
   "Wait for setup before first message": "等待初始化完成后再发送首条消息",
   "Waiting · %lld": "等待中 · %lld",
+  "Waiting above": "请在上方确认",
   "Waiting below": "请在下方确认",
   "Waiting for %1$@ to confirm key transfer (%2$@). Compare the 6-digit code %3$@ and confirm locally on %1$@ in Settings › Cloud sync.": "正在等待 %1$@ 确认密钥传输（%2$@）。请回到 %1$@ 本地的「设置 › 云同步」核对 6 位验证码 %3$@ 并完成确认。",
   "Waiting for a password in this terminal": "此终端正在等待输入密码",

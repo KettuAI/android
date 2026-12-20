@@ -551,8 +551,18 @@ fun SessionScreen(
     var hasNewBelow by remember(scrollStateKey) { mutableStateOf(false) }
     var scrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
     var pageAsked by remember(scrollStateKey) { mutableStateOf<Int?>(null) }
+    var highlightedWaitingEntryId by remember(scrollStateKey) { mutableStateOf<String?>(null) }
+    var highlightedWaitingNonce by remember(scrollStateKey) { mutableIntStateOf(0) }
+
+    LaunchedEffect(highlightedWaitingEntryId, highlightedWaitingNonce) {
+        if (highlightedWaitingEntryId != null) {
+            delay(WAITING_CARD_HIGHLIGHT_DURATION_MS)
+            highlightedWaitingEntryId = null
+        }
+    }
 
     val followSlop = with(LocalDensity.current) { 24.dp.toPx() }
+    val waitingEdgeTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
     val readerScroll = remember(scrollStateKey) { ReaderScroll() }
 
     val isNearBottom by remember(listState, followSlop) {
@@ -580,6 +590,20 @@ fun SessionScreen(
             } else {
                 listState.scrollToItem(index)
             }
+        }
+    }
+
+    fun jumpToWaitingCard(lazyIndex: Int, entryId: String, animated: Boolean = true) {
+        if (lazyIndex < 0) return
+        detachFromBottom()
+        highlightedWaitingEntryId = entryId
+        highlightedWaitingNonce += 1
+        scrollJob = scope.launch {
+            listState.scrollToWaitingCard(
+                targetIndex = lazyIndex,
+                readerScroll = readerScroll,
+                animated = animated,
+            )
         }
     }
 
@@ -1337,6 +1361,9 @@ fun SessionScreen(
                         key = { it.stableKey },
                         contentType = { it.contentType },
                     ) { item ->
+                        val isWaitingHighlighted = highlightedWaitingEntryId != null &&
+                            timelineItemMatchesEntryId(item, highlightedWaitingEntryId!!)
+                        WaitingCardHighlightFrame(highlighted = isWaitingHighlighted) {
                         when (item) {
                             is SessionTimelineItem.WorkGroup -> {
                                 WorkGroupRow(
@@ -1972,6 +1999,7 @@ fun SessionScreen(
                                 }
                             }
                         }
+                        }
                     }
 
                     // Quiet thread-end Swarm approval row when Swarm panel is closed and a teammate needs approval
@@ -2048,6 +2076,59 @@ fun SessionScreen(
             }
 
             // Sibling 2: floating bottom chrome overlay (centered JumpButton / WaitingBelowChip + glass tray)
+            val botWorkFallbackRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+                pendingRequests.filter { it.isBotWorkHostRestricted }
+            } else {
+                emptyList()
+            }
+            // Questions are answered inline inside the thread card (g5-requests); keep them out of the bottom dock.
+            val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+                pendingRequests.filterNot { it.isBotWorkHostRestricted }
+            } else {
+                pendingRequests
+            }).filterNot { it is ThreadRequest.Questions }
+            val firstWaitingTarget = remember(timelineItems, pendingRequests, topHeaderCount) {
+                findFirstWaitingCardTarget(
+                    items = timelineItems,
+                    pendingRequests = pendingRequests,
+                    headerCount = topHeaderCount,
+                )
+            }
+            val waitingTargetPosition by remember(
+                listState,
+                firstWaitingTarget?.lazyListIndex,
+                waitingEdgeTolerancePx,
+            ) {
+                derivedStateOf {
+                    val targetIdx = firstWaitingTarget?.lazyListIndex ?: return@derivedStateOf null
+                    listState.layoutInfo.waitingCardViewportPosition(
+                        targetLazyIndex = targetIdx,
+                        edgeTolerancePx = waitingEdgeTolerancePx,
+                    )
+                }
+            }
+            val isFirstWaitingDockedAtBottom = firstWaitingTarget?.request?.let { req ->
+                req in directPendingRequests ||
+                    (isBotWorkSession && botSessionRef != null && req in botWorkFallbackRequests)
+            } ?: false
+            val jumpControl = resolveThreadJumpControl(
+                hasTimelineItems = timelineItems.isNotEmpty(),
+                isNearBottom = isNearBottom,
+                replyInsteadMode = !isBotWorkSession && sessionState.replyInsteadMode,
+                hasPendingRequests = pendingRequests.isNotEmpty(),
+                firstWaitingTarget = firstWaitingTarget,
+                targetViewportPosition = waitingTargetPosition,
+                isFirstWaitingDockedAtBottom = isFirstWaitingDockedAtBottom,
+                lastTurnFailed = lastTurnFailed,
+                isRunning = sessionState.isRunning,
+                hasNewBelow = hasNewBelow,
+            )
+            var lastVisibleJumpControl by remember(scrollStateKey) {
+                mutableStateOf<ThreadJumpControl>(ThreadJumpControl.Hidden)
+            }
+            if (jumpControl !is ThreadJumpControl.Hidden) {
+                lastVisibleJumpControl = jumpControl
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -2056,30 +2137,41 @@ fun SessionScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // Jump controls float centered above the bottom tray without feeding back into afterContentPadding.
-                val jumpVisible = !isNearBottom && timelineItems.isNotEmpty()
-                val waitingBelow = pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode
-                val jumpState = resolveJumpButtonState(
-                    hasPendingRequests = pendingRequests.isNotEmpty(),
-                    lastTurnFailed = lastTurnFailed,
-                    isRunning = sessionState.isRunning,
-                    hasNewBelow = hasNewBelow,
-                )
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = jumpVisible,
+                    visible = jumpControl !is ThreadJumpControl.Hidden,
                     enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)),
                     exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)),
                     modifier = Modifier.padding(bottom = 12.dp),
                 ) {
-                    if (waitingBelow) {
-                        WaitingBelowChip(
-                            label = KettuStrings.t("Waiting below"),
-                            onClick = { jumpToBottom(animated = true) },
-                        )
-                    } else {
-                        SessionJumpButton(
-                            state = jumpState,
-                            onClick = { jumpToBottom(animated = true) },
-                        )
+                    when (val active = if (jumpControl !is ThreadJumpControl.Hidden) jumpControl else lastVisibleJumpControl) {
+                        is ThreadJumpControl.WaitingPill -> {
+                            WaitingBelowChip(
+                                direction = active.direction,
+                                onClick = {
+                                    val target = active.target
+                                    if (target != null) {
+                                        val dockIdx = directPendingRequests.indexOfFirst { it.id == target.entryId }
+                                        if (dockIdx >= 0) {
+                                            sessionModel.setActiveRequestIndex(dockIdx)
+                                        }
+                                        jumpToWaitingCard(
+                                            lazyIndex = target.lazyListIndex,
+                                            entryId = target.entryId,
+                                            animated = true,
+                                        )
+                                    } else {
+                                        jumpToBottom(animated = true)
+                                    }
+                                },
+                            )
+                        }
+                        is ThreadJumpControl.ScrollToLatest -> {
+                            SessionJumpButton(
+                                state = active.state,
+                                onClick = { jumpToBottom(animated = true) },
+                            )
+                        }
+                        ThreadJumpControl.Hidden -> Unit
                     }
                 }
 
@@ -2131,17 +2223,6 @@ fun SessionScreen(
                     // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs Subagent read-only vs BotWork watch-only bar vs ComposerTray
                     if (openFailure == null) {
                         val botHomeOnline = botHomeState.effectiveLinkVisual() == HostLinkVisual.Online
-                        val botWorkFallbackRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
-                            pendingRequests.filter { it.isBotWorkHostRestricted }
-                        } else {
-                            emptyList()
-                        }
-                        // Questions are answered inline inside the thread card (g5-requests); keep them out of the bottom dock.
-                        val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
-                            pendingRequests.filterNot { it.isBotWorkHostRestricted }
-                        } else {
-                            pendingRequests
-                        }).filterNot { it is ThreadRequest.Questions }
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -2218,7 +2299,7 @@ fun SessionScreen(
                                     onJumpToEntry = { entryId ->
                                         val target = findTimelineIndexForEntry(entryId)
                                         if (target >= 0) {
-                                            jumpToTimelineIndex(target)
+                                            jumpToWaitingCard(target, entryId)
                                         } else if (sessionState.hasOlder) {
                                             loadOlder()
                                             app.showToast(KettuStrings.t("Loading earlier messages\u2026"))
@@ -4265,18 +4346,26 @@ internal fun SessionJumpButton(
 }
 
 /**
- * Floating frosted capsule paired beside [SessionJumpButton] whenever an unanswered request
- * awaits below the visible viewport.
+ * Floating frosted capsule shown above the bottom tray whenever an unanswered waiting card
+ * sits outside the current viewport (below or above).
  */
 @Composable
-private fun WaitingBelowChip(
-    label: String,
+internal fun WaitingBelowChip(
+    direction: WaitingPillDirection,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val interactionSource = remember { MutableInteractionSource() }
     val indication = LocalIndication.current
+    val label = when (direction) {
+        WaitingPillDirection.BELOW -> KettuStrings.t("Waiting below")
+        WaitingPillDirection.ABOVE -> KettuStrings.t("Waiting above")
+    }
+    val arrowIcon = when (direction) {
+        WaitingPillDirection.BELOW -> KettuIcon.ArrowDown
+        WaitingPillDirection.ABOVE -> KettuIcon.ArrowUp
+    }
 
     Box(
         modifier = modifier
@@ -4315,7 +4404,7 @@ private fun WaitingBelowChip(
                 softWrap = false,
             )
             KettuIconView(
-                icon = KettuIcon.ArrowDown,
+                icon = arrowIcon,
                 size = 14.dp,
                 tint = colors.ink2,
             )
