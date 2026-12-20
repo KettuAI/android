@@ -27,7 +27,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,8 +61,10 @@ import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.theme.ThemeSoundManager
 import sh.kettu.android.theme.ThemeStore
+import sh.kettu.android.ui.common.AccountAvatarRegistry
 import sh.kettu.android.ui.common.KettuToast
 import sh.kettu.android.ui.common.SiteIconRegistry
+import sh.kettu.android.ui.common.isDecodableAvatarImage
 import sh.kettu.android.ui.files.FilePreviewKind
 import sh.kettu.android.ui.files.FilePreviewPreferencesBackend
 import sh.kettu.android.ui.files.FilePreviewPreferencesStore
@@ -71,6 +76,7 @@ import sh.kettu.android.widget.WidgetSessionItem
 import sh.kettu.android.widget.WidgetSessionsSnapshot
 import sh.kettu.android.widget.WidgetSnapshotStore
 import sh.kettu.android.widget.buildWidgetPlanHostInput
+import sh.kettu.kit.account.AccountAvatarStore
 import sh.kettu.kit.account.AccountClientInfo
 import sh.kettu.kit.account.AccountService
 import sh.kettu.kit.account.AccountServiceException
@@ -324,6 +330,17 @@ class AppModel(val context: Context) {
             fetch = SiteIconStore.okHttpFetcher(client = httpClient, validate = validator),
         )
     }
+    val accountAvatars: AccountAvatarStore = run {
+        val validator: (ByteArray) -> Boolean = ::isDecodableAvatarImage
+        // Stored under filesDir rather than cacheDir so OS cache cleaners or expired third-party
+        // HTTP Cache-Control headers never drop a signed-in user's avatar.
+        AccountAvatarStore(
+            folder = File(context.filesDir, "account_avatars"),
+            validate = validator,
+            scope = scope,
+            fetch = AccountAvatarStore.okHttpFetcher(validate = validator),
+        )
+    }
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
     val notifications = KettuNotificationManager(context, soundManager = themeStore.soundManager)
@@ -455,6 +472,7 @@ class AppModel(val context: Context) {
     init {
         KettuStrings.currentLocale = _state.value.language
         SiteIconRegistry.attach(siteIcons)
+        AccountAvatarRegistry.attach(accountAvatars)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         crashReports.install()
@@ -723,6 +741,14 @@ class AppModel(val context: Context) {
             }
         }
         scope.launch {
+            account.status
+                .map { (it as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl }
+                .distinctUntilChanged()
+                .collectLatest { avatarUrl ->
+                    AccountAvatarRegistry.syncForUrl(avatarUrl)
+                }
+        }
+        scope.launch {
             initialRegionsReady.await()
             knownHostStore.hostsFlow.collect {
                 rebuildVisibleHosts()
@@ -848,10 +874,12 @@ class AppModel(val context: Context) {
         scope.launch(Dispatchers.IO) {
             runCatching { OkHttpRelaySocket.evictConnections() }
             runCatching { AccountService.evictConnections() }
+            runCatching { AccountAvatarStore.evictConnections() }
             runCatching { RelayRegionService.evictConnections() }
             runCatching { Discovery.evictConnections() }
             if (recoveredOrChanged) {
                 runCatching { regions.onNetworkRecovered() }
+                runCatching { refreshAccountAvatar(force = false, resetRetry = true, cancelInFlight = true) }
             }
         }
         scope.launch {
@@ -2300,12 +2328,34 @@ class AppModel(val context: Context) {
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
         syncWidgetsAndLiveNotifications()
         if (account.status.value is AccountStatus.SignedIn) {
-            scope.launch { account.check() }
+            scope.launch {
+                account.check()
+                refreshAccountAvatar(force = false, resetRetry = true)
+            }
             scope.launch {
                 regionsForegroundJob.join()
                 healOfflineHostsIfNeeded()
             }
         }
+    }
+
+    /**
+     * Retries or force-revalidates the signed-in account's avatar without discarding any valid
+     * durable cached image when the remote host is unreachable or rate-limited.
+     */
+    suspend fun refreshAccountAvatar(
+        force: Boolean = false,
+        resetRetry: Boolean = false,
+        cancelInFlight: Boolean = false,
+    ) {
+        val avatarUrl = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl
+        if (avatarUrl.isNullOrBlank()) return
+        AccountAvatarRegistry.refresh(
+            rawUrl = avatarUrl,
+            force = force,
+            resetRetry = resetRetry,
+            cancelInFlight = cancelInFlight,
+        )
     }
 
     fun onEnterBackground() {

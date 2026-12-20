@@ -1070,7 +1070,10 @@ fun YouScreen(
 
     // Refresh account profile and cache totals on launch.
     LaunchedEffect(Unit) {
-        launch { app.account.check() }
+        launch {
+            app.account.check()
+            app.refreshAccountAvatar(force = false, resetRetry = true)
+        }
         launch {
             totalStorageBytes = withContext(Dispatchers.IO) {
                 app.cacheSizeBytes("sessions") + app.cacheSizeBytes("artifacts") + app.cacheSizeBytes("favicons")
@@ -2287,6 +2290,7 @@ private fun AccountSettingsSubScreen(
         scope.launch {
             runCatching {
                 app.account.check()
+                scope.launch { app.refreshAccountAvatar(force = true, resetRetry = true, cancelInFlight = true) }
                 app.account.clients()
             }.onSuccess { list ->
                 clients = list
