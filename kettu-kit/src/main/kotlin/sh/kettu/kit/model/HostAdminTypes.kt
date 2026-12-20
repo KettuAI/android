@@ -2277,11 +2277,12 @@ data class LightAgent(
     val id: String get() = agentId
 }
 
-/** Agent 起草的问题反馈草稿。 */
+/** Agent-drafted problem report description returned by `agents.draftReport`. */
 @Serializable
 data class ReportDraft(
     val draft: String? = null,
     val agent: String? = null,
+    val fallbackFrom: String? = null,
 )
 
 /** 打开“反馈问题”的来源入口。 */

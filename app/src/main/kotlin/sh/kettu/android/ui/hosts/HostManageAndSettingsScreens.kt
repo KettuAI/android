@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -240,7 +242,6 @@ import sh.kettu.kit.model.RemoteAccessPolicy
 import sh.kettu.kit.model.RemoteAccessStatus
 import sh.kettu.kit.model.evaluateRelayDisableWarning
 import sh.kettu.kit.model.ReportExtra
-import sh.kettu.kit.model.ReportOrigin
 import sh.kettu.kit.model.ReportRange
 import sh.kettu.kit.model.ShareAccess
 import sh.kettu.kit.model.SharingStatus
@@ -6793,30 +6794,43 @@ private fun HostReportProblemPage(
     val clipboard = LocalClipboardManager.current
 
     val saveOnly = appState.localMode || !hostUi.cloudEnabled
+    val hostOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
 
-    LaunchedEffect(host.id, host.isOnline) {
-        if (host.isOnline) host.refreshCloudEnabled()
-    }
-
-    var description by remember { mutableStateOf("") }
-    var range by remember(recordedSpan) {
+    var description by remember(host.id) { mutableStateOf("") }
+    var range by remember(host.id, recordedSpan) {
         mutableStateOf<ReportRange>(
             recordedSpan?.let { ReportRange.Span(it.from, it.to) } ?: ReportRange.TODAY,
         )
     }
-    var includeTitles by remember { mutableStateOf(false) }
-    var includeMessages by remember { mutableStateOf(false) }
-    var includeVerbose by remember(recordedSpan) { mutableStateOf(recordedSpan != null) }
-    var includeDumps by remember { mutableStateOf(false) }
+    var includeTitles by remember(host.id) { mutableStateOf(false) }
+    var includeMessages by remember(host.id) { mutableStateOf(false) }
+    var includeVerbose by remember(host.id, recordedSpan) { mutableStateOf(recordedSpan != null) }
+    var includeDumps by remember(host.id) { mutableStateOf(false) }
 
-    var drafting by remember { mutableStateOf(false) }
-    var building by remember { mutableStateOf(false) }
-    var submitting by remember { mutableStateOf(false) }
-    var built by remember { mutableStateOf<DeviceReport?>(null) }
-    var submitted by remember { mutableStateOf<SubmittedReport?>(null) }
-    var savedLocally by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var confirmUrl by remember { mutableStateOf<String?>(null) }
+    var drafting by remember(host.id) { mutableStateOf(false) }
+    var draftNotice by remember(host.id) { mutableStateOf<String?>(null) }
+    var draftNoticeTone by remember(host.id) { mutableStateOf(HostReportDraftNoticeTone.Info) }
+    var draftJob by remember(host.id) { mutableStateOf<Job?>(null) }
+    var draftRequestId by remember(host.id) { mutableLongStateOf(0L) }
+    var building by remember(host.id) { mutableStateOf(false) }
+    var submitting by remember(host.id) { mutableStateOf(false) }
+    var built by remember(host.id) { mutableStateOf<DeviceReport?>(null) }
+    var submitted by remember(host.id) { mutableStateOf<SubmittedReport?>(null) }
+    var savedLocally by remember(host.id) { mutableStateOf(false) }
+    var error by remember(host.id) { mutableStateOf<String?>(null) }
+    var confirmUrl by remember(host.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(host.id, hostOnline) {
+        if (hostOnline) {
+            if (error == hostReportOfflineMessage(hostUi.name)) {
+                error = null
+            }
+            host.refreshCloudEnabled()
+        }
+    }
+    DisposableEffect(host.id) {
+        onDispose { draftJob?.cancel() }
+    }
 
     val saveZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -6829,7 +6843,9 @@ private fun HostReportProblemPage(
             } ?: error(KettuStrings.t("Could not open destination file"))
             savedLocally = true
             app.showToast(KettuStrings.t("Saved locally"))
-        }.onFailure { error = it.message }
+        }.onFailure {
+            error = formatLocalReportActionError(it, KettuStrings.t("Could not open destination file"))
+        }
     }
 
     fun shareZipLocally(report: DeviceReport) {
@@ -6844,7 +6860,9 @@ private fun HostReportProblemPage(
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, KettuStrings.t("Share diagnostic report")))
-        }.onFailure { error = it.message }
+        }.onFailure {
+            error = formatLocalReportActionError(it, KettuStrings.t("Something went wrong on this phone. Try again."))
+        }
     }
 
     Column(
@@ -6865,8 +6883,16 @@ private fun HostReportProblemPage(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (!error.isNullOrBlank()) {
-                item { HostBanner(text = error!!, tone = "danger") }
+            if (!hostOnline) {
+                item { HostBanner(text = hostReportOfflineMessage(hostUi.name), tone = "warn") }
+            }
+            val bannerError = visibleHostReportErrorBanner(
+                error = error,
+                hostOnline = hostOnline,
+                hostName = hostUi.name,
+            )
+            if (bannerError != null) {
+                item { HostBanner(text = bannerError, tone = "danger") }
             }
 
             // 提交成功回执卡
@@ -6919,6 +6945,9 @@ private fun HostReportProblemPage(
                         onValueChange = {
                             description = it
                             built = null
+                            if (draftNoticeTone == HostReportDraftNoticeTone.Warning) {
+                                draftNotice = null
+                            }
                         },
                         placeholder = KettuStrings.t("Describe what went wrong and what you expected…"),
                         singleLine = false,
@@ -6932,20 +6961,74 @@ private fun HostReportProblemPage(
                         style = KettuButtonStyle.Subtle,
                         compact = true,
                         enabled = !drafting,
+                        loading = drafting,
                         onClick = {
+                            if (drafting) return@KettuButton
+                            val requestId = ++draftRequestId
+                            val onlineNow = hostOnline && host.isOnline
+                            if (!onlineNow) {
+                                val transition = applyHostReportDraftOutcome(
+                                    currentDescription = description,
+                                    outcome = HostReportDraftOutcome.HostOffline(
+                                        hostReportOfflineMessage(hostUi.name),
+                                    ),
+                                )
+                                draftNotice = transition.draftNotice
+                                draftNoticeTone = transition.draftNoticeTone
+                                error = transition.error
+                                transition.toastMessage?.let(app::showToast)
+                                return@KettuButton
+                            }
                             drafting = true
                             error = null
-                            scope.launch {
-                                runCatching {
-                                    val lang = if (KettuStrings.isChinese()) "zh-CN" else "en"
-                                    host.client.draftReport(ReportOrigin.HOST, null, null, null, lang)
-                                }.onSuccess { res ->
-                                    if (!res.draft.isNullOrBlank()) description = res.draft!!
-                                }.onFailure { error = it.message }
-                                drafting = false
+                            draftNotice = null
+                            draftJob?.cancel()
+                            draftJob = scope.launch {
+                                try {
+                                    val outcome = requestHostReportDraft(
+                                        isHostOnline = hostOnline && host.isOnline,
+                                        hostName = hostUi.name,
+                                        origin = hostReportDraftOrigin(hasRecordedSpan = recordedSpan != null),
+                                        language = hostReportDraftLanguage(),
+                                    ) { origin, lang ->
+                                        host.client.draftReport(origin, null, null, null, lang)
+                                    }
+                                    if (draftRequestId != requestId) return@launch
+                                    val transition = applyHostReportDraftOutcome(
+                                        currentDescription = description,
+                                        outcome = outcome,
+                                    )
+                                    description = transition.description
+                                    if (transition.invalidateBuilt) built = null
+                                    draftNotice = transition.draftNotice
+                                    draftNoticeTone = transition.draftNoticeTone
+                                    error = transition.error
+                                    transition.toastMessage?.let(app::showToast)
+                                } finally {
+                                    if (draftRequestId == requestId) {
+                                        drafting = false
+                                    }
+                                }
                             }
                         },
                     )
+                    val inlineHint = if (!hostOnline) {
+                        hostReportOfflineMessage(hostUi.name)
+                    } else {
+                        draftNotice?.takeIf { it.isNotBlank() }
+                    }
+                    if (inlineHint != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = inlineHint,
+                            style = KettuType.tag,
+                            color = if (!hostOnline || draftNoticeTone == HostReportDraftNoticeTone.Warning) {
+                                colors.warning
+                            } else {
+                                colors.ink3
+                            },
+                        )
+                    }
                 }
             }
 
@@ -7021,6 +7104,12 @@ private fun HostReportProblemPage(
                     enabled = !building && description.trim().isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
+                        if (!hostOnline || !host.isOnline) {
+                            val msg = hostReportOfflineMessage(hostUi.name)
+                            error = msg
+                            app.showToast(msg)
+                            return@KettuButton
+                        }
                         building = true
                         error = null
                         submitted = null
@@ -7031,10 +7120,15 @@ private fun HostReportProblemPage(
                             if (includeDumps) add(ReportExtra.DUMPS)
                         }
                         scope.launch {
-                            runCatching { host.client.buildReport(description.trim(), range, extras) }
-                                .onSuccess { built = it }
-                                .onFailure { error = formatProblemReportFailure(it, hostUi.name) }
-                            building = false
+                            try {
+                                built = host.client.buildReport(description.trim(), range, extras)
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (t: Throwable) {
+                                error = formatProblemReportFailure(t, hostUi.name)
+                            } finally {
+                                building = false
+                            }
                         }
                     },
                 )
@@ -7123,16 +7217,25 @@ private fun HostReportProblemPage(
                                     enabled = !submitting,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
+                                        if (!hostOnline || !host.isOnline) {
+                                            val msg = hostReportOfflineMessage(hostUi.name)
+                                            error = msg
+                                            app.showToast(msg)
+                                            return@KettuButton
+                                        }
                                         submitting = true
                                         error = null
                                         scope.launch {
-                                            runCatching { host.client.submitReport(pkg.ref) }
-                                                .onSuccess {
-                                                    submitted = it
-                                                    app.showToast(KettuStrings.t("Report submitted"))
-                                                }
-                                                .onFailure { error = formatProblemReportFailure(it, hostUi.name) }
-                                            submitting = false
+                                            try {
+                                                submitted = host.client.submitReport(pkg.ref)
+                                                app.showToast(KettuStrings.t("Report submitted"))
+                                            } catch (cancel: CancellationException) {
+                                                throw cancel
+                                            } catch (t: Throwable) {
+                                                error = formatProblemReportFailure(t, hostUi.name)
+                                            } finally {
+                                                submitting = false
+                                            }
                                         }
                                     },
                                 )
