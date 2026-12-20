@@ -40,6 +40,7 @@ import sh.kettu.android.system.AppShortcutsController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.CachedPendingApproval
 import sh.kettu.android.system.CrashReports
+import sh.kettu.android.system.KeepAlivePolicy
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
@@ -435,6 +436,9 @@ class AppModel(val context: Context) {
     private val liveDigestInFlightKeys = LinkedHashSet<String>()
     /** 记录各会话最新待审批请求的快捷操作载荷与可读摘要，供流体云展开卡片挂载快捷审批按钮。 */
     private val livePendingApprovalsByKey = java.util.concurrent.ConcurrentHashMap<String, LivePendingApproval>()
+    @Volatile
+    private var keepAliveManuallyStoppedInBackground: Boolean = false
+    private var keepAliveGraceTimerJob: Job? = null
 
     init {
         KettuStrings.currentLocale = _state.value.language
@@ -547,6 +551,12 @@ class AppModel(val context: Context) {
             clearAllLiveDigests()
             liveUpdates.cancel()
         }
+        notifications.onKeepAlivePreferenceChanged = {
+            if (notifications.keepAliveInBackgroundEnabled) {
+                keepAliveManuallyStoppedInBackground = false
+            }
+            syncWidgetsAndLiveNotifications()
+        }
         KettuKeepAliveService.liveUpdateProvider = {
             liveUpdates.currentActiveNotification()
         }
@@ -554,6 +564,11 @@ class AppModel(val context: Context) {
             scope.launch {
                 liveUpdateReducer.dismissTransient(dismissedKey)
                 syncWidgetsAndLiveNotifications()
+            }
+        }
+        NotificationActionReceiver.onKeepAliveStoppedByUser = {
+            scope.launch {
+                onKeepAliveStoppedByUser()
             }
         }
         // 当用户切换「允许前需生物识别验证」开关时，立即同步刷新流体云展开卡上的「允许一次」按钮可见性
@@ -1832,6 +1847,9 @@ class AppModel(val context: Context) {
 
     /** Activity 回到可见态时调用：立即退出后台态并停止按需保活服务。 */
     fun onActivityStarted() {
+        keepAliveManuallyStoppedInBackground = false
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = null
         foregroundState.onActivityStarted()
         KettuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
@@ -1839,6 +1857,9 @@ class AppModel(val context: Context) {
 
     /** Activity 回到前台时调用：确保保活已停、自动续装已获权的更新包，并复位手动关闭授权浏览器后挂起的登录态。 */
     fun onActivityResumed() {
+        keepAliveManuallyStoppedInBackground = false
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = null
         foregroundState.onActivityResumed()
         KettuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
@@ -2240,6 +2261,9 @@ class AppModel(val context: Context) {
     }
 
     fun onEnterForeground() {
+        keepAliveManuallyStoppedInBackground = false
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = null
         foregroundState.onEnterForeground()
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
@@ -2275,11 +2299,22 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
     }
 
+    /** Invoked when the user taps Stop on the background keep-alive notification. */
+    internal fun onKeepAliveStoppedByUser() {
+        keepAliveManuallyStoppedInBackground = true
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = null
+        KettuKeepAliveService.stop(context)
+        syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
+    }
+
     /** Synchronizes Android Live Updates, on-demand keep-alive service, and Glance widgets. */
     fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
         val nowMs = System.currentTimeMillis()
         val allHosts = hostModels.values.toList()
         val appInForeground = foregroundState.isInForeground()
+        val keepAliveEnabled = notifications.keepAliveInBackgroundEnabled
+        val manuallyStopped = keepAliveManuallyStoppedInBackground
 
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
@@ -2305,19 +2340,70 @@ class AppModel(val context: Context) {
                 }
                 .map { h to it }
         }
+        val keepAliveRunningSessions = allHosts.flatMap { h ->
+            val hostState = h.state.value
+            val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
+            hostState.sessions
+                .filter {
+                    (it.status.isRunning || it.status == SessionStatus.STARTING) &&
+                        it.prepared == null &&
+                        !hostState.isSessionArchived(it.id) &&
+                        it.task?.taskId !in archivedTaskIds
+                }
+                .map { h to it }
+        }
         val totalWaiting = waitingSessions.sumOf { it.second.permissionCount }
 
         // 仅允许已完成在线实时同步且未超断线宽限期的主机驱动后台保活与旧版等待横幅，防止冷启动离线缓存复活僵尸通知
-        fun isHostEligibleForLiveBackground(h: HostModel): Boolean {
-            if (!h.hasLiveListsSnapshot) return false
-            if (h.isOnline) return true
-            val disconnectedAt = h.state.value.disconnectedAtMs ?: return false
-            return nowMs - disconnectedAt < LiveUpdateReducer.OFFLINE_GRACE_MS
-        }
+        fun isHostEligibleForLiveBackground(h: HostModel): Boolean =
+            KeepAlivePolicy.isHostEligibleForBackgroundKeepAlive(
+                hasLiveListsSnapshot = h.hasLiveListsSnapshot,
+                isOnline = h.isOnline,
+                disconnectedAtMs = h.state.value.disconnectedAtMs,
+                nowMs = nowMs,
+            )
 
         val liveEligibleWaitingSessions = waitingSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
-        val liveEligibleRunningSessions = runningSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
+        val liveEligibleKeepAliveRunningSessions = keepAliveRunningSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
         val liveEligibleTotalWaiting = liveEligibleWaitingSessions.sumOf { it.second.permissionCount }
+
+        val keepAliveRunningCountByHost = liveEligibleKeepAliveRunningSessions.groupingBy { it.first.id }.eachCount()
+        val keepAliveWaitingCountByHost = HashMap<String, Int>()
+        for ((h, s) in liveEligibleWaitingSessions) {
+            keepAliveWaitingCountByHost[h.id] = (keepAliveWaitingCountByHost[h.id] ?: 0) + s.permissionCount
+        }
+        val offlineGraceTimestamps = ArrayList<Long>()
+        for (h in allHosts) {
+            val hostEligible = isHostEligibleForLiveBackground(h)
+            val hostKeepAlive = KeepAlivePolicy.shouldKeepHostConnectedInBackground(
+                featureEnabled = keepAliveEnabled,
+                hostRunningSessions = keepAliveRunningCountByHost[h.id] ?: 0,
+                hostWaitingRequests = keepAliveWaitingCountByHost[h.id] ?: 0,
+                hostEligible = hostEligible,
+                manuallyStopped = manuallyStopped,
+            )
+            h.setBackgroundKeepAlive(hostKeepAlive)
+            if (hostKeepAlive && !h.isOnline) {
+                h.state.value.disconnectedAtMs?.let { offlineGraceTimestamps.add(it) }
+            }
+        }
+        val nextGraceDelayMs = KeepAlivePolicy.nextOfflineGraceExpiryDelayMs(
+            featureEnabled = keepAliveEnabled,
+            manuallyStopped = manuallyStopped,
+            inBackground = !appInForeground,
+            offlineDisconnectedAtMs = offlineGraceTimestamps,
+            nowMs = nowMs,
+        )
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = if (nextGraceDelayMs != null) {
+            scope.launch {
+                delay(nextGraceDelayMs)
+                keepAliveGraceTimerJob = null
+                syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
+            }
+        } else {
+            null
+        }
 
         val snapshots = ArrayList<LiveSessionSnapshot>()
         val presentKeys = LinkedHashSet<String>()
@@ -2446,12 +2532,13 @@ class AppModel(val context: Context) {
         KettuKeepAliveService.sync(
             context = context,
             notificationsEnabled = notifications.enabled,
-            featureEnabled = notifications.keepAliveInBackgroundEnabled,
+            featureEnabled = keepAliveEnabled,
             hasNotificationPermission = notifications.hasPermission(),
             inBackground = !appInForeground,
             allowStart = allowKeepAliveStart,
-            runningSessions = liveEligibleRunningSessions.size,
+            runningSessions = liveEligibleKeepAliveRunningSessions.size,
             waitingRequests = liveEligibleTotalWaiting,
+            manuallyStopped = manuallyStopped,
         )
 
         val waitingTasks = allHosts.flatMap { h ->

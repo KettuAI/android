@@ -1204,6 +1204,11 @@ class HostModel(
         trimOldSessionModels()
     }
 
+    /** Enables or disables background auto-reconnect on this host's remote channel while keep-alive is active. */
+    fun setBackgroundKeepAlive(enabled: Boolean) {
+        remote?.setBackgroundKeepAlive(enabled)
+    }
+
     /** 记录会话进入前台屏幕并去重发送 `sessions.show`，防止空闲 Agent 被主机提前释放。 */
     internal fun onSessionShown(sessionId: String) {
         if (shownSessionIds.add(sessionId)) {

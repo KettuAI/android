@@ -135,7 +135,7 @@ sealed class ChannelMessage {
  * - 直连地址与中继并发拨号竞争，先完成 Noise 握手者胜出；
  * - 智能选路与无感换路：直连优先（1.2x）、明显更快（<= 0.7x）切换、standby 备用中继零握手瞬切与回退重领；
  * - 指数退避断线重连（1s -> 30s），协议 v2+ 会话恢复（前台 60s / 后台 5 分钟），批量 ack 与 pace 节流；
- * - 协议 v3+ 双向保活：空闲 10 秒发 ping（等 5 秒），在途请求 2 秒提前 ping（等 3 秒），后台超 20 秒立即重连；
+ * - 协议 v3+ 双向保活：空闲 10 秒发 ping（等 5 秒），在途请求 2 秒提前 ping（等 3 秒），回前台超静默阈值先快速 ping 探测，后台保活开启时支持断线自动重连；
  * - 断线期间请求自动排队与恢复重发，支持五种连接状态枚举及扫码配对首连。
  */
 class RemoteChannel private constructor(
@@ -226,7 +226,7 @@ class RemoteChannel private constructor(
         val relayWaitingEarlyCompareMs: Long = 2_000L,
         /** Relay waiting-for-request-answer ping response timeout before hard disconnect (+6s; 9s total). */
         val relayWaitingAnswerMs: Long = 6_000L,
-        /** Host silence threshold (20s); returning to foreground past this closes the stale socket. */
+        /** Host silence threshold (20s); returning to foreground past this triggers an immediate fast ping probe. */
         val hostSilenceMs: Long = 20_000L,
         /** 在中继建连或收到新地址/区域后触发选路测速的延迟（3 秒）。 */
         val compareAfterMs: Long = 3_000L,
@@ -410,6 +410,7 @@ class RemoteChannel private constructor(
     private var runnerJob: Job? = null
     private var regionWatchJob: Job? = null
     private var foreground: Boolean = true
+    private var backgroundKeepAlive: Boolean = false
     private var stopped: Boolean = false
     private var ended: Boolean = false
     private var failures: Int = 0
@@ -594,7 +595,7 @@ class RemoteChannel private constructor(
                         lastWakeState = nextWakeState
                         if (positiveReadinessChange) {
                             synchronized(lock) {
-                                if (!stopped && !ended && session == null && foreground) {
+                                if (!stopped && !ended && session == null && shouldStayConnectedLocked()) {
                                     if (attempting) {
                                         regionUpdatedWhileAttempting = true
                                     } else {
@@ -767,22 +768,26 @@ class RemoteChannel private constructor(
                 failures = 0
                 p2pBackoff.reset()
                 val current = session
-                if (current != null && current.version >= KEEPALIVE_VERSION &&
-                    ((now - sentAtMs) >= timing.hostSilenceMs || (now - heardAtMs) >= timing.hostSilenceMs)
-                ) {
-                    // Away longer than the host silence threshold (including Doze sleep when backed
-                    // by SystemClock.elapsedRealtime): close the stale socket immediately to resume.
-                    current.transport.close()
-                } else {
-                    sendPaceLocked()
-                    if (current != null && current.version >= KEEPALIVE_VERSION &&
-                        (now - heardAtMs) >= timing.waitingQuietMs
-                    ) {
-                        // Probe immediately so half-open sockets after brief backgrounding fail fast.
-                        pingNowLocked()
+                if (current != null) {
+                    val silentSentMs = now - sentAtMs
+                    val silentHeardMs = now - heardAtMs
+                    val exceededHostSilence = current.version >= KEEPALIVE_VERSION &&
+                        (silentSentMs >= timing.hostSilenceMs || silentHeardMs >= timing.hostSilenceMs)
+                    val paceSent = sendPaceLocked()
+                    if (paceSent && session === current) {
+                        if (current.version >= KEEPALIVE_VERSION) {
+                            if (exceededHostSilence) {
+                                // Away past hostSilenceMs (including timer coalescing or Doze): probe with a
+                                // fresh fast ping so healthy live sockets stay intact while dead sockets fail fast.
+                                pingNowLocked(fast = true, forceFresh = true)
+                            } else if (silentHeardMs >= timing.waitingQuietMs) {
+                                // Probe immediately so half-open sockets after brief backgrounding fail fast.
+                                pingNowLocked(forceFresh = true)
+                            }
+                        }
+                        compareSoonLocked(0L)
+                        shouldJoinStandby = true
                     }
-                    compareSoonLocked(0L)
-                    shouldJoinStandby = true
                 }
                 if (quiet) showQuietDropLocked()
                 if (current == null && !stopped && !ended &&
@@ -798,6 +803,33 @@ class RemoteChannel private constructor(
             scope.launch { joinStandby() }
         }
     }
+
+    /**
+     * Enables or disables background auto-reconnect while an active session or keep-alive service
+     * keeps the link running in the background. When disabled in the background, [runLoop] parks
+     * cleanly after any drop instead of retrying.
+     */
+    fun setBackgroundKeepAlive(enabled: Boolean) {
+        synchronized(lock) {
+            if (backgroundKeepAlive == enabled) return
+            backgroundKeepAlive = enabled
+            if (stopped || ended) return
+            if (enabled) {
+                if (!foreground && session == null) {
+                    failures = 0
+                    if (_connectionState.value is ConnectionState.Failed || _connectionState.value is ConnectionState.Offline) {
+                        setStateLocked(ConnectionState.Reconnecting)
+                    }
+                    wakeLocked()
+                }
+            } else if (!foreground && session == null && !attempting) {
+                // Exit any pending background backoff sleep so runLoop parks cleanly without a timer.
+                wakeLocked()
+            }
+        }
+    }
+
+    private fun shouldStayConnectedLocked(): Boolean = foreground || backgroundKeepAlive
 
     /** 更新当前网络是否仅使用蜂窝移动网络（无 Wi-Fi / 以太网 / VPN）；仅更新状态，不触发切网探测。 */
     fun setCellularOnly(cellularOnly: Boolean) {
@@ -1145,12 +1177,12 @@ class RemoteChannel private constructor(
                 if (stopped) return
                 val move = movedTarget
                 movedTarget = null
-                LoopCheck(foreground, move, pairing, wakeGeneration)
+                LoopCheck(shouldStayConnectedLocked(), move, pairing, wakeGeneration)
             }
-            val isForeground = check.foreground
+            val keepConnected = check.keepConnected
             val move = check.move
             val currentPairing = check.pairing
-            if (!isForeground && move == null) {
+            if (!keepConnected && move == null) {
                 sleepInterruptible(
                     durationMs = null,
                     expectedWakeGen = check.wakeGen,
@@ -1487,7 +1519,7 @@ class RemoteChannel private constructor(
     }
 
     private data class LoopCheck(
-        val foreground: Boolean,
+        val keepConnected: Boolean,
         val move: PendingMove?,
         val pairing: PairingState?,
         val wakeGen: Long,
@@ -3824,7 +3856,16 @@ class RemoteChannel private constructor(
                 pingAnswerLimitMs = limit
                 pingEarlyCompareLimitMs = early
                 pingEarlyCompared = false
-                sendJsonLocked(pingMessage())
+                if (!sendJsonLocked(pingMessage())) {
+                    aliveDueMs = null
+                    pingedAtMs = null
+                    pingSentAtMs = null
+                    pingAnswerLimitMs = null
+                    pingEarlyCompareLimitMs = null
+                    pingEarlyCompared = false
+                    fastProbeActive = false
+                    return null
+                }
                 now + (early ?: limit)
             }
         }
@@ -3832,7 +3873,7 @@ class RemoteChannel private constructor(
         return next
     }
 
-    private fun pingNowLocked(fast: Boolean = false) {
+    private fun pingNowLocked(fast: Boolean = false, forceFresh: Boolean = false) {
         val active = session ?: return
         val now = nowMonotonicMs()
         if (fast) fastProbeActive = true
@@ -3846,31 +3887,45 @@ class RemoteChannel private constructor(
         val existing = pingedAtMs
         if (existing != null && heardAtMs < existing) {
             if ((now - existing) >= limit) {
-                active.transport.close()
-                aliveDueMs = null
-                pingAnswerLimitMs = null
-                pingEarlyCompareLimitMs = null
-                pingEarlyCompared = false
+                if (!forceFresh) {
+                    active.transport.close()
+                    aliveDueMs = null
+                    pingAnswerLimitMs = null
+                    pingEarlyCompareLimitMs = null
+                    pingEarlyCompared = false
+                    return
+                }
+                // Fall through to send a fresh probe when returning from possible background sleep
+                // so any buffered pong or fresh reply can confirm a healthy socket before closing.
+            } else {
+                if (fast) {
+                    pingAnswerLimitMs = limit
+                    pingEarlyCompareLimitMs = null
+                    val tightenedDue = minOf(now + limit, existing + limit)
+                    val currentDue = aliveDueMs
+                    if (currentDue == null || tightenedDue < currentDue) {
+                        scheduleAliveLocked(connectionId, tightenedDue)
+                    }
+                }
                 return
             }
-            if (fast) {
-                pingAnswerLimitMs = limit
-                pingEarlyCompareLimitMs = null
-                val tightenedDue = minOf(now + limit, existing + limit)
-                val currentDue = aliveDueMs
-                if (currentDue == null || tightenedDue < currentDue) {
-                    scheduleAliveLocked(connectionId, tightenedDue)
-                }
-            }
-            return
         }
         pingedAtMs = now
         pingSentAtMs = now
         pingAnswerLimitMs = limit
         pingEarlyCompareLimitMs = early
         pingEarlyCompared = false
-        sendJsonLocked(pingMessage())
-        scheduleAliveLocked(connectionId, now + (early ?: limit))
+        if (sendJsonLocked(pingMessage())) {
+            scheduleAliveLocked(connectionId, now + (early ?: limit))
+        } else {
+            aliveDueMs = null
+            pingedAtMs = null
+            pingSentAtMs = null
+            pingAnswerLimitMs = null
+            pingEarlyCompareLimitMs = null
+            pingEarlyCompared = false
+            fastProbeActive = false
+        }
     }
 
     private fun awaitsAnswerLocked(): Boolean =
@@ -3888,10 +3943,10 @@ class RemoteChannel private constructor(
         scheduleAliveLocked(connectionId, due)
     }
 
-    private fun sendPaceLocked() {
-        val active = session ?: return
-        if (active.version < RESUME_VERSION) return
-        sendJsonLocked(paceMessage(if (foreground) 0 else BACKGROUND_PACE_MS))
+    private fun sendPaceLocked(): Boolean {
+        val active = session ?: return false
+        if (active.version < RESUME_VERSION) return true
+        return sendJsonLocked(paceMessage(if (foreground) 0 else BACKGROUND_PACE_MS))
     }
 
     private fun resendingCallsLocked(lastReadByHost: Int): List<Int> {
@@ -4642,7 +4697,7 @@ class RemoteChannel private constructor(
         val skip = synchronized(lock) {
             if (stopped) return
             if (wakeGeneration != expectedWakeGen) return@synchronized true
-            if (requireBackground && (foreground || movedTarget != null)) return@synchronized true
+            if (requireBackground && (shouldStayConnectedLocked() || movedTarget != null)) return@synchronized true
             wakeSignal = signal
             false
         }
