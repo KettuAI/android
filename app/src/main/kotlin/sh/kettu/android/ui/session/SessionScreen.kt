@@ -160,12 +160,14 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.LinkTapDecision
 import sh.kettu.android.ui.common.LocalKettuHazeState
+import sh.kettu.android.ui.common.collectSessionProjectRoots
 import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.createRemoteMediaViewerImage
+import sh.kettu.android.ui.common.findProjectForPath
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuHazeSource
 import sh.kettu.android.ui.common.kettuPressScale
@@ -173,6 +175,7 @@ import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
 import sh.kettu.android.ui.common.rememberImeVisibleState
 import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.common.routeLinkTap
+import sh.kettu.android.ui.common.routeSessionFileTap
 import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.composer.ComposerTray
@@ -431,7 +434,14 @@ fun SessionScreen(
     val projectPath = summary?.projectPath ?: view?.projectPath ?: ""
     val isScratch = summary?.scratch == true
     val resolvedProject = remember(isScratch, projectPath, hostState.projects) {
-        if (isScratch) null else hostState.projects.firstOrNull { it.path == projectPath }
+        if (isScratch) null else findProjectForPath(hostState.projects, projectPath)
+    }
+    val sessionProjectRoots = remember(projectFolder, projectPath, resolvedProject) {
+        collectSessionProjectRoots(
+            projectFolder = projectFolder,
+            sessionProjectPath = projectPath,
+            project = resolvedProject,
+        )
     }
     val topBarSubtitle = resolveSessionTitleSubtitle(
         linkVisual = hostState.linkVisual,
@@ -861,21 +871,32 @@ fun SessionScreen(
         )
     }
 
-    // Routes tapped Markdown links: project files open in FileViewer, local images open in-app,
-    // out-of-project or invalid local paths show an in-app toast, and external links confirm first.
-    fun handleMarkdownLink(url: String, closeSideChat: Boolean = false) {
-        when (val decision = routeLinkTap(rawUrl = url, projectPath = projectFolder)) {
+    // Dispatches a validated link/file tap decision across all session project roots:
+    // project files open in FileViewer with their matched root, local/session media routes via
+    // media.read, out-of-project or invalid paths show an in-app toast, and external links confirm first.
+    fun dispatchLinkDecision(decision: LinkTapDecision, closeSideChat: Boolean = false) {
+        when (decision) {
             is LinkTapDecision.OpenProjectFile -> {
+                val targetProject = decision.projectPath ?: sessionProjectRoots.firstOrNull() ?: projectFolder
+                if (targetProject.isBlank()) {
+                    app.showToast(KettuStrings.t("Can't open this file link."))
+                    return
+                }
                 if (closeSideChat) {
                     showSideChat = false
                     sideChatInitialQuote = null
                 }
-                onNavigate(AppRoute.FileViewer(host.id, projectFolder, decision.relativePath, decision.line))
+                onNavigate(AppRoute.FileViewer(host.id, targetProject, decision.relativePath, decision.line))
             }
             is LinkTapDecision.OpenMediaImage -> {
+                val targetProject = decision.projectPath ?: sessionProjectRoots.firstOrNull() ?: projectFolder
+                if (targetProject.isBlank()) {
+                    app.showToast(KettuStrings.t("Media file is not accessible"))
+                    return
+                }
                 val viewerImage = createRemoteMediaViewerImage(
                     host = host,
-                    projectPath = projectFolder,
+                    projectPath = targetProject,
                     path = decision.path,
                     title = decision.title,
                     sessionId = sessionRef.sessionId,
@@ -883,12 +904,17 @@ fun SessionScreen(
                 viewingImages = listOf(viewerImage) to 0
             }
             is LinkTapDecision.OpenMediaFile -> {
+                val targetProject = decision.projectPath ?: sessionProjectRoots.firstOrNull() ?: projectFolder
+                if (targetProject.isBlank()) {
+                    app.showToast(KettuStrings.t("Media file is not accessible"))
+                    return
+                }
                 scope.launch {
                     app.showToast(KettuStrings.t("Downloading…"))
                     runCatching {
                         host.client.downloadMediaToDir(
                             cacheRoot = File(context.cacheDir, "remote-media"),
-                            projectPath = projectFolder,
+                            projectPath = targetProject,
                             path = decision.path,
                             sessionId = sessionRef.sessionId,
                         )
@@ -928,6 +954,24 @@ fun SessionScreen(
             }
             LinkTapDecision.Ignore -> Unit
         }
+    }
+
+    fun handleMarkdownLink(url: String, closeSideChat: Boolean = false) {
+        val decision = routeLinkTap(
+            rawUrl = url,
+            projectPath = projectFolder,
+            projectRoots = sessionProjectRoots,
+        )
+        dispatchLinkDecision(decision, closeSideChat = closeSideChat)
+    }
+
+    fun handleSessionFileOpen(rawPath: String, line: Int? = null) {
+        val decision = routeSessionFileTap(
+            rawPath = rawPath,
+            projectRoots = sessionProjectRoots,
+            line = line,
+        )
+        dispatchLinkDecision(decision)
     }
 
     // 子会话计数（用于在面板网格展示徽标）
@@ -1302,8 +1346,8 @@ fun SessionScreen(
                                     expandedTools = expandedTools,
                                     loadingToolIds = loadingToolIds,
                                     onFetchFullTool = ::fetchFullTool,
-                                    onOpenFile = { relPath, line ->
-                                        onNavigate(AppRoute.FileViewer(host.id, projectFolder, relPath, line))
+                                    onOpenFile = { rawPath, line ->
+                                        handleSessionFileOpen(rawPath, line)
                                     },
                                     onOpenImage = openImage,
                                     onUndoMemory = { memId ->
@@ -1326,6 +1370,7 @@ fun SessionScreen(
                                     toolStartMillis = { sessionModel.toolStartMillis(it) },
                                     toolDurationMillis = { sessionModel.toolDurationMillis(it) },
                                     disclosures = sessionModel.disclosures,
+                                    projectRoots = sessionProjectRoots,
                                 )
                             }
 
@@ -1337,9 +1382,10 @@ fun SessionScreen(
                                     expandedTools = expandedTools,
                                     loadingToolIds = loadingToolIds,
                                     onFetchFullTool = ::fetchFullTool,
-                                    onOpenFile = { relPath, line ->
-                                        onNavigate(AppRoute.FileViewer(host.id, projectFolder, relPath, line))
+                                    onOpenFile = { rawPath, line ->
+                                        handleSessionFileOpen(rawPath, line)
                                     },
+                                    projectRoots = sessionProjectRoots,
                                 )
                             }
 
@@ -1393,13 +1439,7 @@ fun SessionScreen(
                                                 host = host,
                                                 highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
                                                 onOpenFile = { path ->
-                                                    onNavigate(
-                                                        AppRoute.FileViewer(
-                                                            host.id,
-                                                            projectFolder,
-                                                            relativeToProject(path, projectFolder),
-                                                        ),
-                                                    )
+                                                    handleSessionFileOpen(path)
                                                 },
                                                 onOpenImage = openImage,
                                                 onLinkClick = { url -> handleMarkdownLink(url) },
@@ -1426,13 +1466,7 @@ fun SessionScreen(
                                             sessionModel.runShellCommand(command, notifyAgent)
                                         },
                                         onOpenFile = { path ->
-                                            onNavigate(
-                                                AppRoute.FileViewer(
-                                                    host.id,
-                                                    projectFolder,
-                                                    relativeToProject(path, projectFolder),
-                                                ),
-                                            )
+                                            handleSessionFileOpen(path)
                                         },
                                         onOpenImage = openImage,
                                         onAddAnnotation = { quote, note ->
@@ -1581,6 +1615,7 @@ fun SessionScreen(
                                         onNavigate = onNavigate,
                                         onOpenUrl = { url -> pendingExternalUrl = url },
                                         onToast = { app.showToast(it) },
+                                        projectRoots = sessionProjectRoots,
                                     )
 
                                     is ThreadEntry.PluginDenial -> PluginDenialCard(entry.entry)
