@@ -221,7 +221,8 @@ object LiveUpdateMarkdown {
  * - Sticky lead selection when >= 2 sessions are active to prevent thrashing on streaming updates.
  * - Per-host [NotificationChoices] (muted, permission, turnEnded, errors, details, host-level off)
  *   and global Lock Screen redaction.
- * - Foreground suppression when the active session is currently visible on screen.
+ * - Foreground suppression for transient DONE / ERROR cards when the session is currently visible
+ *   on screen, while keeping active WAITING / RUNNING counts aligned with Overview and iOS.
  * - Filtering out [SessionOrigin.SUBAGENT], missing, archived, and prepared sessions.
  * - Single-celebration completed-Todo suppression across subsequent turns.
  * - Strict turn-isolated reply summaries and bounded transient TTL / swipe dismissal.
@@ -587,11 +588,9 @@ class LiveUpdateReducer {
                 transient = null
             }
 
-            // Foreground suppression: skip presenting sessions the user is actively viewing on screen.
-            if (appInForeground && session.isShowingInForeground) {
-                continue
-            }
-
+            // Keep active WAITING / RUNNING sessions counted even while viewed in foreground so the
+            // Live Update shade matches Overview and iOS; foreground suppression applies only to
+            // transient DONE / ERROR celebrations.
             activeDeadlines[session.key] = activeDeadlineMs
             if (isWaitingEligible) {
                 waitingList.add(session)
