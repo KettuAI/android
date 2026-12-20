@@ -91,7 +91,9 @@ import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.files.GitStatusBadge
 import sh.kettu.android.ui.files.highlightSingleLine
+import sh.kettu.android.ui.main.RegisterTabletWorkbenchHeader
 import sh.kettu.android.ui.main.SecondaryTopBar
+import sh.kettu.android.ui.main.TabletWorkbenchHeaderAction
 import sh.kettu.kit.client.currentPullRequest
 import sh.kettu.kit.client.fileDiff
 import sh.kettu.kit.client.gitBranches
@@ -166,6 +168,7 @@ fun ChangesPanelScreen(
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     sessionRef: SessionRef? = null,
+    embedded: Boolean = false,
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -345,34 +348,50 @@ fun ChangesPanelScreen(
         sessionRef?.let { ref -> host.sessionSummary(ref.sessionId)?.worktree?.branch }
     }
 
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = projectName,
+        actions = listOf(
+            TabletWorkbenchHeaderAction(
+                id = "changes_refresh",
+                icon = KettuIcon.Refresh,
+                contentDescription = KettuStrings.t("Refresh"),
+                loading = loading && currentStatus != null,
+                onClick = { scope.launch { loadAll(silent = false) } },
+            ),
+        ),
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
             .navigationBarsPadding(),
     ) {
-        SecondaryTopBar(
-            title = KettuStrings.t("Changes"),
-            subtitle = projectName,
-            onBack = onBack,
-            trailing = {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape)
-                        .clickable { scope.launch { loadAll(silent = false) } },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (loading && currentStatus != null) {
-                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
-                    } else {
-                        KettuIconView(icon = KettuIcon.Refresh, size = 16.dp, tint = colors.ink)
+        if (!embedded) {
+            SecondaryTopBar(
+                title = KettuStrings.t("Changes"),
+                subtitle = projectName,
+                onBack = onBack,
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, CircleShape)
+                            .clickable { scope.launch { loadAll(silent = false) } },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (loading && currentStatus != null) {
+                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                        } else {
+                            KettuIconView(icon = KettuIcon.Refresh, size = 16.dp, tint = colors.ink)
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {

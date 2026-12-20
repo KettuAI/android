@@ -44,6 +44,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.main.RegisterTabletWorkbenchHeader
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.model.ArtifactKind
@@ -113,6 +114,11 @@ fun SessionWorkbenchArtifactsPane(
     val projectName = remember(projectPath) {
         host.state.value.projectName(projectPath).ifBlank { host.state.value.name }
     }
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = projectName.takeIf { it.isNotBlank() },
+    )
 
     Column(
         modifier = Modifier

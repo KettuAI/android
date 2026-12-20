@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.main
+import sh.kettu.android.ui.common.consumeTopSafeInsets
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
@@ -43,10 +44,13 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,10 +93,12 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotPanelSection
+import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.kettuShadow
+import sh.kettu.kit.model.PluginPanelId
 
 // ============================================================================
 // Adaptive Tablet Width Thresholds & Layout Geometry
@@ -277,6 +283,7 @@ sealed interface TabletColumn3Context {
         val hostId: String,
         val botId: String,
         val name: String? = null,
+        val hostName: String? = null,
     ) : TabletColumn3Context
 
     data object Overview : TabletColumn3Context
@@ -302,8 +309,15 @@ class TabletWorkbenchState {
     /** Whether Column 1 slide-over drawer is open in [TabletLayoutMode.Medium] mode. */
     var sidebarOpenMedium: Boolean by mutableStateOf(false)
 
-    /** Active tool page open inside Column 3 (`null` renders the Workbench tile grid). */
+    /** Active built-in tool page open inside Column 3 (`null` renders the Workbench tile grid unless [selectedPluginPanel] is set). */
     var selectedPanel: SessionPanelKind? by mutableStateOf(null)
+
+    /** Active declarative plugin panel open inside Column 3 (`null` unless a plugin tile is drilled in). */
+    var selectedPluginPanel: PluginPanelId? by mutableStateOf(null)
+
+    /** Whether any built-in or plugin tool panel is currently drilled in inside Column 3. */
+    val hasSelectedPanel: Boolean
+        get() = selectedPanel != null || selectedPluginPanel != null
 
     /** Whether the Swarm panel is expanded across Column 2+3 on tablets (`>= 700dp` wide mode). */
     var isSwarmMaximized: Boolean by mutableStateOf(false)
@@ -386,7 +400,16 @@ class TabletWorkbenchState {
         if (panel != null) {
             if (panel != SessionPanelKind.Swarm) isSwarmMaximized = false
             selectedPanel = panel
+            selectedPluginPanel = null
         }
+        isOpen = true
+    }
+
+    /** Opens Column 3 and drills directly into a plugin [panelId]. */
+    fun openPluginPanel(panelId: PluginPanelId) {
+        selectedPanel = null
+        selectedPluginPanel = panelId
+        isSwarmMaximized = false
         isOpen = true
     }
 
@@ -396,9 +419,10 @@ class TabletWorkbenchState {
         isSwarmMaximized = false
     }
 
-    /** Navigates back from an open Workbench tool panel to the 3-column Workbench grid. */
+    /** Navigates back from an open Workbench tool or plugin panel to the 3-column Workbench grid. */
     fun backToGrid() {
         selectedPanel = null
+        selectedPluginPanel = null
         isSwarmMaximized = false
     }
 
@@ -439,6 +463,7 @@ class TabletWorkbenchState {
         if (next is TabletColumn3Context.None) {
             isOpen = false
             selectedPanel = null
+            selectedPluginPanel = null
             isSwarmMaximized = false
             overviewDetail = null
             return
@@ -449,6 +474,7 @@ class TabletWorkbenchState {
         when (next) {
             is TabletColumn3Context.Session -> {
                 selectedPanel = null
+                selectedPluginPanel = null
                 isSwarmMaximized = false
             }
             is TabletColumn3Context.Bot -> selectedBotTab = BotPanelSection.Tasks
@@ -489,6 +515,204 @@ val LocalTabletSidebarDocked = staticCompositionLocalOf { false }
 
 /** Whether the active Column 2 detail route has a previous route to return to on docked tablets. */
 val LocalTabletDetailHasBack = staticCompositionLocalOf { false }
+
+/**
+ * Maximum number of panel-contributed icon actions rendered in [TabletWorkbenchHeader]'s trailing
+ * slot before the Column 3 close toggle, keeping the 360–402dp header uncrowded.
+ */
+internal const val TABLET_WORKBENCH_HEADER_MAX_ACTIONS = 2
+
+/**
+ * Declarative icon button contributed by an embedded Column 3 panel into [TabletWorkbenchHeader].
+ *
+ * When [menuContent] is provided, it is composed inside the same anchor [Box] as the icon button
+ * so Material 3 `DropdownMenu` anchors directly beneath the button in the outer header.
+ */
+data class TabletWorkbenchHeaderAction(
+    val id: String,
+    val icon: KettuIcon,
+    val contentDescription: String,
+    val enabled: Boolean = true,
+    val loading: Boolean = false,
+    val onClick: () -> Unit,
+    val menuContent: (@Composable () -> Unit)? = null,
+)
+
+/**
+ * Declarative header metadata and trailing actions contributed by an active embedded Column 3
+ * screen into [TabletWorkbenchHeader] via [LocalTabletWorkbenchHeaderSlot].
+ */
+data class TabletWorkbenchHeaderContribution(
+    val ownerKey: Any,
+    val title: String? = null,
+    val subtitle: String? = null,
+    val onBackOverride: (() -> Unit)? = null,
+    val actions: List<TabletWorkbenchHeaderAction> = emptyList(),
+)
+
+/**
+ * Single-owner state bridge between embedded Column 3 screens and the outer
+ * [TabletWorkbenchHeader]. Clears are owner-key guarded so an outgoing panel's `onDispose`
+ * never clobbers an incoming panel's contribution during same-frame switches.
+ */
+@Stable
+class TabletWorkbenchHeaderSlot {
+    var contribution: TabletWorkbenchHeaderContribution? by mutableStateOf(null)
+        private set
+
+    fun publish(value: TabletWorkbenchHeaderContribution) {
+        if (contribution != value) {
+            contribution = value
+        }
+    }
+
+    fun clear(ownerKey: Any) {
+        if (contribution?.ownerKey == ownerKey) {
+            contribution = null
+        }
+    }
+}
+
+/**
+ * Provided by [TabletWorkbenchColumn] so embedded screens register their title/subtitle/actions
+ * into the single outer [TabletWorkbenchHeader] instead of rendering a duplicate inner top bar.
+ */
+val LocalTabletWorkbenchHeaderSlot = compositionLocalOf<TabletWorkbenchHeaderSlot?> { null }
+
+/**
+ * Declaratively publishes header metadata and trailing icon actions (capped at
+ * [TABLET_WORKBENCH_HEADER_MAX_ACTIONS]) for an embedded Column 3 screen.
+ * Safe no-op when [enabled] is `false` or when rendered standalone outside [TabletWorkbenchColumn].
+ */
+@Composable
+fun RegisterTabletWorkbenchHeader(
+    enabled: Boolean,
+    title: String? = null,
+    subtitle: String? = null,
+    onBackOverride: (() -> Unit)? = null,
+    actions: List<TabletWorkbenchHeaderAction> = emptyList(),
+) {
+    val slot = LocalTabletWorkbenchHeaderSlot.current ?: return
+    val ownerKey = remember { Any() }
+
+    if (enabled) {
+        val contribution = TabletWorkbenchHeaderContribution(
+            ownerKey = ownerKey,
+            title = title,
+            subtitle = subtitle,
+            onBackOverride = onBackOverride,
+            actions = actions.take(TABLET_WORKBENCH_HEADER_MAX_ACTIONS),
+        )
+        SideEffect {
+            slot.publish(contribution)
+        }
+    } else {
+        SideEffect {
+            slot.clear(ownerKey)
+        }
+    }
+
+    DisposableEffect(slot, ownerKey) {
+        onDispose {
+            slot.clear(ownerKey)
+        }
+    }
+}
+
+/** Pure presentation model resolved for [TabletWorkbenchHeader] (unit-tested on JVM). */
+internal data class TabletWorkbenchHeaderModel(
+    val title: String,
+    val subtitle: String?,
+    val showBackButton: Boolean,
+    val acceptsContribution: Boolean,
+    val showSwarmExpand: Boolean,
+    val visibleActions: List<TabletWorkbenchHeaderAction>,
+)
+
+/**
+ * Resolves the single-layer [TabletWorkbenchHeader] presentation model from Column 3 context,
+ * panel drill-in state, and any active embedded panel [contribution], capping panel actions at
+ * [maxActions] and ignoring stale contributions on non-contributing states (such as the grid).
+ */
+internal fun resolveTabletWorkbenchHeaderModel(
+    context: TabletColumn3Context,
+    selectedPanel: SessionPanelKind?,
+    selectedPluginPanel: PluginPanelId?,
+    hasOverviewDetail: Boolean,
+    floating: Boolean,
+    contribution: TabletWorkbenchHeaderContribution?,
+    workbenchLabel: String = KettuStrings.t("Workbench"),
+    botFallbackLabel: String = KettuStrings.t("Bot"),
+    detailsLabel: String = KettuStrings.t("Details"),
+    panelTitleResolver: (SessionPanelKind) -> String = { it.workbenchTitle() },
+    maxActions: Int = TABLET_WORKBENCH_HEADER_MAX_ACTIONS,
+): TabletWorkbenchHeaderModel {
+    val actionLimit = maxActions.coerceAtLeast(0)
+    return when (context) {
+        is TabletColumn3Context.Session -> when {
+            selectedPanel != null -> TabletWorkbenchHeaderModel(
+                title = contribution?.title?.takeIf { it.isNotBlank() } ?: panelTitleResolver(selectedPanel),
+                subtitle = contribution?.subtitle?.takeIf { it.isNotBlank() },
+                showBackButton = true,
+                acceptsContribution = true,
+                showSwarmExpand = !floating && selectedPanel == SessionPanelKind.Swarm,
+                visibleActions = contribution?.actions.orEmpty().take(actionLimit),
+            )
+            selectedPluginPanel != null -> TabletWorkbenchHeaderModel(
+                title = contribution?.title?.takeIf { it.isNotBlank() } ?: selectedPluginPanel.viewId,
+                subtitle = contribution?.subtitle?.takeIf { it.isNotBlank() },
+                showBackButton = true,
+                acceptsContribution = true,
+                showSwarmExpand = false,
+                visibleActions = contribution?.actions.orEmpty().take(actionLimit),
+            )
+            else -> TabletWorkbenchHeaderModel(
+                title = workbenchLabel,
+                subtitle = context.title?.takeIf { it.isNotBlank() },
+                showBackButton = false,
+                acceptsContribution = false,
+                showSwarmExpand = false,
+                visibleActions = emptyList(),
+            )
+        }
+        is TabletColumn3Context.Bot -> TabletWorkbenchHeaderModel(
+            title = context.name?.takeIf { it.isNotBlank() } ?: botFallbackLabel,
+            subtitle = contribution?.subtitle?.takeIf { it.isNotBlank() }
+                ?: context.hostName?.takeIf { it.isNotBlank() },
+            showBackButton = false,
+            acceptsContribution = true,
+            showSwarmExpand = false,
+            visibleActions = contribution?.actions.orEmpty().take(actionLimit),
+        )
+        TabletColumn3Context.Overview -> if (hasOverviewDetail) {
+            TabletWorkbenchHeaderModel(
+                title = contribution?.title?.takeIf { it.isNotBlank() } ?: detailsLabel,
+                subtitle = contribution?.subtitle?.takeIf { it.isNotBlank() },
+                showBackButton = false,
+                acceptsContribution = true,
+                showSwarmExpand = false,
+                visibleActions = contribution?.actions.orEmpty().take(actionLimit),
+            )
+        } else {
+            TabletWorkbenchHeaderModel(
+                title = detailsLabel,
+                subtitle = null,
+                showBackButton = false,
+                acceptsContribution = false,
+                showSwarmExpand = false,
+                visibleActions = emptyList(),
+            )
+        }
+        TabletColumn3Context.None -> TabletWorkbenchHeaderModel(
+            title = workbenchLabel,
+            subtitle = null,
+            showBackButton = false,
+            acceptsContribution = false,
+            showSwarmExpand = false,
+            visibleActions = emptyList(),
+        )
+    }
+}
 
 // ============================================================================
 // Adaptive Single-Sidebar Tablet Shell (2-Col / 3-Col / Slide-Over Drawer)
@@ -534,6 +758,7 @@ fun TabletAdaptiveShell(
     emptyDetailContent: (@Composable () -> Unit)? = null,
     workbenchGridContent: (@Composable (SessionRef, (SessionPanelKind) -> Unit) -> Unit)? = null,
     workbenchPanelContent: (@Composable (SessionRef, SessionPanelKind) -> Unit)? = null,
+    workbenchPluginPanelContent: (@Composable (SessionRef, PluginPanelId) -> Unit)? = null,
     botColumnContent: (@Composable (hostId: String, botId: String, tab: BotPanelSection) -> Unit)? = null,
     overviewDetailContent: (@Composable (TabletOverviewSelection) -> Unit)? = null,
 ) {
@@ -722,6 +947,7 @@ fun TabletAdaptiveShell(
                                 onSessionInfo = onSessionInfo,
                                 workbenchGridContent = workbenchGridContent,
                                 workbenchPanelContent = workbenchPanelContent,
+                                workbenchPluginPanelContent = workbenchPluginPanelContent,
                                 botColumnContent = botColumnContent,
                                 overviewDetailContent = overviewDetailContent,
                                 modifier = if (swarmMaximized) {
@@ -777,6 +1003,7 @@ fun TabletAdaptiveShell(
                             onSessionInfo = onSessionInfo,
                             workbenchGridContent = workbenchGridContent,
                             workbenchPanelContent = workbenchPanelContent,
+                            workbenchPluginPanelContent = workbenchPluginPanelContent,
                             botColumnContent = botColumnContent,
                             overviewDetailContent = overviewDetailContent,
                             modifier = Modifier
@@ -1186,10 +1413,12 @@ fun TabletWorkbenchColumn(
     onSessionInfo: (() -> Unit)? = null,
     workbenchGridContent: (@Composable (SessionRef, (SessionPanelKind) -> Unit) -> Unit)? = null,
     workbenchPanelContent: (@Composable (SessionRef, SessionPanelKind) -> Unit)? = null,
+    workbenchPluginPanelContent: (@Composable (SessionRef, PluginPanelId) -> Unit)? = null,
     botColumnContent: (@Composable (hostId: String, botId: String, tab: BotPanelSection) -> Unit)? = null,
     overviewDetailContent: (@Composable (TabletOverviewSelection) -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val headerSlot = remember { TabletWorkbenchHeaderSlot() }
     val cardShape = RoundedCornerShape(if (floating) 24.dp else 0.dp)
     val containerMod = modifier
         .then(if (floating) Modifier.kettuShadow(elevation = 18.dp, shape = cardShape) else Modifier)
@@ -1197,82 +1426,114 @@ fun TabletWorkbenchColumn(
         .background(colors.desk)
         .then(if (floating) Modifier.border(0.5.dp, colors.line, cardShape) else Modifier)
 
-    Column(modifier = containerMod) {
-        TabletWorkbenchHeader(
-            context = context,
-            state = state,
-            floating = floating,
-        )
-        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            when (context) {
-                is TabletColumn3Context.Session -> {
-                    val panel = state.selectedPanel
-                    if (panel != null) {
-                        if (workbenchPanelContent != null) {
-                            workbenchPanelContent(context.ref, panel)
+    // Shield Column 3 from Column 1/Column 2 sidebar chrome locals (matching TabletSidebarColumn),
+    // and expose the declarative header slot so embedded panels never render a second top bar.
+    CompositionLocalProvider(
+        LocalTabletSidebarToggle provides null,
+        LocalTabletSidebarOpen provides false,
+        LocalTabletSidebarDocked provides false,
+        LocalTabletDetailHasBack provides false,
+        LocalTabletWorkbenchHeaderSlot provides headerSlot,
+    ) {
+        Column(modifier = containerMod) {
+            TabletWorkbenchHeader(
+                context = context,
+                state = state,
+                floating = floating,
+                headerSlot = headerSlot,
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+            // TabletWorkbenchHeader (or the floating card wrapper) solely owns the top safe inset;
+            // mark top statusBars + displayCutout consumed so nested screens never stack a second gap.
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .consumeTopSafeInsets(),
+            ) {
+                when (context) {
+                    is TabletColumn3Context.Session -> {
+                        val panel = state.selectedPanel
+                        val pluginPanel = state.selectedPluginPanel
+                        if (panel != null) {
+                            key(context.ref, panel) {
+                                if (workbenchPanelContent != null) {
+                                    workbenchPanelContent(context.ref, panel)
+                                } else {
+                                    TabletColumnPlaceholder(
+                                        icon = panel.workbenchIcon(),
+                                        text = panel.workbenchTitle(),
+                                    )
+                                }
+                            }
+                        } else if (pluginPanel != null) {
+                            key(context.ref, pluginPanel) {
+                                if (workbenchPluginPanelContent != null) {
+                                    workbenchPluginPanelContent(context.ref, pluginPanel)
+                                } else {
+                                    TabletColumnPlaceholder(
+                                        icon = KettuIcon.Apps,
+                                        text = pluginPanel.viewId,
+                                    )
+                                }
+                            }
+                        } else if (workbenchGridContent != null) {
+                            workbenchGridContent(context.ref, onOpenPanel)
                         } else {
-                            TabletColumnPlaceholder(
-                                icon = panel.workbenchIcon(),
-                                text = panel.workbenchTitle(),
+                            DefaultTabletWorkbenchGrid(
+                                waitingRequestCount = context.waitingRequestCount,
+                                onOpenPanel = onOpenPanel,
+                                onSideChat = onSideChat,
+                                onOutline = onOutline,
+                                onFindInSession = onFindInSession,
+                                onSessionInfo = onSessionInfo,
                             )
                         }
-                    } else if (workbenchGridContent != null) {
-                        workbenchGridContent(context.ref, onOpenPanel)
-                    } else {
-                        DefaultTabletWorkbenchGrid(
-                            waitingRequestCount = context.waitingRequestCount,
-                            onOpenPanel = onOpenPanel,
-                            onSideChat = onSideChat,
-                            onOutline = onOutline,
-                            onFindInSession = onFindInSession,
-                            onSessionInfo = onSessionInfo,
-                        )
                     }
-                }
-                is TabletColumn3Context.Bot -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        TabletBotTabStrip(
-                            selected = state.selectedBotTab,
-                            onSelect = { state.selectedBotTab = it },
-                        )
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                        ) {
-                            if (botColumnContent != null) {
-                                botColumnContent(context.hostId, context.botId, state.selectedBotTab)
-                            } else {
-                                TabletColumnPlaceholder(
-                                    icon = KettuIcon.Bot,
-                                    text = KettuStrings.t("Bot unavailable"),
-                                )
+                    is TabletColumn3Context.Bot -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            TabletBotTabStrip(
+                                selected = state.selectedBotTab,
+                                onSelect = { state.selectedBotTab = it },
+                            )
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                            ) {
+                                if (botColumnContent != null) {
+                                    key(context.hostId, context.botId) {
+                                        botColumnContent(context.hostId, context.botId, state.selectedBotTab)
+                                    }
+                                } else {
+                                    TabletColumnPlaceholder(
+                                        icon = KettuIcon.Bot,
+                                        text = KettuStrings.t("Bot unavailable"),
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                TabletColumn3Context.Overview -> {
-                    val detail = state.overviewDetail
-                    if (detail != null && overviewDetailContent != null) {
-                        overviewDetailContent(detail)
-                    } else {
+                    TabletColumn3Context.Overview -> {
+                        val detail = state.overviewDetail
+                        if (detail != null && overviewDetailContent != null) {
+                            key(detail) {
+                                overviewDetailContent(detail)
+                            }
+                        } else {
+                            TabletColumnPlaceholder(
+                                icon = KettuIcon.Overview,
+                                text = KettuStrings.t("Select an item to inspect"),
+                            )
+                        }
+                    }
+                    TabletColumn3Context.None -> {
                         TabletColumnPlaceholder(
-                            icon = KettuIcon.Overview,
-                            text = KettuStrings.t("Select an item to inspect"),
+                            icon = KettuIcon.Panel,
+                            text = KettuStrings.t("Open a session to use Workbench"),
                         )
                     }
-                }
-                TabletColumn3Context.None -> {
-                    TabletColumnPlaceholder(
-                        icon = KettuIcon.Panel,
-                        text = KettuStrings.t("Open a session to use Workbench"),
-                    )
                 }
             }
         }
@@ -1284,113 +1545,122 @@ private fun TabletWorkbenchHeader(
     context: TabletColumn3Context,
     state: TabletWorkbenchState,
     floating: Boolean,
+    headerSlot: TabletWorkbenchHeaderSlot,
 ) {
     val colors = Palette.colors
+    val contribution = headerSlot.contribution
+    val headerModel = resolveTabletWorkbenchHeaderModel(
+        context = context,
+        selectedPanel = state.selectedPanel,
+        selectedPluginPanel = state.selectedPluginPanel,
+        hasOverviewDetail = state.overviewDetail != null,
+        floating = floating,
+        contribution = contribution,
+    )
+    val activeContribution = if (headerModel.acceptsContribution) contribution else null
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
             .then(if (floating) Modifier else Modifier.topSafeInsetPadding())
             .height(52.dp)
-            .padding(horizontal = 14.dp),
+            .padding(
+                start = if (headerModel.showBackButton) 8.dp else 14.dp,
+                end = 10.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        when (context) {
-            is TabletColumn3Context.Session -> {
-                val panel = state.selectedPanel
-                if (panel != null) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { state.backToGrid() }
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        KettuIconView(icon = KettuIcon.ChevronLeft, size = 15.dp, tint = colors.control)
-                        Text(
-                            text = KettuStrings.t("Workbench"),
-                            style = KettuType.buttonSmall,
-                            color = colors.control,
-                        )
+        if (headerModel.showBackButton) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = KettuStrings.t("Back")
                     }
-                    Text(
-                        text = panel.workbenchTitle(),
-                        style = KettuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        Text(
-                            text = KettuStrings.t("Workbench"),
-                            style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.ink,
-                            maxLines = 1,
-                        )
-                        if (!context.title.isNullOrBlank()) {
-                            Text(
-                                text = context.title,
-                                style = KettuType.facts.copy(fontSize = 12.sp),
-                                color = colors.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    .clickable {
+                        val backOverride = activeContribution?.onBackOverride
+                        if (backOverride != null) {
+                            backOverride()
+                        } else {
+                            state.backToGrid()
                         }
-                    }
-                }
-            }
-            is TabletColumn3Context.Bot -> {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    Text(
-                        text = context.name?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Bot"),
-                        style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = state.selectedBotTab.localizedTitle(),
-                        style = KettuType.facts.copy(fontSize = 12.sp),
-                        color = colors.ink3,
-                        maxLines = 1,
-                    )
-                }
-            }
-            TabletColumn3Context.Overview -> {
-                Text(
-                    text = KettuStrings.t("Details"),
-                    style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            TabletColumn3Context.None -> {
-                Text(
-                    text = KettuStrings.t("Workbench"),
-                    style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f),
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = KettuIcon.Back,
+                    size = 18.dp,
+                    tint = colors.ink,
                 )
             }
         }
 
-        if (!floating && context is TabletColumn3Context.Session && state.selectedPanel == SessionPanelKind.Swarm) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = headerModel.title,
+                style = KettuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!headerModel.subtitle.isNullOrBlank()) {
+                Text(
+                    text = headerModel.subtitle,
+                    style = KettuType.facts.copy(fontSize = 12.sp),
+                    color = colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        headerModel.visibleActions.forEach { action ->
+            key(action.id) {
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = action.contentDescription
+                            }
+                            .clickable(enabled = action.enabled, onClick = action.onClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (action.loading) {
+                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                        } else {
+                            KettuIconView(
+                                icon = action.icon,
+                                size = 18.dp,
+                                tint = if (action.enabled) colors.ink2 else colors.faint,
+                            )
+                        }
+                    }
+                    action.menuContent?.invoke()
+                }
+            }
+        }
+
+        if (headerModel.showSwarmExpand) {
+            val expandLabel = if (state.isSwarmMaximized) KettuStrings.t("Collapse") else KettuStrings.t("Expand")
             Box(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (state.isSwarmMaximized) colors.selected else Color.Transparent)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = expandLabel
+                    }
                     .clickable { state.toggleSwarmMaximized() },
                 contentAlignment = Alignment.Center,
             ) {
