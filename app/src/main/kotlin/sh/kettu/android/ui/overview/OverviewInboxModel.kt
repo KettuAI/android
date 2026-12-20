@@ -760,6 +760,7 @@ internal data class OverviewLiveJob(
     val state: OverviewLiveJobState,
     val canStop: Boolean,
     val canResume: Boolean,
+    val taskBranch: String? = null,
 )
 
 /** Projects all currently running / waiting / paused jobs across scoped hosts for Panorama & queue footer. */
@@ -852,6 +853,7 @@ internal fun buildOverviewLiveJobs(
                     state = jobState,
                     canStop = jobState == OverviewLiveJobState.Running,
                     canResume = false,
+                    taskBranch = task.branch?.takeIf { it.isNotBlank() },
                 ),
             )
         }
