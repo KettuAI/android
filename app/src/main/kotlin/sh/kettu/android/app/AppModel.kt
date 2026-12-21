@@ -502,6 +502,7 @@ class AppModel(val context: Context) {
             ?.split('\n')
             ?.filter { it.isNotBlank() }
             .orEmpty()
+        val savedOwnRelays = ownRelayDiscoveryStore.summaries()
         return AppUiState(
             phase = if (welcomeDone) AppPhase.Main else AppPhase.Welcome,
             hostFilter = savedComputerFilter,
@@ -532,8 +533,8 @@ class AppModel(val context: Context) {
             localMode = prefs.getBoolean("localMode", false),
             relayEnabled = prefs.getBoolean("relayEnabled", true),
             preferredRelay = loadNormalizedOfficialPreference(),
-            ownRelayDiscovery = ownRelayDiscoveryStore.summary(),
-            ownRelayDiscoveries = ownRelayDiscoveryStore.summaries(),
+            ownRelayDiscovery = savedOwnRelays.firstOrNull(),
+            ownRelayDiscoveries = savedOwnRelays,
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean(KEY_SHOW_TAB_BAR_LABELS, false),
@@ -708,10 +709,26 @@ class AppModel(val context: Context) {
     private fun observeAccountAndHosts() {
         val initialRegionsReady = CompletableDeferred<Unit>()
         scope.launch {
-            var lastAccountId: String? = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+            var lastSettledAccountId: String? = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+            var initialized = false
             account.status.collect { status ->
+                val transition = PreSignInLocalState.evaluateAccountTransition(status, lastSettledAccountId)
+                if (transition.ignoreTransitional) {
+                    if (!initialized) {
+                        applyRegionsActive()
+                        initialRegionsReady.complete(Unit)
+                        rebuildVisibleHosts()
+                        initialized = true
+                    }
+                    return@collect
+                }
                 val signedIn = status is AccountStatus.SignedIn
-                val newAccountId = (status as? AccountStatus.SignedIn)?.account?.profile?.id
+                if (transition.refreshLocalStateOnSignIn) {
+                    // Preserve or adopt local pre-sign-in device name and refresh saved self-hosted
+                    // relay discovery entries before syncing client metadata to the account.
+                    ensurePreSignInDeviceNamePreserved()
+                    refreshOwnRelayDiscoveries()
+                }
                 if (signedIn && _state.value.localMode) {
                     prefs.edit().putBoolean("localMode", false).apply()
                     _state.update { it.copy(localMode = false) }
@@ -725,19 +742,18 @@ class AppModel(val context: Context) {
                 applyRegionsActive()
                 initialRegionsReady.complete(Unit)
                 rebuildVisibleHosts()
-                // Disconnect remaining channels from official Kettu relays on sign-out while
-                // leaving direct LAN and owner-hosted relay sessions intact.
-                if (!signedIn) {
-                    hostModels.values.toList().forEach { it.remote?.relayChanged() }
-                } else if (newAccountId != lastAccountId) {
-                    // Retry offline/failed hosts immediately once the user signs in or switches accounts.
-                    hostModels.values.toList().forEach { it.remote?.retry() }
+                // Notify surviving channels of settled account transitions: drops official Kettu
+                // relay sessions on sign-out/account switch while leaving direct LAN and self-hosted
+                // relay sessions intact, and wakes disconnected hosts to dial with the new account.
+                if (transition.notifyAccountChanged) {
+                    hostModels.values.toList().forEach { it.remote?.accountChanged() }
                 }
-                // 应用启动恢复登录态、完成登录或切换账号后，按快照去重同步本机最新客户端元数据。
+                // Sync device metadata (preserving custom local device name) after launch/sign-in/switch.
                 if (signedIn) {
                     scope.launch { account.syncClientMetadata() }
                 }
-                lastAccountId = newAccountId
+                lastSettledAccountId = transition.nextSettledAccountId
+                initialized = true
             }
         }
         scope.launch {
@@ -798,7 +814,7 @@ class AppModel(val context: Context) {
                 val adopted = pendingAdoptedChannels.remove(known.id)
                 val ch = adopted ?: RemoteChannel(
                     host = known,
-                    client = clientInfo,
+                    clientProvider = { clientInfo },
                     deviceKey = { deviceKeyStore.key() },
                     store = knownHostStore,
                     relay = buildRelayAccess(),
@@ -1345,12 +1361,69 @@ class AppModel(val context: Context) {
     }
 
     fun setChosenDeviceName(name: String?) {
-        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
-        prefs.edit().putString("chosenDeviceName", trimmed).apply()
+        val trimmed = name?.let { sh.kettu.kit.remote.normalizedDeviceName(it) }
+        prefs.edit().apply {
+            if (trimmed != null) {
+                putString("chosenDeviceName", trimmed)
+                putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+            } else {
+                remove("chosenDeviceName")
+                putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, true)
+            }
+        }.commit()
         _state.update { it.copy(chosenDeviceName = trimmed) }
         if (account.status.value is AccountStatus.SignedIn) {
             scope.launch { account.syncClientMetadata() }
         }
+    }
+
+    /**
+     * Adopts a custom device name chosen on a paired computer (e.g. post-pairing sheet or device
+     * rename) into `chosenDeviceName` when no global device name has been set yet, so first sign-in
+     * retains the user's chosen phone name.
+     */
+    fun adoptDeviceNameIfUnset(name: String?) {
+        val adopted = PreSignInLocalState.resolveAdoptedDeviceName(
+            currentChosen = _state.value.chosenDeviceName,
+            renamedTo = name,
+            defaultModel = Build.MODEL,
+        ) ?: return
+        setChosenDeviceName(adopted)
+    }
+
+    /**
+     * Preserves any existing `chosenDeviceName`, or adopts an unambiguous custom device name from
+     * anonymous (`accountId == null`) paired hosts when unset and not explicitly reset.
+     */
+    private fun ensurePreSignInDeviceNamePreserved() {
+        val existing = prefs.getString("chosenDeviceName", null)
+        val explicitlyReset = prefs.getBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+        val resolved = PreSignInLocalState.inferDeviceNameForSignIn(
+            chosenDeviceName = existing,
+            explicitlyReset = explicitlyReset,
+            hosts = knownHostStore.hosts,
+            defaultModel = Build.MODEL,
+        )
+        if (resolved != null && existing != resolved) {
+            prefs.edit()
+                .putString("chosenDeviceName", resolved)
+                .putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+                .commit()
+            _state.update { it.copy(chosenDeviceName = resolved) }
+        } else if (existing != null && _state.value.chosenDeviceName != existing) {
+            _state.update { it.copy(chosenDeviceName = existing) }
+        }
+    }
+
+    /** Sets or clears a paired computer's device-local custom alias (`KnownHost.displayName`). */
+    fun setHostDisplayName(hostId: String, alias: String?) {
+        val host = hostModels[hostId]
+        if (host != null) {
+            host.updateLocalDisplayName(alias)
+        } else {
+            knownHostStore.setDisplayName(hostId, alias)
+        }
+        syncWidgetsAndLiveNotifications()
     }
 
     /** Persists whether plan limit percentages and rings show Used or Left across app and widgets. */
@@ -1684,6 +1757,8 @@ class AppModel(val context: Context) {
 
     /** 通过系统 Chrome Custom Tabs 发起 Kettu 账号 OAuth PKCE 登录。 */
     suspend fun signInWithBrowser(activityContext: Context): AccountStatus {
+        // Ensure any local pre-sign-in phone name is persisted before constructing the OAuth sign-in URL.
+        ensurePreSignInDeviceNamePreserved()
         return account.signIn { authUrl ->
             oauthResumeCancelJob?.cancel()
             val deferred = CompletableDeferred<String>()
@@ -2056,7 +2131,7 @@ class AppModel(val context: Context) {
         val ch = RemoteChannel(
             pairingCode = parsed,
             device = pairingDevice,
-            client = clientInfo,
+            clientProvider = { clientInfo },
             deviceKey = { deviceKeyStore.key() },
             store = knownHostStore,
             relay = buildRelayAccess(),
@@ -2101,7 +2176,16 @@ class AppModel(val context: Context) {
                     -> Unit
                 }
             }
-            val finalPaired = ch.host
+            val existingStored = knownHostStore.find(ch.host.id)
+            val finalPaired = if (existingStored != null) {
+                ch.host.preservingLocalStateFrom(
+                    existing = existingStored,
+                    preserveExistingOwnRelays = ch.welcomeState.value?.relay == null,
+                    mainOrigin = regions.main,
+                )
+            } else {
+                ch.host
+            }
             // 若该电脑此前已配对（重新配对），用新配对通道替换旧 HostModel
             val existing = hostModels[finalPaired.id]
             if (existing != null && existing.channel !== ch) {
@@ -2193,8 +2277,7 @@ class AppModel(val context: Context) {
     fun saveOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
         val result = ownRelayDiscoveryStore.save(rawLink)
         if (result is SaveOwnRelayDiscoveryResult.Saved) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
         }
         return result
     }
@@ -2203,8 +2286,7 @@ class AppModel(val context: Context) {
     fun addOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
         val result = ownRelayDiscoveryStore.addOrUpdate(rawLink)
         if (result is SaveOwnRelayDiscoveryResult.Saved) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
         }
         return result
     }
@@ -2212,8 +2294,22 @@ class AppModel(val context: Context) {
     /** Removes a single saved self-hosted relay discovery entry by ID or URL. */
     fun removeOwnRelayDiscovery(idOrUrl: String) {
         if (ownRelayDiscoveryStore.remove(idOrUrl)) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
+        }
+    }
+
+    /**
+     * Reloads saved self-hosted relay discovery summaries from secure storage, leaving existing
+     * in-memory summaries intact if AndroidKeyStore experiences a transient read error.
+     */
+    fun refreshOwnRelayDiscoveries() {
+        val fresh = ownRelayDiscoveryStore.summariesOrNull() ?: return
+        _state.update { cur ->
+            if (cur.ownRelayDiscoveries == fresh && cur.ownRelayDiscovery == fresh.firstOrNull()) {
+                cur
+            } else {
+                cur.copy(ownRelayDiscovery = fresh.firstOrNull(), ownRelayDiscoveries = fresh)
+            }
         }
     }
 
@@ -2317,6 +2413,7 @@ class AppModel(val context: Context) {
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
         pairingRequests.expire()
+        refreshOwnRelayDiscoveries()
         syncOwnRelays()
         val regionsForegroundJob = scope.launch { regions.setForeground(true) }
         // 若当前挂有活跃流体云卡片或跟踪中的运行会话，回到前台强制拉取增量列表以立即核销已结束任务
@@ -2999,6 +3096,7 @@ class AppModel(val context: Context) {
     companion object {
         const val DEMO_HOST_ID = "demo-local-host"
         private const val ONBOARDING_STEPS = "onboardingSteps"
+        private const val KEY_CHOSEN_DEVICE_NAME_RESET = "chosenDeviceNameExplicitlyReset"
         private const val KEY_COMPUTER_FILTER = "computerFilter"
         private const val KEY_HOME_BOT_ORDER = "homeBotOrder"
         private const val KEY_HOME_FOLDS = "homeFolds"

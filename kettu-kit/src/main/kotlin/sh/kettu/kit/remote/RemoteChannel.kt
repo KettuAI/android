@@ -141,7 +141,7 @@ sealed class ChannelMessage {
 class RemoteChannel private constructor(
     initialHost: KnownHost,
     initialPairing: PairingState?,
-    private val client: ClientInfo,
+    private val clientProvider: () -> ClientInfo,
     private val deviceKey: () -> NoiseKeyPair,
     private val store: KnownHostStore?,
     private val relay: RelayAccess?,
@@ -253,6 +253,7 @@ class RemoteChannel private constructor(
         var version: Int = 1,
         var features: Set<String> = emptySet(),
         val handshakeMs: Long? = null,
+        val sentAccount: String? = null,
     ) {
         val directAddress: DirectAddress?
             get() = (reach as? HostReach.Direct)?.address
@@ -415,6 +416,7 @@ class RemoteChannel private constructor(
     private var ended: Boolean = false
     private var failures: Int = 0
     private var session: ActiveSession? = null
+    private var sentAccount: String? = null
     private var connectionId: Int = 0
     private var nextWireId: Int = 1
     private var nextStreamId: UInt = 1U
@@ -498,7 +500,7 @@ class RemoteChannel private constructor(
     private var activePeer: PeerOffer? = null
     private val p2pBackoff = P2pBackoff()
 
-    /** 连接已知主机的构造函数。 */
+    /** 连接已知主机的构造函数（静态客户端信息快照）。 */
     constructor(
         host: KnownHost,
         client: ClientInfo,
@@ -513,7 +515,33 @@ class RemoteChannel private constructor(
     ) : this(
         initialHost = host,
         initialPairing = null,
-        client = client,
+        clientProvider = { client },
+        deviceKey = deviceKey,
+        store = store,
+        relay = relay,
+        timing = timing,
+        nowMonotonicMs = nowMonotonicMs,
+        nowWallMs = nowWallMs,
+        peers = peers,
+        connect = connect,
+    )
+
+    /** Connects to a known host using a live [clientProvider] so `hello.account` tracks sign-in/switch changes. */
+    constructor(
+        host: KnownHost,
+        clientProvider: () -> ClientInfo,
+        deviceKey: () -> NoiseKeyPair,
+        store: KnownHostStore? = null,
+        relay: RelayAccess? = null,
+        timing: Timing = Timing(),
+        nowMonotonicMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        nowWallMs: () -> Long = System::currentTimeMillis,
+        peers: P2PPeerSystem? = null,
+        connect: suspend (DirectAddress) -> Transport = { TcpTransport.connect(it) },
+    ) : this(
+        initialHost = host,
+        initialPairing = null,
+        clientProvider = clientProvider,
         deviceKey = deviceKey,
         store = store,
         relay = relay,
@@ -550,7 +578,44 @@ class RemoteChannel private constructor(
             addresses = pairingCode.addresses,
             relay = pairingCode.relay,
         ),
-        client = client,
+        clientProvider = { client },
+        deviceKey = deviceKey,
+        store = store,
+        relay = relay,
+        timing = timing,
+        nowMonotonicMs = nowMonotonicMs,
+        nowWallMs = nowWallMs,
+        peers = peers,
+        connect = connect,
+    )
+
+    /** Pairing constructor accepting a live [clientProvider] so the adopted channel tracks future account changes. */
+    constructor(
+        pairingCode: PairingCode,
+        device: PairingDevice,
+        clientProvider: () -> ClientInfo,
+        deviceKey: () -> NoiseKeyPair,
+        store: KnownHostStore? = null,
+        relay: RelayAccess? = null,
+        timing: Timing = Timing(),
+        nowMonotonicMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        nowWallMs: () -> Long = System::currentTimeMillis,
+        peers: P2PPeerSystem? = null,
+        connect: suspend (DirectAddress) -> Transport = { TcpTransport.connect(it) },
+    ) : this(
+        initialHost = KnownHost(
+            name = "",
+            publicKey = pairingCode.hostKey,
+            addresses = pairingCode.addresses,
+            relay = pairingCode.relay,
+        ),
+        initialPairing = PairingState(
+            secret = pairingCode.secret,
+            device = device,
+            addresses = pairingCode.addresses,
+            relay = pairingCode.relay,
+        ),
+        clientProvider = clientProvider,
         deviceKey = deviceKey,
         store = store,
         relay = relay,
@@ -1028,6 +1093,96 @@ class RemoteChannel private constructor(
     }
 
     /**
+     * Handles Kettu account sign-in, sign-out, or account switch:
+     * - Drops official Kettu relay sessions/standbys whenever signed out or switched to another account;
+     * - Leaves direct LAN and self-hosted own-relay sessions undisturbed when the host is compatible
+     *   with the active account (`accountId == null` or matches the signed-in account);
+     * - Closes sessions belonging to another account immediately;
+     * - Wakes disconnected or recoverable `OTHER_ACCOUNT`-ended channels so they reconnect immediately
+     *   with the updated `hello.account`.
+     */
+    fun accountChanged() {
+        var closeAsideConn: AsideConnection? = null
+        var closeStandbyConn: AsideConnection? = null
+        var closeSessionTransport: Transport? = null
+        var rejoinStandby = false
+        synchronized(lock) {
+            if (stopped) return
+            val signedIn = clientProvider().account
+            val signedInNow = relay?.isSignedIn() ?: (signedIn != null)
+            val hostBelongsElsewhere = _host.accountId != null && _host.accountId != signedIn
+            val activeAccount = session?.sentAccount ?: sentAccount
+            val mustDropOfficial = !signedInNow || signedIn != activeAccount
+            var closedOfficialStandby = false
+            if (mustDropOfficial) {
+                if (onKettuRelay(aside?.reach)) {
+                    closeAsideConn = aside
+                    aside = null
+                }
+                if (onKettuRelay(standby?.reach)) {
+                    closeStandbyConn = standby
+                    standby = null
+                    closedOfficialStandby = true
+                }
+            }
+            val currentSession = session
+            if (currentSession != null) {
+                if (hostBelongsElsewhere || (mustDropOfficial && onKettuRelay(currentSession.reach))) {
+                    closeSessionTransport = currentSession.transport
+                } else if (closedOfficialStandby && standby == null && !currentSession.reach.isRelay) {
+                    rejoinStandby = true
+                }
+            } else {
+                times.clearFailures()
+                clearRegionCooldownsBeforeAttempt = true
+                if (ended) {
+                    if (pairing == null && !_host.wasRemoved && lastClosingReason?.forgetsDevice != true && !hostBelongsElsewhere) {
+                        ended = false
+                        lastClosingReason = null
+                        missedProblem = null
+                        missedFailure = null
+                        failures = 0
+                        setStateLocked(ConnectionState.Connecting)
+                        if (runnerJob?.isActive != true) {
+                            runnerJob = scope.launch { runLoop() }
+                        }
+                        wakeLocked()
+                    }
+                } else {
+                    failures = 0
+                    missedFailure = null
+                    if (!hostBelongsElsewhere &&
+                        (_connectionState.value is ConnectionState.Failed || _connectionState.value is ConnectionState.Offline)
+                    ) {
+                        setStateLocked(ConnectionState.Reconnecting)
+                    }
+                    interruptAttemptLocked()
+                    wakeLocked()
+                }
+            }
+        }
+        closeAsideConn?.close()
+        closeStandbyConn?.close()
+        closeSessionTransport?.close()
+        if (rejoinStandby) {
+            scope.launch { joinStandby() }
+        }
+    }
+
+    /** Updates and persists this host's device-local [KnownHost.displayName] alias (pass null/blank to clear). */
+    fun setDisplayName(displayName: String?) {
+        val normalized = KnownHost.normalizeHostDisplayName(displayName)
+        val updated = synchronized(lock) {
+            if (_host.displayName == normalized) return
+            _host = _host.copy(displayName = normalized)
+            _hostState.value = _host
+            keepLocked()
+            _host
+        }
+        emitMessage(ChannelMessage.Host(updated))
+    }
+
+    /**
      * Immediately wakes backoff or interrupts a stalled pre-handshake attempt to redial now.
      * Also restarts the loop after recoverable non-forgetting closures (e.g. UPDATE_HOST,
      * OTHER_ACCOUNT, INVALID) when the user explicitly taps Retry.
@@ -1245,8 +1400,17 @@ class RemoteChannel private constructor(
                     val welcome = result.welcome
                     var shouldJoinStandby = false
                     var asidesToClose: List<AsideConnection> = emptyList()
+                    var dropStaleWelcome = false
                     val stoppedNow = synchronized(lock) {
                         if (stopped) return@synchronized true
+                        val currentAccount = clientProvider().account
+                        val signedInNow = relay?.isSignedIn() != false
+                        val staleOfficial = pairing == null && onKettuRelay(active.reach) &&
+                            (!signedInNow || active.sentAccount != currentAccount)
+                        if (staleOfficial) {
+                            dropStaleWelcome = true
+                            return@synchronized false
+                        }
                         failures = 0
                         active.version = welcome.version
                         active.features = welcome.features
@@ -1268,6 +1432,7 @@ class RemoteChannel private constructor(
                             times.sample(active.reach.pathKey, active.handshakeMs.toDouble())
                         }
                         session = active
+                        sentAccount = active.sentAccount
                         connectionId += 1
                         sentAtMs = nowMonotonicMs()
                         missedProblem = null
@@ -1311,6 +1476,10 @@ class RemoteChannel private constructor(
                     if (stoppedNow) {
                         active.transport.close()
                         return
+                    }
+                    if (dropStaleWelcome) {
+                        active.transport.close()
+                        continue
                     }
                     scope.launch { sendPreference() }
                     if (shouldJoinStandby) {
@@ -1627,8 +1796,9 @@ class RemoteChannel private constructor(
                     (opened.reach as? HostReach.Relay)?.let { joinedRelayOrigin.set(it.origin) }
                     try {
                         val channel = NoiseChannel(opened.ciphers)
+                        val clientSnapshot = clientProvider()
                         val hello = helloMessage(
-                            client = client,
+                            client = clientSnapshot,
                             pairing = pairingDev,
                             resume = resume,
                             regions = hasRegions,
@@ -1656,6 +1826,7 @@ class RemoteChannel private constructor(
                                             channel = channel,
                                             reach = opened.reach,
                                             handshakeMs = opened.rttMs,
+                                            sentAccount = clientSnapshot.account,
                                         ),
                                         welcome,
                                     )
@@ -3118,9 +3289,14 @@ class RemoteChannel private constructor(
                     endMovingLocked()
                     false
                 } else {
-                    val (newChannel, welcome) = greeted
+                    val (newChannel, welcome, greetedAccount) = greeted
                     movedTarget = PendingMove(
-                        session = ActiveSession(transport = target.transport, channel = newChannel, reach = target.reach),
+                        session = ActiveSession(
+                            transport = target.transport,
+                            channel = newChannel,
+                            reach = target.reach,
+                            sentAccount = greetedAccount,
+                        ),
                         welcome = welcome,
                         resume = resume,
                     )
@@ -3260,8 +3436,14 @@ class RemoteChannel private constructor(
         } else {
             currentReach
         }
+        val promotedAccount = synchronized(lock) { session?.sentAccount ?: sentAccount }
         return PendingMove(
-            session = ActiveSession(transport = transport, channel = welcomed.first, reach = promotedReach),
+            session = ActiveSession(
+                transport = transport,
+                channel = welcomed.first,
+                reach = promotedReach,
+                sentAccount = promotedAccount,
+            ),
             welcome = welcomed.second,
             resume = resume,
         )
@@ -3323,8 +3505,9 @@ class RemoteChannel private constructor(
                         return@synchronized
                     }
                     val ch = NoiseChannel(opened.ciphers)
+                    val clientSnapshot = clientProvider()
                     val hello = helloMessage(
-                        client = client,
+                        client = clientSnapshot,
                         resume = ResumeRequest(token, receivedCount),
                         regions = relay?.regions != null,
                         standby = StandbyRequest.JOIN,
@@ -3413,11 +3596,12 @@ class RemoteChannel private constructor(
         regions: Boolean,
         standby: StandbyRequest?,
         limitMs: Long,
-    ): Pair<NoiseChannel, Welcome>? {
+    ): Triple<NoiseChannel, Welcome, String?>? {
         val channel = NoiseChannel(ciphers)
+        val clientSnapshot = clientProvider()
         try {
             val hello = helloMessage(
-                client = client,
+                client = clientSnapshot,
                 resume = resume,
                 regions = regions,
                 standby = standby,
@@ -3432,7 +3616,8 @@ class RemoteChannel private constructor(
         } catch (_: Throwable) {
             return null
         }
-        return awaitWelcome(transport, channel, limitMs)
+        val welcomed = awaitWelcome(transport, channel, limitMs) ?: return null
+        return Triple(welcomed.first, welcomed.second, clientSnapshot.account)
     }
 
     private suspend fun awaitWelcome(
@@ -4507,7 +4692,7 @@ class RemoteChannel private constructor(
             }
             DataLaneContext(
                 host = _host,
-                client = client,
+                client = clientProvider(),
                 deviceKey = deviceKey,
                 addresses = filterDirectAddresses(_host.addresses, cellularOnly),
                 connect = connect,
@@ -4697,8 +4882,23 @@ class RemoteChannel private constructor(
     }
 
     private fun rememberWelcomeLocked(welcome: Welcome, reach: HostReach) {
-        val relayFromWelcome = welcome.relay ?: pairing?.relay
-        val lastRelay = if (reach is HostReach.Relay) reach.origin else _host.lastRelay
+        val existingStored = if (pairing != null) store?.find(_host.id) else null
+        val baseHost = existingStored ?: _host
+        val mainOrigin = relay?.main ?: Relay.MAIN
+        val isOfficial: (String) -> Boolean = { origin ->
+            val norm = Relay.origin(origin) ?: origin
+            isOfficialOrigin(norm, mainOrigin)
+        }
+        val relayFromWelcome = resolveWelcomeRelay(
+            welcomeRelay = welcome.relay,
+            pairingRelay = pairing?.relay,
+            existingRelay = baseHost.relay,
+            reach = reach,
+            mainOrigin = mainOrigin,
+            isOfficialOrigin = isOfficial,
+            onKettuRelay = onKettuRelay(reach),
+        )
+        val lastRelay = if (reach is HostReach.Relay) reach.origin else baseHost.lastRelay
         val addresses = if (welcome.addresses.isEmpty()) pairing?.addresses ?: emptyList() else welcome.addresses
         val direct = (reach as? HostReach.Direct)?.address
         val mergedAddresses = addresses.toMutableList()
@@ -4707,18 +4907,26 @@ class RemoteChannel private constructor(
         }
         _host = _host.copy(
             name = welcome.name,
+            displayName = KnownHost.normalizeHostDisplayName(_host.displayName)
+                ?: KnownHost.normalizeHostDisplayName(baseHost.displayName),
             platform = welcome.platform,
             version = welcome.hostVersion,
-            deviceName = welcome.deviceName ?: _host.deviceName,
+            deviceName = welcome.deviceName ?: baseHost.deviceName,
             wasRemoved = false,
             relay = relayFromWelcome,
             lastRelay = lastRelay,
             addresses = mergedAddresses,
+            signingKey = _host.signingKey ?: baseHost.signingKey,
             // Protocol 4+ welcomes carry the host's active cloud account and omit it when signed out.
             accountId = if (welcome.version >= PROTOCOL_VERSION) {
                 welcome.account
             } else {
-                welcome.account ?: _host.accountId
+                welcome.account ?: baseHost.accountId
+            },
+            relayRoutePreference = if (_host.relayRoutePreference != HostRelayPreference.FOLLOW) {
+                _host.relayRoutePreference
+            } else {
+                baseHost.relayRoutePreference
             },
         )
         _hostState.value = _host
@@ -4958,6 +5166,67 @@ class RemoteChannel private constructor(
 
         internal fun parseHostError(error: JsonElement?): HostRpcException =
             HostRpcException.fromHostError(error, fallbackMessage = "主机返回了格式无效的错误")
+
+        /**
+         * Resolves the stored [HostRelay] after receiving a host `welcome`:
+         * - When `welcome.relay` is omitted during a relay connection (or pairing), keeps the prior
+         *   relay (and merges prior self-hosted endpoints into a pairing fallback) instead of wiping it;
+         * - When connected over a self-hosted relay (`!onKettuRelay`), ensures the active self-hosted
+         *   relay endpoint (including its verified SPKI pin) is retained even if `welcome.relay` omits it;
+         * - When connected directly (`HostReach.Direct`, not pairing) and `welcome.relay == null`,
+         *   honors the host's transition to direct-only mode (`null`).
+         */
+        internal fun resolveWelcomeRelay(
+            welcomeRelay: HostRelay?,
+            pairingRelay: HostRelay?,
+            existingRelay: HostRelay?,
+            reach: HostReach,
+            mainOrigin: String = Relay.MAIN,
+            isOfficialOrigin: (String) -> Boolean = { Relay.isTrusted(it, mainOrigin) },
+            onKettuRelay: Boolean = reach is HostReach.Relay && isOfficialOrigin(reach.origin),
+        ): HostRelay? {
+            val base = when {
+                welcomeRelay != null -> welcomeRelay
+                pairingRelay != null -> KnownHost.mergeOwnRelays(
+                    incoming = pairingRelay,
+                    existing = existingRelay,
+                    mainOrigin = mainOrigin,
+                    isOfficialOrigin = isOfficialOrigin,
+                )
+                reach is HostReach.Relay -> existingRelay
+                else -> null
+            } ?: return null
+
+            if (reach !is HostReach.Relay || onKettuRelay) return base
+
+            val activeOrigin = Relay.origin(reach.origin) ?: reach.origin
+            val pairingPin = pairingRelay
+                ?.ownEndpoints(mainOrigin, isOfficialOrigin)
+                ?.firstOrNull { (Relay.origin(it.url) ?: it.url) == activeOrigin }
+                ?.pin
+            val existingPin = existingRelay
+                ?.ownEndpoints(mainOrigin, isOfficialOrigin)
+                ?.firstOrNull { (Relay.origin(it.url) ?: it.url) == activeOrigin }
+                ?.pin
+            val activePin = pairingPin ?: existingPin
+            val currentOwns = base.ownEndpoints(mainOrigin, isOfficialOrigin)
+            val existingIdx = currentOwns.indexOfFirst { (Relay.origin(it.url) ?: it.url) == activeOrigin }
+            val updatedOwns = if (existingIdx >= 0) {
+                val cur = currentOwns[existingIdx]
+                if (cur.pin != null || activePin == null) {
+                    return base
+                }
+                currentOwns.toMutableList().apply {
+                    this[existingIdx] = cur.copy(pin = activePin)
+                }
+            } else {
+                currentOwns + OwnRelayEndpoint(url = activeOrigin, pin = activePin)
+            }
+            return base.copy(
+                own = updatedOwns.firstOrNull(),
+                owns = updatedOwns.takeIf { it.isNotEmpty() },
+            )
+        }
 
         private fun parseStreamId(elem: JsonElement?): UInt? {
             val value = elem.primOrNull()?.takeIf { !it.isString }?.longOrNull ?: return null

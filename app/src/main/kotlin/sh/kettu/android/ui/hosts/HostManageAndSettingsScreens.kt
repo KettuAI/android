@@ -1972,7 +1972,7 @@ private fun HostRemoteAccessPage(
             status = st
             settings = cfg
             details = det
-            hostNameDraft = cfg.remote.name ?: st.hostName
+            hostNameDraft = host.currentKnownHost.displayName ?: cfg.remote.name ?: st.hostName
             if (det?.remoteDataControl == true) {
                 forwards = runCatching { host.client.forwardsStatus() }.getOrNull()
                 inbox = runCatching { host.client.inboxStatus() }.getOrNull()
@@ -2048,7 +2048,9 @@ private fun HostRemoteAccessPage(
             relayMeasureSupported = details?.relayMeasure != false,
         )
     }
-    val displayHostName = status?.hostName?.takeIf { it.isNotBlank() } ?: hostUi.name
+    val displayHostName = host.currentKnownHost.displayName?.takeIf { it.isNotBlank() }
+        ?: status?.hostName?.takeIf { it.isNotBlank() }
+        ?: hostUi.name
 
     Column(
         modifier = Modifier
@@ -2176,7 +2178,11 @@ private fun HostRemoteAccessPage(
                                     text = KettuStrings.t("Save"),
                                     compact = true,
                                     enabled = !busy && hostNameDraft.trim().isNotEmpty(),
-                                    onClick = { updateSettings(HostSettingsPatch().hostName(hostNameDraft.trim())) },
+                                    onClick = {
+                                        val next = hostNameDraft.trim()
+                                        app.setHostDisplayName(host.id, next)
+                                        updateSettings(HostSettingsPatch().hostName(next))
+                                    },
                                 )
                             }
                         }
@@ -2986,6 +2992,7 @@ private fun HostRemoteAccessPage(
                 selectedDevice = null
                 scope.launch { reload() }
             },
+            onRenamedThisDevice = { newName -> app.adoptDeviceNameIfUnset(newName) },
         )
     }
 }
@@ -3175,6 +3182,7 @@ private fun PairedDeviceSheet(
     thisDeviceId: String?,
     onDismiss: () -> Unit,
     onMutated: () -> Unit,
+    onRenamedThisDevice: (String) -> Unit = {},
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -3241,8 +3249,14 @@ private fun PairedDeviceSheet(
                         busy = true
                         error = null
                         scope.launch {
-                            runCatching { host.client.renameDevice(device.id, nameDraft.trim()) }
-                                .onSuccess { onMutated() }
+                            val trimmed = nameDraft.trim()
+                            runCatching { host.client.renameDevice(device.id, trimmed) }
+                                .onSuccess {
+                                    if (thisDeviceId != null && device.id == thisDeviceId) {
+                                        onRenamedThisDevice(trimmed)
+                                    }
+                                    onMutated()
+                                }
                                 .onFailure { error = it.message }
                             busy = false
                         }

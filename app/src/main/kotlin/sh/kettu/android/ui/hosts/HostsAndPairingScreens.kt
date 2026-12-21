@@ -1194,7 +1194,7 @@ fun HostsListScreen(
                                                     tint = colors.ink3,
                                                 )
                                                 Text(
-                                                    text = hiddenHost.name,
+                                                    text = hiddenHost.effectiveName,
                                                     style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
                                                     color = colors.ink2,
                                                     maxLines = 1,
@@ -3742,7 +3742,7 @@ internal fun PairedHostSuccessSheet(
             }
 
             Text(
-                text = KettuStrings.tf("%@ is added", host.name),
+                text = KettuStrings.tf("%@ is added", host.effectiveName),
                 style = KettuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 textAlign = TextAlign.Center,
@@ -3772,7 +3772,7 @@ internal fun PairedHostSuccessSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = host.name,
+                                text = host.effectiveName,
                                 style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.ink,
                                 maxLines = 1,
@@ -3804,8 +3804,8 @@ internal fun PairedHostSuccessSheet(
                     "%@ This %@ can access %@. %@ does not gain access to this %@.",
                     KettuStrings.t("One-way connection:"),
                     deviceWord,
-                    host.name,
-                    host.name,
+                    host.effectiveName,
+                    host.effectiveName,
                     deviceWord,
                 ),
                 icon = KettuIcon.ShieldCheck,
@@ -3828,7 +3828,7 @@ internal fun PairedHostSuccessSheet(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = KettuStrings.tf("How %@ sees this %@", host.name, deviceWord),
+                        text = KettuStrings.tf("How %@ sees this %@", host.effectiveName, deviceWord),
                         style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink2,
                     )
@@ -3852,6 +3852,7 @@ internal fun PairedHostSuccessSheet(
                         savingName = true
                         sheetScope.launch {
                             runCatching { hostModel.client.renameDevice(deviceId, trimmed) }
+                                .onSuccess { hostModel.adoptLocalDeviceNameIfUnset(trimmed) }
                             savingName = false
                             onDone()
                         }

@@ -278,7 +278,6 @@ fun HostDashboardScreen(
                         DropdownMenuItem(
                             text = { Text(KettuStrings.t("Rename…"), color = colors.ink) },
                             leadingIcon = { KettuIconView(icon = KettuIcon.Edit, size = 18.dp, tint = colors.ink2) },
-                            enabled = online,
                             onClick = {
                                 showOverflowMenu = false
                                 renameDraft = hostUi.name
@@ -1085,13 +1084,16 @@ fun HostDashboardScreen(
                     onClick = {
                         val next = renameDraft.trim()
                         showRenameDialog = false
+                        // Always persist the local alias so custom host names survive reconnects,
+                        // re-pairing, and account sign-in even if remote.name is unset on the host.
+                        app.setHostDisplayName(host.id, next)
                         scope.launch {
-                            runCatching {
-                                host.client.updateHostSettings(HostSettingsPatch().hostName(next))
-                                app.showToast(KettuStrings.t("Renamed"))
-                            }.onFailure { err ->
-                                app.showToast(err.message ?: KettuStrings.t("Couldn't rename"))
+                            if (online) {
+                                runCatching {
+                                    host.client.updateHostSettings(HostSettingsPatch().hostName(next))
+                                }
                             }
+                            app.showToast(KettuStrings.t("Renamed"))
                         }
                     },
                 ) { Text(KettuStrings.t("Save"), color = colors.control) }
