@@ -1905,6 +1905,7 @@ fun HostProjectsScreen(
                                     ProjectIconMark(
                                         icon = project.icon,
                                         size = 19.dp,
+                                        imageSize = 26.dp,
                                         defaultTint = colors.folder,
                                         iconDefaultTint = colors.iconInk,
                                         isRepository = project.isRepository,
@@ -2294,6 +2295,7 @@ fun ProjectDetailScreen(
                             ProjectIconMark(
                                 icon = project.icon,
                                 size = 22.dp,
+                                imageSize = 30.dp,
                                 defaultTint = colors.folder,
                                 iconDefaultTint = colors.iconInk,
                                 isRepository = project.isRepository,

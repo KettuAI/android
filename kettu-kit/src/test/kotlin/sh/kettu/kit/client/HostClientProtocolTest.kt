@@ -652,6 +652,14 @@ class HostClientProtocolTest {
         assertEquals(JsonNull, channel.lastRequest?.params?.get("icon"))
         assertNull(reset.icon)
 
+        val imageIcon = ProjectIcon.Image(
+            value = "0123456789abcdef.png",
+            dataUrl = "data:image/png;base64,iVBORw0KGgo=",
+        )
+        val setImage = client.updateProjectIcon("/work/app", imageIcon)
+        assertEquals(imageIcon.toWireJson(), channel.lastRequest?.params?.get("icon"))
+        assertEquals(imageIcon, setImage.icon)
+
         client.updateProject(path = "/work/app", name = FieldPatch.Set("Renamed"))
         assertFalse(channel.lastRequest?.params?.containsKey("icon") == true)
         assertEquals("Renamed", channel.lastRequest?.params?.str("name"))
