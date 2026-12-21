@@ -524,4 +524,73 @@ class TurnSpinnerOwnershipTest {
         assertFalse(owner.showsWorkingFooter())
         assertEquals(1, countRenderedTurnSpinners(items, owner))
     }
+
+    // ------------------------------------------------------------------------
+    // 7. Working footer transition hysteresis across rapid inter-step handoffs
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `fresh turn start shows working footer immediately without delay`() {
+        assertFalse(
+            shouldDelayWorkingFooterTransition(
+                previousOwner = TurnSpinnerOwner.None,
+                nextOwner = TurnSpinnerOwner.WorkingFooter,
+                writingStalled = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `stall yield shows working footer immediately without additional delay`() {
+        assertFalse(
+            shouldDelayWorkingFooterTransition(
+                previousOwner = TurnSpinnerOwner.AgentReply("a1"),
+                nextOwner = TurnSpinnerOwner.WorkingFooter,
+                writingStalled = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `transient handoff from active work step or streaming reply delays working footer mount`() {
+        assertTrue(
+            shouldDelayWorkingFooterTransition(
+                previousOwner = TurnSpinnerOwner.WorkGroupStep(groupId = "g1", stepEntryId = "t1"),
+                nextOwner = TurnSpinnerOwner.WorkingFooter,
+                writingStalled = false,
+            ),
+        )
+        assertTrue(
+            shouldDelayWorkingFooterTransition(
+                previousOwner = TurnSpinnerOwner.AgentReply("a1"),
+                nextOwner = TurnSpinnerOwner.WorkingFooter,
+                writingStalled = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `exiting working footer to inline owner or none is always immediate`() {
+        assertFalse(
+            shouldDelayWorkingFooterTransition(
+                previousOwner = TurnSpinnerOwner.WorkingFooter,
+                nextOwner = TurnSpinnerOwner.WorkGroupStep(groupId = "g1", stepEntryId = "t1"),
+                writingStalled = false,
+            ),
+        )
+        assertFalse(
+            shouldDelayWorkingFooterTransition(
+                previousOwner = TurnSpinnerOwner.WorkingFooter,
+                nextOwner = TurnSpinnerOwner.AgentReply("a1"),
+                writingStalled = false,
+            ),
+        )
+        assertFalse(
+            shouldDelayWorkingFooterTransition(
+                previousOwner = TurnSpinnerOwner.WorkingFooter,
+                nextOwner = TurnSpinnerOwner.None,
+                writingStalled = false,
+            ),
+        )
+    }
 }

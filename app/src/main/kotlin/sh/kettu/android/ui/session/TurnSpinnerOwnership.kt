@@ -1,5 +1,11 @@
 package sh.kettu.android.ui.session
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -8,7 +14,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.theme.KettuType
+import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ToolEntry
 
@@ -17,6 +31,14 @@ import sh.kettu.kit.model.ToolEntry
  * inline turn spinner back to the working footer, matching Desktop's `WRITING_STALL_MS`.
  */
 internal const val TURN_WRITING_STALL_MS: Long = 6_000L
+
+/**
+ * Brief settle window (ms) before showing the fallback working footer after an active inline
+ * spinner (`WorkGroupStep` or `AgentReply`) completes, avoiding rapid footer mount/unmount bounce
+ * across consecutive tool/thought/reply transitions while keeping fresh turn starts and stall
+ * yields immediate.
+ */
+internal const val TURN_WORKING_FOOTER_ENTER_DELAY_MS: Long = 280L
 
 /**
  * Single owner of the running turn's animated 3x3 `DotMatrix` spinner across the transcript tail
@@ -224,9 +246,58 @@ internal fun countRenderedTurnSpinners(
 }
 
 /**
+ * Returns true when entering [TurnSpinnerOwner.WorkingFooter] from an active inline spinner
+ * ([TurnSpinnerOwner.WorkGroupStep] or [TurnSpinnerOwner.AgentReply]) should wait briefly so
+ * back-to-back tool/thought/reply handoffs do not flash the footer row in and out.
+ *
+ * Fresh turn starts (`None -> WorkingFooter`) and stall yields (`writingStalled == true`)
+ * always appear immediately.
+ */
+internal fun shouldDelayWorkingFooterTransition(
+    previousOwner: TurnSpinnerOwner,
+    nextOwner: TurnSpinnerOwner,
+    writingStalled: Boolean,
+): Boolean {
+    if (nextOwner != TurnSpinnerOwner.WorkingFooter) return false
+    if (writingStalled) return false
+    return previousOwner is TurnSpinnerOwner.WorkGroupStep ||
+        previousOwner is TurnSpinnerOwner.AgentReply
+}
+
+/**
+ * Shared fallback working footer row with deterministic single-line height so streaming layout
+ * passes never wrap or vertically reflow the indicator.
+ */
+@Composable
+internal fun WorkingFooterRow(
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 38.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+        Text(
+            text = KettuStrings.t("Working…"),
+            style = KettuType.facts,
+            color = colors.threadMuted,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
  * Remembers the active [TurnSpinnerOwner] for a session or Bot chat screen, automatically yielding
  * a silent streaming [AgentReplyBlock] back to [TurnSpinnerOwner.WorkingFooter] after
- * [stallTimeoutMs] with no prose growth.
+ * [stallTimeoutMs] with no prose growth and debouncing transient inter-step transitions into the
+ * working footer by [footerEnterDelayMs].
  */
 @Composable
 internal fun rememberActiveTurnSpinnerOwner(
@@ -236,6 +307,7 @@ internal fun rememberActiveTurnSpinnerOwner(
     isRunning: Boolean,
     hasPendingRequests: Boolean,
     stallTimeoutMs: Long = TURN_WRITING_STALL_MS,
+    footerEnterDelayMs: Long = TURN_WORKING_FOOTER_ENTER_DELAY_MS,
 ): TurnSpinnerOwner {
     val rawOwner = remember(timelineItems, entries, isRunning, hasPendingRequests) {
         resolveActiveTurnSpinnerOwner(
@@ -276,7 +348,7 @@ internal fun rememberActiveTurnSpinnerOwner(
         stalledReplyId == activeReplyId &&
         stalledReplyLength == activeReplyLength
 
-    return if (writingStalled) {
+    val resolvedOwner = if (writingStalled) {
         resolveActiveTurnSpinnerOwner(
             timelineItems = timelineItems,
             isRunning = isRunning,
@@ -286,5 +358,32 @@ internal fun rememberActiveTurnSpinnerOwner(
         )
     } else {
         rawOwner
+    }
+
+    var lastSettledOwner by remember(sessionKey) { mutableStateOf<TurnSpinnerOwner>(TurnSpinnerOwner.None) }
+    var footerDelayElapsed by remember(sessionKey) { mutableStateOf(false) }
+
+    val delayFooter = shouldDelayWorkingFooterTransition(
+        previousOwner = lastSettledOwner,
+        nextOwner = resolvedOwner,
+        writingStalled = writingStalled,
+    )
+
+    LaunchedEffect(sessionKey, resolvedOwner, delayFooter, footerEnterDelayMs) {
+        if (delayFooter && footerEnterDelayMs > 0L) {
+            footerDelayElapsed = false
+            delay(footerEnterDelayMs)
+            footerDelayElapsed = true
+            lastSettledOwner = TurnSpinnerOwner.WorkingFooter
+        } else {
+            footerDelayElapsed = false
+            lastSettledOwner = resolvedOwner
+        }
+    }
+
+    return if (delayFooter && !footerDelayElapsed) {
+        TurnSpinnerOwner.None
+    } else {
+        resolvedOwner
     }
 }

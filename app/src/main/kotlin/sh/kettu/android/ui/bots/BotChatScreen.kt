@@ -240,14 +240,17 @@ import sh.kettu.android.ui.session.RemoteDelegationRow
 import sh.kettu.android.ui.session.RemoteMediaPlayerDialog
 import sh.kettu.android.ui.session.SessionJumpButton
 import sh.kettu.android.ui.session.ThreadJumpControl
+import sh.kettu.android.ui.session.TranscriptFollowScrollMode
 import sh.kettu.android.ui.session.VisibleTranscriptRow
 import sh.kettu.android.ui.session.WAITING_CARD_HIGHLIGHT_DURATION_MS
 import sh.kettu.android.ui.session.WaitingBelowChip
 import sh.kettu.android.ui.session.WaitingCardHighlightFrame
+import sh.kettu.android.ui.session.WorkingFooterRow
 import sh.kettu.android.ui.session.activeWorkGroupSpinnerStepId
 import sh.kettu.android.ui.session.distanceToEnd
 import sh.kettu.android.ui.session.findFirstWaitingCardTarget
 import sh.kettu.android.ui.session.findTranscriptIndexForEntry
+import sh.kettu.android.ui.session.followTailDeltaSync
 import sh.kettu.android.ui.session.rememberActiveTurnSpinnerOwner
 import sh.kettu.android.ui.session.resolveHistoryScrollAnchor
 import sh.kettu.android.ui.session.resolveNoticeCardActionsMap
@@ -941,6 +944,7 @@ fun BotChatScreen(
     var followBottom by rememberSaveable(scrollStateKey) { mutableStateOf(true) }
     var hasNewBelow by remember(scrollStateKey) { mutableStateOf(false) }
     var scrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
+    var followScrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
     var pageAsked by remember(scrollStateKey) { mutableStateOf<Int?>(null) }
     var highlightedWaitingEntryId by remember(scrollStateKey) { mutableStateOf<String?>(null) }
     var highlightedWaitingNonce by remember(scrollStateKey) { mutableIntStateOf(0) }
@@ -968,6 +972,8 @@ fun BotChatScreen(
     fun detachFromBottom() {
         scrollJob?.cancel()
         scrollJob = null
+        followScrollJob?.cancel()
+        followScrollJob = null
         readerScroll.clear()
         followBottom = false
     }
@@ -1000,6 +1006,8 @@ fun BotChatScreen(
 
     fun jumpToBottom(animated: Boolean = true) {
         scrollJob?.cancel()
+        followScrollJob?.cancel()
+        followScrollJob = null
         readerScroll.clear()
         followBottom = true
         hasNewBelow = false
@@ -1043,11 +1051,25 @@ fun BotChatScreen(
             if (update.cancelActiveScroll) {
                 scrollJob?.cancel()
                 scrollJob = null
+                followScrollJob?.cancel()
+                followScrollJob = null
             }
             followBottom = update.nextFollowBottom
             if (update.clearHasNewBelow) hasNewBelow = false
-            if (update.scrollToEndNow) {
-                launch { listState.scrollToEnd() }
+            when (update.scrollMode) {
+                TranscriptFollowScrollMode.NONE -> Unit
+                TranscriptFollowScrollMode.RAW_DELTA -> {
+                    if (scrollJob?.isActive != true && followScrollJob?.isActive != true) {
+                        if (listState.followTailDeltaSync(update.rawDeltaPx)) {
+                            followScrollJob = launch { listState.scrollToEnd() }
+                        }
+                    }
+                }
+                TranscriptFollowScrollMode.JUMP_TO_END -> {
+                    if (scrollJob?.isActive != true && followScrollJob?.isActive != true) {
+                        followScrollJob = launch { listState.scrollToEnd() }
+                    }
+                }
             }
         }
     }
@@ -2123,20 +2145,7 @@ fun BotChatScreen(
 
                         if (turnSpinnerOwner.showsWorkingFooter()) {
                             item(key = "bot_working_footer", contentType = "working_footer") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    DotMatrix(size = 13.dp, color = colors.fox, animated = true)
-                                    Text(
-                                        text = KettuStrings.t("Working…"),
-                                        style = KettuType.facts,
-                                        color = colors.threadMuted,
-                                    )
-                                }
+                                WorkingFooterRow()
                             }
                         }
                         }
@@ -2170,7 +2179,7 @@ fun BotChatScreen(
             } ?: false
             val botJumpControl = resolveThreadJumpControl(
                 hasTimelineItems = timelineItems.isNotEmpty(),
-                isNearBottom = isNearBottom,
+                isNearBottom = isNearBottom || (followBottom && mainPendingRequests.isEmpty()),
                 replyInsteadMode = sessionState?.replyInsteadMode == true,
                 hasPendingRequests = mainPendingRequests.isNotEmpty(),
                 firstWaitingTarget = firstWaitingTarget,

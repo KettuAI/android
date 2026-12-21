@@ -557,6 +557,7 @@ fun SessionScreen(
     var followBottom by rememberSaveable(scrollStateKey) { mutableStateOf(true) }
     var hasNewBelow by remember(scrollStateKey) { mutableStateOf(false) }
     var scrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
+    var followScrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
     var pageAsked by remember(scrollStateKey) { mutableStateOf<Int?>(null) }
     var highlightedWaitingEntryId by remember(scrollStateKey) { mutableStateOf<String?>(null) }
     var highlightedWaitingNonce by remember(scrollStateKey) { mutableIntStateOf(0) }
@@ -584,6 +585,8 @@ fun SessionScreen(
     fun detachFromBottom() {
         scrollJob?.cancel()
         scrollJob = null
+        followScrollJob?.cancel()
+        followScrollJob = null
         readerScroll.clear()
         followBottom = false
     }
@@ -618,6 +621,8 @@ fun SessionScreen(
     // markdown/diagram re-measurement passes, and cancels immediately on user drag.
     fun jumpToBottom(animated: Boolean = true) {
         scrollJob?.cancel()
+        followScrollJob?.cancel()
+        followScrollJob = null
         readerScroll.clear()
         followBottom = true
         hasNewBelow = false
@@ -663,11 +668,25 @@ fun SessionScreen(
             if (update.cancelActiveScroll) {
                 scrollJob?.cancel()
                 scrollJob = null
+                followScrollJob?.cancel()
+                followScrollJob = null
             }
             followBottom = update.nextFollowBottom
             if (update.clearHasNewBelow) hasNewBelow = false
-            if (update.scrollToEndNow) {
-                launch { listState.scrollToEnd() }
+            when (update.scrollMode) {
+                TranscriptFollowScrollMode.NONE -> Unit
+                TranscriptFollowScrollMode.RAW_DELTA -> {
+                    if (scrollJob?.isActive != true && followScrollJob?.isActive != true) {
+                        if (listState.followTailDeltaSync(update.rawDeltaPx)) {
+                            followScrollJob = launch { listState.scrollToEnd() }
+                        }
+                    }
+                }
+                TranscriptFollowScrollMode.JUMP_TO_END -> {
+                    if (scrollJob?.isActive != true && followScrollJob?.isActive != true) {
+                        followScrollJob = launch { listState.scrollToEnd() }
+                    }
+                }
             }
         }
     }
@@ -2032,20 +2051,7 @@ fun SessionScreen(
                     // Fallback running footer shown only when no tail transcript item owns the turn spinner
                     if (turnSpinnerOwner.showsWorkingFooter()) {
                         item(key = "working_footer", contentType = "working_footer") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                DotMatrix(size = 13.dp, color = colors.fox, animated = true)
-                                Text(
-                                    text = KettuStrings.t("Working…"),
-                                    style = KettuType.facts,
-                                    color = colors.threadMuted,
-                                )
-                            }
+                            WorkingFooterRow()
                         }
                     }
                     }
@@ -2122,7 +2128,7 @@ fun SessionScreen(
             } ?: false
             val jumpControl = resolveThreadJumpControl(
                 hasTimelineItems = timelineItems.isNotEmpty(),
-                isNearBottom = isNearBottom,
+                isNearBottom = isNearBottom || (followBottom && pendingRequests.isEmpty()),
                 replyInsteadMode = !isBotWorkSession && sessionState.replyInsteadMode,
                 hasPendingRequests = pendingRequests.isNotEmpty(),
                 firstWaitingTarget = firstWaitingTarget,
