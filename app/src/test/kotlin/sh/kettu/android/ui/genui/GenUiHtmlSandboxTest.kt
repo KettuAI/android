@@ -11,6 +11,8 @@ import sh.kettu.android.app.answerAllows
 import sh.kettu.android.app.answerCall
 import sh.kettu.android.theme.DarkKettuColors
 import sh.kettu.android.theme.LightKettuColors
+import sh.kettu.android.theme.ThemeFontPreference
+import sh.kettu.android.theme.toCssFontFamily
 import sh.kettu.kit.model.GenUiEntry
 import sh.kettu.kit.model.GenUiMode
 import sh.kettu.kit.model.GenUiStatus
@@ -45,6 +47,26 @@ class GenUiHtmlSandboxTest {
         assertTrue(darkDoc.contains("color-scheme: dark"))
         assertTrue(darkDoc.contains("readOnly: true"))
         assertTrue(darkDoc.contains("<title>App</title>"))
+        assertTrue(darkDoc.contains("font-family: ${ThemeFontPreference.Default.toCssFontFamily()};"))
+
+        val serifDoc = buildSandboxedGenUiDocument(
+            rawHtml = "<div>Serif preview</div>",
+            colors = LightKettuColors,
+            initialStateJson = "{}",
+            readOnly = false,
+            fontPreference = ThemeFontPreference.Serif,
+        )
+        assertTrue(serifDoc.contains("font-family: ${ThemeFontPreference.Serif.toCssFontFamily()};"))
+        assertTrue(serifDoc.contains("serif"))
+
+        val monoDoc = buildSandboxedGenUiDocument(
+            rawHtml = "<div>Mono preview</div>",
+            colors = LightKettuColors,
+            initialStateJson = "{}",
+            readOnly = false,
+            fontPreference = ThemeFontPreference.Monospace,
+        )
+        assertTrue(monoDoc.contains("font-family: ${ThemeFontPreference.Monospace.toCssFontFamily()};"))
     }
 
     @Test

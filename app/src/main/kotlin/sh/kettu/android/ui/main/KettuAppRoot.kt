@@ -913,9 +913,6 @@ private val TabDockPillSpring = spring<Float>(
     stiffness = 430f,
 )
 
-private val TabDockSelectedLabelStyle = KettuType.tag.copy(fontWeight = FontWeight.SemiBold)
-private val TabDockUnselectedLabelStyle = KettuType.tag.copy(fontWeight = FontWeight.Medium)
-
 private fun AppSection.tabOrder(): Int = when (this) {
     AppSection.Sessions -> 0
     AppSection.Artifacts -> 1
@@ -1499,7 +1496,9 @@ private fun RowScope.PhoneDockTabItem(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = label,
-                    style = if (selected) TabDockSelectedLabelStyle else TabDockUnselectedLabelStyle,
+                    style = KettuType.tag.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
                     color = contentTint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

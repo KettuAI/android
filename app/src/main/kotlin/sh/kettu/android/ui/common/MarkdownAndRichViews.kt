@@ -559,8 +559,9 @@ fun KettuMarkdown(
     val parser = remember { IncrementalMarkdownParser() }
     val blocks = remember(markdown, streaming) { parser.parse(markdown, streaming = streaming) }
     val colors = Palette.colors
-    // Match ReplyType: 16sp system body text with 1.65x line height (26.4sp).
+    // Match ReplyType: 16sp body text with 1.65x line height (26.4sp), following active reading/theme fonts.
     val proseStyle = KettuType.body.copy(fontSize = 16.sp, lineHeight = 26.4.sp)
+    val headingFamily = KettuType.navTitle.fontFamily ?: proseStyle.fontFamily
 
     SelectionContainer {
         Column(
@@ -582,6 +583,7 @@ fun KettuMarkdown(
                         InlineMarkdownText(
                             text = block.text,
                             style = proseStyle.copy(
+                                fontFamily = headingFamily,
                                 fontSize = size,
                                 lineHeight = (size.value * 1.38f).sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -877,12 +879,14 @@ private fun InlineMarkdownText(
         }
     }
     val maxInlineWidthDp = (screenWidthDp - 48).coerceAtLeast(160).toFloat()
+    val codeFontFamily = KettuType.code.fontFamily ?: KettuMonoFont
 
     val (annotated, inlineContent) = remember(
         nodes,
         renderedMath,
         colors,
         style,
+        codeFontFamily,
         color,
         highlightQuery,
         maxInlineWidthDp,
@@ -908,7 +912,7 @@ private fun InlineMarkdownText(
                             pushStringAnnotation("INLINE_CODE", "1")
                             withStyle(
                                 SpanStyle(
-                                    fontFamily = KettuMonoFont,
+                                    fontFamily = codeFontFamily,
                                     fontSize = (style.fontSize.value - 1.7f).coerceAtLeast(12f).sp,
                                     color = colors.codeInline,
                                 ),
