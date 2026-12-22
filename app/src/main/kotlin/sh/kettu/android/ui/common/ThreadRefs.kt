@@ -68,7 +68,7 @@ internal class ThreadRefs(
 
     fun views(targets: Collection<ThreadRefTarget>): Map<ThreadRefTarget, ThreadRefView> {
         if (targets.isEmpty()) return emptyMap()
-        val out = HashMap<ThreadRefTarget, ThreadRefView>()
+        val out = LinkedHashMap<ThreadRefTarget, ThreadRefView>()
         for (target in targets) {
             if (target !in out) find(target)?.let { out[target] = view(it) }
         }
@@ -158,9 +158,9 @@ internal fun ProvideThreadRefs(
     }
 }
 
-/** The links and inline code of [nodes] that could name a session or request. */
+/** The links and inline code of [nodes] that could name a session or request, in reading order. */
 internal fun collectThreadRefTargets(nodes: List<InlineMdNode>): Map<InlineMdNode, ThreadRefTarget> {
-    val out = HashMap<InlineMdNode, ThreadRefTarget>()
+    val out = LinkedHashMap<InlineMdNode, ThreadRefTarget>()
     fun visit(list: List<InlineMdNode>) {
         for (node in list) {
             when (node) {
