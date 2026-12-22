@@ -601,12 +601,7 @@ class KettuKeepAliveService : Service() {
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            val openPi = PendingIntent.getActivity(
-                context,
-                NOTIFICATION_ID,
-                openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            val openPi = openAppPendingIntent(context, NOTIFICATION_ID, openIntent)
             // 通过广播接收器停止保活，避免在进程已退后台且服务已停时触发 PendingIntent.getService 失败
             val stopIntent = Intent(context, NotificationActionReceiver::class.java).apply {
                 action = ACTION_STOP_BROADCAST

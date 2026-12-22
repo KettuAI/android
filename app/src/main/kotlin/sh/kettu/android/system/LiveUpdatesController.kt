@@ -111,6 +111,7 @@ class LiveUpdatesController(
         val tapTarget: LiveTapTarget?,
         val localeTag: String,
         val isDark: Boolean,
+        val appIcon: KettuAppIcon,
     )
 
     private val iconRasterizer = LiveUpdateIconRasterizer(context)
@@ -140,6 +141,7 @@ class LiveUpdatesController(
         state: LiveUpdateState,
         enabled: Boolean,
         hasPermission: Boolean,
+        appIcon: KettuAppIcon,
         nowMs: Long = System.currentTimeMillis(),
     ) {
         if (!supportsPromotedLiveUpdates()) return
@@ -180,6 +182,7 @@ class LiveUpdatesController(
             tapTarget = state.tapTarget,
             localeTag = if (KettuStrings.isChinese()) "zh" else "en",
             isDark = isDark,
+            appIcon = appIcon,
         )
 
         val (shouldPost, maintenancePlan) = synchronized(lock) {
@@ -216,7 +219,7 @@ class LiveUpdatesController(
             } else {
                 state.expiresAtMs?.let { (it - nowMs).coerceAtLeast(1_000L) }
             }
-            val notification = buildPromotedNotification(state, content, palette, isDark, nowMs, timeoutMs)
+            val notification = buildPromotedNotification(state, content, palette, isDark, appIcon, nowMs, timeoutMs)
             // 从活跃态切换到 DONE / ERROR 瞬态前先解除前台服务挂靠，避免系统强制保留 FLAG_FOREGROUND_SERVICE 阻塞划走与自动超时退场
             if (!state.isActive) {
                 KettuKeepAliveService.detachIfUsing(LIVE_PROMOTED_NOTIFICATION_ID)
@@ -288,6 +291,7 @@ class LiveUpdatesController(
         content: LiveUpdateRenderedContent,
         palette: KettuColors,
         isDark: Boolean,
+        appIcon: KettuAppIcon,
         nowMs: Long,
         timeoutAfterMs: Long?,
     ): Notification {
@@ -299,7 +303,7 @@ class LiveUpdatesController(
 
         val builder = Notification.Builder(context, CHANNEL_LIVE_PROMOTED)
             .setSmallIcon(iconRasterizer.smallIcon(state.leadAgentId, useBrandFallback))
-            .setLargeIcon(iconRasterizer.largeIcon(state.leadAgentId, useBrandFallback, isDark))
+            .setLargeIcon(iconRasterizer.largeIcon(state.leadAgentId, useBrandFallback, isDark, appIcon))
             .setContentTitle(content.title.ifBlank { KettuStrings.t("Kettu") })
             .setContentText(content.body)
             // D5：活跃态（WAITING/RUNNING）锁定常驻以维持流体云胶囊；瞬态（DONE/ERROR）解除常驻支持随时左滑关闭
@@ -549,12 +553,7 @@ class LiveUpdatesController(
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
         }
-        return PendingIntent.getActivity(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        return openAppPendingIntent(context, requestCode, intent)
     }
 
     private fun buildDismissPendingIntent(leadKey: String?): PendingIntent {

@@ -1357,6 +1357,7 @@ class AppModel(val context: Context) {
     fun setAppIcon(icon: KettuAppIcon) {
         AppIconSwitcher.apply(context, icon)
         _state.update { it.copy(appIcon = icon) }
+        syncWidgetsAndLiveNotifications()
         showToast(KettuStrings.t("App icon updated"))
     }
 
@@ -2668,6 +2669,7 @@ class AppModel(val context: Context) {
                 state = reduced,
                 enabled = notifications.enabled && notifications.liveUpdatesEnabled,
                 hasPermission = notifications.hasPermission(),
+                appIcon = _state.value.appIcon,
                 nowMs = nowMs,
             )
             if (liveFeatureEnabled && reduced.canFetchDigest && notifications.canPostPromotedNotifications()) {

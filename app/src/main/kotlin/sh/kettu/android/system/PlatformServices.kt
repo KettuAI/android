@@ -1,12 +1,18 @@
 package sh.kettu.android.system
 
+import android.app.Activity
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.window.SplashScreen
+import androidx.annotation.StyleRes
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -23,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import sh.kettu.android.BuildConfig
+import sh.kettu.android.R
 import sh.kettu.android.app.KettuStrings
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -321,6 +328,72 @@ object AppIconSwitcher {
         }
         AppShortcutsController.refreshForActiveLauncherIcon(context)
     }
+}
+
+/** The splash theme that draws this launcher icon. */
+@StyleRes
+internal fun KettuAppIcon.splashThemeRes(): Int = when (this) {
+    KettuAppIcon.Default -> R.style.Theme_Kettu_Splash
+    KettuAppIcon.Ink -> R.style.Theme_Kettu_Splash_Ink
+    KettuAppIcon.Paper -> R.style.Theme_Kettu_Splash_Paper
+    KettuAppIcon.OrangeFlat -> R.style.Theme_Kettu_Splash_OrangeFlat
+    KettuAppIcon.InkSheets -> R.style.Theme_Kettu_Splash_InkSheets
+    KettuAppIcon.PaperSheets -> R.style.Theme_Kettu_Splash_PaperSheets
+    KettuAppIcon.OrigamiKettu -> R.style.Theme_Kettu_Splash_OrigamiKettu
+    KettuAppIcon.OrigamiWarm -> R.style.Theme_Kettu_Splash_OrigamiWarm
+    KettuAppIcon.OrigamiOrange -> R.style.Theme_Kettu_Splash_OrigamiOrange
+    KettuAppIcon.OrigamiInk -> R.style.Theme_Kettu_Splash_OrigamiInk
+    KettuAppIcon.OrigamiPaper -> R.style.Theme_Kettu_Splash_OrigamiPaper
+    KettuAppIcon.OrigamiNight -> R.style.Theme_Kettu_Splash_OrigamiNight
+    KettuAppIcon.OrigamiSage -> R.style.Theme_Kettu_Splash_OrigamiSage
+    KettuAppIcon.OrigamiIndigo -> R.style.Theme_Kettu_Splash_OrigamiIndigo
+    KettuAppIcon.OrigamiRose -> R.style.Theme_Kettu_Splash_OrigamiRose
+}
+
+/**
+ * Keeps the system splash screen on the chosen launcher icon.
+ *
+ * The system reads the splash theme from the activity an alias targets, never from the alias, so
+ * the chosen theme is handed to the platform, which keeps it for every later cold start of the app:
+ * from the launcher, a notification, a shortcut, a widget or a link. Android 11 and earlier have no
+ * such call and keep the manifest theme.
+ */
+object SplashThemeSync {
+    private const val PREFS = "kettu_splash_prefs"
+    private const val KEY_APPLIED_THEME = "appliedTheme"
+
+    fun sync(activity: Activity, icon: KettuAppIcon) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val theme = icon.splashThemeRes()
+        // By name, as the platform stores it: resource ids change between builds.
+        val name = activity.resources.getResourceEntryName(theme)
+        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_APPLIED_THEME, null) == name) return
+        activity.splashScreen.setSplashScreenTheme(theme)
+        prefs.edit().putString(KEY_APPLIED_THEME, name).apply()
+    }
+}
+
+/**
+ * Opens the app from a notification.
+ *
+ * System UI asks for a splash screen without an icon when a notification is tapped, whatever the
+ * theme says. The style set here by the intent's creator takes its place, so a cold start shows the
+ * chosen icon as a start from the launcher does.
+ */
+internal fun openAppPendingIntent(context: Context, requestCode: Int, intent: Intent): PendingIntent {
+    val options = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ActivityOptions.makeBasic().setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_ICON).toBundle()
+    } else {
+        null
+    }
+    return PendingIntent.getActivity(
+        context,
+        requestCode,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        options,
+    )
 }
 
 /** Visual privacy cover state matching iOS `AppLock.Cover`. */
