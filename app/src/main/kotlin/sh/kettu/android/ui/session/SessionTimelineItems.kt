@@ -201,8 +201,8 @@ import sh.kettu.kit.model.parseGenUiActionNotice
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.splitSessionMentionsPrompt
 import sh.kettu.kit.model.unwrapFencedOutput
-import java.util.Locale
 import sh.kettu.kit.model.visibleUserText
+import java.util.Locale
 
 // ============================================================================
 // 对话流分组模型与全部条目渲染组件

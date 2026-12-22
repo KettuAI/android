@@ -242,9 +242,9 @@ import sh.kettu.kit.model.knownPromptCacheExpiry
 import sh.kettu.kit.model.lastUserEntryId
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.sessionTitle
+import sh.kettu.kit.model.visibleUserText
 import java.io.File
 import kotlin.math.roundToInt
-import sh.kettu.kit.model.visibleUserText
 
 // ============================================================================
 // Kettu 原生会话主屏幕（1:1 复刻 iOS SessionScreen / SessionBar / PlanStrip / SideChatSheet）
