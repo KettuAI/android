@@ -963,6 +963,8 @@ data class BotDelivery(
     val cleanedAt: Double? = null,
     val empty: Boolean? = null,
     val stoppedAt: Double? = null,
+    /** When the user moved on in chat instead of picking an action, so the delivery stops waiting. */
+    val passedAt: Double? = null,
     val reportedAt: Double = 0.0,
 ) {
     /** True once the `merge` step has completed, even if worktree cleanup is still deferred. */

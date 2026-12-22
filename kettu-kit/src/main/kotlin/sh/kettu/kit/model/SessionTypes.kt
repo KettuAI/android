@@ -987,6 +987,44 @@ data class SessionInterrupted(
     val fromVersion: String? = null,
 )
 
+/** Reads a summary's `phase` down to whether it is `waiting_background`. */
+internal object WaitsOnBackgroundSerializer : KSerializer<Boolean> {
+    private const val WAITING_BACKGROUND = "waiting_background"
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("WaitsOnBackground", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: Boolean) =
+        encoder.encodeString(if (value) WAITING_BACKGROUND else "")
+
+    override fun deserialize(decoder: Decoder): Boolean {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement() ?: return decoder.decodeString() == WAITING_BACKGROUND
+        return (element as? JsonPrimitive)?.content == WAITING_BACKGROUND
+    }
+}
+
+/**
+ * Reads a summary's `stillRunning` counts down to whether anything is running. An explicit null
+ * means nothing is, unlike a missing field.
+ */
+internal object BackgroundWorkSerializer : KSerializer<Boolean?> {
+    private val COUNTS = listOf("commands", "subagents", "monitors", "workflows", "scheduled")
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("BackgroundWork").nullable
+
+    override fun serialize(encoder: Encoder, value: Boolean?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("BackgroundWork only supports JSON encoding")
+        jsonEncoder.encodeJsonElement(buildJsonObject { put("unnamed", value == true) })
+    }
+
+    override fun deserialize(decoder: Decoder): Boolean? {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("BackgroundWork only supports JSON decoding")
+        val counts = jsonDecoder.decodeJsonElement() as? JsonObject ?: return false
+        return COUNTS.any { ((counts[it] as? JsonPrimitive)?.doubleOrNull ?: 0.0) > 0.0 } ||
+            (counts["unnamed"] as? JsonPrimitive)?.booleanOrNull == true
+    }
+}
+
 /**
  * Backward- and forward-compatible serializer for `interrupted` fields on session models:
  * - `JsonObject` -> decoded into [SessionInterrupted] while tolerating missing, malformed, or unknown future keys;
@@ -1086,6 +1124,17 @@ data class SessionSummary(
     /** Persisted interruption metadata when a running turn was interrupted by a host restart, update, or crash. */
     @Serializable(with = SessionInterruptedSerializer::class)
     val interrupted: SessionInterrupted? = null,
+    /**
+     * True while the running turn only waits on background work. Every other phase reads as false,
+     * so that a turn's many phase changes do not make a new summary of it.
+     */
+    @SerialName("phase")
+    @Serializable(with = WaitsOnBackgroundSerializer::class)
+    val waitsOnBackground: Boolean = false,
+    /** Whether background work is running; null when the host is too old to tell. */
+    @SerialName("stillRunning")
+    @Serializable(with = BackgroundWorkSerializer::class)
+    val backgroundWork: Boolean? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath

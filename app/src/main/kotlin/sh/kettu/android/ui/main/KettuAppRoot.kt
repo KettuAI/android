@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.main
+import sh.kettu.android.ui.common.ProvideThreadRefs
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
@@ -2493,22 +2494,24 @@ private fun SessionRouteWithWorkbenchHost(
         }
     }
 
-    SessionScreen(
-        app = app,
-        host = host,
-        sessionRef = sessionRef,
-        routineRun = routineRun,
-        onBack = onBack,
-        onNavigate = onNavigate,
-        onOpenWorkbench = {
-            if (tabletWorkbench != null) {
-                tabletWorkbench.toggle()
-            } else {
-                phoneWorkbenchOpen = true
-            }
-        },
-        onOpenSwarm = openSwarm,
-    )
+    ProvideThreadRefs(app = app, host = host, onNavigate = onNavigate) {
+        SessionScreen(
+            app = app,
+            host = host,
+            sessionRef = sessionRef,
+            routineRun = routineRun,
+            onBack = onBack,
+            onNavigate = onNavigate,
+            onOpenWorkbench = {
+                if (tabletWorkbench != null) {
+                    tabletWorkbench.toggle()
+                } else {
+                    phoneWorkbenchOpen = true
+                }
+            },
+            onOpenSwarm = openSwarm,
+        )
+    }
 
     if (phoneWorkbenchOpen && tabletWorkbench == null) {
         val hostUi by host.state.collectAsState()

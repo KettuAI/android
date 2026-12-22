@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.main
+import sh.kettu.android.ui.common.ProvideThreadRefs
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.appcompat.app.AppCompatActivity
@@ -916,15 +917,17 @@ fun SecondaryRouteHost(
         is AppRoute.BotChat -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                BotChatScreen(
-                    app = app,
-                    host = host,
-                    botId = route.botId,
-                    chatId = route.chatId,
-                    draftQuote = route.draftQuote,
-                    onBack = onBack,
-                    onNavigate = onNavigate,
-                )
+                ProvideThreadRefs(app = app, host = host, onNavigate = onNavigate) {
+                    BotChatScreen(
+                        app = app,
+                        host = host,
+                        botId = route.botId,
+                        chatId = route.chatId,
+                        draftQuote = route.draftQuote,
+                        onBack = onBack,
+                        onNavigate = onNavigate,
+                    )
+                }
             } else {
                 HostMissingFallback(onBack = onBack)
             }
