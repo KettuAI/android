@@ -238,6 +238,8 @@ fun TaskScreen(
         )
     }
     var dockExpandedOnChart by remember(taskRef) { mutableStateOf(false) }
+    // The step and round the dock shows, shared by Timeline and Flowchart (see taskNeedKey).
+    var dockNeedKey by rememberSaveable(taskRef.hostId, taskRef.taskId) { mutableStateOf<String?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
@@ -465,6 +467,8 @@ fun TaskScreen(
                         },
                         localeKey = localeKey,
                         busy = busy,
+                        dockNeedKey = dockNeedKey,
+                        onDockNeedKeyChange = { dockNeedKey = it },
                         stepNotes = stepNotes,
                         noteDraft = noteDraft,
                         onNoteDraftChange = { noteDraft = it },
@@ -537,6 +541,8 @@ fun TaskScreen(
                         agents = hostUi.agents,
                         localeKey = localeKey,
                         busy = busy,
+                        dockNeedKey = dockNeedKey,
+                        onDockNeedKeyChange = { dockNeedKey = it },
                         selectedStepId = selectedFlowStepId,
                         dockExpanded = dockExpandedOnChart && chartNeeds.isNotEmpty(),
                         onSetDockExpanded = { dockExpandedOnChart = it },
@@ -1522,6 +1528,8 @@ private fun TaskTimelineContent(
     onScrollPositionChanged: (index: Int, offset: Int) -> Unit,
     localeKey: String,
     busy: Boolean,
+    dockNeedKey: String?,
+    onDockNeedKeyChange: (String) -> Unit,
     stepNotes: MutableMap<String, String>,
     noteDraft: String,
     onNoteDraftChange: (String) -> Unit,
@@ -1861,6 +1869,8 @@ private fun TaskTimelineContent(
                         agents = agents,
                         localeKey = localeKey,
                         busy = busy,
+                        shownKey = dockNeedKey,
+                        onShownKeyChange = onDockNeedKeyChange,
                         onFold = null,
                         onOpenDocument = onOpenDocument,
                         onOpenSession = onOpenSession,
@@ -2165,6 +2175,7 @@ private fun TaskStepCard(
                 TaskNeedActionBox(
                     need = need,
                     step = step,
+                    rounds = rounds,
                     busy = busy,
                     noteValue = noteValue,
                     onNoteChange = onNoteChange,
@@ -2246,6 +2257,7 @@ private fun TaskStepCard(
 private fun TaskNeedActionBox(
     need: TaskNeed,
     step: WorkflowStep,
+    rounds: List<RoundView>,
     busy: Boolean,
     noteValue: String,
     onNoteChange: (String) -> Unit,
@@ -2322,16 +2334,18 @@ private fun TaskNeedActionBox(
                             .fillMaxWidth()
                             .heightIn(min = 44.dp),
                     )
-                    KettuButton(
-                        text = KettuStrings.t("Document"),
-                        icon = KettuIcon.Doc,
-                        style = KettuButtonStyle.Ghost,
-                        maxLines = Int.MAX_VALUE,
-                        onClick = { onOpenDocument(need.roundId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp),
-                    )
+                    if (taskReviewHasDocument(need, rounds)) {
+                        KettuButton(
+                            text = KettuStrings.t("Document"),
+                            icon = KettuIcon.Doc,
+                            style = KettuButtonStyle.Ghost,
+                            maxLines = Int.MAX_VALUE,
+                            onClick = { onOpenDocument(need.roundId) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp),
+                        )
+                    }
                 }
             }
             is TaskNeed.Person -> {
@@ -2835,6 +2849,8 @@ private fun TaskFlowchartContent(
     agents: List<AgentStatus>,
     localeKey: String,
     busy: Boolean,
+    dockNeedKey: String?,
+    onDockNeedKeyChange: (String) -> Unit,
     selectedStepId: String?,
     dockExpanded: Boolean,
     onSetDockExpanded: (Boolean) -> Unit,
@@ -3203,7 +3219,10 @@ private fun TaskFlowchartContent(
                 if (firstNeed != null) {
                     TaskWaitPill(
                         title = taskNeedTitle(firstNeed, view, agents, localeKey),
-                        onOpen = { onSetDockExpanded(true) },
+                        onOpen = {
+                            onDockNeedKeyChange(taskNeedKey(firstNeed))
+                            onSetDockExpanded(true)
+                        },
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
@@ -3226,6 +3245,8 @@ private fun TaskFlowchartContent(
                     agents = agents,
                     localeKey = localeKey,
                     busy = busy,
+                    shownKey = dockNeedKey,
+                    onShownKeyChange = onDockNeedKeyChange,
                     onFold = { onSetDockExpanded(false) },
                     onOpenDocument = onOpenDocument,
                     onOpenSession = onOpenSession,
@@ -3314,6 +3335,7 @@ private fun FlowNodeDetailSheet(
             TaskNeedActionBox(
                 need = need,
                 step = step,
+                rounds = rounds,
                 busy = busy,
                 noteValue = noteValue,
                 onNoteChange = onNoteChange,

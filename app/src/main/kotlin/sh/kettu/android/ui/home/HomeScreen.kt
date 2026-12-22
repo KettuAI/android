@@ -2610,7 +2610,7 @@ private fun HomeProjectRowItem(
         onOpenedKeyChange = onOpenedSwipeKeyChange,
         trailingActions = trailingSwipe,
         contentBackground = colors.app,
-        idleBackground = colors.app,
+        idleBackground = Color.Transparent,
         modifier = modifier,
     ) { isRevealed, close ->
         Box(
