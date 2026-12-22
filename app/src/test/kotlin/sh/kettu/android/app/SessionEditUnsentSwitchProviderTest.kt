@@ -771,4 +771,111 @@ class SessionEditUnsentSwitchProviderTest {
             coldHost.stop()
         }
     }
+
+    @Test
+    fun `retryTurn and resumeTurn clear the same-protocol next-turn notice`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        val deepSeek = deepSeekProvider()
+        val channel = baseChannel(
+            sessionId = "sess-retry-notice",
+            agentId = "claude-code",
+            withUserTurn = true,
+        )
+            .respondOk("sessions.retry")
+            .handle("sessions.queue") { buildJsonObject { put("id", "q-continue") } }
+        val host = sampleHost(channel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            host.refreshProviders()
+            host.refreshAgentOptions()
+
+            val session = host.sessionModel("sess-retry-notice")
+            session.open()
+
+            // Switching models after a turn already ran only announces the switch for the next turn.
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = openRouter,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "anthropic/claude-sonnet-4-6",
+                    modelName = "Claude Sonnet 4.6",
+                ),
+            )
+            assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, session.state.value.providerSwitchNotice?.mode)
+
+            // Retrying the failed turn is that next turn, so the banner must not outlive it.
+            session.retryTurn()
+            assertEquals(1, channel.recorded.count { it.method == "sessions.retry" })
+            assertNull(session.state.value.providerSwitchNotice)
+            assertFalse(session.state.value.retryingTurn)
+
+            // Continue starts a turn the same way, without going through send().
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = deepSeek,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "deepseek-chat",
+                    modelName = "DeepSeek V3",
+                ),
+            )
+            assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, session.state.value.providerSwitchNotice?.mode)
+
+            session.resumeTurn()
+            assertEquals(1, channel.recorded.count { it.method == "sessions.queue" })
+            assertNull(session.state.value.providerSwitchNotice)
+            assertFalse(session.state.value.resumingTurn)
+            assertNull(host.state.value.actionError)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `retryTurn keeps a staged handoff notice because retry does not send the handoff`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        val channel = baseChannel(
+            sessionId = "sess-retry-handoff",
+            agentId = "claude-code",
+            provider = SessionProviderView(
+                providerId = openRouter.id,
+                model = "openai/gpt-5.4",
+                protocol = ProviderProtocol.ANTHROPIC,
+            ),
+            withUserTurn = true,
+        ).respondOk("sessions.retry")
+        val host = sampleHost(channel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            host.refreshProviders()
+            host.refreshAgentOptions()
+
+            val session = host.sessionModel("sess-retry-handoff")
+            session.open()
+
+            // Custom provider back to official login on claude-code stages a handoff for the next message.
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = null,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "claude-sonnet-4-6",
+                    modelName = "Sonnet 4.6",
+                ),
+            )
+            val staged = session.state.value.providerSwitchNotice
+            assertEquals(SessionProviderNotice.Mode.HANDOFF, staged?.mode)
+            assertEquals("claude-code", session.state.value.pendingSwitchAgentId)
+
+            // Retry re-runs the failed turn without sending that message, so the handoff stays staged.
+            session.retryTurn()
+            assertEquals(1, channel.recorded.count { it.method == "sessions.retry" })
+            assertEquals(staged, session.state.value.providerSwitchNotice)
+            assertEquals("claude-code", session.state.value.pendingSwitchAgentId)
+            assertFalse(session.state.value.retryingTurn)
+            assertNull(host.state.value.actionError)
+        } finally {
+            host.stop()
+        }
+    }
 }

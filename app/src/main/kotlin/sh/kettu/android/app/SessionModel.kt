@@ -2196,6 +2196,21 @@ class SessionModel(
         }
     }
 
+    /**
+     * Drops the "switches on next turn" banner once a retry or continue starts that turn under the
+     * already-applied provider, matching the send path. A staged handoff notice stays: neither
+     * action sends the message that would carry the handoff, so it is still pending.
+     */
+    private fun clearNextTurnProviderNotice() {
+        _state.update { state ->
+            if (state.providerSwitchNotice?.mode == SessionProviderNotice.Mode.SAME_PROTOCOL) {
+                state.copy(providerSwitchNotice = null)
+            } else {
+                state
+            }
+        }
+    }
+
     fun retryTurn() {
         if (!host.isOnline) {
             host.reportActionError(KettuStrings.t("Host is offline"))
@@ -2204,6 +2219,7 @@ class SessionModel(
         val cur = _state.value
         if (cur.retryingTurn || cur.resumingTurn) return
         _state.update { it.copy(retryingTurn = true) }
+        clearNextTurnProviderNotice()
         scope.launch {
             try {
                 host.client.retry(ref.sessionId)
@@ -2230,6 +2246,7 @@ class SessionModel(
         val cur = _state.value
         if (cur.retryingTurn || cur.resumingTurn) return
         _state.update { it.copy(resumingTurn = true) }
+        clearNextTurnProviderNotice()
         scope.launch {
             try {
                 host.client.queue(ref.sessionId, listOf(UserContent.Text(KettuStrings.t("Continue"))))
