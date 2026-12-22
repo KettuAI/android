@@ -38,10 +38,12 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.main.RegisterTabletWorkbenchHeader
 import sh.kettu.android.ui.main.TabletWorkbenchHeaderAction
 import sh.kettu.android.ui.session.SessionBackButton
+import sh.kettu.kit.model.KettuThemeBackgroundRegion
 
 /**
  * Dedicated focused Bot panel screen (`Tasks`, `Memory`, or `Space`) unified on deskForm styling
@@ -109,143 +111,145 @@ fun BotPanelScreen(
         actions = embeddedActions,
     )
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app),
     ) {
-        if (!embedded) {
-            // Focused top bar
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.app)
-                    .topSafeInsetPadding(),
-            ) {
-                Row(
+        ThemeBackgroundLayer(region = KettuThemeBackgroundRegion.WINDOW)
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (!embedded) {
+                // Focused top bar
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .topSafeInsetPadding(),
                 ) {
-                    SessionBackButton(otherWaitingCount = 0, onClick = onBack)
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = section.localizedTitle(),
-                            style = KettuType.navTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (bot != null) {
+                        SessionBackButton(otherWaitingCount = 0, onClick = onBack)
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
                             Text(
-                                text = "${bot.name} · ${hostState.name}",
-                                style = KettuType.tag,
-                                color = colors.ink3,
+                                text = section.localizedTitle(),
+                                style = KettuType.navTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                    }
-
-                    when (section) {
-                        BotPanelSection.Tasks -> {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onNavigate(AppRoute.BotWorkRecord(host.id, botId)) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                KettuIconView(icon = KettuIcon.History, size = 19.dp, tint = colors.ink2)
-                            }
-                        }
-
-                        BotPanelSection.Memory -> {
-                            val canTapAdd = isOnline && canAddMemory
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canTapAdd) { addMemoryTrigger++ },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                KettuIconView(
-                                    icon = KettuIcon.Plus,
-                                    size = 19.dp,
-                                    tint = if (canTapAdd) colors.ink2 else colors.faint,
+                            if (bot != null) {
+                                Text(
+                                    text = "${bot.name} · ${hostState.name}",
+                                    style = KettuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
 
-                        BotPanelSection.Space -> {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = isOnline) { uploadSpaceTrigger++ },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                KettuIconView(
-                                    icon = KettuIcon.Plus,
-                                    size = 19.dp,
-                                    tint = if (isOnline) colors.ink2 else colors.faint,
-                                )
+                        when (section) {
+                            BotPanelSection.Tasks -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onNavigate(AppRoute.BotWorkRecord(host.id, botId)) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    KettuIconView(icon = KettuIcon.History, size = 19.dp, tint = colors.ink2)
+                                }
+                            }
+
+                            BotPanelSection.Memory -> {
+                                val canTapAdd = isOnline && canAddMemory
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = canTapAdd) { addMemoryTrigger++ },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    KettuIconView(
+                                        icon = KettuIcon.Plus,
+                                        size = 19.dp,
+                                        tint = if (canTapAdd) colors.ink2 else colors.faint,
+                                    )
+                                }
+                            }
+
+                            BotPanelSection.Space -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = isOnline) { uploadSpaceTrigger++ },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    KettuIconView(
+                                        icon = KettuIcon.Plus,
+                                        size = 19.dp,
+                                        tint = if (isOnline) colors.ink2 else colors.faint,
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .clickable { onNavigate(AppRoute.BotSettings(host.id, botId, BotSettingsTab.Brain)) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KettuIconView(icon = KettuIcon.Settings, size = 19.dp, tint = colors.ink2)
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable { onNavigate(AppRoute.BotSettings(host.id, botId, BotSettingsTab.Brain)) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KettuIconView(icon = KettuIcon.Settings, size = 19.dp, tint = colors.ink2)
+                        }
                     }
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
             }
-        }
 
-        if (bot == null) {
-            BotDetailEmptyStage(
-                icon = KettuIcon.Bot,
-                title = KettuStrings.t("Bot not found"),
-            )
-            return
-        }
+            if (bot == null) {
+                BotDetailEmptyStage(
+                    icon = KettuIcon.Bot,
+                    title = KettuStrings.t("Bot not found"),
+                )
+                return
+            }
 
-        when (section) {
-            BotPanelSection.Tasks -> BotTasksView(
-                app = app,
-                host = host,
-                bot = bot,
-                onNavigate = onNavigate,
-            )
+            when (section) {
+                BotPanelSection.Tasks -> BotTasksView(
+                    app = app,
+                    host = host,
+                    bot = bot,
+                    onNavigate = onNavigate,
+                )
 
-            BotPanelSection.Memory -> BotMemoryView(
-                app = app,
-                host = host,
-                bot = bot,
-                addTrigger = addMemoryTrigger,
-                onNavigate = onNavigate,
-                onCanWriteChanged = { canAddMemory = it },
-            )
+                BotPanelSection.Memory -> BotMemoryView(
+                    app = app,
+                    host = host,
+                    bot = bot,
+                    addTrigger = addMemoryTrigger,
+                    onNavigate = onNavigate,
+                    onCanWriteChanged = { canAddMemory = it },
+                )
 
-            BotPanelSection.Space -> BotSpaceView(
-                app = app,
-                host = host,
-                bot = bot,
-                uploadTrigger = uploadSpaceTrigger,
-            )
+                BotPanelSection.Space -> BotSpaceView(
+                    app = app,
+                    host = host,
+                    bot = bot,
+                    uploadTrigger = uploadSpaceTrigger,
+                )
+            }
         }
     }
 }
