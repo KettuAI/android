@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,9 +24,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -69,7 +71,8 @@ fun AnswerButtons(answers: List<Answer>, modifier: Modifier = Modifier, busy: St
         content = { answers.forEach { AnswerButton(it, busy = busy == it.id, enabled = busy == null) { onAnswer(it) } } },
         modifier = modifier,
     ) { measurables, constraints ->
-        val gap = 7.dp.roundToPx()
+        val gap = 10.dp.roundToPx()
+        val line = 8.dp.roundToPx()
         val count = measurables.size
         if (count == 0) return@Layout layout(constraints.minWidth, 0) {}
         val width = constraints.maxWidth
@@ -90,11 +93,11 @@ fun AnswerButtons(answers: List<Answer>, modifier: Modifier = Modifier, busy: St
             }
         } else {
             val placeables = measurables.map { it.measure(Constraints(width, width, 0, Constraints.Infinity)) }
-            layout(width, placeables.sumOf { it.height } + gap * (count - 1)) {
+            layout(width, placeables.sumOf { it.height } + line * (count - 1)) {
                 var y = 0
                 placeables.forEach {
                     it.placeRelative(0, y)
-                    y += it.height + gap
+                    y += it.height + line
                 }
             }
         }
@@ -106,7 +109,7 @@ private fun AnswerButton(answer: Answer, busy: Boolean, enabled: Boolean, onClic
     val colors = Palette.colors
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val shape = RoundedCornerShape(13.dp)
+    val shape = CircleShape
     val ink = when (answer.look) {
         Answer.Look.Deny -> colors.denyInk
         Answer.Look.Allow, Answer.Look.DestructiveAllow -> colors.allowInk
@@ -137,21 +140,21 @@ private fun AnswerButton(answer: Answer, busy: Boolean, enabled: Boolean, onClic
     }
     Row(
         Modifier
-            .heightIn(min = 36.dp)
-            .alpha(if (pressed) 0.72f else if (enabled || busy) 1f else 0.45f)
+            .heightIn(min = 50.dp)
+            .alpha(if (pressed) 0.6f else if (enabled || busy) 1f else 0.45f)
             .clip(shape)
             .background(ground)
             .then(if (edge != null) Modifier.border(edge, shape) else Modifier)
             .clickable(source, null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (busy) {
             CircularProgressIndicator(Modifier.size(15.dp), color = ink, strokeWidth = 1.5.dp)
         } else {
-            KettuIconView(icon, size = 17.dp, tint = iconInk)
+            KettuIconView(icon, size = 16.dp, tint = iconInk)
         }
-        Text(answer.title, style = KettuType.button, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(answer.title, style = KettuType.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
