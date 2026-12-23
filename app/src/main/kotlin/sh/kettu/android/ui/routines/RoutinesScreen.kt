@@ -4188,7 +4188,7 @@ private fun formatRelativeFuture(atMs: Double, nowMs: Double, isZh: Boolean): St
     }
 }
 
-private fun formatShortDateTime(atMs: Double, nowMs: Double, isZh: Boolean): String {
+internal fun formatShortDateTime(atMs: Double, nowMs: Double, isZh: Boolean): String {
     val zone = ZoneId.systemDefault()
     val target = Instant.ofEpochMilli(atMs.toLong()).atZone(zone)
     val today = Instant.ofEpochMilli(nowMs.toLong()).atZone(zone).toLocalDate()
