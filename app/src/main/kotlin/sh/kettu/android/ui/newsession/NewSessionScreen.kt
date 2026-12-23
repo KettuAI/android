@@ -1,5 +1,4 @@
 package sh.kettu.android.ui.newsession
-import android.content.res.Configuration
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalConfiguration
@@ -776,11 +775,9 @@ fun NewSessionScreen(
 
     // Attachments controller & pickers
     val editorFocusRequester = remember { FocusRequester() }
-    // The page opens ready to type. A keyboard with keys needs this on any screen: with no field
-    // focused, its first key would focus the way back, and Space would then press it.
+    // The page opens ready to type on a phone with room for the keyboard, and nowhere else.
     val configuration = LocalConfiguration.current
-    val opensTyping = configuration.keyboard == Configuration.KEYBOARD_QWERTY ||
-        configuration.smallestScreenWidthDp < 600 && configuration.screenHeightDp >= 500
+    val opensTyping = configuration.smallestScreenWidthDp < 600 && configuration.screenHeightDp >= 500
     var focusedOnce by rememberKeptState("focused") { false }
     LaunchedEffect(onlineHosts.isNotEmpty()) {
         if (focusedOnce || onlineHosts.isEmpty()) return@LaunchedEffect

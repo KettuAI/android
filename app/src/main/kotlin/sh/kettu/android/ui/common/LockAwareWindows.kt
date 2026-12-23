@@ -168,7 +168,7 @@ fun ModalBottomSheet(
     val topClearance = computeSheetTopClearanceDp(statusAndCutoutTop.value).dp
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        modifier = Modifier.padding(top = topClearance).then(modifier),
+        modifier = Modifier.padding(top = topClearance).then(modifier).takesStrayKeys(),
         sheetState = sheetState,
         sheetMaxWidth = sheetMaxWidth,
         shape = shape,
@@ -210,7 +210,7 @@ fun AlertDialog(
             HideWithCover()
             confirmButton()
         },
-        modifier = modifier,
+        modifier = modifier.takesStrayKeys(),
         dismissButton = dismissButton,
         icon = icon,
         title = title,
@@ -235,7 +235,7 @@ fun Dialog(
     if (!rememberWindowOpen()) return
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest, properties = properties) {
         HideWithCover()
-        content()
+        Box(modifier = Modifier.takesStrayKeys(), propagateMinConstraints = true) { content() }
     }
 }
 
@@ -274,7 +274,7 @@ fun DatePickerDialog(
     androidx.compose.material3.DatePickerDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = confirmButton,
-        modifier = modifier,
+        modifier = modifier.takesStrayKeys(),
         dismissButton = dismissButton,
     ) {
         HideWithCover()

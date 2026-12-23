@@ -1,5 +1,6 @@
 package sh.kettu.android.ui.main
 import sh.kettu.android.ui.common.consumeTopSafeInsets
+import sh.kettu.android.ui.common.takesStrayKeys
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
@@ -945,7 +946,8 @@ fun TabletAdaptiveShell(
             modifier = modifier
                 .fillMaxSize()
                 .background(colors.app)
-                .then(keyModifier),
+                .then(keyModifier)
+                .takesStrayKeys(),
         ) {
             if (isFullScreenArtifact) {
                 Box(modifier = Modifier.fillMaxSize()) {

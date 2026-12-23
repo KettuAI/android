@@ -10,6 +10,7 @@ import sh.kettu.android.ui.common.rememberKeptPages
 import sh.kettu.android.ui.common.ProvideThreadRefs
 import sh.kettu.android.ui.common.rememberLast
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
+import sh.kettu.android.ui.common.takesStrayKeys
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
@@ -805,6 +806,7 @@ private fun PhoneMainShell(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
+            .takesStrayKeys()
             .onSizeChanged { size ->
                 val w = size.width.toFloat().coerceAtLeast(1f)
                 if (containerWidthPxState.floatValue != w) {
