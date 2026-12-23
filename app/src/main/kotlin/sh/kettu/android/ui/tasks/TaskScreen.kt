@@ -98,6 +98,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuColors
 import sh.kettu.android.theme.KettuIcon
@@ -256,9 +257,9 @@ fun TaskScreen(
 
     suspend fun reload(silent: Boolean = false) {
         if (!silent && taskView == null) loading = true
-        runCatching {
+        runCatchingActive {
             val view = host.client.task(taskRef.taskId)
-            val list = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrDefault(emptyList())
+            val list = runCatchingActive { host.client.taskSessions(taskRef.taskId) }.getOrDefault(emptyList())
             taskView = view
             sessions = list
             loadError = null
@@ -881,14 +882,14 @@ fun TaskDocumentScreen(
     suspend fun loadDocument() {
         loading = true
         errorText = null
-        runCatching {
+        runCatchingActive {
             val view = host.client.task(taskRef.taskId)
             taskView = view
             val round = view.rounds.firstOrNull { it.id == roundId }
             val doc = round?.document
             if (doc != null) {
                 markdown = loadVersionMarkdown(doc.artifactId, doc.version)
-                comments = runCatching { host.client.artifactComments(doc.artifactId) }.getOrDefault(emptyList())
+                comments = runCatchingActive { host.client.artifactComments(doc.artifactId) }.getOrDefault(emptyList())
             } else {
                 errorText = KettuStrings.t("No document")
             }

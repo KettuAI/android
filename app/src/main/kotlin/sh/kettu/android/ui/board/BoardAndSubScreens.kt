@@ -61,6 +61,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -1329,7 +1330,7 @@ fun ModelRequestsPanelScreen(
         val cursor = beforeCursor ?: return
         if (loadingOlder) return
         loadingOlder = true
-        runCatching {
+        runCatchingActive {
             val page = host.client.modelRequests(sessionRef.sessionId, before = cursor)
             if (page != null) {
                 val existingIds = turns.map { it.id }.toSet()

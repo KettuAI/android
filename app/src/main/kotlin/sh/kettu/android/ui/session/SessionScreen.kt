@@ -122,6 +122,7 @@ import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
@@ -790,7 +791,7 @@ fun SessionScreen(
         delay(220)
         findingRemote = true
         val remoteIds = if (isOnline) {
-            runCatching { host.client.find(sessionRef.sessionId, q).matches.map { it.entryId } }
+            runCatchingActive { host.client.find(sessionRef.sessionId, q).matches.map { it.entryId } }
                 .getOrDefault(emptyList())
         } else {
             emptyList()
