@@ -45,7 +45,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,6 +98,7 @@ import android.view.WindowManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
@@ -120,9 +120,11 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.SessionIdCopyActions
 import sh.kettu.android.ui.common.copySessionIdToClipboard
 import sh.kettu.android.ui.common.kettuShadow
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.newsession.shouldShowCodexSpeedUnavailableNotice
 import sh.kettu.android.ui.session.SessionMcpSection
@@ -178,6 +180,7 @@ import kotlin.math.roundToInt
 // 1:1 复刻 iOS ModelMenu.swift / ComposerMenus.swift / ContextSheet.swift
 // ============================================================================
 
+@Serializable
 private enum class ModelPickerLevel { Main, More, Agents }
 
 private val FloatingMenuCardShape = RoundedCornerShape(20.dp)
@@ -372,8 +375,8 @@ fun ModelPickerSheet(
     val density = LocalDensity.current
     val hostState by host.state.collectAsState()
 
-    var level by remember { mutableStateOf(ModelPickerLevel.Main) }
-    var searchQuery by remember { mutableStateOf("") }
+    var level by rememberKeptState("models-level") { ModelPickerLevel.Main }
+    var searchQuery by rememberKeptState("models") { "" }
     var footHint by remember { mutableStateOf<String?>(null) }
     var pressedModelValue by remember { mutableStateOf<String?>(null) }
     var mainHeightPx by remember { mutableIntStateOf(0) }
@@ -2287,7 +2290,8 @@ private fun PickerSearchField(
             if (value.isEmpty()) {
                 Text(placeholder, style = KettuType.body.copy(fontSize = 15.sp), color = colors.faint)
             }
-            BasicTextField(
+            PlainTextField(
+                name = placeholder,
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,

@@ -130,9 +130,10 @@ fun KettuDrawer(
     content: @Composable () -> Unit,
 ) {
     var present by remember { mutableStateOf(false) }
-    if (visible && !present) present = true
-    if (!present) return
     val card = LocalSplitLayout.current && anchor != null
+    // Still open as the page came to this layout, it waits for the control it hangs from.
+    if (visible && !present && (!card || anchor.placed)) present = true
+    if (!present) return
     val locked = LocalAppLocked.current
     val close by rememberUpdatedState(onClose)
     LaunchedEffect(locked) { if (locked) close() }

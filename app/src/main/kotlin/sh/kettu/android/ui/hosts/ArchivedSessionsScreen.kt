@@ -1,5 +1,8 @@
 package sh.kettu.android.ui.hosts
+import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.keepsClosingTap
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -27,7 +30,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -130,7 +132,7 @@ fun ArchivedSessionsRedesignScreen(
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val allArchived = hostState.archivedSessions
 
-    var projectFilter by remember(host.id, initialProjectPath, initialNoProject) {
+    var projectFilter by rememberKept("project-filter") {
         mutableStateOf<ArchivedProjectFilter>(
             when {
                 initialNoProject -> ArchivedProjectFilter.NoProject
@@ -139,8 +141,8 @@ fun ArchivedSessionsRedesignScreen(
             },
         )
     }
-    var agentFilter by remember(host.id) { mutableStateOf<String?>(null) }
-    var query by remember(host.id) { mutableStateOf("") }
+    var agentFilter by rememberKeptState<String?>("agent-filter") { null }
+    var query by rememberKeptState("query") { "" }
     var selecting by remember(host.id) { mutableStateOf(false) }
     var selectedIds by remember(host.id) { mutableStateOf<Set<String>>(emptySet()) }
     var deletingOne by remember { mutableStateOf<SessionSummary?>(null) }
@@ -367,7 +369,8 @@ fun ArchivedSessionsRedesignScreen(
                                     maxLines = 1,
                                 )
                             }
-                            BasicTextField(
+                            PlainTextField(
+                                name = "search",
                                 value = query,
                                 onValueChange = { query = it },
                                 singleLine = true,

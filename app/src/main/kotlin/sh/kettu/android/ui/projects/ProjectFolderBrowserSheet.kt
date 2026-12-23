@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -59,11 +58,14 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.PlainTextField
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.kit.client.completePath
 import sh.kettu.kit.client.fsMkdir
 import sh.kettu.kit.client.listDrives
@@ -77,6 +79,8 @@ import sh.kettu.kit.model.PathCompletion
  * Remote host folder browser with **New folder** creation (`fs.mkdir`), quick shortcuts
  * (Home / Volumes / Root / Drives), breadcrumbs, manual path jump, show-hidden toggle,
  * and Git repo badges. Uses native 3x3 [DotMatrix] loaders everywhere.
+ *
+ * Put it in a [KeptPart], where the folder shown and what is typed are kept.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -135,7 +139,7 @@ private fun ProjectFolderBrowserContent(
     }
     val initialHomeListing = HostFolderPath.homeListing(initialPlatform)
 
-    var currentDir by remember(host.id) { mutableStateOf(initialHomeListing) }
+    var currentDir by rememberKeptState("folder:${host.id}") { initialHomeListing }
     val platform = remember(hostState.platform, homePath, currentDir) {
         HostFolderPlatform.detect(system = hostState.platform, samplePath = homePath ?: currentDir)
     }
@@ -151,14 +155,14 @@ private fun ProjectFolderBrowserContent(
     var requestSeq by remember(host.id) { mutableIntStateOf(0) }
 
     var pickedPath by remember(currentDir) { mutableStateOf<String?>(null) }
-    var showHidden by remember(host.id) { mutableStateOf(false) }
-    var editingPath by remember(host.id) { mutableStateOf(false) }
-    var typedPath by remember(host.id) { mutableStateOf("") }
+    var showHidden by rememberKeptState("hidden:${host.id}") { false }
+    var editingPath by rememberKeptState("typing:${host.id}") { false }
+    var typedPath by rememberKeptState("typed:${host.id}") { "" }
     var actionError by remember(host.id) { mutableStateOf<String?>(null) }
 
     // New folder creation dialog state
-    var newFolderOpen by remember(host.id) { mutableStateOf(false) }
-    var newFolderName by remember(host.id) { mutableStateOf("") }
+    var newFolderOpen by rememberKeptState("naming:${host.id}") { false }
+    var newFolderName by rememberKeptState("name:${host.id}") { "" }
     var creatingFolder by remember(host.id) { mutableStateOf(false) }
     var newFolderError by remember(host.id) { mutableStateOf<String?>(null) }
 
@@ -427,7 +431,8 @@ private fun ProjectFolderBrowserContent(
                             color = colors.faint,
                         )
                     }
-                    BasicTextField(
+                    PlainTextField(
+                        name = "path",
                         value = typedPath,
                         onValueChange = { typedPath = it },
                         singleLine = true,

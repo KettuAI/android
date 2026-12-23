@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,7 +14,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -26,8 +32,11 @@ import sh.kettu.android.app.TaskRef
 import sh.kettu.android.ui.common.PopAnchor
 import sh.kettu.android.ui.common.PopItem
 import sh.kettu.android.ui.common.PopMenu
+import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.common.rememberKept
 import sh.kettu.android.ui.projects.ProjectRpcActions
 import sh.kettu.kit.client.setBotWorkVisibility
+import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWorkVisibility
@@ -37,9 +46,18 @@ import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskSummary
 
+/** A question something is typed into, by what it is about. */
+@Serializable
+internal data class SavedAsk(val kind: Kind, val hostId: String, val id: String = "") {
+    enum class Kind { RenameSession, EditProject, OpenProject }
+}
+
 /** What the rows of a list ask the user before they do it, or show in a sheet. */
 @Stable
-internal class HomeAsks {
+internal class HomeAsks(
+    /** What an ended process was asking, until the computer it is about is back. */
+    private var waiting: SavedAsk? = null,
+) {
     var archivingSession by mutableStateOf<ArchiveSessionAsk?>(null)
     var renamingSession by mutableStateOf<Pair<HostModel, SessionSummary>?>(null)
     var deletingSession by mutableStateOf<Pair<HostModel, SessionSummary>?>(null)
@@ -48,6 +66,34 @@ internal class HomeAsks {
     var importingInto by mutableStateOf<Pair<HostModel, Project>?>(null)
     var archivingProject by mutableStateOf<Pair<HostModel, Project>?>(null)
     var removingProject by mutableStateOf<Pair<HostModel, Project>?>(null)
+
+    /** The computer a project is being opened on, while its folders are shown. */
+    var openingProjectOn by mutableStateOf<HostModel?>(null)
+
+    fun saved(): SavedAsk? =
+        renamingSession?.let { (host, session) -> SavedAsk(SavedAsk.Kind.RenameSession, host.id, session.id) }
+            ?: editingProject?.let { (host, project) -> SavedAsk(SavedAsk.Kind.EditProject, host.id, project.path) }
+            ?: openingProjectOn?.let { SavedAsk(SavedAsk.Kind.OpenProject, it.id) }
+            ?: waiting
+
+    /** Asks again what an ended process was asking, once [hosts] have what it is about. */
+    suspend fun resume(hosts: List<HostModel>) {
+        val ask = waiting ?: return
+        val host = hosts.firstOrNull { it.id == ask.hostId } ?: return
+        val state = host.state
+        when (ask.kind) {
+            SavedAsk.Kind.RenameSession -> {
+                val session = state.mapNotNull { host.sessionSummary(ask.id) }.first()
+                if (saved() == ask) renamingSession = host to session
+            }
+            SavedAsk.Kind.EditProject -> {
+                val project = state.mapNotNull { now -> now.projects.firstOrNull { it.path == ask.id } }.first()
+                if (saved() == ask) editingProject = host to project
+            }
+            SavedAsk.Kind.OpenProject -> openingProjectOn = host
+        }
+        waiting = null
+    }
 }
 
 /** What the rows of Home and of a project do, and the one menu they open at the row held. */
@@ -56,9 +102,9 @@ internal class HomeActions(
     val app: AppModel,
     private val scope: CoroutineScope,
     private val context: Context,
+    val asks: HomeAsks,
     private val navigate: () -> (AppRoute) -> Unit,
 ) {
-    val asks = HomeAsks()
     val menu = PopAnchor()
     var menuItems by mutableStateOf<@Composable () -> List<PopItem>>({ emptyList() })
         private set
@@ -211,7 +257,14 @@ internal fun rememberHomeActions(app: AppModel, navigate: (AppRoute) -> Unit): H
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val latest by rememberUpdatedState(navigate)
-    return remember(app, scope, context) { HomeActions(app, scope, context) { latest } }
+    val asks = rememberKept(
+        name = "asks",
+        save = { asks: HomeAsks -> asks.saved()?.let { KettuJson.encodeToJsonElement(it) } },
+        restore = { HomeAsks(KettuJson.decodeFromJsonElement<SavedAsk>(it)) },
+    ) { HomeAsks() }
+    val hosts by app.state.collectSliceAsState { it.hosts }
+    LaunchedEffect(asks, hosts) { asks.resume(hosts) }
+    return remember(app, scope, context, asks) { HomeActions(app, scope, context, asks) { latest } }
 }
 
 /** The menu and the questions of [actions]; put it once in the page that has the rows. */

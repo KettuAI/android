@@ -4,6 +4,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.offset
+import sh.kettu.android.ui.common.KeptPage
+import sh.kettu.android.ui.common.LocalKeptPages
+import sh.kettu.android.ui.common.rememberKeptPages
 import sh.kettu.android.ui.common.ProvideThreadRefs
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
@@ -208,6 +211,12 @@ fun KettuAppRoot(
     // 为 4 个主 Tab 各自维护独立的返回栈
     val backStacks = rememberSaveable(saver = BackStacksSaver) { emptyBackStacks() }
 
+    // What the pages hold stands above both layouts, which share nothing themselves.
+    val kept = rememberKeptPages(activity)
+    val openPages = openPages(backStacks)
+    kept.open(openPages)
+    SideEffect { kept.closeOthers(openPages) }
+
     val currentStack = backStacks[ui.section].orEmpty()
     val activeRoute = currentStack.lastOrNull()
     val tabRootInFront = ui.phase == AppPhase.Main && activeRoute == null
@@ -400,6 +409,7 @@ fun KettuAppRoot(
     CompositionLocalProvider(
         LocalDustCoordinator provides dustCoordinator,
         LocalSessionActionBridge provides sessionActionBridge,
+        LocalKeptPages provides kept,
     ) {
     KettuOverlayHost {
     Box(
@@ -416,6 +426,7 @@ fun KettuAppRoot(
             ThemeBackgroundLayer(region = KettuThemeBackgroundRegion.WINDOW)
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isTablet = resolveTabletLayoutMode(maxWidth) != TabletLayoutMode.Compact
+                kept.layout = isTablet
 
                 if (isTablet) {
                     SideEffect { predictiveBackState.resetImmediate() }
@@ -860,13 +871,15 @@ private fun PhoneMainShell(
                                 onSelectSection = onSelectSection,
                                 onNavigate = onNavigate,
                             )
-                            is PhoneNavEntry.Route -> RouteDispatcher(
-                                app = app,
-                                route = entry.route,
-                                activity = activity,
-                                onBack = onBack,
-                                onNavigate = onNavigate,
-                            )
+                            is PhoneNavEntry.Route -> KeptPage(entry.stateKey) {
+                                RouteDispatcher(
+                                    app = app,
+                                    route = entry.route,
+                                    activity = activity,
+                                    onBack = onBack,
+                                    onNavigate = onNavigate,
+                                )
+                            }
                         }
                     }
 
@@ -978,11 +991,13 @@ private fun PhoneTabRootContent(
                         LocalTopBarScrollReporter provides scrollReportersBySection.getValue(activeSection),
                     ) {
                         saveableStateHolder.SaveableStateProvider("tab_content:${activeSection.name}") {
-                            TabRootPage(
-                                app = app,
-                                section = activeSection,
-                                onNavigate = onNavigate,
-                            )
+                            KeptPage(tabPage(activeSection)) {
+                                TabRootPage(
+                                    app = app,
+                                    section = activeSection,
+                                    onNavigate = onNavigate,
+                                )
+                            }
                         }
                     }
                 }
@@ -993,7 +1008,9 @@ private fun PhoneTabRootContent(
                     scrolled = { topBarScrolledBySection[section] == true },
                     ground = ground,
                 )
-                TabTopBar(app = app, home = section == AppSection.Home, onNavigate = onNavigate)
+                KeptPage(BAR_PAGE) {
+                    TabTopBar(app = app, home = section == AppSection.Home, onNavigate = onNavigate)
+                }
             }
 
             RootTabs(
@@ -1120,6 +1137,7 @@ private fun TabletMainShell(
     val sidebarShowsYou = showingYouSidebar && showsDockedSidebar
     val showMediumDrawer = mode == TabletLayoutMode.Medium && workbenchState.sidebarOpenMedium
     val effectiveDetailStack = if (newSessionRoute != null) currentStack.dropLast(1) else currentStack
+    val detailPage = detailRoute?.let { PhoneNavEntry.Route(section, effectiveDetailStack.lastIndex, it).stateKey }.orEmpty()
     val detailHasBack = if (sidebarShowsYou) {
         detailRoute is AppRoute.Language || detailRoute is AppRoute.ThemeLibrary
     } else {
@@ -1299,6 +1317,7 @@ private fun TabletMainShell(
                         app = app,
                         selectedSection = section,
                         beside = detailRoute,
+                        docked = showsDockedSidebar,
                         saveableStateHolder = saveableStateHolder,
                         onSelectSection = selectSectionFromSidebar,
                         onNewSession = openNewSessionFromSidebar,
@@ -1319,6 +1338,7 @@ private fun TabletMainShell(
                 )
             },
             detailContent = {
+                KeptPage(detailPage) {
                 when (detailRoute) {
                     null -> Unit
                     is AppRoute.You -> if (showsDockedSidebar) {
@@ -1344,6 +1364,7 @@ private fun TabletMainShell(
                         onBack = onBack,
                         onNavigate = onNavigate,
                     )
+                }
                 }
             },
             workbenchGridContent = { ref, onOpenPanel ->
@@ -1539,15 +1560,17 @@ private fun TabletMainShell(
                         .fillMaxWidth()
                         .height(680.dp),
                 ) {
-                    NewSessionScreen(
-                        app = app,
-                        target = newSessionRoute.target,
-                        onBack = onBack,
-                        onNavigate = { next ->
-                            onBack()
-                            onNavigate(next)
-                        },
-                    )
+                    KeptPage(PhoneNavEntry.Route(section, currentStack.lastIndex, newSessionRoute).stateKey) {
+                        NewSessionScreen(
+                            app = app,
+                            target = newSessionRoute.target,
+                            onBack = onBack,
+                            onNavigate = { next ->
+                                onBack()
+                                onNavigate(next)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1563,6 +1586,7 @@ private fun TabletSidebarPane(
     app: AppModel,
     selectedSection: AppSection,
     beside: AppRoute?,
+    docked: Boolean,
     saveableStateHolder: SaveableStateHolder,
     onSelectSection: (AppSection) -> Unit,
     onNewSession: () -> Unit,
@@ -1586,24 +1610,28 @@ private fun TabletSidebarPane(
                     fallbackRegion = KettuThemeBackgroundRegion.WINDOW,
                 )
                 saveableStateHolder.SaveableStateProvider("tablet_sidebar:sessions") {
-                    HomeScreen(
-                        app = app,
-                        onNavigate = onNavigate,
-                        transparentBackground = true,
-                        beside = beside,
-                        topHeaderContent = {
-                            TabletSidebarSectionRows(
-                                selectedSection = selectedSection,
-                                waiting = waiting,
-                                onSelectSection = onSelectSection,
-                            )
-                        },
-                    )
+                    KeptPage(if (docked) tabPage(AppSection.Home) else DRAWER_PAGE) {
+                        HomeScreen(
+                            app = app,
+                            onNavigate = onNavigate,
+                            transparentBackground = true,
+                            beside = beside,
+                            topHeaderContent = {
+                                TabletSidebarSectionRows(
+                                    selectedSection = selectedSection,
+                                    waiting = waiting,
+                                    onSelectSection = onSelectSection,
+                                )
+                            },
+                        )
+                    }
                 }
             }
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                 TabTopBarMask(scrolled = { scrolled }, ground = colors.app)
-                TabTopBar(app = app, home = true, onNavigate = onNavigate) { NewSessionGlassButton(onNewSession) }
+                KeptPage(if (docked) BAR_PAGE else DRAWER_PAGE) {
+                    TabTopBar(app = app, home = true, onNavigate = onNavigate) { NewSessionGlassButton(onNewSession) }
+                }
             }
         }
     }
@@ -1648,7 +1676,7 @@ private fun TabletPrimarySectionPane(
         Box(Modifier.fillMaxSize().background(colors.app)) {
             Box(Modifier.fillMaxSize().kettuHazeSource(hazeState)) {
                 saveableStateHolder.SaveableStateProvider("$stateKeyPrefix:${section.name}") {
-                    TabRootPage(app = app, section = section, onNavigate = onNavigate)
+                    KeptPage(tabPage(section)) { TabRootPage(app = app, section = section, onNavigate = onNavigate) }
                 }
             }
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
@@ -1668,14 +1696,16 @@ private fun TabletPrimarySectionPane(
                         if (toggle != null) TabletSidebarToggleButton(isOpen = sidebarOpen, onClick = toggle)
                     }
                 } else {
-                    TabTopBar(
-                        app = app,
-                        home = section == AppSection.Home,
-                        onNavigate = onNavigate,
-                        leading = {
-                            if (toggle != null) TabletSidebarToggleButton(isOpen = sidebarOpen, onClick = toggle)
-                        },
-                    ) { NewSessionGlassButton(onNewSession) }
+                    KeptPage(BAR_PAGE) {
+                        TabTopBar(
+                            app = app,
+                            home = section == AppSection.Home,
+                            onNavigate = onNavigate,
+                            leading = {
+                                if (toggle != null) TabletSidebarToggleButton(isOpen = sidebarOpen, onClick = toggle)
+                            },
+                        ) { NewSessionGlassButton(onNewSession) }
+                    }
                 }
             }
             if (showRequestBar) {

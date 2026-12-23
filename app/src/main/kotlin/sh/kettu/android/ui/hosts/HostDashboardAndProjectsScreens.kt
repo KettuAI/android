@@ -83,6 +83,7 @@ import sh.kettu.android.ui.common.AttentionCountBadge
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
@@ -1975,24 +1976,26 @@ fun HostProjectsScreen(
         }
     }
 
-    editingIconProject?.let { target ->
-        val liveProject = hostUi.projects.firstOrNull { it.path == target.path } ?: target
-        ProjectIconPickerSheet(
-            project = liveProject,
-            online = online,
-            onDismiss = { editingIconProject = null },
-            onSave = { nextIcon -> host.updateProjectIcon(liveProject.path, nextIcon) },
-            onSaved = { nextIcon ->
-                editingIconProject = null
-                app.showToast(
-                    if (nextIcon == null) {
-                        KettuStrings.t("Project icon reset")
-                    } else {
-                        KettuStrings.t("Project icon updated")
-                    },
-                )
-            },
-        )
+    KeptPart("icon", open = editingIconProject != null) {
+        editingIconProject?.let { target ->
+            val liveProject = hostUi.projects.firstOrNull { it.path == target.path } ?: target
+            ProjectIconPickerSheet(
+                project = liveProject,
+                online = online,
+                onDismiss = { editingIconProject = null },
+                onSave = { nextIcon -> host.updateProjectIcon(liveProject.path, nextIcon) },
+                onSaved = { nextIcon ->
+                    editingIconProject = null
+                    app.showToast(
+                        if (nextIcon == null) {
+                            KettuStrings.t("Project icon reset")
+                        } else {
+                            KettuStrings.t("Project icon updated")
+                        },
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -2654,23 +2657,25 @@ fun ProjectDetailScreen(
         )
     }
 
-    if (showIconPicker) {
-        ProjectIconPickerSheet(
-            project = project,
-            online = online,
-            onDismiss = { showIconPicker = false },
-            onSave = { nextIcon -> host.updateProjectIcon(project.path, nextIcon) },
-            onSaved = { nextIcon ->
-                showIconPicker = false
-                app.showToast(
-                    if (nextIcon == null) {
-                        KettuStrings.t("Project icon reset")
-                    } else {
-                        KettuStrings.t("Project icon updated")
-                    },
-                )
-            },
-        )
+    KeptPart("icon", open = showIconPicker) {
+        if (showIconPicker) {
+            ProjectIconPickerSheet(
+                project = project,
+                online = online,
+                onDismiss = { showIconPicker = false },
+                onSave = { nextIcon -> host.updateProjectIcon(project.path, nextIcon) },
+                onSaved = { nextIcon ->
+                    showIconPicker = false
+                    app.showToast(
+                        if (nextIcon == null) {
+                            KettuStrings.t("Project icon reset")
+                        } else {
+                            KettuStrings.t("Project icon updated")
+                        },
+                    )
+                },
+            )
+        }
     }
 }
 

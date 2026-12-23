@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -178,7 +177,8 @@ fun SearchField(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         KettuIconView(KettuIcon.Search, size = 17.dp, tint = colors.ink3)
-        BasicTextField(
+        PlainTextField(
+            name = "search",
             value = text,
             onValueChange = onText,
             modifier = field.weight(1f).semantics { contentDescription = prompt },

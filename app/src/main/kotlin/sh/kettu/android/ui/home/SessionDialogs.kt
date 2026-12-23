@@ -7,7 +7,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -21,14 +20,19 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.KettuDialogTextField
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.kit.model.TaskSummary
 
-/** Asks for a session's new title; an empty one gives the naming back to the agent. */
+/**
+ * Asks for the new title of the session [id], which has [title] now; an empty one gives the naming
+ * back to the agent. Put it in a [KeptPart], where the text typed so far is kept.
+ */
 @Composable
-internal fun RenameSessionDialog(title: String?, onRename: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun RenameSessionDialog(id: String, title: String?, onRename: (String) -> Unit, onDismiss: () -> Unit) {
     val colors = Palette.colors
-    var text by remember { mutableStateOf(title.orEmpty()) }
+    var text by rememberKeptState("title:$id") { title.orEmpty() }
     val focus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onDismiss,

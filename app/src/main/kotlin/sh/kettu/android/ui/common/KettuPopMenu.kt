@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.toSize
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -135,6 +136,9 @@ class PopAnchor {
     internal var level by mutableStateOf(emptyList<Int>())
     internal var coordinates: LayoutCoordinates? = null
 
+    /** Set once the control has a place in the window. */
+    internal var placed by mutableStateOf(false)
+
     /** The row held for this menu, which stands over the darkened page while it is open. */
     internal var row by mutableStateOf<PopAnchor?>(null)
 
@@ -177,12 +181,30 @@ class PopAnchor {
     }
 
     fun toggle() = if (open) close() else show()
+
+    /** Waits for the control to come to rest in the layout it was moved to, such as in a drawer opening there. */
+    internal suspend fun follow() {
+        var last: Rect? = null
+        repeat(20) {
+            delay(80)
+            val now = rect()
+            if (now != null && now == last) {
+                bounds = now
+                return
+            }
+            last = now
+        }
+        close()
+    }
 }
 
 @Composable
 fun rememberPopAnchor(): PopAnchor = remember { PopAnchor() }
 
-fun Modifier.popAnchor(anchor: PopAnchor): Modifier = onGloballyPositioned { anchor.coordinates = it }
+fun Modifier.popAnchor(anchor: PopAnchor): Modifier = onGloballyPositioned {
+    anchor.coordinates = it
+    anchor.placed = true
+}
 
 /** Lets a row stand over the darkened page, while its menu is open. */
 fun Modifier.liftedForMenu(anchor: PopAnchor): Modifier = drawWithCache {
@@ -204,8 +226,13 @@ fun Modifier.liftedForMenu(anchor: PopAnchor): Modifier = drawWithCache {
 fun PopMenu(anchor: PopAnchor, items: @Composable () -> List<PopItem>) {
     val progress = remember { Animatable(0f) }
     var shown by remember { mutableStateOf(false) }
+    // Open before it was ever drawn here: the page moved to another layout with it.
+    var moved by remember { mutableStateOf(anchor.open) }
     LaunchedEffect(anchor.open) {
         if (anchor.open) {
+            if (moved) anchor.follow()
+            moved = false
+            if (!anchor.open) return@LaunchedEffect
             shown = true
             progress.animateTo(1f, Motion.popOpen())
         } else if (shown) {
@@ -508,9 +535,11 @@ fun PopButton(
     primary: (() -> Unit)? = null,
     label: String? = null,
     enabled: Boolean = true,
+    /** Names the menu on its page, where it then stays open as the page moves to another layout. */
+    kept: String? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val anchor = rememberPopAnchor()
+    val anchor = if (kept != null) rememberKept("menu:$kept") { PopAnchor() } else rememberPopAnchor()
     val haptics = rememberKettuHaptics()
     val source = remember { MutableInteractionSource() }
     Box(

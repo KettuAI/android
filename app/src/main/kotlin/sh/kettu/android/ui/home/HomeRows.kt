@@ -914,7 +914,7 @@ internal fun HomeComputerHeader(
                                 actions.open(AppRoute.NewBot(hostId = host.id))
                             },
                             PopItem(name = KettuStrings.t("Open project…"), icon = KettuIcon.FolderAdd) {
-                                actions.app.startAddingProject(host.id)
+                                actions.asks.openingProjectOn = host
                             },
                         )
                     },
@@ -953,7 +953,7 @@ internal fun HomeFirstBotRow(actions: HomeActions, host: HostModel) {
 internal fun HomeFirstProjectRow(actions: HomeActions, host: HostModel) {
     val colors = Palette.colors
     val press = remember { MutableInteractionSource() }
-    HomeRowFrame(Modifier.homeHeld(actions, press) { actions.app.startAddingProject(host.id) }, press = press) {
+    HomeRowFrame(Modifier.homeHeld(actions, press) { actions.asks.openingProjectOn = host }, press = press) {
         Box(Modifier.width(HomeSize.Mark), Alignment.Center) {
             KettuIconView(KettuIcon.FolderAdd, size = 20.dp, tint = colors.ink2)
         }

@@ -30,7 +30,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +75,7 @@ import sh.kettu.android.ui.common.PopMenu
 import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.popAnchor
+import sh.kettu.android.ui.common.rememberKeptOpen
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.rememberPopAnchor
 import sh.kettu.android.ui.home.HomeOnly
@@ -123,13 +123,14 @@ internal fun ComputerScope(
     val colors = Palette.colors
     val (hosts, filter) = app.state.collectSliceAsState { it.hosts to it.hostFilter }.value
     val host = hosts.firstOrNull { it.id == filter } ?: hosts.singleOrNull()
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberKeptOpen("computers")
     val anchor = rememberPopAnchor()
     val label = KettuStrings.t("Computers")
     PopButton(
         items = { computerMenu(app, onNavigate) },
         modifier = modifier.popAnchor(anchor).semantics { contentDescription = label },
         primary = { picking = true },
+        kept = "computers",
     ) {
         Row(
             Modifier
@@ -232,6 +233,7 @@ private fun ComputerDrawer(app: AppModel, hosts: List<HostModel>, filter: String
                     items = { homeViewItems(app, onNavigate, putAway) },
                     modifier = Modifier.size(BarSpec.GroupCell),
                     label = KettuStrings.t("View options"),
+                    kept = "view",
                 ) { KettuIconView(KettuIcon.Sliders, size = BarSpec.GroupIcon, tint = colors.ink) }
                 GroupIcon(KettuIcon.Plus, KettuStrings.t("Add a computer")) { go(AppRoute.AddComputer) }
             }

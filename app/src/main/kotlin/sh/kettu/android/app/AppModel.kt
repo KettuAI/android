@@ -217,8 +217,6 @@ data class AppUiState(
     val homeOnly: HomeOnly = HomeOnly.All,
     val selectingSessions: Boolean = false,
     val cleaningBots: Boolean = false,
-    /** The computer a project is being opened on, while its folders are shown. */
-    val addingProjectOn: String? = null,
 ) {
     /** 查询首页指定折叠键当前是否处于展开状态（未记录时采用 [defaultOpen]）。 */
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
@@ -1068,9 +1066,6 @@ class AppModel(val context: Context) {
     fun setSelectingSessions(on: Boolean) = _state.update { it.copy(selectingSessions = on) }
 
     fun setCleaningBots(on: Boolean) = _state.update { it.copy(cleaningBots = on) }
-
-    /** Shows the folders of a computer to open one as a project there; null puts them away. */
-    fun startAddingProject(hostId: String?) = _state.update { it.copy(addingProjectOn = hostId) }
 
     fun setSection(section: AppSection) {
         _state.update { it.copy(section = section) }

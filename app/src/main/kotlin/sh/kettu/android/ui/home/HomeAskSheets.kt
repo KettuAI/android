@@ -1,13 +1,19 @@
 package sh.kettu.android.ui.home
 
+import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.LocalDustCoordinator
+import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.projects.EditProjectSheet
 import sh.kettu.android.ui.projects.ImportSessionsSheet
+import sh.kettu.android.ui.projects.ProjectFolderBrowserSheet
 import sh.kettu.android.ui.projects.ProjectRemovalDialog
+import sh.kettu.kit.client.addProject
 
 /** The questions and sheets the rows of a list open. */
 @Composable
@@ -15,12 +21,30 @@ internal fun HomeAskSheets(app: AppModel, asks: HomeAsks) {
     val context = LocalContext.current
     val dustCoordinator = LocalDustCoordinator.current
 
-    asks.editingProject?.let { (host, project) ->
-        EditProjectSheet(
-            host = host,
-            project = project,
-            onDismiss = { asks.editingProject = null },
-        )
+    KeptPart("edit-project", open = asks.editingProject != null) {
+        asks.editingProject?.let { (host, project) ->
+            EditProjectSheet(
+                host = host,
+                project = project,
+                onDismiss = { asks.editingProject = null },
+            )
+        }
+    }
+
+    KeptPart("open-project", open = asks.openingProjectOn != null) {
+        asks.openingProjectOn?.let { host ->
+            val name by host.state.collectSliceAsState { it.name }
+            ProjectFolderBrowserSheet(
+                host = host,
+                note = KettuStrings.tf(
+                    "The project stays on %@ and is not copied to this %@; the agent reads and writes it there.",
+                    name,
+                    Build.MODEL,
+                ),
+                onDismiss = { asks.openingProjectOn = null },
+                onChoose = { path -> host.client.addProject(path) },
+            )
+        }
     }
 
     asks.importingInto?.let { (host, project) ->
@@ -53,15 +77,18 @@ internal fun HomeAskSheets(app: AppModel, asks: HomeAsks) {
         )
     }
 
-    asks.renamingSession?.let { (host, target) ->
-        RenameSessionDialog(
-            title = target.title,
-            onRename = {
-                asks.renamingSession = null
-                host.renameSession(target.id, it)
-            },
-            onDismiss = { asks.renamingSession = null },
-        )
+    KeptPart("rename", open = asks.renamingSession != null) {
+        asks.renamingSession?.let { (host, target) ->
+            RenameSessionDialog(
+                id = "${host.id}/${target.id}",
+                title = target.title,
+                onRename = {
+                    asks.renamingSession = null
+                    host.renameSession(target.id, it)
+                },
+                onDismiss = { asks.renamingSession = null },
+            )
+        }
     }
 
     asks.deletingSession?.let { (host, target) ->

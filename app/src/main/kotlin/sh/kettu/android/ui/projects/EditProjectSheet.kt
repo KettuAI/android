@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,12 +58,15 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.common.kettuRaised
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.FieldPatch
 import sh.kettu.kit.model.Project
@@ -138,6 +140,8 @@ internal object EditProjectPatchLogic {
  *   [ProjectFolderBrowserSheet] (supporting New folder creation).
  * - Ignored repositories section with Restore action.
  * - Remove project confirmation at the bottom.
+ *
+ * Put it in a [KeptPart], where what is changed is kept until it is saved or closed.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -163,17 +167,17 @@ fun EditProjectSheet(
         project.folders?.takeIf { it.isNotEmpty() } ?: listOf(project.path)
     }
 
-    var displayName by remember(project.path) { mutableStateOf(initialName) }
-    var iconEdited by remember(project.path) { mutableStateOf(false) }
-    var draftIcon by remember(project.path) { mutableStateOf<ProjectIcon?>(project.icon) }
-    var draftFolders by remember(project.path) { mutableStateOf(initialFolders) }
-    var draftIgnored by remember(project.path) { mutableStateOf<List<String>>(emptyList()) }
-    var initialIgnored by remember(project.path) { mutableStateOf<List<String>>(emptyList()) }
+    var displayName by rememberKeptState("name:${project.path}") { initialName }
+    var iconEdited by rememberKeptState("icon-edited:${project.path}") { false }
+    var draftIcon by rememberKeptState("icon:${project.path}") { project.icon }
+    var draftFolders by rememberKeptState("folders:${project.path}") { initialFolders }
+    var draftIgnored by rememberKeptState("ignored:${project.path}") { emptyList<String>() }
+    var initialIgnored by rememberKeptState("ignored-before:${project.path}") { emptyList<String>() }
     var repositories by remember(project.path) { mutableStateOf(project.repositories.orEmpty()) }
     val effectiveIcon = if (iconEdited) draftIcon else liveProject.icon
 
-    var pickingIcon by remember { mutableStateOf(false) }
-    var addingFolder by remember { mutableStateOf(false) }
+    var pickingIcon by rememberKeptState("picking-icon") { false }
+    var addingFolder by rememberKeptState("adding-folder") { false }
     var askingRemove by remember { mutableStateOf(false) }
     var rescanning by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -190,8 +194,9 @@ fun EditProjectSheet(
         } as? JsonObject ?: return@LaunchedEffect
         val ignoredArr = match["ignoreRepositories"] as? JsonArray ?: return@LaunchedEffect
         val parsed = ignoredArr.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        // Asked again, as after unfolding, it leaves what was changed here alone.
+        if (draftIgnored == initialIgnored) draftIgnored = parsed
         initialIgnored = parsed
-        draftIgnored = parsed
     }
 
     val isPrimaryRepo = remember(repositories, liveProject) {
@@ -487,7 +492,8 @@ fun EditProjectSheet(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                BasicTextField(
+                                PlainTextField(
+                                    name = "name",
                                     value = displayName,
                                     onValueChange = { displayName = it },
                                     singleLine = true,
@@ -819,34 +825,38 @@ fun EditProjectSheet(
     }
 
     // Nested icon picker updates draftIcon locally until Save is tapped.
-    if (pickingIcon) {
-        ProjectIconPickerSheet(
-            project = liveProject.copy(icon = effectiveIcon),
-            online = online,
-            onDismiss = { pickingIcon = false },
-            onSave = { picked ->
-                iconEdited = true
-                draftIcon = picked
-                Result.success(liveProject.copy(icon = picked))
-            },
-            onSaved = { pickingIcon = false },
-        )
+    KeptPart("icon", open = pickingIcon) {
+        if (pickingIcon) {
+            ProjectIconPickerSheet(
+                project = liveProject.copy(icon = effectiveIcon),
+                online = online,
+                onDismiss = { pickingIcon = false },
+                onSave = { picked ->
+                    iconEdited = true
+                    draftIcon = picked
+                    Result.success(liveProject.copy(icon = picked))
+                },
+                onSaved = { pickingIcon = false },
+            )
+        }
     }
 
     // Add folder browser with New folder creation.
-    if (addingFolder) {
-        ProjectFolderBrowserSheet(
-            host = host,
-            actionLabel = KettuStrings.t("Add"),
-            verbLabel = KettuStrings.t("Adds"),
-            note = KettuStrings.tf(
-                "Added folders stay available across sessions in %@ on %@.",
-                liveProject.name,
-                hostState.name,
-            ),
-            onDismiss = { addingFolder = false },
-            onChoose = { picked -> appendFolder(picked) },
-        )
+    KeptPart("folder", open = addingFolder) {
+        if (addingFolder) {
+            ProjectFolderBrowserSheet(
+                host = host,
+                actionLabel = KettuStrings.t("Add"),
+                verbLabel = KettuStrings.t("Adds"),
+                note = KettuStrings.tf(
+                    "Added folders stay available across sessions in %@ on %@.",
+                    liveProject.name,
+                    hostState.name,
+                ),
+                onDismiss = { addingFolder = false },
+                onChoose = { picked -> appendFolder(picked) },
+            )
+        }
     }
 
     // Remove project confirmation dialog.

@@ -38,7 +38,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +89,7 @@ import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.popAnchor
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.rememberPopAnchor
 import sh.kettu.android.ui.common.topSafeInsetPadding
@@ -130,8 +130,8 @@ fun SearchScreen(app: AppModel, onBack: () -> Unit, onNavigate: (AppRoute) -> Un
     val online = hosts.filter { it.second.linkVisual == HostLinkVisual.Online }
     val onlineIds = online.map { it.first.id }
 
-    var query by rememberSaveable { mutableStateOf("") }
-    var scope by rememberSaveable { mutableStateOf(SearchScope.All) }
+    var query by rememberKeptState("query") { "" }
+    var scope by rememberKeptState("scope") { SearchScope.All }
     val trimmed = query.trim()
     val words = remember(trimmed) { searchWords(trimmed) }
     var searches by remember { mutableStateOf(SearchHistory.searches(context)) }

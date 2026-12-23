@@ -137,6 +137,7 @@ import sh.kettu.android.ui.common.ContextPie
 import sh.kettu.android.ui.common.DashedFolderMark
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.rememberKettuHaptics
@@ -1574,29 +1575,31 @@ fun ComposerTray(
     // 各类底部弹窗
     // ------------------------------------------------------------------------
 
-    if (showModelPicker) {
-        ModelPickerSheet(
-            agentId = effectiveAgentId,
-            host = host,
-            options = effectiveOptions,
-            running = if (switchTargetId != null) false else isRunning,
-            isOnline = isOnline,
-            loading = switchTargetId != null && loadingSwitchOptions,
-            activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
-            activeProvider = activeProvider,
-            baseProvider = sessionState.baseProvider,
-            hasTurns = if (switchTargetId != null) false else sessionState.hasTurns,
-            onPickProvider = { selection -> sessionModel.selectProvider(selection) },
-            onSetOption = { optId, value ->
-                if (switchTargetId != null) {
-                    sessionModel.setPendingSwitchOption(optId, value)
-                } else {
-                    sessionModel.setConfigOption(optId, value)
-                }
-            },
-            onSwitchAgent = { targetId -> sessionModel.stageAgentSwitch(targetId) },
-            onDismiss = { showModelPicker = false },
-        )
+    KeptPart("models", open = showModelPicker) {
+        if (showModelPicker) {
+            ModelPickerSheet(
+                agentId = effectiveAgentId,
+                host = host,
+                options = effectiveOptions,
+                running = if (switchTargetId != null) false else isRunning,
+                isOnline = isOnline,
+                loading = switchTargetId != null && loadingSwitchOptions,
+                activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
+                activeProvider = activeProvider,
+                baseProvider = sessionState.baseProvider,
+                hasTurns = if (switchTargetId != null) false else sessionState.hasTurns,
+                onPickProvider = { selection -> sessionModel.selectProvider(selection) },
+                onSetOption = { optId, value ->
+                    if (switchTargetId != null) {
+                        sessionModel.setPendingSwitchOption(optId, value)
+                    } else {
+                        sessionModel.setConfigOption(optId, value)
+                    }
+                },
+                onSwitchAgent = { targetId -> sessionModel.stageAgentSwitch(targetId) },
+                onDismiss = { showModelPicker = false },
+            )
+        }
     }
 
     if (showModePicker && modeOption != null) {

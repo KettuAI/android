@@ -1,6 +1,5 @@
 package sh.kettu.android.ui.home
 
-import android.os.Build
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
@@ -49,6 +48,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.collectSliceAsState
@@ -57,8 +57,6 @@ import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.pickerConnection
 import sh.kettu.android.ui.main.rememberBottomBarRoom
-import sh.kettu.android.ui.projects.ProjectFolderBrowserSheet
-import sh.kettu.kit.client.addProject
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
 import sh.kettu.kit.model.resolveHomeTreeExpanded
@@ -77,7 +75,6 @@ private data class HomeSettings(
     val folds: Map<String, Boolean>,
     val selecting: Boolean,
     val cleaning: Boolean,
-    val addingOn: String?,
 ) {
     fun open(key: String, byDefault: Boolean) = folds[key] ?: byDefault
 
@@ -85,7 +82,7 @@ private data class HomeSettings(
         fun of(state: AppUiState) = HomeSettings(
             state.hosts, state.hostFilter, state.online, state.homeOnly, state.homeProjectLayout, state.homeProjectSort,
             state.homeShowEmptyProjects, state.homeFlatProjectOrder, state.homeBotOrder, state.homeFolds,
-            state.selectingSessions, state.cleaningBots, state.addingProjectOn,
+            state.selectingSessions, state.cleaningBots,
         )
     }
 }
@@ -224,26 +221,16 @@ fun HomeScreen(
     }
 
     HomeActionsHost(actions)
-    if (settings.cleaning) {
-        val routines by app.requests.state.collectSliceAsState { it.routinesByHost }
-        val idle = remember(pairs, routines) { idleBots(pairs, routines) }
-        if (idle.isEmpty()) {
-            LaunchedEffect(Unit) { app.setCleaningBots(false) }
-        } else {
-            IdleBotsCleanupSheet(items = idle, onDismiss = { app.setCleaningBots(false) })
+    KeptPart("clean-bots", open = settings.cleaning) {
+        if (settings.cleaning) {
+            val routines by app.requests.state.collectSliceAsState { it.routinesByHost }
+            val idle = remember(pairs, routines) { idleBots(pairs, routines) }
+            if (idle.isEmpty()) {
+                LaunchedEffect(Unit) { app.setCleaningBots(false) }
+            } else {
+                IdleBotsCleanupSheet(items = idle, onDismiss = { app.setCleaningBots(false) })
+            }
         }
-    }
-    settings.addingOn?.let { hostsById[it] }?.let { host ->
-        ProjectFolderBrowserSheet(
-            host = host,
-            note = KettuStrings.tf(
-                "The project stays on %@ and is not copied to this %@; the agent reads and writes it there.",
-                states[host.id]?.name.orEmpty(),
-                Build.MODEL,
-            ),
-            onDismiss = { app.startAddingProject(null) },
-            onChoose = { path -> host.client.addProject(path) },
-        )
     }
 }
 
@@ -437,7 +424,7 @@ private class HomeEntries(
         if (content.projects.isNotEmpty() || everything) {
             head("projects") {
                 HomePartHeader(KettuStrings.t("Projects"), online, KettuStrings.t("Open project")) { host ->
-                    app.startAddingProject(host.id)
+                    actions.asks.openingProjectOn = host
                 }
             }
             projects(content.projects, across = pairs.size > 1, scope = "all")

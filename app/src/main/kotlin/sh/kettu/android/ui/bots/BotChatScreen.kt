@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Intent
@@ -2560,59 +2561,61 @@ fun BotChatScreen(
     }
 
     // Model picker sheet (scoped to this Bot conversation; never mutates global Bot settings)
-    if (showModelPicker) {
-        ModelPickerSheet(
-            agentId = composerAgentId,
-            host = host,
-            options = resolvedModelOptions,
-            running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
-            isOnline = host.isOnline,
-            loading = loadingModelOptions,
-            footerNote = KettuStrings.t("Applies to this conversation only"),
-            activeSwitchSourceAgentId = if (switchTargetId != null) sessionAgentId else null,
-            switchAgentFooterNote = if (!hasMainSession) KettuStrings.t("Applies to this conversation only") else null,
-            activeProvider = activeBotProvider,
-            baseProvider = if (sessionModel != null) sessionState?.baseProvider else activeBotProvider,
-            hasTurns = if (sessionModel != null && switchTargetId == null) sessionState?.hasTurns == true else false,
-            onPickProvider = { selection ->
-                if (sessionModel != null) {
-                    sessionModel.selectProvider(selection)
-                } else {
-                    botComposer.pickPreSessionProvider(
-                        selection = selection,
-                        agentId = composerAgentId,
-                        agentOptions = hostState.agentOptions,
-                    )
-                }
-            },
-            onSetOption = { optId, value ->
-                when {
-                    sessionModel != null && switchTargetId != null ->
-                        sessionModel.setPendingSwitchOption(optId, value)
-                    sessionModel != null ->
-                        sessionModel.setConfigOption(optId, value)
-                    else ->
-                        botComposer.pickPreSessionOption(
-                            optionId = optId,
-                            value = value,
+    KeptPart("models", open = showModelPicker) {
+        if (showModelPicker) {
+            ModelPickerSheet(
+                agentId = composerAgentId,
+                host = host,
+                options = resolvedModelOptions,
+                running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
+                isOnline = host.isOnline,
+                loading = loadingModelOptions,
+                footerNote = KettuStrings.t("Applies to this conversation only"),
+                activeSwitchSourceAgentId = if (switchTargetId != null) sessionAgentId else null,
+                switchAgentFooterNote = if (!hasMainSession) KettuStrings.t("Applies to this conversation only") else null,
+                activeProvider = activeBotProvider,
+                baseProvider = if (sessionModel != null) sessionState?.baseProvider else activeBotProvider,
+                hasTurns = if (sessionModel != null && switchTargetId == null) sessionState?.hasTurns == true else false,
+                onPickProvider = { selection ->
+                    if (sessionModel != null) {
+                        sessionModel.selectProvider(selection)
+                    } else {
+                        botComposer.pickPreSessionProvider(
+                            selection = selection,
                             agentId = composerAgentId,
                             agentOptions = hostState.agentOptions,
                         )
-                }
-            },
-            onSwitchAgent = { targetId ->
-                if (sessionModel != null) {
-                    sessionModel.stageAgentSwitch(targetId)
-                } else {
-                    botComposer.selectPreSessionAgent(
-                        targetAgentId = targetId,
-                        bot = bot,
-                        agentOptions = hostState.agentOptions,
-                    )
-                }
-            },
-            onDismiss = { showModelPicker = false },
-        )
+                    }
+                },
+                onSetOption = { optId, value ->
+                    when {
+                        sessionModel != null && switchTargetId != null ->
+                            sessionModel.setPendingSwitchOption(optId, value)
+                        sessionModel != null ->
+                            sessionModel.setConfigOption(optId, value)
+                        else ->
+                            botComposer.pickPreSessionOption(
+                                optionId = optId,
+                                value = value,
+                                agentId = composerAgentId,
+                                agentOptions = hostState.agentOptions,
+                            )
+                    }
+                },
+                onSwitchAgent = { targetId ->
+                    if (sessionModel != null) {
+                        sessionModel.stageAgentSwitch(targetId)
+                    } else {
+                        botComposer.selectPreSessionAgent(
+                            targetAgentId = targetId,
+                            bot = bot,
+                            agentOptions = hostState.agentOptions,
+                        )
+                    }
+                },
+                onDismiss = { showModelPicker = false },
+            )
+        }
     }
 
     // Native Permission Mode picker (personal chats: any mode; outside group chats: capped at bot.chatCeiling)

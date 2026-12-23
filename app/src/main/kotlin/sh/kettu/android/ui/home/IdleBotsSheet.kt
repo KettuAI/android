@@ -43,6 +43,7 @@ import sh.kettu.android.ui.common.DrawerBar
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuDrawer
 import sh.kettu.android.ui.common.LocalPutAway
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.kit.model.Routine
 
 /** The Bots of these computers nothing has asked for in 30 days, which can be cleaned up. */
@@ -93,7 +94,7 @@ private fun IdleBots(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val putAway = LocalPutAway.current
-    var picked by remember { mutableStateOf(items.mapTo(HashSet()) { it.key }.toSet()) }
+    var picked by rememberKeptState("picked") { items.mapTo(HashSet()) { it.key }.toSet() }
     val chosen = items.filter { it.key in picked }
 
     /** Runs [work] with the buttons off; what it says went wrong keeps the drawer open. */

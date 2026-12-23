@@ -1,8 +1,18 @@
 package sh.kettu.android.ui.newsession
 import android.content.res.Configuration
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalConfiguration
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import sh.kettu.android.ui.common.KeptPart
+import sh.kettu.android.ui.common.LocalKeptPages
+import sh.kettu.android.ui.common.LocalKeptPlace
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptScope
+import sh.kettu.android.ui.common.keepsFocus
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
@@ -177,6 +187,7 @@ import sh.kettu.kit.client.starState
 import sh.kettu.kit.client.startTask
 import sh.kettu.kit.client.workflows
 import sh.kettu.kit.client.worktreeSettings
+import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.model.AgentDefaultProviderChoice
 import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentStatus
@@ -214,9 +225,11 @@ import sh.kettu.kit.model.startValues
 import sh.kettu.kit.remote.RelayRegionService
 
 /** Top-level creation mode: single agent Session vs multi-step Workflow task. */
+@Serializable
 private enum class ComposeKind { Session, Workflow }
 
 /** Modal sheets opened from New Session. */
+@Serializable
 private enum class NewSessionSheetKind {
     None,
     Computer,
@@ -292,6 +305,15 @@ private class NewSessionFormState(
     var starring by mutableStateOf(false)
 
     var submitting by mutableStateOf(false)
+
+    /** Set once the session or task was made: the page starts over when it is next shown. */
+    var sent = false
+
+    /** Leads on from the page, by the layout that draws it now; null while none does. */
+    var navigate: ((AppRoute) -> Unit)? = null
+
+    /** Lets go of all the page holds. */
+    var startOver: () -> Unit = {}
     var errorText by mutableStateOf<String?>(null)
 
     var activeSheet by mutableStateOf(NewSessionSheetKind.None)
@@ -304,8 +326,32 @@ private class NewSessionFormState(
     val effectiveAgentId: String?
         get() = if (agentNeedsChoice) null else selectedAgentId
 
+    /** What was typed and picked, for when the system ends the process. */
+    fun saved() = SavedNewSession(
+        text = draftFieldValue.text,
+        cursor = draftFieldValue.selection.end,
+        hostId = selectedHostId,
+        projectPath = selectedProjectPath,
+        noProject = noProject,
+        projectNeedsChoice = projectNeedsChoice,
+        agentId = selectedAgentId,
+        agentUserSelected = agentUserSelected,
+        agentNeedsChoice = agentNeedsChoice,
+        worktree = worktree,
+        kind = composeKind,
+        workflowId = selectedWorkflowId,
+        pace = selectedPace,
+        pins = stepPins.toMap(),
+        sheet = activeSheet,
+    )
+
     fun resetGitState() {
         worktree = WorktreeChoice()
+        forgetGitFacts()
+    }
+
+    /** Lets go of what the computer said about the project; what the user chose stays. */
+    fun forgetGitFacts() {
         worktreeSettings = ProjectWorktreeSettings()
         branchList = null
         gitStatus = null
@@ -425,6 +471,53 @@ private class NewSessionFormState(
         agentSwitchNote = resolved.agentSwitchNote
         agentUserSelected = resolved.agentUserSelected
     }
+
+    /** Opens what was made, or leaves the page to start over if another one is in front by now. */
+    fun finish(made: AppRoute) {
+        submitting = false
+        sent = true
+        val go = navigate
+        if (go != null) go(made) else startOver()
+    }
+}
+
+@Serializable
+private data class SavedNewSession(
+    val text: String,
+    val cursor: Int,
+    val hostId: String?,
+    val projectPath: String?,
+    val noProject: Boolean,
+    val projectNeedsChoice: Boolean,
+    val agentId: String?,
+    val agentUserSelected: Boolean,
+    val agentNeedsChoice: Boolean,
+    val worktree: WorktreeChoice,
+    val kind: ComposeKind,
+    val workflowId: String?,
+    val pace: Pace,
+    val pins: Map<String, StepPick>,
+    val sheet: NewSessionSheetKind,
+) {
+    fun form() = NewSessionFormState(
+        initialHostId = hostId,
+        initialProjectPath = projectPath,
+        initialNoProject = noProject,
+        initialAgentId = agentId,
+        initialAgentUserSelected = agentUserSelected,
+        initialPendingExplicitAgentId = null,
+        initialDraft = text,
+    ).also {
+        it.draftFieldValue = programmaticDraftValue(text, cursor = cursor)
+        it.projectNeedsChoice = projectNeedsChoice
+        it.agentNeedsChoice = agentNeedsChoice
+        it.worktree = worktree
+        it.composeKind = kind
+        it.selectedWorkflowId = workflowId
+        it.selectedPace = pace
+        it.stepPins.putAll(pins)
+        it.activeSheet = sheet
+    }
 }
 
 /**
@@ -444,6 +537,8 @@ fun NewSessionScreen(
     val appContext = context.applicationContext
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    // Sending and staging go on while the page moves to another layout.
+    val pageScope = rememberKeptScope()
     val ui by app.state.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val accountStatus by app.account.status.collectAsState()
@@ -454,7 +549,11 @@ fun NewSessionScreen(
         ui.hosts.filter { hostStates[it.id]?.effectiveLinkVisual() == HostLinkVisual.Online }
     }
 
-    val form = remember(target.hostId, target.projectPath, target.noProject, target.agentId, target.draft) {
+    val form = rememberKept(
+        name = "form",
+        save = { KettuJson.encodeToJsonElement(it.saved()) },
+        restore = { KettuJson.decodeFromJsonElement<SavedNewSession>(it).form() },
+    ) {
         val preferred = target.hostId ?: ui.hostFilter
         val resolvedHost = onlineHosts.firstOrNull { it.id == preferred }
             ?: onlineHosts.firstOrNull()
@@ -488,6 +587,19 @@ fun NewSessionScreen(
             initialPendingExplicitAgentId = if (keepPendingExplicit) explicitTargetAgent else null,
             initialDraft = target.draft,
         )
+    }
+
+    val keptPages = LocalKeptPages.current
+    val place = LocalKeptPlace.current
+    SideEffect {
+        form.navigate = onNavigate
+        form.startOver = { keptPages?.forget(place) }
+    }
+    DisposableEffect(form) {
+        onDispose {
+            form.navigate = null
+            if (form.sent) form.startOver()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -601,10 +713,17 @@ fun NewSessionScreen(
     }
 
     // Prepared-session lifecycle
-    val preparedController = remember(scope) { NewSessionPreparedSessionController(scope) }
+    val preparedController = rememberKept("prepared", forget = { it.dispose() }) { NewSessionPreparedSessionController(pageScope) }
     val preparedState by preparedController.state.collectAsState()
     val startKey = newSessionStartKey(selectedHost?.id, effectiveAgentId, effectiveProjectPath)
-    LaunchedEffect(selectedHost, effectiveAgentId, effectiveProjectPath, isOnline, selectedHostState?.connectionEpoch) {
+    LaunchedEffect(
+        preparedController,
+        selectedHost,
+        effectiveAgentId,
+        effectiveProjectPath,
+        isOnline,
+        selectedHostState?.connectionEpoch,
+    ) {
         preparedController.syncTarget(
             host = selectedHost,
             agentId = effectiveAgentId,
@@ -613,7 +732,6 @@ fun NewSessionScreen(
             connectionEpoch = selectedHostState?.connectionEpoch ?: 0L,
         )
     }
-    DisposableEffect(preparedController) { onDispose { preparedController.dispose() } }
 
     val activeOptions = remember(
         selectedHostState?.prepared,
@@ -662,22 +780,21 @@ fun NewSessionScreen(
     val configuration = LocalConfiguration.current
     val opensTyping = configuration.keyboard == Configuration.KEYBOARD_QWERTY ||
         configuration.smallestScreenWidthDp < 600 && configuration.screenHeightDp >= 500
-    var focusedOnce by rememberSaveable { mutableStateOf(false) }
+    var focusedOnce by rememberKeptState("focused") { false }
     LaunchedEffect(onlineHosts.isNotEmpty()) {
         if (focusedOnce || onlineHosts.isEmpty()) return@LaunchedEffect
         focusedOnce = true
         withFrameNanos { }
         if (opensTyping) runCatching { editorFocusRequester.requestFocus() }
     }
-    val attachmentsController = remember(scope, appContext) {
+    val attachmentsController = rememberKept("attachments", forget = { it.dispose() }) {
         NewSessionAttachmentsController(
-            scope = scope,
+            scope = pageScope,
             storage = AndroidNewSessionAttachmentStorage(appContext),
         )
     }
     val attachmentsState by attachmentsController.state.collectAsState()
-    LaunchedEffect(target.sharedFiles) { attachmentsController.importSharedFiles(target.sharedFiles) }
-    DisposableEffect(attachmentsController) { onDispose { attachmentsController.dispose() } }
+    LaunchedEffect(attachmentsController, target.sharedFiles) { attachmentsController.importSharedFiles(target.sharedFiles) }
 
     val attachmentPickers = rememberMultiAttachmentPickers(
         onImagesPicked = { uris ->
@@ -830,7 +947,7 @@ fun NewSessionScreen(
         val h = selectedHost ?: return@LaunchedEffect
         val path = effectiveProjectPath
         if (path == null || !isOnline) {
-            form.resetGitState()
+            if (path == null) form.resetGitState() else form.forgetGitFacts()
             return@LaunchedEffect
         }
         form.loadingBranches = true
@@ -923,7 +1040,7 @@ fun NewSessionScreen(
 
     val onSubmit: () -> Unit = {
         submitNewSession(
-            scope = scope,
+            scope = pageScope,
             host = selectedHost,
             isOnline = isOnline,
             form = form,
@@ -932,7 +1049,6 @@ fun NewSessionScreen(
             branchError = branchError,
             preparedController = preparedController,
             attachmentsController = attachmentsController,
-            onNavigate = onNavigate,
         )
     }
 
@@ -1052,30 +1168,32 @@ fun NewSessionScreen(
         }
     }
 
-    NewSessionModalSheets(
-        app = app,
-        scope = scope,
-        form = form,
-        hosts = ui.hosts,
-        hostStates = hostStates,
-        selectedHost = selectedHost,
-        selectedHostState = selectedHostState,
-        isOnline = isOnline,
-        usableAgents = usableAgents,
-        canMention = canMention,
-        availableSlashCommands = availableSlashCommands,
-        pillsState = pillsState,
-        preparedState = preparedState,
-        preparedController = preparedController,
-        attachmentsController = attachmentsController,
-        regionSnapshot = regionSnapshot,
-        hasCamera = cameraPicker.isAvailable,
-        editorFocusRequester = editorFocusRequester,
-        onPickImages = { attachmentPickers.pickImages() },
-        onTakePhoto = { cameraPicker.capturePhoto() },
-        onPickFiles = { attachmentPickers.pickFiles() },
-        onNavigate = onNavigate,
-    )
+    KeptPart("sheet", open = form.activeSheet != NewSessionSheetKind.None) {
+        NewSessionModalSheets(
+            app = app,
+            scope = scope,
+            form = form,
+            hosts = ui.hosts,
+            hostStates = hostStates,
+            selectedHost = selectedHost,
+            selectedHostState = selectedHostState,
+            isOnline = isOnline,
+            usableAgents = usableAgents,
+            canMention = canMention,
+            availableSlashCommands = availableSlashCommands,
+            pillsState = pillsState,
+            preparedState = preparedState,
+            preparedController = preparedController,
+            attachmentsController = attachmentsController,
+            regionSnapshot = regionSnapshot,
+            hasCamera = cameraPicker.isAvailable,
+            editorFocusRequester = editorFocusRequester,
+            onPickImages = { attachmentPickers.pickImages() },
+            onTakePhoto = { cameraPicker.capturePhoto() },
+            onPickFiles = { attachmentPickers.pickFiles() },
+            onNavigate = onNavigate,
+        )
+    }
 }
 
 private fun stagePickedUris(
@@ -1104,7 +1222,6 @@ private fun submitNewSession(
     branchError: String?,
     preparedController: NewSessionPreparedSessionController,
     attachmentsController: NewSessionAttachmentsController,
-    onNavigate: (AppRoute) -> Unit,
 ) {
     val h = host ?: return
     val promptText = form.draftFieldValue.text.trim()
@@ -1183,8 +1300,7 @@ private fun submitNewSession(
             runCatching { h.client.startTask(req) }
                 .onSuccess { created ->
                     h.refreshAll()
-                    form.submitting = false
-                    onNavigate(AppRoute.Task(TaskRef(h.id, created.id)))
+                    form.finish(AppRoute.Task(TaskRef(h.id, created.id)))
                 }
                 .onFailure { err ->
                     form.errorText = err.message ?: KettuStrings.t("Could not start task")
@@ -1231,8 +1347,7 @@ private fun submitNewSession(
                 attachmentsController.markSent(pendingItems.map { it.id }.toSet())
                 form.pendingPluginMentions = emptyList()
                 h.refreshAll()
-                form.submitting = false
-                onNavigate(AppRoute.Session(SessionRef(h.id, created.id)))
+                form.finish(AppRoute.Session(SessionRef(h.id, created.id)))
             }.onFailure { err ->
                 uploaded.forEach { att -> launch { runCatching { h.client.removeAttachment(att.id) } } }
                 form.errorText = err.message ?: KettuStrings.t("Could not create session")
@@ -1701,6 +1816,7 @@ private fun NewSessionComposerBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(editorFocusRequester)
+                            .keepsFocus("draft")
                             .onPreviewKeyEvent { keyEvent ->
                                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 if (keyEvent.key != Key.Enter && keyEvent.key != Key.NumPadEnter) {

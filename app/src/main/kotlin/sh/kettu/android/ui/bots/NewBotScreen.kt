@@ -1,4 +1,6 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.ui.common.PlainTextField
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -18,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -100,13 +101,11 @@ fun NewBotScreen(
         )
     }
     val onlineHosts = remember(onlineHostPairs) { onlineHostPairs.map { it.first } }
-    var selectedHostId by remember(initialHostId, onlineHosts.size) {
-        mutableStateOf(
-            initialHostId?.takeIf { id -> onlineHosts.any { it.id == id } }
-                ?: onlineHosts.firstOrNull()?.id
-                ?: initialHostId
-                ?: appState.hosts.firstOrNull()?.id,
-        )
+    var selectedHostId by rememberKeptState("host:${onlineHosts.size}") {
+        initialHostId?.takeIf { id -> onlineHosts.any { it.id == id } }
+            ?: onlineHosts.firstOrNull()?.id
+            ?: initialHostId
+            ?: appState.hosts.firstOrNull()?.id
     }
     val host: HostModel? = remember(appState.hosts, onlineHosts, selectedHostId) {
         selectedHostId?.let { app.hostById(it) } ?: onlineHosts.firstOrNull()
@@ -124,29 +123,27 @@ fun NewBotScreen(
         }
     }
 
-    var avatar by remember(prefill) { mutableStateOf(prefill?.avatar ?: BotAvatar.DEFAULT) }
-    var name by remember(prefill) { mutableStateOf(prefill?.name.orEmpty()) }
-    var handle by remember(prefill) { mutableStateOf(prefill?.handle.orEmpty()) }
-    var description by remember(prefill) { mutableStateOf(prefill?.description.orEmpty()) }
-    var roleMarkdown by remember(prefill) { mutableStateOf(prefill?.roleMarkdown.orEmpty()) }
-    var grants by remember(prefill) { mutableStateOf(prefill?.grants.orEmpty()) }
-    var limits by remember { mutableStateOf(BotLimits.STANDARD) }
-    var defaultChatLevel by remember(prefill) { mutableStateOf(prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS) }
+    var avatar by rememberKeptState("avatar") { prefill?.avatar ?: BotAvatar.DEFAULT }
+    var name by rememberKeptState("name") { prefill?.name.orEmpty() }
+    var handle by rememberKeptState("handle") { prefill?.handle.orEmpty() }
+    var description by rememberKeptState("description") { prefill?.description.orEmpty() }
+    var roleMarkdown by rememberKeptState("role") { prefill?.roleMarkdown.orEmpty() }
+    var grants by rememberKeptState("grants") { prefill?.grants.orEmpty() }
+    var limits by rememberKeptState("limits") { BotLimits.STANDARD }
+    var defaultChatLevel by rememberKeptState("level") { prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS }
 
     val availableAgents = remember(hostState?.agents) {
         val raw = hostState?.agents.orEmpty()
         val listed = raw.menuAgents()
         if (listed.isNotEmpty()) listed else raw
     }
-    var agentId by remember(prefill, availableAgents.size) {
-        mutableStateOf(
-            prefill?.agentId?.takeIf { it.isNotBlank() }
-                ?: availableAgents.firstOrNull()?.id
-                ?: "claude-code",
-        )
+    var agentId by rememberKeptState("agent:${availableAgents.size}") {
+        prefill?.agentId?.takeIf { it.isNotBlank() }
+            ?: availableAgents.firstOrNull()?.id
+            ?: "claude-code"
     }
-    var model by remember(prefill) { mutableStateOf(prefill?.model.orEmpty()) }
-    var effort by remember(prefill) { mutableStateOf(prefill?.effort.orEmpty()) }
+    var model by rememberKeptState("model") { prefill?.model.orEmpty() }
+    var effort by rememberKeptState("effort") { prefill?.effort.orEmpty() }
 
     var examplesMenuOpen by remember { mutableStateOf(false) }
     var hostMenuOpen by remember { mutableStateOf(false) }
@@ -620,7 +617,8 @@ fun NewBotScreen(
                                 color = colors.faint,
                             )
                         }
-                        BasicTextField(
+                        PlainTextField(
+                            name = "role",
                             value = roleMarkdown,
                             onValueChange = { roleMarkdown = it },
                             minLines = 5,
@@ -745,7 +743,8 @@ internal fun BotInlineField(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        BasicTextField(
+        PlainTextField(
+            name = placeholder,
             value = value,
             onValueChange = onValueChange,
             singleLine = true,

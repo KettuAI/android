@@ -31,6 +31,7 @@ import java.text.Normalizer
 import kotlin.coroutines.coroutineContext
 
 /** What Search looks through, one chip each, what is found most first. */
+@Serializable
 internal enum class SearchScope(val title: String) {
     All("All"),
     Sessions("Sessions"),

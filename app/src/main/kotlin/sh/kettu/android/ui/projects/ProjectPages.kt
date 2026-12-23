@@ -1,5 +1,9 @@
 package sh.kettu.android.ui.projects
+import sh.kettu.android.ui.common.KeptPart
+import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.keepsClosingTap
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -30,7 +34,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -225,19 +228,19 @@ fun ProjectPageScreen(
     val requestSnapshot by app.requests.state.collectAsState()
 
     // Supports in-place project switching without pushing onto the nav stack.
-    var activePath by remember(host.id, initialPath) { mutableStateOf(initialPath) }
-    var query by remember { mutableStateOf("") }
+    var activePath by rememberKeptState("project") { initialPath }
+    var query by rememberKeptState("query") { "" }
     var gitStatus by remember { mutableStateOf<GitStatus?>(null) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
-    var switcherMenuOpen by remember { mutableStateOf(false) }
-    var moreMenuOpen by remember { mutableStateOf(false) }
-    var importingOpen by remember { mutableStateOf(false) }
-    var editingProjectOpen by remember { mutableStateOf(false) }
-    var archivingProjectOpen by remember { mutableStateOf(false) }
-    var removingOpen by remember { mutableStateOf(false) }
+    var switcherMenuOpen by rememberKeptOpen("switcher")
+    var moreMenuOpen by rememberKeptOpen("more")
+    var importingOpen by rememberKeptOpen("importing")
+    var editingProjectOpen by rememberKeptState("editing") { false }
+    var archivingProjectOpen by rememberKeptOpen("archiving")
+    var removingOpen by rememberKeptOpen("removing")
     var archiveSessionAsk by remember { mutableStateOf<ArchiveSessionAsk?>(null) }
-    var activeBotsOpen by remember { mutableStateOf(false) }
-    var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var activeBotsOpen by rememberKeptOpen("bots")
+    var renamingSession by rememberKeptState<String?>("renaming") { null }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
     var pendingDeleteTask by remember { mutableStateOf<TaskSummary?>(null) }
 
@@ -667,7 +670,7 @@ fun ProjectPageScreen(
                                                 onPinSession = { s -> host.togglePinSession(s.id, !s.isPinned) },
                                                 onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
                                                 onRenameSession = { s ->
-                                                    renamingSession = s
+                                                    renamingSession = s.id
                                                 },
                                                 onArchiveSessionAll = { s ->
                                                     handleArchiveSessionRequest(app, host, s) { ask ->
@@ -754,13 +757,15 @@ fun ProjectPageScreen(
     }
 
     // Edit project sheet (name, icon, multi-repo management, host folder browser with New Folder)
-    if (editingProjectOpen && project != null) {
-        EditProjectSheet(
-            host = host,
-            project = project,
-            onDismiss = { editingProjectOpen = false },
-            onRemoved = onBack,
-        )
+    KeptPart("edit-project", open = editingProjectOpen) {
+        if (editingProjectOpen && project != null) {
+            EditProjectSheet(
+                host = host,
+                project = project,
+                onDismiss = { editingProjectOpen = false },
+                onRemoved = onBack,
+            )
+        }
     }
 
     // Archive project confirmation dialog with Undo toast
@@ -805,15 +810,18 @@ fun ProjectPageScreen(
         )
     }
 
-    renamingSession?.let { target ->
-        RenameSessionDialog(
-            title = target.title,
-            onRename = {
-                renamingSession = null
-                host.renameSession(target.id, it)
-            },
-            onDismiss = { renamingSession = null },
-        )
+    KeptPart("rename", open = renamingSession != null) {
+        renamingSession?.let(host::sessionSummary)?.let { target ->
+            RenameSessionDialog(
+                id = target.id,
+                title = target.title,
+                onRename = {
+                    renamingSession = null
+                    host.renameSession(target.id, it)
+                },
+                onDismiss = { renamingSession = null },
+            )
+        }
     }
 
     pendingDeleteSession?.let { target ->
@@ -2017,7 +2025,8 @@ private fun ProjectSearchBar(
                         maxLines = 1,
                     )
                 }
-                BasicTextField(
+                PlainTextField(
+                    name = "search",
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
@@ -2301,17 +2310,19 @@ fun ProjectWorktreeSettingsScreen(
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val allowed = hostState.terminalAllowed
 
-    var loaded by remember { mutableStateOf<ProjectWorktreeSettings?>(null) }
+    var loaded by rememberKeptState<ProjectWorktreeSettings?>("loaded") { null }
     var loadError by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
-    var branchTemplate by remember { mutableStateOf("") }
-    var copyText by remember { mutableStateOf("") }
-    var setupCmd by remember { mutableStateOf("") }
-    var waitForSetup by remember { mutableStateOf(false) }
+    var branchTemplate by rememberKeptState("branch") { "" }
+    var copyText by rememberKeptState("copy") { "" }
+    var setupCmd by rememberKeptState("setup") { "" }
+    var waitForSetup by rememberKeptState("wait") { false }
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(projectPath, attempt) {
+        // Reading them again would undo what was typed since.
+        if (loaded != null) return@LaunchedEffect
         loadError = null
         runCatching { host.client.worktreeSettings(projectPath) }
             .onSuccess { settings ->

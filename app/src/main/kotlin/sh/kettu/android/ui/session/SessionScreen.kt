@@ -130,7 +130,9 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.LocalThreadRefs
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.home.DeleteSessionDialog
 import sh.kettu.android.ui.home.RenameSessionDialog
 import sh.kettu.android.ui.home.displayTitle
@@ -849,7 +851,7 @@ fun SessionScreen(
     var branchesResult by remember(sessionRef) { mutableStateOf<SessionBranchesResult?>(null) }
     val decisionSelections = remember(sessionRef) { mutableStateMapOf<String, String>() }
     var comparingDecision by remember(sessionRef) { mutableStateOf<DecisionEntry?>(null) }
-    var showRenameDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by rememberKeptState("renaming") { false }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showSessionInfo by remember { mutableStateOf(false) }
     var showWorktreeSheet by remember { mutableStateOf(false) }
@@ -2689,15 +2691,18 @@ fun SessionScreen(
         )
     }
 
-    if (showRenameDialog) {
-        RenameSessionDialog(
-            title = summary?.title,
-            onRename = { next ->
-                host.renameSession(sessionRef.sessionId, next)
-                showRenameDialog = false
-            },
-            onDismiss = { showRenameDialog = false },
-        )
+    KeptPart("rename", open = showRenameDialog) {
+        if (showRenameDialog) {
+            RenameSessionDialog(
+                id = sessionRef.sessionId,
+                title = summary?.title,
+                onRename = { next ->
+                    host.renameSession(sessionRef.sessionId, next)
+                    showRenameDialog = false
+                },
+                onDismiss = { showRenameDialog = false },
+            )
+        }
     }
 
     val editFacts = pendingEditFacts
