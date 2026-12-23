@@ -158,6 +158,21 @@ data class KettuColors(
     val planWarnText: Color get() = warning
     val planBadText: Color get() = danger
 
+    /** Allowing or refusing a request: green at the right, red at the left. */
+    val allowInk: Color get() = if (isDark) Color(0xFF6BD694) else Color(0xFF12662F)
+    val allowFill: Color get() = if (isDark) Color(0xFF3FBF86).copy(alpha = 0.28f) else Color(0xFF22A05A).copy(alpha = 0.20f)
+    val allowEdge: Color get() = if (isDark) Color(0xFF3FBF86).copy(alpha = 0.55f) else Color(0xFF22A05A).copy(alpha = 0.55f)
+    val denyInk: Color get() = if (isDark) Color(0xFFFF7B72) else Color(0xFFC4332E)
+    val denyFill: Color get() = if (isDark) Color(0xFFE5534B).copy(alpha = 0.24f) else Color(0xFFDC3F3A).copy(alpha = 0.13f)
+
+    /** Your own message's bubble, and a link in the text. */
+    val messageUserBg: Color get() = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)
+    val link: Color get() = if (isDark) Color(0xFF5B9AFF) else Color(0xFF0060E2)
+
+    /** Cards stacked over the composer. */
+    val queueFront: Color get() = if (isDark) Color(0xFF222226) else Color(0xFFF5F5F5)
+    val queueFocused: Color get() = if (isDark) Color(0xFF28282D) else Color(0xFFFFFFFF)
+
     /** Resolves a theme-adapted preset color token for built-in project icons. */
     fun projectIconColor(color: ProjectIconColor): Color = when (color) {
         ProjectIconColor.Red -> projectIconRed

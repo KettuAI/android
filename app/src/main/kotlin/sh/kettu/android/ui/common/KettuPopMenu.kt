@@ -1,0 +1,449 @@
+package sh.kettu.android.ui.common
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
+import kotlin.math.max
+import kotlin.math.roundToInt
+import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.theme.KettuIcon
+import sh.kettu.android.theme.KettuIconView
+import sh.kettu.android.theme.KettuType
+import sh.kettu.android.theme.Palette
+
+// Every small menu that opens at its button or at the row held: one line a row, the icon first, the
+// value and the check at the end, and no text under a name. The one in use sits on a wash with its
+// name in medium.
+
+/** One line of a small menu. */
+class PopItem(
+    internal val kind: Kind = Kind.Row,
+    val name: String = "",
+    val icon: KettuIcon? = null,
+    /** Drawn in place of [icon], such as an agent's or a computer's mark. */
+    val art: (@Composable () -> Unit)? = null,
+    val value: String? = null,
+    /** The value in the attention orange. */
+    val warm: Boolean = false,
+    /** Drawn at the row's end, before the check, such as moving dots or an unread dot. */
+    val tail: (@Composable () -> Unit)? = null,
+    val on: Boolean = false,
+    val danger: Boolean = false,
+    val enabled: Boolean = true,
+    /** The menu stays open after a tap, for switches. */
+    val stays: Boolean = false,
+    /** The next level, which takes the card's place. */
+    val more: List<PopItem>? = null,
+    internal val tiles: List<PopItem> = emptyList(),
+    val action: () -> Unit = {},
+) {
+    enum class Kind { Row, Line, Head, Tiles }
+
+    companion object {
+        val line: PopItem get() = PopItem(kind = Kind.Line)
+
+        fun head(name: String) = PopItem(kind = Kind.Head, name = name)
+
+        /** Up to three big buttons side by side. */
+        fun tiles(items: List<PopItem>) = PopItem(kind = Kind.Tiles, tiles = items)
+    }
+}
+
+/** Where a small menu opens, and whether it is open. */
+@Stable
+class PopAnchor {
+    var open by mutableStateOf(false)
+        private set
+    internal var bounds by mutableStateOf(Rect.Zero)
+    internal var level by mutableStateOf(emptyList<Int>())
+    internal var coordinates: LayoutCoordinates? = null
+
+    fun show() {
+        coordinates?.takeIf { it.isAttached }?.let { bounds = Rect(it.positionInRoot(), it.size.toSize()) }
+        level = emptyList()
+        open = true
+    }
+
+    /** Opens at [at], in the window, such as where a list too long to hang from was held. */
+    fun show(at: Rect) {
+        bounds = at
+        level = emptyList()
+        open = true
+    }
+
+    fun close() {
+        open = false
+    }
+
+    fun toggle() = if (open) close() else show()
+}
+
+@Composable
+fun rememberPopAnchor(): PopAnchor = remember { PopAnchor() }
+
+fun Modifier.popAnchor(anchor: PopAnchor): Modifier = onGloballyPositioned { anchor.coordinates = it }
+
+/** The menu of [anchor], drawn over the window while it is open. */
+@Composable
+fun PopMenu(anchor: PopAnchor, items: @Composable () -> List<PopItem>) {
+    val progress = remember { Animatable(0f) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(anchor.open) {
+        if (anchor.open) {
+            shown = true
+            progress.animateTo(1f, Motion.popOpen())
+        } else if (shown) {
+            progress.animateTo(0f, Motion.popClose())
+            shown = false
+        }
+    }
+    val locked = LocalAppLocked.current
+    LaunchedEffect(locked) { if (locked) anchor.close() }
+    if (!shown) return
+    OverlayPortal {
+        BackHandler(enabled = anchor.open) { if (anchor.level.isEmpty()) anchor.close() else anchor.level = anchor.level.dropLast(1) }
+        PopStage(anchor, { progress.value }) { PopCard(anchor, items()) }
+    }
+}
+
+/** Puts the card under or over its button and grows it from there. */
+@Composable
+private fun PopStage(anchor: PopAnchor, progress: () -> Float, card: @Composable () -> Unit) {
+    val overlays = LocalKettuOverlays.current
+    val closeLabel = KettuStrings.t("Close menu")
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(anchor) { detectTapGestures(onPress = { anchor.close() }) }
+            .semantics {
+                contentDescription = closeLabel
+                onClick { anchor.close(); true }
+            },
+    )
+    Layout(content = card, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
+        val origin = overlays?.origin ?: androidx.compose.ui.geometry.Offset.Zero
+        val button = anchor.bounds.translate(-origin.x, -origin.y)
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val up = button.center.y > height / 2f
+        // A whole row's menu opens under its value, at the row's end.
+        val trailing = button.center.x > width / 2f || button.width > 280.dp.toPx()
+        val gap = PopSpec.Gap.toPx()
+        val room = max(160.dp.toPx(), (if (up) button.top else height - button.bottom) - gap - 56.dp.toPx())
+        val placeable = measurables.first().measure(
+            Constraints(maxWidth = max(0, width - 20.dp.roundToPx()), maxHeight = room.roundToInt().coerceAtMost(height)),
+        )
+        val x = if (trailing) {
+            width - max(10.dp.toPx(), width - button.right - 4.dp.toPx()) - placeable.width
+        } else {
+            max(10.dp.toPx(), button.left - 8.dp.toPx())
+        }.coerceIn(10.dp.toPx(), max(10.dp.toPx(), width - placeable.width - 10.dp.toPx()))
+        val y = (if (up) button.top - gap - placeable.height else button.bottom + gap)
+            .coerceIn(8.dp.toPx(), max(8.dp.toPx(), height - placeable.height - 8.dp.toPx()))
+        val pivot = TransformOrigin(
+            pivotFractionX = (button.center.x - x) / placeable.width.coerceAtLeast(1),
+            pivotFractionY = ((if (up) button.top else button.bottom) - y) / placeable.height.coerceAtLeast(1),
+        )
+        layout(width, height) {
+            placeable.placeWithLayer(x.roundToInt(), y.roundToInt()) {
+                val p = progress()
+                transformOrigin = pivot
+                scaleX = 0.6f + 0.4f * p
+                scaleY = 0.6f + 0.4f * p
+                alpha = p.coerceIn(0f, 1f)
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopCard(anchor: PopAnchor, root: List<PopItem>) {
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(PopSpec.Radius)
+    val haze = LocalKettuOverlays.current?.haze
+    CompositionLocalProvider(LocalKettuHazeState provides haze) {
+        Box(
+            Modifier
+                .softShadow(shape, Color.Black.copy(alpha = if (colors.isDark) 0.4f else 0.14f), radius = 24.dp, y = 8.dp)
+                .kettuGlass(shape = shape, style = KettuGlassStyle.Popover, shadowElevation = 0.dp)
+                // Taps between the rows stay in the card.
+                .pointerInput(Unit) { detectTapGestures { } }
+                .semantics { paneTitle = KettuStrings.t("Menu") },
+        ) {
+            AnimatedContent(
+                targetState = anchor.level,
+                transitionSpec = {
+                    (fadeIn(Motion.snappy(0.2f)) togetherWith fadeOut(Motion.snappy(0.2f))) using
+                        SizeTransform(clip = false) { _, _ -> Motion.snappy(0.2f) }
+                },
+                contentAlignment = Alignment.TopStart,
+                label = "pop level",
+            ) { level ->
+                var title: String? = null
+                var items = root
+                for (index in level) {
+                    val item = items.getOrNull(index) ?: break
+                    val more = item.more ?: break
+                    title = item.name
+                    items = more
+                }
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(PopSpec.Padding)
+                        .width(IntrinsicSize.Max),
+                ) {
+                    if (title != null) PopBack(title) { anchor.level = anchor.level.dropLast(1) }
+                    items.forEachIndexed { index, item ->
+                        PopLine(item) { picked ->
+                            if (picked.more != null) {
+                                anchor.level = level + index
+                            } else {
+                                if (!picked.stays) anchor.close()
+                                picked.action()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopBack(title: String, onClick: () -> Unit) {
+    val colors = Palette.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .widthIn(min = PopSpec.RowMinWidth)
+            .heightIn(min = PopSpec.BackHeight)
+            .clip(RoundedCornerShape(PopSpec.RowRadius))
+            .clickable(onClick = onClick)
+            .padding(horizontal = PopSpec.RowInset),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+            KettuIconView(KettuIcon.Back, size = 15.dp, tint = colors.ink3)
+        }
+        Text(title, style = KettuType.button, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun PopLine(item: PopItem, pick: (PopItem) -> Unit) {
+    val colors = Palette.colors
+    when (item.kind) {
+        PopItem.Kind.Line -> Box(
+            Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = PopSpec.RowInset).height(0.5.dp).background(colors.line),
+        )
+        PopItem.Kind.Head -> Box(
+            Modifier.heightIn(min = PopSpec.HeadHeight).padding(horizontal = PopSpec.RowInset).semantics { heading() },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(item.name, style = KettuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        PopItem.Kind.Tiles -> Row(Modifier.fillMaxWidth()) {
+            item.tiles.forEach { tile -> PopTile(tile, Modifier.weight(1f)) { pick(tile) } }
+        }
+        PopItem.Kind.Row -> PopRow(item) { pick(item) }
+    }
+}
+
+@Composable
+private fun PopTile(tile: PopItem, modifier: Modifier, onClick: () -> Unit) {
+    val colors = Palette.colors
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    Column(
+        modifier
+            .widthIn(min = PopSpec.TileMinWidth)
+            .heightIn(min = PopSpec.TileHeight)
+            .clip(RoundedCornerShape(PopSpec.RowRadius))
+            .background(if (pressed) colors.hover else Color.Transparent)
+            .clickable(source, null, enabled = tile.enabled, role = Role.Button, onClick = onClick)
+            .alpha(if (tile.enabled) 1f else 0.4f)
+            .padding(horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+    ) {
+        tile.icon?.let { KettuIconView(it, size = 20.dp, tint = colors.ink) }
+        Text(
+            tile.name,
+            style = KettuType.pill.copy(fontSize = 12.sp),
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun PopRow(item: PopItem, onClick: () -> Unit) {
+    val colors = Palette.colors
+    val ink = if (item.danger) colors.danger else colors.ink
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val chosen = item.on && !item.stays
+    val wash = when {
+        chosen && item.danger -> colors.dangerStrong.copy(alpha = if (colors.isDark) 0.2f else 0.1f)
+        chosen -> colors.selected
+        pressed -> colors.hover
+        else -> Color.Transparent
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .widthIn(min = PopSpec.RowMinWidth)
+            .heightIn(min = PopSpec.RowHeight)
+            .clip(RoundedCornerShape(PopSpec.RowRadius))
+            .background(wash)
+            .clickable(source, null, enabled = item.enabled, role = Role.Button, onClick = onClick)
+            .semantics { if (item.on) selected = true }
+            .alpha(if (item.enabled) 1f else 0.4f)
+            .padding(horizontal = PopSpec.RowInset),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (item.art != null) {
+            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) { item.art.invoke() }
+        } else if (item.icon != null) {
+            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+                KettuIconView(item.icon, size = 17.dp, tint = if (item.danger) ink else colors.ink2)
+            }
+        }
+        Text(
+            item.name,
+            Modifier.weight(1f),
+            style = KettuType.body.copy(fontWeight = if (item.on) FontWeight.Medium else FontWeight.Normal),
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(8.dp))
+        item.value?.let {
+            Text(
+                it,
+                Modifier.widthIn(max = 180.dp),
+                style = KettuType.button.copy(fontWeight = FontWeight.Normal),
+                color = if (item.warm) colors.att else colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        item.tail?.invoke()
+        if (item.on) KettuIconView(KettuIcon.Check, size = 16.dp, tint = ink)
+        if (item.more != null) KettuIconView(KettuIcon.ChevronRight, size = 12.dp, tint = colors.faint)
+    }
+}
+
+/**
+ * A control whose menu opens at it. With [primary], a tap does that and holding it opens the menu.
+ * [content] draws the control; give it the shape its press should show in through [modifier].
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun PopButton(
+    items: @Composable () -> List<PopItem>,
+    modifier: Modifier = Modifier,
+    primary: (() -> Unit)? = null,
+    label: String? = null,
+    enabled: Boolean = true,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val anchor = rememberPopAnchor()
+    val haptics = rememberKettuHaptics()
+    val source = remember { MutableInteractionSource() }
+    Box(
+        modifier
+            .popAnchor(anchor)
+            .combinedClickable(
+                interactionSource = source,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = label,
+                onLongClickLabel = if (primary != null) KettuStrings.t("Show menu") else null,
+                onLongClick = if (primary != null) {
+                    {
+                        haptics.longPress()
+                        anchor.show()
+                    }
+                } else {
+                    null
+                },
+                onClick = primary ?: anchor::toggle,
+            )
+            .kettuPressScale(pressedScale = 0.97f, enabled = enabled, interactionSource = source)
+            .semantics { if (label != null) contentDescription = label },
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
+    PopMenu(anchor, items)
+}
