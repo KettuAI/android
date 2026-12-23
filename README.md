@@ -63,16 +63,16 @@ Requires [Kettu on your computer](https://github.com/KettuAI/Kettu/releases/late
 
 ### Every Computer, One Inbox — Built for Quick Decisions
 
-- **Needs-you first**: Sessions across all your computers and dev servers land in one list, with permission approvals, structured agent questions, and active runs surfaced at the top.
+- **Needs-you first**: Sessions across all your computers and dev servers land in one list beside your Bots, and a bar above the tabs counts the approvals, questions, and plans waiting for you.
 - **Live streaming & inline approvals**: Watch replies, tool steps, syntax-highlighted code diffs (18 languages), and native Compose GenUI cards stream in real time. Approve or deny commands, answer multi-step questions, or approve plans with one tap.
 - **Desktop-grade composer**: Pick models, reasoning effort, and permission modes, track remaining context, attach photos and files, queue follow-ups, steer a running turn, or fork from any reply.
 
 ### Bots, Workflows & Full Session Workbench
 
-- **Bots workbench**: Dedicated **Bots** tab to coordinate autonomous bots, inspect dispatched work sessions, and configure external channels such as Telegram, Feishu / Lark, and GitHub.
+- **Bots workbench**: Your Bots sit at the top of **Home**: coordinate autonomous bots, inspect dispatched work sessions, and configure external channels such as Telegram, Feishu / Lark, and GitHub.
 - **Visual workflows**: Follow multi-stage agent pipelines on a timeline or interactive flowchart canvas and step in at human review gates.
 - **Panels beside the thread**: Browse project files, inspect Git diffs, open an interactive VT100 terminal, view live remote device screens, and check sub-sessions or background tasks without leaving the thread.
-- **Artifacts, Routines & Usage**: Preview sandboxed interactive artifacts, manage scheduled **Routines**, and track token usage, daily costs, heatmaps, and subscription rate-limit rings on the **Usage** tab.
+- **Artifacts, Routines & Usage**: Preview sandboxed interactive artifacts, manage scheduled **Routines**, and track token usage, daily costs, heatmaps, and subscription rate-limit rings on the **Usage** page.
 
 ### Native Android Craft
 
