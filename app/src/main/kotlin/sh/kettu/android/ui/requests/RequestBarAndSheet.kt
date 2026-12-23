@@ -53,6 +53,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -97,7 +98,6 @@ import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
-import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
@@ -216,6 +216,8 @@ internal fun FloatingRequestBar(
     visible: Boolean,
     onOpenOverview: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Squeezed between the round buttons, once the page is scrolled down. */
+    inline: Boolean = false,
 ) {
     val requestSnapshot by app.requests.state.collectAsState()
     val inbox by app.agentInbox.state.collectAsState()
@@ -228,6 +230,7 @@ internal fun FloatingRequestBar(
     LaunchedEffect(online.map { it.id }) { app.agentInbox.loadAll(online) }
 
     val shown = visible && (entries.isNotEmpty() || posted.isNotEmpty())
+    val small by rememberUpdatedState(inline && app.requests.state.value.barHeightDp > 0f)
     val density = LocalDensity.current
     DisposableEffect(shown) {
         if (!shown) app.requests.setBarHeightDp(0f)
@@ -248,9 +251,13 @@ internal fun FloatingRequestBar(
             hostStates = hostStates,
             snapshot = requestSnapshot,
             onClick = { if (entries.isEmpty()) onOpenOverview() else app.requests.openSheet() },
+            inline = inline,
             modifier = Modifier
                 .padding(bottom = 8.dp)
-                .onSizeChanged { size -> app.requests.setBarHeightDp(with(density) { size.height.toDp().value } + 8f) },
+                .onSizeChanged { size ->
+                    // The page keeps the room of the whole bar, so it does not jump while scrolled.
+                    if (!small) app.requests.setBarHeightDp(with(density) { size.height.toDp().value } + 8f)
+                },
         )
     }
 }
@@ -262,6 +269,7 @@ private fun RequestBarCapsule(
     hostStates: Map<String, HostUiState>,
     snapshot: RequestStore.Snapshot,
     onClick: () -> Unit,
+    inline: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -271,10 +279,10 @@ private fun RequestBarCapsule(
         modifier
             .fillMaxWidth()
             .kettuPressScale(pressedScale = 0.98f, interactionSource = press)
-            .kettuGlass(shape = CircleShape, style = KettuGlassStyle.Tray)
+            .kettuGlass(CircleShape, shadowElevation = 10.dp)
             .clickable(press, null, onClickLabel = hint, role = Role.Button, onClick = onClick)
-            .heightIn(min = BarSpec.RequestBarHeight)
-            .padding(horizontal = 14.dp),
+            .heightIn(min = if (inline) BarSpec.SmallBar else BarSpec.RequestBarHeight)
+            .padding(horizontal = if (inline) 10.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -305,7 +313,7 @@ private fun RequestBarCapsule(
                 if (entries.isEmpty()) colors.ink else colors.att,
             )
             // The largest text sizes keep the count alone.
-            if (LocalDensity.current.fontScale < 1.5f) {
+            if (!inline && LocalDensity.current.fontScale < 1.5f) {
                 val only = entries.singleOrNull()
                 LineText(
                     when {
@@ -318,11 +326,13 @@ private fun RequestBarCapsule(
                 )
             }
         }
-        KettuIconView(
-            if (entries.isEmpty()) KettuIcon.ChevronRight else KettuIcon.ChevronUp,
-            size = 13.dp,
-            tint = colors.faint,
-        )
+        if (!inline) {
+            KettuIconView(
+                if (entries.isEmpty()) KettuIcon.ChevronRight else KettuIcon.ChevronUp,
+                size = 13.dp,
+                tint = colors.faint,
+            )
+        }
     }
 }
 

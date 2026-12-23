@@ -70,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -910,6 +911,8 @@ private fun PhoneTabRootContent(
         { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) }
     }
 
+    val barScroll = rememberBarScroll(section)
+    val ground = if (section == AppSection.Computers) colors.desk else colors.app
     val statusBarTop = rememberTopSafeInsetDp()
     val topBarOverlayPadding = statusBarTop + PHONE_TOP_BAR_HEIGHT_DP.dp
 
@@ -928,6 +931,7 @@ private fun PhoneTabRootContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .nestedScroll(barScroll)
                     .kettuHazeSource(hazeState),
             ) {
                 AnimatedContent(
@@ -968,7 +972,7 @@ private fun PhoneTabRootContent(
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                 TabTopBarMask(
                     scrolled = { topBarScrolledBySection[section] == true },
-                    ground = if (section == AppSection.Computers) colors.desk else colors.app,
+                    ground = ground,
                 )
                 TabTopBar(app = app, home = section == AppSection.Home, onNavigate = onNavigate)
             }
@@ -976,6 +980,8 @@ private fun PhoneTabRootContent(
             RootTabs(
                 app = app,
                 section = section,
+                scroll = barScroll,
+                ground = ground,
                 onSelect = onSelectSection,
                 onNewSession = onNewSession,
                 onOpenOverview = { onNavigate(AppRoute.Overview) },

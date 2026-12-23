@@ -82,7 +82,14 @@ object BarSpec {
     val TabDot = 8.dp
     val TabDotCut = 2.dp
     val TabBarMaxWidth = 460.dp
-    val BottomFade = 44.dp
+
+    /** The bar once the page is scrolled down: a round button at each end, the requests between. */
+    val SmallBar = 48.dp
+    val SmallBarSide = 28.dp
+    val SmallBarGap = 13.dp
+
+    /** How far over the bars the page fades out, and how far under their top it is gone. */
+    val BottomFade = 28.dp
     val RequestBarHeight = 50.dp
     val RequestBarMaxWidth = 560.dp
 }

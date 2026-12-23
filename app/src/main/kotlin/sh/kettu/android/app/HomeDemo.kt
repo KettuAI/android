@@ -335,6 +335,14 @@ private fun FixtureChannel.projects(paths: List<String>, now: Double): FixtureCh
                 put("missing", false)
                 put("lastOpenedAt", now - index * 60_000)
                 put("order", index)
+                putJsonArray("repositories") {
+                    addJsonObject {
+                        put("path", path)
+                        put("name", "root")
+                        put("source", "root")
+                        put("git", index != 1)
+                    }
+                }
                 if (path.endsWith("docs")) {
                     putJsonObject("icon") {
                         put("kind", "icon")
@@ -376,11 +384,11 @@ private fun task(now: Double): JsonObject = buildJsonObject {
 
 private fun bots(now: Double): JsonObject = buildJsonObject {
     putJsonArray("bots") {
-        bot("b-dev", "Dev", "architect", "fox", "running", now, active = 2)
-        bot("b-argus", "Argus", "owl", "indigo", "idle", now, unread = true)
-        bot("b-atlas", "Atlas", "sentinel", "cyan", "idle", now, chats = true)
-        bot("b-nova", "Nova", "spark", "amber", "needs_you", now, needs = 1)
-        bot("b-ops", "Ops", "anvil", "slate", "paused", now, paused = true)
+        bot(0, "b-dev", "Dev", "architect", "fox", "running", now, active = 2)
+        bot(1, "b-argus", "Argus", "owl", "indigo", "idle", now, unread = true)
+        bot(2, "b-atlas", "Atlas", "sentinel", "cyan", "idle", now, chats = true)
+        bot(3, "b-nova", "Nova", "spark", "amber", "needs_you", now, needs = 1)
+        bot(4, "b-ops", "Ops", "anvil", "slate", "paused", now, paused = true)
     }
     putJsonArray("requests") {
         request("q-ship", "b-dev", "Ship the 0.0.11 build", "running", now)
@@ -390,6 +398,7 @@ private fun bots(now: Double): JsonObject = buildJsonObject {
 }
 
 private fun JsonArrayBuilder.bot(
+    order: Int,
     id: String,
     name: String,
     preset: String,
@@ -417,7 +426,7 @@ private fun JsonArrayBuilder.bot(
     put("unread", unread)
     put("activeCount", active)
     put("needsYouCount", needs)
-    put("createdAt", now - 300 * 3_600_000.0)
+    put("createdAt", now - (900 - 100 * order) * 3_600_000.0)
     put("updatedAt", now - 60_000)
     put("lastActivityAt", now - 60_000)
     if (chats) {

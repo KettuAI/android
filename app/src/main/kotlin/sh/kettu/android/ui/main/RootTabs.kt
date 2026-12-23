@@ -1,12 +1,21 @@
 package sh.kettu.android.ui.main
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.util.lerp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -104,51 +112,145 @@ internal fun rememberBottomBarRoom(app: AppModel): Dp {
 }
 
 /**
+ * Whether the bar at the bottom is small: scrolling down a page makes it so, scrolling up, the top
+ * of the page and another tab bring it back.
+ */
+@Stable
+internal class BarScroll(private val slack: Float) : NestedScrollConnection {
+    var small by mutableStateOf(false)
+        private set
+    private var run = 0f
+
+    fun open() {
+        small = false
+        run = 0f
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        val moved = consumed.y
+        if (moved != 0f) {
+            run = if (run * moved < 0) moved else run + moved
+            if (run < -slack) small = true
+            if (run > slack) small = false
+        }
+        // Pulled past its top.
+        if (available.y > 0f) open()
+        return Offset.Zero
+    }
+}
+
+@Composable
+internal fun rememberBarScroll(section: AppSection): BarScroll {
+    val slack = with(LocalDensity.current) { 16.dp.toPx() }
+    val scroll = remember(slack) { BarScroll(slack) }
+    LaunchedEffect(section) { scroll.open() }
+    return scroll
+}
+
+/**
  * The tabs as icons without names and New session as a round button of its own, with what waits for
- * the user over them.
+ * the user over them. While [scroll] is small only the open tab's icon is left, which brings the
+ * tabs back, and what waits stands beside it.
  */
 @Composable
 internal fun RootTabs(
     app: AppModel,
     section: AppSection,
+    scroll: BarScroll,
+    ground: Color,
     onSelect: (AppSection) -> Unit,
     onNewSession: () -> Unit,
     onOpenOverview: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val ground = Palette.colors.app
-    val fade = remember(ground) {
-        Brush.verticalGradient(
-            0f to ground.copy(alpha = 0f),
-            0.55f to ground.copy(alpha = 0.28f),
-            1f to ground.copy(alpha = 0.65f),
+    val small by animateFloatAsState(if (scroll.small) 1f else 0f, Motion.snappy(0.3f), label = "small bar")
+    val inline by remember { derivedStateOf { small > 0.5f } }
+    val fadeRoom = rememberBottomBarRoom(app) + BarSpec.BottomFade
+    val fadeEdge = with(LocalDensity.current) { BarSpec.BottomFade.toPx() }
+    Box(modifier.fillMaxWidth(), Alignment.BottomCenter) {
+        Spacer(
+            Modifier.fillMaxWidth().height(fadeRoom).drawBehind {
+                val step = (fadeEdge / size.height).coerceAtMost(0.5f)
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to ground.copy(alpha = 0f),
+                        step * 0.5f to ground.copy(alpha = 0.2f),
+                        step to ground.copy(alpha = 0.6f),
+                        step * 2 to ground.copy(alpha = 0.92f),
+                        1f to ground.copy(alpha = 0.96f),
+                    ),
+                )
+            },
+        )
+        BarLayout(
+            small = { small },
+            modifier = Modifier.bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp).padding(bottom = 2.dp),
+            requests = {
+                FloatingRequestBar(app = app, visible = true, onOpenOverview = onOpenOverview, inline = inline)
+            },
+            tabs = {
+                if (inline) SmallTab(app, section, scroll::open) else Tabs(app, section, onSelect, Modifier.fillMaxSize())
+            },
+            new = { NewSessionButton(onNewSession, Modifier.fillMaxSize()) },
         )
     }
-    Box(modifier.fillMaxWidth(), Alignment.BottomCenter) {
-        Spacer(Modifier.fillMaxWidth().height(BarSpec.BottomFade).background(fade))
-        Column(
-            Modifier.fillMaxWidth().bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp).padding(bottom = 2.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            FloatingRequestBar(
-                app = app,
-                visible = true,
-                onOpenOverview = onOpenOverview,
-                modifier = Modifier.padding(horizontal = BarSpec.TabBarSide).widthIn(max = BarSpec.TabBarMaxWidth),
-            )
-            Row(
-                Modifier
-                    .padding(horizontal = BarSpec.TabBarSide)
-                    .widthIn(max = BarSpec.TabBarMaxWidth)
-                    .fillMaxWidth()
-                    .height(BarSpec.TabBarHeight),
-                horizontalArrangement = Arrangement.spacedBy(BarSpec.TabBarGap),
-            ) {
-                Tabs(app, section, onSelect, Modifier.weight(1f))
-                NewSessionButton(onNewSession)
-            }
+}
+
+/** Moves the three parts of the bar between their places in the whole bar and in the small one. */
+@Composable
+private fun BarLayout(
+    small: () -> Float,
+    modifier: Modifier,
+    requests: @Composable () -> Unit,
+    tabs: @Composable () -> Unit,
+    new: @Composable () -> Unit,
+) {
+    Layout(contents = listOf(requests, { Box { tabs() } }, { Box { new() } }), modifier = modifier) { (over, left, right), limits ->
+        val t = small()
+        val full = BarSpec.TabBarHeight.roundToPx()
+        val button = lerp(full, BarSpec.SmallBar.roundToPx(), t)
+        val most = BarSpec.TabBarMaxWidth.roundToPx()
+        val wide = (limits.maxWidth - 2 * BarSpec.TabBarSide.roundToPx()).coerceAtMost(most)
+        val narrow = (limits.maxWidth - 2 * BarSpec.SmallBarSide.roundToPx()).coerceAtMost(most)
+        val width = lerp(wide, narrow, t)
+        val start = (limits.maxWidth - width) / 2
+        val tabsWidth = lerp(wide - full - BarSpec.TabBarGap.roundToPx(), button, t)
+        val beside = button + BarSpec.SmallBarGap.roundToPx()
+
+        val requestWidth = lerp(wide, narrow - 2 * beside, t).coerceAtLeast(0)
+        val request = over.map { it.measure(Constraints(minWidth = requestWidth, maxWidth = requestWidth)) }
+        val tab = left.map { it.measure(Constraints.fixed(tabsWidth, button)) }
+        val add = right.map { it.measure(Constraints.fixed(button, button)) }
+        val requestHeight = request.maxOfOrNull { it.height } ?: 0
+        val height = requestHeight + full
+        layout(limits.maxWidth, height) {
+            val top = requestHeight + (full - button) / 2
+            tab.forEach { it.place(start, top) }
+            add.forEach { it.place(start + width - button, top) }
+            // The request bar keeps its gap to the tabs under it.
+            val capsule = requestHeight - 8.dp.roundToPx()
+            val row = requestHeight + (full - capsule) / 2
+            request.forEach { it.place((limits.maxWidth - requestWidth) / 2, lerp(0, row, t)) }
         }
     }
+}
+
+/** The open tab alone, in the small bar. */
+@Composable
+private fun SmallTab(app: AppModel, section: AppSection, onOpen: () -> Unit) {
+    val waiting = rememberWaitingTabs(app)
+    val press = remember { MutableInteractionSource() }
+    val label = section.label
+    val hint = KettuStrings.t("Show the tabs")
+    Box(
+        Modifier
+            .fillMaxSize()
+            .kettuPressScale(pressedScale = 0.94f, interactionSource = press)
+            .kettuGlass(CircleShape, shadowElevation = 10.dp)
+            .clickable(press, null, onClickLabel = hint, role = Role.Button, onClick = onOpen)
+            .semantics { contentDescription = label },
+        Alignment.Center,
+    ) { MarkedIcon(section.icon, section in waiting) }
 }
 
 @Composable
@@ -214,12 +316,11 @@ internal fun MarkedIcon(icon: KettuIcon, marked: Boolean, size: Dp = BarSpec.Tab
 }
 
 @Composable
-private fun NewSessionButton(onClick: () -> Unit) {
+private fun NewSessionButton(onClick: () -> Unit, modifier: Modifier) {
     val label = KettuStrings.t("New session")
     val press = remember { MutableInteractionSource() }
     Box(
-        Modifier
-            .size(BarSpec.TabBarHeight)
+        modifier
             .kettuPressScale(pressedScale = 0.94f, interactionSource = press)
             .kettuGlass(CircleShape, shadowElevation = 10.dp)
             .clickable(press, null, role = Role.Button, onClick = onClick)
