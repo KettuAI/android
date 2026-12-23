@@ -28,6 +28,7 @@ import sh.kettu.kit.model.RemoteDesktopBinaryConstants
 import sh.kettu.kit.model.RemoteDesktopBinaryInbound
 import sh.kettu.kit.model.RemoteDesktopBinaryOpenParams
 import sh.kettu.kit.model.RemoteDesktopBinarySession
+import sh.kettu.kit.model.RemoteDesktopClipboardShare
 import sh.kettu.kit.model.RemoteDesktopCodec
 import sh.kettu.kit.model.RemoteDesktopControllerInfo
 import sh.kettu.kit.model.RemoteDesktopCursorState
@@ -40,6 +41,7 @@ import sh.kettu.kit.model.RemoteDesktopInputEvent
 import sh.kettu.kit.model.RemoteDesktopMode
 import sh.kettu.kit.model.RemoteDesktopNoticeEffect
 import sh.kettu.kit.model.RemoteDesktopOpenEventBuffer
+import sh.kettu.kit.model.RemoteDesktopPhoneClipboard
 import sh.kettu.kit.model.RemoteDesktopQuality
 import sh.kettu.kit.model.RemoteDesktopReceiveAckScheduler
 import sh.kettu.kit.model.RemoteDesktopRouteKind
@@ -90,6 +92,7 @@ internal data class RemoteDesktopSessionUiState(
     val localDroppedFrames: Int = 0,
     val sessionStats: RemoteDesktopSessionStats? = null,
     val takingOver: Boolean = false,
+    val sharesClipboard: Boolean = false,
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -213,6 +216,7 @@ internal class RemoteDesktopSessionController(
     private val scope: CoroutineScope,
     private val onRemoteCursorUpdate: (RemoteDesktopCursorState) -> Unit,
     private val onToast: (String) -> Unit,
+    phoneClipboard: RemoteDesktopPhoneClipboard? = null,
     private val remoteTransport: RemoteDesktopRemoteTransport? = host.remote?.let(::RealRemoteDesktopRemoteTransport),
     mainExecutor: ((() -> Unit) -> Unit)? = null,
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
@@ -251,6 +255,22 @@ internal class RemoteDesktopSessionController(
     private val ackScheduler = RemoteDesktopReceiveAckScheduler()
     private val legacyAckCoalescer = RemoteDesktopAckCoalescer()
     private val inputCoalescer = RemoteDesktopInputCoalescer()
+    private val clipboard = phoneClipboard?.let { phone ->
+        RemoteDesktopClipboardShare(
+            phone = phone,
+            send = { binarySession?.send(RemoteDesktopViewerToHostControl.Clipboard(it)) },
+            input = ::sendInput,
+            say = { notice ->
+                onToast(
+                    when (notice) {
+                        RemoteDesktopClipboardShare.Notice.TOO_LONG -> longClipboardText()
+                        RemoteDesktopClipboardShare.Notice.NOT_TAKEN ->
+                            KettuStrings.t("The text you copied there is too long for this phone’s clipboard.")
+                    },
+                )
+            },
+        )
+    }
 
     private var lastKeyframeReqAtMs: Long = 0L
     private var lastVideoSeq: UInt? = null
@@ -466,6 +486,17 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */
+    fun pasteFromPhone(): Boolean {
+        val state = _uiState.value
+        if (stopped || !state.sharesClipboard) return false
+        if (state.phase !is RemoteDesktopSessionUiState.Phase.Live || state.mode != RemoteDesktopMode.CONTROL) return false
+        return clipboard?.paste() == true
+    }
+
+    private fun longClipboardText(): String =
+        KettuStrings.t("The text you copied is too long to carry over. The limit is a million characters.")
+
     fun setQuality(quality: RemoteDesktopQuality) {
         if (stopped) return
         _uiState.update { it.copy(quality = quality) }
@@ -642,6 +673,7 @@ internal class RemoteDesktopSessionController(
                 localDroppedFrames = 0,
                 sessionStats = null,
                 takingOver = false,
+                sharesClipboard = false,
                 cursorIncluded = true,
             )
         }
@@ -661,12 +693,14 @@ internal class RemoteDesktopSessionController(
             displayIndex = current.activeDisplayIndex.takeIf { current.displays.isNotEmpty() },
             mapPrimaryModifier = true,
             localCursor = current.localCursorPreferred,
+            clipboard = clipboard != null,
             bypassP2pBackoff = bypassBackoff,
         )
 
         val session = remote.openBinarySession(openParams)
         binarySession = session
         usingLegacyRpc = false
+        clipboard?.reset()
 
         sessionJob = scope.launch {
             for (event in session.events) {
@@ -853,6 +887,7 @@ internal class RemoteDesktopSessionController(
                         videoHeight = message.height.takeIf { it > 0 } ?: cur.videoHeight,
                         activeController = message.activeController,
                         agentOperator = message.agentOperator,
+                        sharesClipboard = message.clipboard,
                     )
                 }
             }
@@ -914,6 +949,10 @@ internal class RemoteDesktopSessionController(
                     cur.copy(e2eRttMs = smoothed)
                 }
             }
+
+            is RemoteDesktopHostToViewerControl.Clipboard -> clipboard?.receive(message.part)
+
+            is RemoteDesktopHostToViewerControl.ClipboardLong -> onToast(longClipboardText())
 
             is RemoteDesktopHostToViewerControl.Unknown -> Unit
         }

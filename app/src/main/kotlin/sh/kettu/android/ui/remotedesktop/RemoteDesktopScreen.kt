@@ -173,6 +173,7 @@ fun RemoteDesktopScreen(
                 }
             },
             onToast = { message -> app.showToast(message) },
+            phoneClipboard = AndroidPhoneClipboard(context.applicationContext),
         )
     }
     val session by controller.uiState.collectAsState()
@@ -814,6 +815,7 @@ fun RemoteDesktopScreen(
                 stickyModifiers = stickyModifiers,
                 onStickyModifiersChange = { stickyModifiers = it },
                 onSendKey = ::handleSendKey,
+                onPasteFromPhone = controller::pasteFromPhone,
                 onSendText = { text -> controller.sendInput(RemoteDesktopInputEvent.Text(text)) },
                 onDisconnect = ::closeSessionAndExit,
                 modifier = Modifier.align(Alignment.BottomCenter),

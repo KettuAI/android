@@ -3110,5 +3110,7 @@
   "Your publisher handle": "你的发布者名号",
   "Your terminal agents": "你的终端智能体",
   "Your turn (overview)": "交给你",
-  "Your turn to complete this step": "轮到你完成此步骤"
+  "Your turn to complete this step": "轮到你完成此步骤",
+  "The text you copied is too long to carry over. The limit is a million characters.": "复制的文字太长，带不过去，最多一百万字。",
+  "The text you copied there is too long for this phone’s clipboard.": "那边复制的文字太长，这部手机的剪贴板放不下。"
 }
