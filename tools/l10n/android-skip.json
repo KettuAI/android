@@ -5,6 +5,7 @@
   "%@ will tell this %@ when an agent waits for your answer, finishes, or fails. Details stay end-to-end encrypted.",
   "Check that iOS notifications are allowed in You › Notifications, that the computer is signed in to your Kettu account, and whether Only while I'm away is hiding alerts while you're active at the computer.",
   "In Local, your computers can't send notifications, which go through Kettu's push service. Sign in to Kettu under You › Account to get them.",
+  "Include in main ring",
   "Live push over relay",
   "No. You can pair directly on your local network or through your own self-hosted relay without signing in. A Kettu account adds the official relay, push notifications and E2EE Cloud sync.",
   "Notifications when the app is closed",
