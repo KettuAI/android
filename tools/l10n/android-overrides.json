@@ -5,6 +5,7 @@
   "%lld online": "%lld 台设备在线",
   "%lldm": "%lld 分钟",
   "About %@ left · %@ tokens cached": "约剩 %1$@ · 已缓存 %2$@ token",
+  "About %@": "关于 %@",
   "Agent default": "跟随智能体默认",
   "All caught up": "全部处理完毕",
   "Approval requested": "待审批请求",

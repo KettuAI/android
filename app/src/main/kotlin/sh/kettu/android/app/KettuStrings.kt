@@ -88,7 +88,7 @@ object KettuStrings {
     }
 
     private val enOverrides: Map<String, String> by lazy {
-        HashMap<String, String>(246).apply {
+        HashMap<String, String>(248).apply {
             this["%@ free (disk space)"] = "%@ free"
             this["%d need you (swarm)"] = "%d need you"
             this["%d needs you (swarm)"] = "%d needs you"
@@ -108,6 +108,7 @@ object KettuStrings {
             this["cherry-pick (operation)"] = "cherry-pick"
             this["Clean (git)"] = "Clean"
             this["Code (theme)"] = "Code"
+            this["Computer memory"] = "Memory"
             this["Computers (overview)"] = "Computers"
             this["Control (remote desktop)"] = "Control"
             this["Critical (memory)"] = "Critical"
@@ -1779,7 +1780,7 @@ object KettuStrings {
         m["Aborted rollout after canary"] = "试跑后已中止全量执行"
         m["About"] = "关于"
         m["About “%@”: "] = "关于“%@”："
-        m["About %@"] = "大约 %@"
+        m["About %@"] = "关于 %@"
         m["about %@ left"] = "约剩 %@"
         m["About %@ left · %@ tokens cached"] = "约剩 %1\$@ · 已缓存 %2\$@ token"
         m["About %@ remaining"] = "约剩 %@"

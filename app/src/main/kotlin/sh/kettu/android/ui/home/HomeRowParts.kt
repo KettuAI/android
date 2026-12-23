@@ -120,11 +120,12 @@ private val DayInChinese = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLI
 /** The shortest a row can say it: "Now", "4m", "3h", "2d", then the day. */
 internal fun briefTime(at: Double, nowMs: Long = System.currentTimeMillis()): String {
     val seconds = (nowMs - at.toLong()) / 1000
+    // The units are the same letters in both languages.
     return when {
         seconds < 60 -> KettuStrings.t("Now")
-        seconds < 3600 -> KettuStrings.tf("%lldm", seconds / 60)
-        seconds < 86_400 -> KettuStrings.tf("%lldh", seconds / 3600)
-        seconds < 7 * 86_400 -> KettuStrings.tf("%lldd", seconds / 86_400)
+        seconds < 3600 -> "${seconds / 60}m"
+        seconds < 86_400 -> "${seconds / 3600}h"
+        seconds < 7 * 86_400 -> "${seconds / 86_400}d"
         else -> Instant.ofEpochMilli(at.toLong()).atZone(ZoneId.systemDefault())
             .format(if (KettuStrings.isChinese()) DayInChinese else DayInEnglish)
     }

@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -453,22 +454,22 @@ private fun BatteryMark(battery: HostBattery, full: Boolean) {
 @Composable
 private fun Meters(load: HostLoad?, full: Boolean) {
     val colors = Palette.colors
-    Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    val meters: @Composable (Modifier) -> Unit = { part ->
         LoadMeter(
             KettuStrings.t("CPU"),
             load?.let { loadPercent(it.cpu.percent) },
             (load?.cpu?.percent ?: 0.0) / 100,
             LoadLevel.OK,
             if (full) load?.let(::cores) else null,
-            Modifier.weight(1f),
+            part,
         )
         LoadMeter(
-            KettuStrings.t("Memory"),
+            KettuStrings.t("Computer memory"),
             load?.let { loadPercent(it.memory.percent) },
             (load?.memory?.percent ?: 0.0) / 100,
             load?.memory?.level ?: LoadLevel.OK,
             if (full) load?.let { memoryOf(it.memory) } else null,
-            Modifier.weight(1f),
+            part,
         )
         LoadMeter(
             KettuStrings.t("Disk"),
@@ -476,8 +477,14 @@ private fun Meters(load: HostLoad?, full: Boolean) {
             load?.disk?.usedShare ?: 0.0,
             load?.disk?.level ?: LoadLevel.OK,
             if (full) load?.disk?.let { KettuStrings.tf("free of %@", scaledBytes(it.total, 1000.0)) } else null,
-            Modifier.weight(1f),
+            part,
         )
+    }
+    // The largest text sizes need the whole width for a name and its value.
+    if (LocalDensity.current.fontScale >= 1.5f) {
+        Column(Modifier.padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { meters(Modifier.fillMaxWidth()) }
+    } else {
+        Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) { meters(Modifier.weight(1f)) }
     }
     val network = load?.network
     val power = load?.power?.primaryReading
