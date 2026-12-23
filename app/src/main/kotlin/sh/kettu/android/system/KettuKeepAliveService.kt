@@ -36,13 +36,14 @@ internal object KeepAlivePolicy {
         runningSessions: Int,
         waitingRequests: Int,
         manuallyStopped: Boolean = false,
+        backgroundSessions: Int = 0,
     ): Boolean =
         notificationsEnabled &&
             featureEnabled &&
             hasNotificationPermission &&
             inBackground &&
             !manuallyStopped &&
-            (runningSessions > 0 || waitingRequests > 0)
+            (runningSessions > 0 || waitingRequests > 0 || backgroundSessions > 0)
 
     /** Returns true when [host] has a live snapshot and is either online or within [offlineGraceMs]. */
     fun isHostEligibleForBackgroundKeepAlive(
@@ -389,6 +390,8 @@ class KettuKeepAliveService : Service() {
             runningSessions: Int,
             waitingRequests: Int,
             manuallyStopped: Boolean = false,
+            /** Sessions that replied and wait on background tasks: connected for, but not counted as running. */
+            backgroundSessions: Int = 0,
         ) {
             val shouldRun = KeepAlivePolicy.shouldRun(
                 notificationsEnabled = notificationsEnabled,
@@ -398,6 +401,7 @@ class KettuKeepAliveService : Service() {
                 runningSessions = runningSessions,
                 waitingRequests = waitingRequests,
                 manuallyStopped = manuallyStopped,
+                backgroundSessions = backgroundSessions,
             )
             val syncAction = synchronized(lock) {
                 val next = stateMachine.sync(

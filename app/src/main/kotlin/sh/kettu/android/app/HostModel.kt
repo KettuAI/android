@@ -220,6 +220,7 @@ import sh.kettu.kit.model.SessionOutputs
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionView
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
@@ -230,6 +231,7 @@ import sh.kettu.kit.model.filterActiveUserSessions
 import sh.kettu.kit.model.filterArchivedSessions
 import sh.kettu.kit.model.filterVisibleSessions
 import sh.kettu.kit.model.isSessionArchived
+import sh.kettu.kit.model.work
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.kit.remote.ChannelMessage
@@ -690,12 +692,18 @@ data class HostUiState(
     val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         var count = 0
         for (s in sessions) {
-            if (s.status.isRunning && s.permissionCount == 0 && s.prepared == null && !isSessionArchived(s.id)) {
+            if (s.work == SessionWork.Running && s.permissionCount == 0 && s.prepared == null && !isSessionArchived(s.id)) {
                 count++
             }
         }
         count
     }
+
+    /** Sessions whose turn is open, also when it only waits on background tasks: an update would cut them off. */
+    val openTurnCount: Int
+        get() = sessions.count {
+            it.status.isRunning && it.permissionCount == 0 && it.prepared == null && !isSessionArchived(it.id)
+        }
 
     /** 当前是否正在经由直连接入。 */
     val isDirectReach: Boolean

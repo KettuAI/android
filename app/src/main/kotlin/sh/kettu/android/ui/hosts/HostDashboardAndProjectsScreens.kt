@@ -80,6 +80,7 @@ import sh.kettu.android.ui.bots.BotWorkAttributionChip
 import sh.kettu.android.ui.bots.resolveBotSessionSourceLabel
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionCountBadge
+import sh.kettu.android.ui.common.BackgroundTasksMark
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
@@ -123,7 +124,10 @@ import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectWorktreeSettings
 import sh.kettu.kit.model.RemoteAccessStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.UsageTotal
+import sh.kettu.kit.model.waitsForTasks
+import sh.kettu.kit.model.work
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.HostRelayPreference
 import sh.kettu.kit.remote.OwnRelay
@@ -2703,7 +2707,7 @@ fun HostSessionsScreen(
     val filtered = remember(hostUi.sessions, currentFilter) {
         val visible = hostUi.visibleSessions
         val list = when (currentFilter) {
-            "running" -> visible.filter { it.status.isRunning }
+            "running" -> visible.filter { it.work == SessionWork.Running }
             "waiting" -> visible.filter { it.permissionCount > 0 }
             else -> visible
         }
@@ -2861,8 +2865,10 @@ private fun HostSessionRow(
         }
         if (session.permissionCount > 0) {
             AttentionCountBadge(count = session.permissionCount)
-        } else if (session.status.isRunning) {
+        } else if (session.work == SessionWork.Running) {
             DotMatrix(size = 13.dp, color = colors.fox)
+        } else if (session.waitsForTasks) {
+            BackgroundTasksMark(session = session, size = 13.dp)
         }
         if (onTogglePin != null) {
             Box(

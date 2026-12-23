@@ -157,7 +157,7 @@ fun sessionRefMark(session: SessionSummary): ThreadRefMark = when {
     session.status == SessionStatus.STARTING ||
         (session.status == SessionStatus.RUNNING && !session.waitsOnBackground) -> ThreadRefMark.RUNNING
     session.interrupted != null -> ThreadRefMark.INTERRUPTED
-    session.backgroundWork ?: (session.status == SessionStatus.RUNNING) -> ThreadRefMark.BACKGROUND
+    session.stillRunning?.isActive ?: (session.status == SessionStatus.RUNNING) -> ThreadRefMark.BACKGROUND
     else -> ThreadRefMark.IDLE
 }
 

@@ -61,6 +61,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -68,6 +69,7 @@ import sh.kettu.android.theme.KettuMonoFont
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AttentionDot
+import sh.kettu.android.ui.common.BackgroundTasksMark
 import sh.kettu.android.ui.common.Dialog
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
@@ -79,6 +81,7 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.composer.pickMode
 import sh.kettu.android.ui.files.buildHighlightedLines
+import sh.kettu.android.ui.home.isWorking
 import sh.kettu.android.ui.main.RegisterTabletWorkbenchHeader
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.android.ui.main.TabletWorkbenchHeaderAction
@@ -111,6 +114,7 @@ import sh.kettu.kit.model.deriveSwarmSidebarMembers
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.menuAgents
 import sh.kettu.kit.model.startValues
+import sh.kettu.kit.model.waitsForTasks
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -195,10 +199,10 @@ fun BoardPanelScreen(
     }
     val waitingAgents = remember(subAgents) { subAgents.filter { it.permissionCount > 0 } }
     val runningAgents = remember(subAgents) {
-        subAgents.filter { it.permissionCount == 0 && (it.status.isRunning || it.status == SessionStatus.STARTING) }
+        subAgents.filter { it.permissionCount == 0 && (it.isWorking || it.waitsForTasks) }
     }
     val endedAgents = remember(subAgents) {
-        subAgents.filter { it.permissionCount == 0 && !it.status.isRunning && it.status != SessionStatus.STARTING }
+        subAgents.filter { it.permissionCount == 0 && !it.isWorking && !it.waitsForTasks }
             .sortedByDescending { it.updatedAt }
     }
     val runningTasks = remember(bgTasks) {
@@ -730,7 +734,7 @@ fun SubSessionsPanelScreen(
     }
     val waitingCount = remember(children) { children.count { it.permissionCount > 0 } }
     val runningCount = remember(children) {
-        children.count { it.permissionCount == 0 && (it.status.isRunning || it.status == SessionStatus.STARTING) }
+        children.count { it.permissionCount == 0 && it.isWorking }
     }
 
     val subtitle = buildList {
@@ -865,7 +869,8 @@ private fun SubSessionListRow(
 ) {
     val colors = Palette.colors
     val waiting = summary.permissionCount > 0
-    val running = summary.status.isRunning || summary.status == SessionStatus.STARTING
+    val running = summary.isWorking
+    val background = BackgroundWords.of(summary)
 
     Row(
         modifier = Modifier
@@ -909,6 +914,8 @@ private fun SubSessionListRow(
                     add(KettuStrings.t("Waiting for you (board)"))
                 } else if (running) {
                     add(formatElapsedSince(summary.turnStartedAt ?: summary.createdAt))
+                } else if (background != null) {
+                    add(background)
                 } else {
                     add(formatShortClock(summary.updatedAt))
                 }
@@ -933,6 +940,7 @@ private fun SubSessionListRow(
             when {
                 waiting -> AttentionDot()
                 running -> DotMatrix(size = 14.dp, color = colors.fox)
+                background != null -> BackgroundTasksMark(session = summary, size = 14.dp)
                 summary.status == SessionStatus.FAILED -> KettuIconView(icon = KettuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
                 else -> KettuIconView(icon = KettuIcon.CheckCircle, size = 16.dp, tint = colors.ok)
             }

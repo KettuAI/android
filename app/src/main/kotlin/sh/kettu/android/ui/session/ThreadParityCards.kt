@@ -51,6 +51,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AttentionDot
+import sh.kettu.android.ui.common.BackgroundTasksMark
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
@@ -80,6 +81,7 @@ import sh.kettu.kit.model.UserEntry
 import sh.kettu.kit.model.describeFileAccessPath
 import sh.kettu.kit.model.inferFileAccessHomeDir
 import sh.kettu.kit.model.plainText
+import sh.kettu.kit.model.waitsForTasks
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -402,14 +404,15 @@ internal fun RemoteDelegationRow(
             targetSession?.status == SessionStatus.FAILED ||
             targetSession?.status == SessionStatus.AUTH_REQUIRED
         val stopped = reportedOutcome == "stopped"
-        val running = reportedOutcome == null && !failed && (
+        val background = targetSession?.takeIf { reportedOutcome == null && !failed && it.waitsForTasks }
+        val running = reportedOutcome == null && !failed && background == null && (
             targetSession?.status == SessionStatus.RUNNING ||
                 targetSession?.status == SessionStatus.AWAITING_PERMISSION ||
                 targetSession?.status == SessionStatus.STARTING ||
                 (targetSession == null && !hostOffline)
             )
         val done = reportedOutcome == "completed" || (
-            reportedOutcome == null && !failed && !running && (
+            reportedOutcome == null && !failed && !running && background == null && (
                 targetSession?.status == SessionStatus.READY ||
                     targetSession?.status == SessionStatus.CLOSED
                 )
@@ -492,6 +495,7 @@ internal fun RemoteDelegationRow(
                 stopped -> Text(text = KettuStrings.t("Stopped"), style = KettuType.tag, color = colors.ink3)
                 hostOffline && !done -> Text(text = KettuStrings.t("Offline"), style = KettuType.tag, color = colors.ink3)
                 running -> DotMatrix(size = 11.dp, color = colors.info, animated = true)
+                background != null -> BackgroundTasksMark(session = background, size = 11.dp)
                 done -> Text(text = KettuStrings.t("Done"), style = KettuType.tag, color = colors.ink3)
             }
             if (canOpen) {

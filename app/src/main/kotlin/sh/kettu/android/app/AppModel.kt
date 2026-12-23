@@ -122,9 +122,13 @@ import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionView
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.SiteIconStore
 import sh.kettu.kit.model.ThreadRequest
+import sh.kettu.kit.model.keepsBackgroundCard
 import sh.kettu.kit.model.resolvePermissionRisk
+import sh.kettu.kit.model.waitsForTasks
+import sh.kettu.kit.model.work
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.remote.ACCOUNT_ATTACH_FEATURE
 import sh.kettu.kit.remote.AccountComputer
@@ -691,6 +695,7 @@ class AppModel(val context: Context) {
                     details = choices.details,
                     agentName = agentName,
                     soundScenario = soundScenario,
+                    backgroundTasks = attention.backgroundTasks,
                 )
             }
             if (summary != null) notifications.sessionChanged(host.id, summary)
@@ -2421,7 +2426,7 @@ class AppModel(val context: Context) {
         val shouldReconcileLive = liveUpdates.hasActiveNotification() ||
             liveUpdateReducer.hasActiveTracking ||
             hostModels.values.any { h ->
-                h.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 }
+                h.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks }
             }
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
         syncWidgetsAndLiveNotifications()
@@ -2502,7 +2507,7 @@ class AppModel(val context: Context) {
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
             hostState.sessions
                 .filter {
-                    it.status.isRunning &&
+                    it.work == SessionWork.Running &&
                         it.prepared == null &&
                         !hostState.isSessionArchived(it.id) &&
                         it.task?.taskId !in archivedTaskIds
@@ -2514,7 +2519,7 @@ class AppModel(val context: Context) {
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
             hostState.sessions
                 .filter {
-                    (it.status.isRunning || it.status == SessionStatus.STARTING) &&
+                    (it.status.isRunning || it.status == SessionStatus.STARTING || it.keepsBackgroundCard) &&
                         it.prepared == null &&
                         !hostState.isSessionArchived(it.id) &&
                         it.task?.taskId !in archivedTaskIds
@@ -2639,6 +2644,7 @@ class AppModel(val context: Context) {
                     hasLiveSnapshot = hostHasLive,
                     hostDisconnectedAtMs = hostDisconnectedAt,
                     hostLastSyncAtMs = hostLastSyncAt,
+                    work = s.work,
                 )
                 snapshots.add(snap)
                 presentKeys.add(snap.key)
@@ -2706,7 +2712,8 @@ class AppModel(val context: Context) {
             hasNotificationPermission = notifications.hasPermission(),
             inBackground = !appInForeground,
             allowStart = allowKeepAliveStart,
-            runningSessions = liveEligibleKeepAliveRunningSessions.size,
+            runningSessions = liveEligibleKeepAliveRunningSessions.count { !it.second.waitsForTasks },
+            backgroundSessions = liveEligibleKeepAliveRunningSessions.count { it.second.waitsForTasks },
             waitingRequests = liveEligibleTotalWaiting,
             manuallyStopped = manuallyStopped,
         )
@@ -2779,7 +2786,7 @@ class AppModel(val context: Context) {
                     title = s.title.orEmpty().ifBlank { KettuStrings.t("Untitled session") },
                     hostName = h.state.value.name,
                     waiting = s.permissionCount > 0,
-                    running = s.status.isRunning,
+                    running = s.work == SessionWork.Running,
                     hostId = h.id,
                     sessionId = s.id,
                     isTask = false,
@@ -2837,7 +2844,7 @@ class AppModel(val context: Context) {
             hs.sessions.count { s ->
                 s.prepared == null &&
                     !hs.isSessionArchived(s.id) &&
-                    !s.status.isRunning &&
+                    s.work == SessionWork.Ended &&
                     s.permissionCount == 0 &&
                     s.updatedAt.toLong() >= startOfTodayMs
             }
@@ -3008,7 +3015,9 @@ class AppModel(val context: Context) {
      */
     private fun refreshActiveHostsForLiveUpdates() {
         val activeOnlineHosts = hostModels.values.filter { host ->
-            host.isOnline && host.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 }
+            host.isOnline && host.state.value.sessions.any {
+                it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks
+            }
         }
         activeOnlineHosts.forEach { it.scheduleRefresh() }
         // 无论异步刷新是否成功返回，立即同步重算并衔接下一阶段过期检查，防止刷新失败导致定时器悬空
