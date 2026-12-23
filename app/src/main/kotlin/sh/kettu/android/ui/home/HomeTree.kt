@@ -280,7 +280,7 @@ internal val SessionSummary.isWorking: Boolean
     get() = status.isRunning || status == SessionStatus.STARTING
 
 internal val SessionSummary.displayTitle: String
-    get() = title?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Untitled session")
+    get() = title?.takeIf { it.isNotBlank() } ?: KettuStrings.t("New session")
 
 /**
  * 单台主机在某一 [HostUiState] 引用下的不可变派生缓存：

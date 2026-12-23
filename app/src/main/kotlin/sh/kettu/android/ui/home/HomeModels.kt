@@ -17,6 +17,7 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.ClockText
 import sh.kettu.android.ui.common.DashedFolderMark
 import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.LazyListKeyUtils
@@ -43,8 +44,7 @@ import sh.kettu.kit.model.limitHomeTreeRows
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import java.time.ZonedDateTime
 
 // ============================================================================
 // Pure Home domain models (1:1 with iOS HomeProjects.swift, HomeBotsSection.swift, RunLine.swift)
@@ -512,40 +512,40 @@ internal fun TaskSummary.toSegmentStates(): List<SegmentStepState> =
         }
     }
 
-private val RELATIVE_CLOCK_TIME_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-private val RELATIVE_CLOCK_DATE_ZH_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
-private val RELATIVE_CLOCK_DATE_EN_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM d", Locale.US)
-
+/** The time of day today, "Yesterday", else the day: for rows where how long ago matters less. */
 @JvmOverloads
-internal fun formatRelativeClock(epochMs: Double, nowMs: Long = System.currentTimeMillis()): String {
+internal fun formatRelativeClock(
+    epochMs: Double,
+    nowMs: Long = System.currentTimeMillis(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
     if (epochMs <= 0.0) return ""
-    val diffSec = ((nowMs - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
-    val isZh = KettuStrings.isChinese()
-    return when {
-        diffSec < 60L -> KettuStrings.t("Now")
-        diffSec < 3600L -> KettuStrings.tf("%lld min", diffSec / 60L)
-        diffSec < 86_400L -> Instant.ofEpochMilli(epochMs.toLong())
-            .atZone(ZoneId.systemDefault())
-            .format(RELATIVE_CLOCK_TIME_FORMATTER)
-        diffSec < 7 * 86_400L -> KettuStrings.tf("%lld d", diffSec / 86_400L)
-        else -> Instant.ofEpochMilli(epochMs.toLong())
-            .atZone(ZoneId.systemDefault())
-            .format(if (isZh) RELATIVE_CLOCK_DATE_ZH_FORMATTER else RELATIVE_CLOCK_DATE_EN_FORMATTER)
+    val at = Instant.ofEpochMilli(epochMs.toLong()).atZone(zoneId)
+    val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+    return when (at.toLocalDate()) {
+        today -> ClockText.time(at)
+        today.minusDays(1) -> KettuStrings.t("Yesterday")
+        else -> ClockText.day(at)
     }
 }
 
+/** How long ago within the hour and today, "Yesterday", else the day. */
 @JvmOverloads
-internal fun formatShortAgo(epochMs: Double, nowMs: Long = System.currentTimeMillis()): String {
+internal fun formatShortAgo(
+    epochMs: Double,
+    nowMs: Long = System.currentTimeMillis(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
     if (epochMs <= 0.0) return ""
-    val diffSec = ((nowMs - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
+    val seconds = ((nowMs - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
+    val at = Instant.ofEpochMilli(epochMs.toLong()).atZone(zoneId)
+    val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
     return when {
-        diffSec < 60L -> KettuStrings.t("Now")
-        diffSec < 3600L -> KettuStrings.tf("%lld min", diffSec / 60L)
-        diffSec < 86_400L -> KettuStrings.tf("%lld h", diffSec / 3600L)
-        else -> KettuStrings.tf("%lld d", diffSec / 86_400L)
+        seconds < 60L -> KettuStrings.t("Now")
+        seconds < 3600L -> KettuStrings.tf("%lld min", seconds / 60L)
+        at.toLocalDate() == today -> KettuStrings.tf("%lld h", seconds / 3600L)
+        at.toLocalDate() == today.minusDays(1) -> KettuStrings.t("Yesterday")
+        else -> ClockText.day(at)
     }
 }
 
@@ -561,16 +561,9 @@ internal fun formatElapsedSince(startedAtMs: Double): String {
     }
 }
 
-private val RESET_SAME_DAY_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-private val RESET_CROSS_DAY_ZH_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("M月d日 HH:mm", Locale.SIMPLIFIED_CHINESE)
-private val RESET_CROSS_DAY_EN_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US)
-
 /**
  * Formats a future plan-limit reset timestamp in [zoneId] and the active app locale.
- * Same-day resets format as `HH:mm`; cross-day resets include the localized date and `HH:mm`.
+ * Same-day resets say the time; others say the localized date before it.
  * Returns `null` when [resetsAtMs] is invalid or not strictly after [nowMs].
  */
 internal fun formatLimitResetTime(
@@ -590,14 +583,11 @@ internal fun formatLimitResetTime(
     val resetEpochMs = resetsAtMs.toLong()
     if (resetEpochMs <= nowMs) return null
     return runCatching {
-        val nowDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-        val target = Instant.ofEpochMilli(resetEpochMs).atZone(zoneId)
-        val formatter = when {
-            target.toLocalDate() == nowDate -> RESET_SAME_DAY_FORMATTER
-            isChinese -> RESET_CROSS_DAY_ZH_FORMATTER
-            else -> RESET_CROSS_DAY_EN_FORMATTER
-        }
-        target.format(formatter).takeIf { it.isNotBlank() }
+        timeOrDay(
+            Instant.ofEpochMilli(resetEpochMs).atZone(zoneId),
+            Instant.ofEpochMilli(nowMs).atZone(zoneId),
+            isChinese,
+        )
     }.getOrNull()
 }
 
@@ -630,6 +620,16 @@ internal fun formatAbnormalTurnLine(
     }
 }
 
+/** The time today, else the day before it. */
+private fun timeOrDay(at: ZonedDateTime, now: ZonedDateTime, chinese: Boolean): String {
+    val time = ClockText.time(at, chinese)
+    return when {
+        at.toLocalDate() == now.toLocalDate() -> time
+        chinese -> "${ClockText.day(at, chinese)} $time"
+        else -> "${ClockText.day(at, chinese)}, $time"
+    }
+}
+
 internal fun formatLimitResetShort(
     resetsAtMs: Double,
     nowMs: Long = System.currentTimeMillis(),
@@ -637,11 +637,5 @@ internal fun formatLimitResetShort(
 ): String {
     val target = Instant.ofEpochMilli(resetsAtMs.toLong()).atZone(zoneId)
     val now = Instant.ofEpochMilli(nowMs).atZone(zoneId)
-    val isZh = KettuStrings.isChinese()
-    val fmt = when {
-        target.toLocalDate() == now.toLocalDate() -> RESET_SAME_DAY_FORMATTER
-        isZh -> RESET_CROSS_DAY_ZH_FORMATTER
-        else -> RESET_CROSS_DAY_EN_FORMATTER
-    }
-    return KettuStrings.tf("resets %@", fmt.format(target))
+    return KettuStrings.tf("resets %@", timeOrDay(target, now, KettuStrings.isChinese()))
 }

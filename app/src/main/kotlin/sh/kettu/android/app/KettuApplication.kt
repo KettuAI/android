@@ -5,6 +5,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import sh.kettu.android.system.Traces
+import sh.kettu.android.ui.common.ClockText
 
 /** Kettu Android 应用入口类，负责初始化全局 [AppModel] 并监听前后台切换。 */
 class KettuApplication : Application() {
@@ -13,6 +14,7 @@ class KettuApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ClockText.follow(this)
         appModel = Traces.section(Traces.START_APP) { AppModel(applicationContext) }
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {

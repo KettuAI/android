@@ -314,11 +314,12 @@ data class HomeSortableProject(
  */
 object HomeProjectSorter {
     /**
-     * Sorts a project collection (within a computer group or in the flat list):
-     * - In [HomeProjectSort.CUSTOM], keeps `No project` first when [keepNoProjectFirstInCustom]
-     *   is true, then pinned projects among pinned, then unpinned projects among unpinned.
-     * - In [HomeProjectSort.RECENT] / [HomeProjectSort.NAME], keeps `No project` first and
-     *   pinned projects before unpinned projects before applying activity/name comparison.
+     * Sorts the projects of a computer or of the flat list; what compares equal keeps its place.
+     *
+     * - [HomeProjectSort.CUSTOM] keeps the order given, with `No project` first when
+     *   [keepNoProjectFirstInCustom] is true;
+     * - [HomeProjectSort.RECENT] goes by the last activity alone;
+     * - [HomeProjectSort.NAME] puts `No project` first, then goes by name.
      */
     fun <T> sortProjects(
         items: List<T>,
@@ -328,59 +329,19 @@ object HomeProjectSorter {
         descriptor: (T) -> HomeSortableProject,
     ): List<T> {
         if (items.size <= 1) return items
-        val indexed = items.mapIndexed { index, element ->
-            Triple(index, element, descriptor(element))
-        }
+        val described = items.map { it to descriptor(it) }
+        val noProjectFirst = compareBy<Pair<T, HomeSortableProject>> { !it.second.isNoProject }
         return when (sort) {
-            HomeProjectSort.CUSTOM -> {
-                indexed.sortedWith { lhs, rhs ->
-                    if (keepNoProjectFirstInCustom) {
-                        val ln = lhs.third.isNoProject
-                        val rn = rhs.third.isNoProject
-                        if (ln != rn) return@sortedWith if (ln) -1 else 1
-                    }
-                    val lp = lhs.third.isPinned
-                    val rp = rhs.third.isPinned
-                    if (lp != rp) {
-                        if (lp) -1 else 1
-                    } else {
-                        lhs.first.compareTo(rhs.first)
-                    }
-                }.map { it.second }
-            }
-
-            HomeProjectSort.RECENT -> {
-                indexed.sortedWith { lhs, rhs ->
-                    val ln = lhs.third.isNoProject
-                    val rn = rhs.third.isNoProject
-                    if (ln != rn) return@sortedWith if (ln) -1 else 1
-                    val lp = lhs.third.isPinned
-                    val rp = rhs.third.isPinned
-                    if (lp != rp) return@sortedWith if (lp) -1 else 1
-                    val la = lhs.third.updatedAt
-                    val ra = rhs.third.updatedAt
-                    if (la != ra) {
-                        ra.compareTo(la)
-                    } else {
-                        lhs.first.compareTo(rhs.first)
-                    }
-                }.map { it.second }
-            }
-
+            HomeProjectSort.CUSTOM ->
+                if (keepNoProjectFirstInCustom) described.sortedWith(noProjectFirst) else described
+            HomeProjectSort.RECENT -> described.sortedByDescending { it.second.updatedAt }
             HomeProjectSort.NAME -> {
                 val collator = createNaturalCollator(locale)
-                indexed.sortedWith { lhs, rhs ->
-                    val ln = lhs.third.isNoProject
-                    val rn = rhs.third.isNoProject
-                    if (ln != rn) return@sortedWith if (ln) -1 else 1
-                    val lp = lhs.third.isPinned
-                    val rp = rhs.third.isPinned
-                    if (lp != rp) return@sortedWith if (lp) -1 else 1
-                    val cmp = naturalCompare(lhs.third.name, rhs.third.name, collator)
-                    if (cmp != 0) cmp else lhs.first.compareTo(rhs.first)
-                }.map { it.second }
+                described.sortedWith(
+                    noProjectFirst.thenComparator { a, b -> naturalCompare(a.second.name, b.second.name, collator) },
+                )
             }
-        }
+        }.map { it.first }
     }
 
     /**

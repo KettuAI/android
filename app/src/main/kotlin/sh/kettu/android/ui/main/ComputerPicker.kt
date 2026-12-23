@@ -12,16 +12,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.ClockText
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.home.hostHomeDerivedCache
@@ -75,7 +72,7 @@ fun HostUiState.pickerConnection(
                 val mins = (elapsedSec / 60L).toInt()
                 "${KettuStrings.t("Reconnecting")} · ${KettuStrings.tf("%d min", mins)}"
             } else {
-                KettuStrings.t("Reconnecting…")
+                KettuStrings.t("Reconnecting")
             }
         }
         HostLinkVisual.Failed -> closingReasonNotice(closingReason) ?: KettuStrings.t("Can’t connect")
@@ -103,32 +100,18 @@ private fun closingReasonNotice(reason: ClosingReason?): String? = when (reason)
     null -> null
 }
 
-private class OfflineSeenFormatters(locale: Locale) {
-    val time: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", locale)
-    val sameYear: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm", locale)
-    val otherYear: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", locale)
-}
-
-private val offlineSeenFormatterCache = ConcurrentHashMap<Locale, OfflineSeenFormatters>()
-
+/** "14:06" today, "yesterday, 22:14", else the day. */
 internal fun formatOfflineSeen(
     epochMs: Long,
     nowMs: Long = System.currentTimeMillis(),
     zoneId: ZoneId = ZoneId.systemDefault(),
-    locale: Locale = Locale.getDefault(),
 ): String {
-    val dt = Instant.ofEpochMilli(epochMs).atZone(zoneId)
-    val nowDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-    val date: LocalDate = dt.toLocalDate()
-    val formatters = offlineSeenFormatterCache.computeIfAbsent(locale) { OfflineSeenFormatters(it) }
-    val timeText = formatters.time.format(dt)
-    return when {
-        date == nowDate -> timeText
-        date == nowDate.minusDays(1) -> "${KettuStrings.t("yesterday")}, $timeText"
-        else -> {
-            val fmt = if (date.year == nowDate.year) formatters.sameYear else formatters.otherYear
-            fmt.format(dt)
-        }
+    val seen = Instant.ofEpochMilli(epochMs).atZone(zoneId)
+    val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+    return when (seen.toLocalDate()) {
+        today -> ClockText.time(seen)
+        today.minusDays(1) -> KettuStrings.tf("yesterday, %@", ClockText.time(seen))
+        else -> ClockText.day(seen)
     }
 }
 
