@@ -36,6 +36,7 @@ import sh.kettu.android.ui.marketplace.MarketplaceStateHolder
 import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.BotScreens
 import sh.kettu.kit.client.HostClient
+import sh.kettu.kit.client.ProviderSaves
 import sh.kettu.kit.client.MobileDeviceClient
 import sh.kettu.kit.client.MobileDeviceListWatcher
 import sh.kettu.kit.client.RemoteDesktopClient
@@ -842,6 +843,9 @@ class HostModel(
     val sessionOutputs: StateFlow<Map<String, SessionOutputs>> get() = sessionOutputsCache.outputs
     val remote: RemoteChannel? = channel as? RemoteChannel
     val client = HostClient(channel)
+
+    /** Every change to a model provider goes through here, from whichever page. */
+    val providerSaves = ProviderSaves(client)
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
