@@ -291,7 +291,7 @@ internal fun HomeBotRow(
                                 Modifier.weight(1f, fill = false),
                             )
                             AgentMark(bot.agentId, size = 15.dp)
-                            if (place != null) LineText(place, KettuType.facts, colors.faint, Modifier.widthIn(max = 120.dp))
+                            if (place != null) LineText(place, KettuType.facts, colors.faint, Modifier.widthIn(max = PlaceMaxWidth))
                         }
                         HomeRowEndView(
                             when (line.state) {
@@ -507,7 +507,7 @@ internal fun HomeProjectRow(
                         contentDescription = KettuStrings.t("Pinned"),
                     )
                 }
-                if (place != null) LineText(place, listText(15f), colors.faint, Modifier.widthIn(max = 130.dp))
+                if (place != null) LineText(place, listText(15f), colors.faint, Modifier.widthIn(max = PlaceMaxWidth))
             }
             if (!open) {
                 HomeRowEndView(
@@ -671,7 +671,7 @@ internal fun androidx.compose.foundation.layout.RowScope.HomeNodeLabel(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LineText(node.title, listText(16f), colors.ink, Modifier.weight(1f, fill = false))
-        if (computer != null) LineText(computer, listText(15f), colors.faint, Modifier.widthIn(max = 120.dp))
+        if (computer != null) LineText(computer, listText(15f), colors.faint, Modifier.widthIn(max = PlaceMaxWidth))
         if (session != null && session.id in node.host.cachedNotificationChoices.muted) {
             KettuIconView(
                 KettuIcon.BellOff,
@@ -816,6 +816,9 @@ internal fun HomePartHeader(title: String, hosts: List<Pair<HostModel, HostUiSta
 }
 
 /** A plus takes 44 to tap and still ends where the rows' marks end. */
+/** What a computer's name may take of a row, so the row's own name keeps the rest. */
+private val PlaceMaxWidth = 180.dp
+
 private val PlusRoom = Modifier.offset(x = 13.dp)
 
 /** The same after a heading's words, which it follows without the gap between a row's parts. */
