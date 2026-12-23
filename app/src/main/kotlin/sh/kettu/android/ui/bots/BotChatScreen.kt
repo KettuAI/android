@@ -273,6 +273,7 @@ import sh.kettu.android.ui.session.TakeoverDivider
 import sh.kettu.android.ui.session.TaskDeliveryCard
 import sh.kettu.android.ui.session.ThreadRequestTimelineCard
 import sh.kettu.android.ui.session.TurnEndRow
+import sh.kettu.android.ui.session.EmptyReplyUnderTurn
 import sh.kettu.android.ui.session.TurnFooterRow
 import sh.kettu.android.ui.session.UnsupportedRow
 import sh.kettu.android.ui.session.UserMessageBubble
@@ -2060,7 +2061,16 @@ fun BotChatScreen(
                                             },
                                         )
 
-                                        is ThreadEntry.TurnEnd -> TurnEndRow(entry.entry)
+                                        is ThreadEntry.TurnEnd -> Column {
+                                            EmptyReplyUnderTurn(
+                                                endId = entry.id,
+                                                state = sessionState,
+                                                archived = false,
+                                                isOnline = hostOnline,
+                                                onRetry = { sessionModel?.retryEmptyReply(it) },
+                                            )
+                                            TurnEndRow(entry.entry)
+                                        }
                                         is ThreadEntry.Unsupported -> UnsupportedRow(
                                             kind = entry.kind,
                                             computerName = hostState.name,

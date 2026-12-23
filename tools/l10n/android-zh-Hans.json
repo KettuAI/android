@@ -1556,6 +1556,8 @@
   "Markdown details…": "Markdown 详细内容…",
   "Marked as read": "已标为已读",
   "Marked as unread": "已标为未读",
+  "The agent returned nothing.": "智能体没有返回内容。",
+  "Kettu on that computer is too old to send it again. Update it there.": "那台电脑上的 Kettu 版本太旧，无法重新发送，请先在那边更新。",
   "Marketplace installs and manages plugins, MCP servers, skills, and workflows on the selected computer.": "市场会在所选电脑上安装并管理插件、MCP 服务器、Skill 和工作流。",
   "Max concurrent tasks": "最大并发任务数",
   "Max daily tasks": "每日最大任务数",
