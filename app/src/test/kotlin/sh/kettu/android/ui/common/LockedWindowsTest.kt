@@ -127,6 +127,24 @@ class LockedWindowsTest {
         assertEquals(AppLockCover.CLEAR, lock.cover)
     }
 
+    @Test
+    fun `the keyboard is put away at once and once each time Kettu is covered`() {
+        val lock = AppLockController(LockedAtOnce())
+        var times = 0
+        lock.onObscured += { times++ }
+        lock.onInactive()
+        assertEquals(0, times)
+        lock.onActive()
+        lock.setLockApp(true)
+        lock.onTopChanged(onTop = false, besideAnotherApp = false)
+        assertEquals(1, times)
+        lock.onInactive()
+        assertEquals(1, times)
+        lock.onActive()
+        lock.onInactive()
+        assertEquals(2, times)
+    }
+
     /** A window made with Material's or Compose's own function would stand over the lock cover. */
     @Test
     fun `no page opens a window the lock does not hide`() {

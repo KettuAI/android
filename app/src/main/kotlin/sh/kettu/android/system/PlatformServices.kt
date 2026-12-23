@@ -448,6 +448,9 @@ class AppLockController(context: Context) {
     private val _obscured = MutableStateFlow(false)
     val obscured: StateFlow<Boolean> = _obscured.asStateFlow()
 
+    /** Called as soon as Kettu is to be covered, before a frame draws the cover, to put the keyboard away. */
+    internal val onObscured = mutableSetOf<() -> Unit>()
+
     /** Current visual cover state (`LOCKED` takes precedence over multitasking `BLURRED`). */
     val cover: AppLockCover
         get() = AppLockCover.of(locked = _locked.value, obscured = _obscured.value)
@@ -523,7 +526,9 @@ class AppLockController(context: Context) {
 
     /** Not for Kettu's own prompt to unlock or to verify, which may be a screen of the system. */
     private fun coverWhileInactive() {
-        _obscured.value = inactive && _lockApp.value && !authenticatingInternal
+        val obscure = inactive && _lockApp.value && !authenticatingInternal
+        if (obscure && !_obscured.value) onObscured.toList().forEach { it() }
+        _obscured.value = obscure
     }
 
     fun unlock(activity: FragmentActivity, title: String, onUnlocked: () -> Unit = {}) {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,6 +50,7 @@ import sh.kettu.android.ui.common.CoveredKeyboard
 import sh.kettu.android.ui.common.HideKeyboardWithCover
 import sh.kettu.android.ui.common.LocalAppCover
 import sh.kettu.android.ui.common.LocalCoveredKeyboard
+import sh.kettu.android.ui.common.SettleKeyboardOwner
 import sh.kettu.android.ui.settings.createSecureScreenObserver
 import sh.kettu.kit.model.ExternalShortcutDestination
 import sh.kettu.kit.push.PushNotice
@@ -266,9 +268,16 @@ internal fun AppLockGate(
 ) {
     val locked by lock.locked.collectAsState()
     val obscured by lock.obscured.collectAsState()
+    val lockOn by lock.lockApp.collectAsState()
     val cover = AppLockCover.of(locked = locked, obscured = obscured)
     val coveredKeyboard = remember { CoveredKeyboard() }
     val unlock = { lock.unlock(activity, KettuStrings.t("Unlock Kettu")) }
+
+    DisposableEffect(lock) {
+        val putAway = coveredKeyboard::putAway
+        lock.onObscured += putAway
+        onDispose { lock.onObscured -= putAway }
+    }
 
     LifecycleResumeEffect(lock) {
         lock.onActive()
@@ -286,6 +295,7 @@ internal fun AppLockGate(
         ) {
             CompositionLocalProvider(LocalAppCover provides cover, LocalCoveredKeyboard provides coveredKeyboard) {
                 HideKeyboardWithCover()
+                if (lockOn) SettleKeyboardOwner()
                 content()
             }
         }

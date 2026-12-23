@@ -1,16 +1,20 @@
 package sh.kettu.android.ui.common
 
+import android.graphics.PixelFormat
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -25,6 +29,8 @@ import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -48,6 +54,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.getSystemService
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.delay
 import sh.kettu.android.system.AppLockCover
 import sh.kettu.android.theme.Palette
 
@@ -62,6 +69,11 @@ val LocalAppCover = compositionLocalOf { AppLockCover.CLEAR }
 /** Whether the keyboard, with the words it suggests, was up when the cover came. */
 internal class CoveredKeyboard {
     var wasUp = false
+
+    /** What puts it away from each window that is open. */
+    val windows = mutableSetOf<() -> Unit>()
+
+    fun putAway() = windows.toList().forEach { it() }
 }
 
 internal val LocalCoveredKeyboard = compositionLocalOf { CoveredKeyboard() }
@@ -103,16 +115,65 @@ internal fun HideKeyboardWithCover() {
     val focused = LocalWindowInfo.current.isWindowFocused
     val covered = LocalCoveredKeyboard.current
     val keyboard = LocalSoftwareKeyboardController.current
-    SideEffect {
-        if (hidden) {
+    DisposableEffect(covered, view) {
+        val putAway = {
             val up = ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
             // Only the window that is typed in may put it away.
             val away = view.context.getSystemService<InputMethodManager>()?.hideSoftInputFromWindow(view.windowToken, 0) == true
             if (up && away) covered.wasUp = true
+        }
+        covered.windows += putAway
+        onDispose { covered.windows -= putAway }
+    }
+    SideEffect {
+        if (hidden) {
+            covered.putAway()
         } else if (focused && covered.wasUp) {
             covered.wasUp = false
             keyboard?.show()
         }
+    }
+}
+
+/**
+ * Has the system note that the keyboard belongs to Kettu's main window now, so it puts both away
+ * together when Kettu is left.
+ *
+ * When the keyboard comes to this window straight from another one, such as the system's own that
+ * asks for the PIN, the system still has that one down as the last typed in, and takes leaving Kettu
+ * for a change of window. It looks again when a window is added, so an empty one is added and taken
+ * away once the keyboard has settled here.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettleKeyboardOwner() {
+    val view = LocalView.current
+    if (!LocalWindowInfo.current.isWindowFocused || !WindowInsets.isImeVisible) return
+    LaunchedEffect(view) {
+        // The keyboard says whom it types into a moment after it came, later on a busy phone.
+        for (wait in KEYBOARD_SETTLES_MS) {
+            delay(wait)
+            view.addAndRemoveWindow()
+        }
+    }
+}
+
+private val KEYBOARD_SETTLES_MS = longArrayOf(300, 700, 2000)
+
+private fun View.addAndRemoveWindow() {
+    val windows = context.getSystemService<WindowManager>() ?: return
+    val empty = View(context)
+    val params = WindowManager.LayoutParams(
+        1,
+        1,
+        WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+        PixelFormat.TRANSPARENT,
+    ).apply { token = windowToken ?: return }
+    // The window may be going away just now.
+    runCatching {
+        windows.addView(empty, params)
+        windows.removeViewImmediate(empty)
     }
 }
 
