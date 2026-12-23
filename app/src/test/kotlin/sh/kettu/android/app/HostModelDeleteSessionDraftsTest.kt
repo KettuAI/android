@@ -30,6 +30,7 @@ import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.remote.KnownHost
 import java.io.File
 
+/** Tests wait for the last draft to be written, or their folder is filled again while it is removed. */
 class HostModelDeleteSessionDraftsTest {
 
     private lateinit var prevLocale: String
@@ -187,6 +188,7 @@ class HostModelDeleteSessionDraftsTest {
             assertEquals("unsent grandchild draft", host.sessionModel("grandchild").state.value.draft)
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -235,6 +237,7 @@ class HostModelDeleteSessionDraftsTest {
             assertEquals("other draft", reloadedStore.read(host.id, "other")?.text)
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -308,6 +311,7 @@ class HostModelDeleteSessionDraftsTest {
             assertEquals("other dust draft", reloadedStore.read(host.id, "other")?.text)
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -361,6 +365,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(DraftStore(tempDir, delayMillis = 0L).read(host.id, "child"))
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -403,6 +408,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(DraftStore(tempDir, delayMillis = 0L).read(host.id, "child"))
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 }

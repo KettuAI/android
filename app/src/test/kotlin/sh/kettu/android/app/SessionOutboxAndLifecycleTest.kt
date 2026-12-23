@@ -38,6 +38,7 @@ import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.remote.KnownHost
 import java.io.File
 
+/** Tests wait for the last draft to be written, or their folder is filled again while it is removed. */
 class SessionOutboxAndLifecycleTest {
 
     private lateinit var prevLocale: String
@@ -171,6 +172,7 @@ class SessionOutboxAndLifecycleTest {
 
         // Stopping the host cancels the in-flight flush without deleting or corrupting m2/m3 on disk.
         host.stop()
+        drafts.flushNow()
         assertTrue(secondCancelled)
         assertFalse(session.isScopeActive)
         drafts.flushNow()
@@ -180,13 +182,15 @@ class SessionOutboxAndLifecycleTest {
         assertTrue(persistedAfterStop!!.unsent.all { it.failure == null })
 
         // Re-opening on a fresh HostModel restores the unsent messages for the user instead of losing them.
-        val reloadedHost = sampleHost(FixtureChannel(), drafts = DraftStore(tempDir, delayMillis = 0L))
+        val reloadedDrafts = DraftStore(tempDir, delayMillis = 0L)
+        val reloadedHost = sampleHost(FixtureChannel(), drafts = reloadedDrafts)
         try {
             val reloadedSession = reloadedHost.sessionModel("s-outbox")
             assertEquals(listOf("m2", "m3"), reloadedSession.state.value.unsent.map { it.id })
             assertTrue(reloadedSession.state.value.unsent.all { it.failure == "Not sent yet" })
         } finally {
             reloadedHost.stop()
+            reloadedDrafts.flushNow()
         }
     }
 
@@ -248,6 +252,7 @@ class SessionOutboxAndLifecycleTest {
             assertTrue(session.state.value.unsent.isEmpty())
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -283,6 +288,7 @@ class SessionOutboxAndLifecycleTest {
             assertTrue(persisted!!.unsent.all { it.failure == null })
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
