@@ -199,7 +199,9 @@ import sh.kettu.kit.model.UserEntry
 import sh.kettu.kit.model.WorkflowSuggestion
 import sh.kettu.kit.model.parseGenUiActionNotice
 import sh.kettu.kit.model.plainText
+import sh.kettu.kit.model.splitSessionMentionsPrompt
 import sh.kettu.kit.model.unwrapFencedOutput
+import sh.kettu.kit.model.visibleUserText
 import java.util.Locale
 
 // ============================================================================
@@ -437,7 +439,7 @@ internal class IncrementalTimelineGrouper {
         for (idx in start until end) {
             val e = entries[idx] as? ThreadEntry.User ?: continue
             if (e.entry.approval == true || e.entry.kettuEvent?.isKettuDivider == true) continue
-            val rawText = e.entry.content.plainText().trim()
+            val rawText = visibleUserText(e.entry.content.plainText().trim())
             val notice = parseGenUiActionNotice(rawText)
             val txt = if (notice != null) {
                 "${notice.title} · ${notice.summary}"
@@ -611,9 +613,15 @@ internal fun WorkGroupRow(
     toolDurationMillis: (String) -> Long? = { null },
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
     projectRoots: List<String> = emptyList(),
+    activeSpinnerStepId: String? = null,
 ) {
     // 单步直出：对齐 iOS WorkLine，只有 1 步时不包外层“1 次工具调用”套娃壳，直接渲染干净单行
     if (group.steps.size == 1) {
+        val placement = resolveWorkGroupSpinnerPlacement(
+            steps = group.steps,
+            activeSpinnerStepId = activeSpinnerStepId,
+            expanded = true,
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -624,6 +632,7 @@ internal fun WorkGroupRow(
                 lone = true,
                 first = true,
                 last = true,
+                showSpinner = placement.activeStepIndex == 0,
                 sessionId = sessionId,
                 projectFolder = projectFolder,
                 host = host,
@@ -647,6 +656,11 @@ internal fun WorkGroupRow(
     val langVersion = LocalLanguageVersion.current
     // Per-ID instant disclosure store: toggling this group only recomposes this row, never siblings.
     val expanded = disclosures.isWorkGroupExpanded(group.id, defaultExpanded = false)
+    val spinnerPlacement = resolveWorkGroupSpinnerPlacement(
+        steps = group.steps,
+        activeSpinnerStepId = activeSpinnerStepId,
+        expanded = expanded,
+    )
 
     val liveTool = remember(group.steps) {
         group.steps
@@ -731,7 +745,7 @@ internal fun WorkGroupRow(
                 )
             }
 
-            if (activeStep) {
+            if (spinnerPlacement.showHeaderSpinner) {
                 DotMatrix(size = 14.dp, color = colors.fox, animated = true)
             } else {
                 // 叠层微缩工具圆角磁贴（22dp，对齐 iOS ToolStack）
@@ -808,6 +822,7 @@ internal fun WorkGroupRow(
                         lone = false,
                         first = index == 0,
                         last = index == group.steps.lastIndex,
+                        showSpinner = index == spinnerPlacement.activeStepIndex,
                         sessionId = sessionId,
                         projectFolder = projectFolder,
                         host = host,
@@ -877,6 +892,7 @@ private fun WorkStepItemRow(
     lone: Boolean,
     first: Boolean,
     last: Boolean,
+    showSpinner: Boolean,
     sessionId: String,
     projectFolder: String,
     host: HostModel,
@@ -962,6 +978,7 @@ private fun WorkStepItemRow(
             is ThreadEntry.Thought -> ThoughtStepItem(
                 thought = step.entry,
                 lone = lone,
+                showSpinner = showSpinner,
                 disclosures = disclosures,
             )
             is ThreadEntry.Tool -> {
@@ -973,6 +990,7 @@ private fun WorkStepItemRow(
                 ToolCallCard(
                     tool = resolvedTool,
                     lone = lone,
+                    showSpinner = showSpinner,
                     sessionId = sessionId,
                     projectFolder = projectFolder,
                     host = host,
@@ -1005,6 +1023,7 @@ private fun WorkStepItemRow(
 private fun ThoughtStepItem(
     thought: ThoughtEntry,
     lone: Boolean = false,
+    showSpinner: Boolean = false,
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
 ) {
     val colors = Palette.colors
@@ -1051,7 +1070,7 @@ private fun ThoughtStepItem(
                     }
                 }
             }
-            if (thought.streaming) {
+            if (showSpinner) {
                 DotMatrix(size = 13.dp, color = colors.fox, animated = true)
             } else {
                 WorkMiniTile(icon = KettuIcon.Brain, flat = showFull)
@@ -1163,6 +1182,7 @@ private fun RunningToolTailPreviewBlock(
 internal fun ToolCallCard(
     tool: ToolEntry,
     lone: Boolean = false,
+    showSpinner: Boolean = false,
     sessionId: String,
     projectFolder: String,
     host: HostModel,
@@ -1177,7 +1197,7 @@ internal fun ToolCallCard(
 ) {
     // Render workflow step-check tools (`report_step`, `pick_step_agents`) as clean step check cards (no colored left bar).
     if (ToolNames.isStepCheckTool(tool)) {
-        StepCheckCard(tool = tool)
+        StepCheckCard(tool = tool, showSpinner = showSpinner)
         return
     }
 
@@ -1270,7 +1290,7 @@ internal fun ToolCallCard(
                     null
                 }
             }
-            if (isRunning) {
+            if (showSpinner) {
                 DotMatrix(size = 14.dp, color = colors.fox, animated = true)
             } else {
                 WorkMiniTile(
@@ -1904,10 +1924,12 @@ internal fun UserMessageBubble(
         GenUiActionRow(notice = genUiNotice, onCopied = onCopied)
         return
     }
+    val prompt = remember(text) { splitSessionMentionsPrompt(text) }
+    val shownText = remember(text) { visibleUserText(text) }
     val isQuotedInput = entry.from != null || entry.kettu == true || entry.channel != null
     var showMenu by remember(entry.id) { mutableStateOf(false) }
     var expandedLong by rememberSaveable(entry.id) { mutableStateOf(false) }
-    val isLongMessage = remember(text) { text.count { it == '\n' } >= 6 || text.length > 260 }
+    val isLongMessage = remember(shownText) { shownText.count { it == '\n' } >= 6 || shownText.length > 260 }
     val hasMenuActions = text.isNotEmpty() || onEditFromHere != null
     val openContextMenu = {
         if (hasMenuActions) {
@@ -2023,22 +2045,36 @@ internal fun UserMessageBubble(
                     }
                 }
                 if (text.isNotEmpty()) {
-                    val annotatedBubbleText = remember(text, highlightQuery, colors.searchMark, colors.control, onLinkClick) {
-                        buildUserBubbleText(
-                            text = text,
-                            query = highlightQuery,
-                            markColor = colors.searchMark,
-                            linkColor = colors.control,
+                    val bubbleStyle = KettuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.5.sp)
+                    val bubbleMaxLines = if (isLongMessage && !expandedLong) 6 else Int.MAX_VALUE
+                    if (prompt != null) {
+                        SessionMentionsText(
+                            prompt = prompt,
+                            sessionId = sessionId,
+                            host = host,
+                            highlightQuery = highlightQuery,
                             onLinkClick = onLinkClick,
+                            style = bubbleStyle,
+                            maxLines = bubbleMaxLines,
+                        )
+                    } else {
+                        val annotatedBubbleText = remember(text, highlightQuery, colors.searchMark, colors.control, onLinkClick) {
+                            buildUserBubbleText(
+                                text = text,
+                                query = highlightQuery,
+                                markColor = colors.searchMark,
+                                linkColor = colors.control,
+                                onLinkClick = onLinkClick,
+                            )
+                        }
+                        Text(
+                            text = annotatedBubbleText,
+                            style = bubbleStyle,
+                            color = colors.ink,
+                            maxLines = bubbleMaxLines,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = annotatedBubbleText,
-                        style = KettuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.5.sp),
-                        color = colors.ink,
-                        maxLines = if (isLongMessage && !expandedLong) 6 else Int.MAX_VALUE,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                     if (isLongMessage && !expandedLong) {
                         Text(
                             text = KettuStrings.t("Show more"),
@@ -2134,7 +2170,7 @@ internal fun UserMessageBubble(
                         icon = KettuIcon.Copy,
                         label = KettuStrings.t("Copy"),
                         onClick = {
-                            clipboard.setText(AnnotatedString(text))
+                            clipboard.setText(AnnotatedString(shownText))
                             onCopied()
                             showMenu = false
                         },
@@ -2172,7 +2208,11 @@ internal fun AgentReplyBlock(
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     onAddAnnotation: (quote: String, note: String) -> Unit,
     onAskSideChat: (quote: String) -> Unit,
+    showStreamingSpinner: Boolean = false,
 ) {
+    if (entry.markdown.isBlank() && !showStreamingSpinner && entry.attachments.isEmpty()) {
+        return
+    }
     val colors = Palette.colors
     var replyQuote by remember(entry.id) { mutableStateOf<String?>(null) }
     val askSideChat by rememberUpdatedState(onAskSideChat)
@@ -2217,8 +2257,8 @@ internal fun AgentReplyBlock(
             }
         }
 
-        // 流式输出动态点阵
-        if (entry.streaming) {
+        // Single-owner inline streaming indicator (gated by TurnSpinnerOwner, never raw entry.streaming)
+        if (showStreamingSpinner) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -5586,36 +5626,49 @@ private fun buildUserBubbleText(
     val hasLinks = nodes.any { it is InlineMdNode.Link }
     if (!hasLinks && query.isBlank()) return AnnotatedString(text)
     return buildAnnotatedString {
-        val linkStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
-        for (node in nodes) {
-            when (node) {
-                is InlineMdNode.Text -> append(node.text)
-                is InlineMdNode.Link -> {
-                    if (onLinkClick != null) {
-                        pushLink(
-                            LinkAnnotation.Url(
-                                url = node.url,
-                                styles = TextLinkStyles(style = linkStyle),
-                                linkInteractionListener = { onLinkClick(node.url) },
-                            ),
-                        )
-                        append(node.label)
-                        pop()
-                    } else {
-                        withStyle(linkStyle) { append(node.label) }
-                    }
+        appendPlainTextLinks(nodes, linkColor, onLinkClick)
+        markMatches(query, markColor)
+    }
+}
+
+/** Appends the words and links [parsePlainTextLinks] found in a sent message. */
+internal fun AnnotatedString.Builder.appendPlainTextLinks(
+    nodes: List<InlineMdNode>,
+    linkColor: Color,
+    onLinkClick: ((String) -> Unit)?,
+) {
+    val linkStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+    for (node in nodes) {
+        when (node) {
+            is InlineMdNode.Text -> append(node.text)
+            is InlineMdNode.Link -> {
+                if (onLinkClick != null) {
+                    pushLink(
+                        LinkAnnotation.Url(
+                            url = node.url,
+                            styles = TextLinkStyles(style = linkStyle),
+                            linkInteractionListener = { onLinkClick(node.url) },
+                        ),
+                    )
+                    append(node.label)
+                    pop()
+                } else {
+                    withStyle(linkStyle) { append(node.label) }
                 }
-                else -> Unit
             }
+            else -> Unit
         }
-        if (query.isNotBlank()) {
-            val plain = toString().lowercase(Locale.ROOT)
-            val lowerQuery = query.lowercase(Locale.ROOT)
-            var idx = plain.indexOf(lowerQuery)
-            while (idx >= 0) {
-                addStyle(SpanStyle(background = markColor), idx, idx + lowerQuery.length)
-                idx = plain.indexOf(lowerQuery, idx + lowerQuery.length)
-            }
-        }
+    }
+}
+
+/** Marks every place [query] stands at in the text so far. */
+internal fun AnnotatedString.Builder.markMatches(query: String, markColor: Color) {
+    if (query.isBlank()) return
+    val plain = toString().lowercase(Locale.ROOT)
+    val lowerQuery = query.lowercase(Locale.ROOT)
+    var idx = plain.indexOf(lowerQuery)
+    while (idx >= 0) {
+        addStyle(SpanStyle(background = markColor), idx, idx + lowerQuery.length)
+        idx = plain.indexOf(lowerQuery, idx + lowerQuery.length)
     }
 }

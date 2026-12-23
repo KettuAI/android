@@ -307,12 +307,7 @@ class KettuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = PendingIntent.getActivity(
-            context,
-            notifId,
-            sessionIntent(context, hostId, sessionId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
 
         val showsDetails = details && showLockScreenDetails
         val waiting = KettuStrings.t("Waiting for your answer")
@@ -489,12 +484,7 @@ class KettuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = PendingIntent.getActivity(
-            context,
-            notifId,
-            sessionIntent(context, hostId, sessionId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
         val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(KettuStrings.t("Your answer wasn't sent"))
@@ -523,12 +513,7 @@ class KettuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val pi = PendingIntent.getActivity(
-            context,
-            notifId,
-            sessionIntent(context, hostId, sessionId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val pi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
         val showsDetails = details && showLockScreenDetails
         val activity = KettuStrings.t("Activity on your computer")
         val finalTitle = if (showsDetails) title.ifBlank { hostName } else hostName
@@ -590,12 +575,7 @@ class KettuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = discoveryNotificationId(hostId, requestId)
-        val contentPi = PendingIntent.getActivity(
-            context,
-            notifId,
-            discoveryIntent(context, hostId, requestId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val contentPi = openAppPendingIntent(context, notifId, discoveryIntent(context, hostId, requestId))
         val genericTitle = hostName
         val genericBody = KettuStrings.t("A new device wants to connect")
         val title = if (showLockScreenDetails) {
@@ -662,12 +642,7 @@ class KettuNotificationManager(
                 if (latestSessionId != null) putExtra(EXTRA_SESSION_ID, latestSessionId)
             }
         }
-        val pi = PendingIntent.getActivity(
-            context,
-            LIVE_NOTIFICATION_ID,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val pi = openAppPendingIntent(context, LIVE_NOTIFICATION_ID, openIntent)
         val title = NotificationReplySupport.formatWaitingCountHeadline(
             count = waitingCount,
             singleText = KettuStrings.t("1 needs you"),

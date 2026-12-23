@@ -89,6 +89,7 @@ import sh.kettu.kit.client.moveBotHome
 import sh.kettu.kit.client.moveBotRequest
 import sh.kettu.kit.client.moveBotRequestToFront
 import sh.kettu.kit.client.newBotChat
+import sh.kettu.kit.client.prepareProtocolConverter
 import sh.kettu.kit.client.removeBotChannelGroup
 import sh.kettu.kit.client.removeBotWebhook
 import sh.kettu.kit.client.renameBotChat
@@ -422,7 +423,12 @@ data class HostUiState(
         for (binding in config.bindings) {
             val provider = byId[binding.providerId] ?: continue
             val proto = AgentProviderRouting.resolveRoute(agentId, provider, binding).upstreamProtocolOrNull ?: continue
-            out.add(HostModel.BoundProvider(provider = provider, protocol = proto, mainModel = binding.mainModel))
+            val models = provider.models.filter { AgentProviderRouting.takesModel(it.id, agentId) }
+            out.add(
+                HostModel.BoundProvider(
+                    provider = provider.copy(models = models), protocol = proto, mainModel = binding.mainModel,
+                ),
+            )
         }
         return out
     }
@@ -1010,6 +1016,22 @@ class HostModel(
         remote?.setRelayRoutePreference(preference)
     }
 
+    /** Updates this host's device-local display name alias (survives reconnects, re-pairing, and account sign-in). */
+    fun updateLocalDisplayName(alias: String?) {
+        val ch = remote
+        if (ch != null) {
+            ch.setDisplayName(alias)
+        } else {
+            val nextName = KnownHost.normalizeHostDisplayName(alias) ?: knownHost.name
+            _state.update { it.copy(name = nextName) }
+        }
+    }
+
+    /** Adopts a custom phone name into the device-local `chosenDeviceName` if still unset. */
+    fun adoptLocalDeviceNameIfUnset(name: String) {
+        app?.adoptDeviceNameIfUnset(name)
+    }
+
     /** Recomputes effective official-relay eligibility when account sign-in or device relay settings change. */
     fun refreshRelayPolicy() {
         val snapshot = currentRegionSnapshot()
@@ -1025,7 +1047,7 @@ class HostModel(
     private val _state = MutableStateFlow(
         HostUiState(
             id = knownHost.id,
-            name = currentKnownHost.name,
+            name = currentKnownHost.effectiveName,
             platform = currentKnownHost.platform,
             version = currentKnownHost.version,
             deviceName = currentKnownHost.deviceName,
@@ -1431,7 +1453,7 @@ class HostModel(
                 val usesOfficial = usesOfficialRelay(h.relay, main, snapshot)
                 _state.update { cur ->
                     val updated = cur.copy(
-                        name = h.name,
+                        name = h.effectiveName,
                         platform = h.platform ?: cur.platform,
                         version = h.version ?: cur.version,
                         deviceName = h.deviceName ?: cur.deviceName,
@@ -2509,6 +2531,11 @@ class HostModel(
                 _state.update { it.copy(providers = loaded) }
             }
         }
+    }
+
+    /** Fetches the host's protocol converter in the background, for a provider that needs it. */
+    fun prepareProtocolConverter() {
+        scope.launch { client.prepareProtocolConverter() }
     }
 
     /** Refreshes cached agent-provider bindings from `agentProviders.listAll`. */

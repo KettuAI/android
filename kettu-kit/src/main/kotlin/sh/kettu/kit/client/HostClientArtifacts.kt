@@ -255,6 +255,7 @@ suspend fun HostClient.publish(
     version: Int,
     access: ShareAccess,
     target: SharingTarget = SharingTarget.KETTU,
+    code: String? = null,
 ): SharingStatus {
     val isCf = target == SharingTarget.CLOUDFLARE
     return sharingAction("sharing.publish", buildJsonObject {
@@ -262,6 +263,9 @@ suspend fun HostClient.publish(
         put("version", version)
         put("target", if (isCf) "cloudflare" else "kettu")
         put("access", if (isCf) ShareAccess.PUBLIC.rawValue else access.rawValue)
+        if (!isCf && access == ShareAccess.CODE && code != null) {
+            put("code", code)
+        }
     })
 }
 
@@ -271,10 +275,23 @@ suspend fun HostClient.updatePublished(id: String, version: Int): SharingStatus 
         put("version", version)
     })
 
-suspend fun HostClient.setShareAccess(id: String, access: ShareAccess): SharingStatus =
+suspend fun HostClient.setShareAccess(
+    id: String,
+    access: ShareAccess,
+    code: String? = null,
+): SharingStatus =
     sharingAction("sharing.setAccess", buildJsonObject {
         put("id", id)
         put("access", access.rawValue)
+        if (access == ShareAccess.CODE && code != null) {
+            put("code", code)
+        }
+    })
+
+suspend fun HostClient.setShareCode(id: String, code: String): SharingStatus =
+    sharingAction("sharing.setCode", buildJsonObject {
+        put("id", id)
+        put("code", code)
     })
 
 suspend fun HostClient.newShareCode(id: String): SharingStatus =

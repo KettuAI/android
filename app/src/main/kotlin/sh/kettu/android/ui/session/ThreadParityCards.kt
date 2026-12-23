@@ -1007,6 +1007,7 @@ private val StepCheckJson = Json { ignoreUnknownKeys = true; isLenient = true }
 internal fun StepCheckCard(
     tool: ToolEntry,
     modifier: Modifier = Modifier,
+    showSpinner: Boolean = false,
 ) {
     val colors = Palette.colors
     var showFeedback by remember(tool.id) { mutableStateOf(false) }
@@ -1064,13 +1065,17 @@ internal fun StepCheckCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (running) {
+                if (showSpinner) {
                     DotMatrix(size = 12.dp, color = colors.fox, animated = true)
                 } else {
                     KettuIconView(
                         icon = if (callTool == "pick_step_agents") KettuIcon.Users else KettuIcon.Workflow,
                         size = 15.dp,
-                        tint = if (refused) colors.dangerStrong else colors.ok,
+                        tint = when {
+                            running -> colors.threadMuted
+                            refused -> colors.dangerStrong
+                            else -> colors.ok
+                        },
                     )
                 }
                 Text(

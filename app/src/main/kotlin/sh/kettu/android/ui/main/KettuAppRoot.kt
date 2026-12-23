@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.main
+import sh.kettu.android.ui.common.ProvideThreadRefs
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
@@ -168,6 +169,7 @@ import sh.kettu.android.ui.overview.computeOverviewBlockingBadgeState
 import sh.kettu.android.ui.overview.countOverviewBlockingEntries
 import sh.kettu.android.ui.overview.resolveScopedHosts
 import sh.kettu.android.ui.overview.scopeWaitingEntries
+import sh.kettu.android.ui.plugins.PluginPanelScreen
 import sh.kettu.android.ui.requests.FloatingRequestBar
 import sh.kettu.android.ui.requests.RequestSheetHost
 import sh.kettu.android.ui.requests.RequestStoreObserver
@@ -181,10 +183,11 @@ import sh.kettu.android.ui.settings.YouSubPageScreen
 import sh.kettu.android.ui.swarm.SwarmPanelScreen
 import sh.kettu.android.ui.welcome.WelcomeScreen
 import sh.kettu.android.ui.workbench.SessionWorkbenchArtifactsPane
-import sh.kettu.android.ui.workbench.SessionWorkbenchPane
+import sh.kettu.android.ui.workbench.SessionWorkbenchContent
 import sh.kettu.android.ui.workbench.SessionWorkbenchSheet
 import sh.kettu.android.ui.workbench.WorkbenchPanel
 import sh.kettu.android.ui.workbench.WorkbenchSessionAction
+import sh.kettu.android.ui.workbench.toSessionPanelKind
 import sh.kettu.kit.account.AccountProfile
 import sh.kettu.kit.core.KettuJson
 
@@ -911,9 +914,6 @@ private val TabDockPillSpring = spring<Float>(
     stiffness = 430f,
 )
 
-private val TabDockSelectedLabelStyle = KettuType.tag.copy(fontWeight = FontWeight.SemiBold)
-private val TabDockUnselectedLabelStyle = KettuType.tag.copy(fontWeight = FontWeight.Medium)
-
 private fun AppSection.tabOrder(): Int = when (this) {
     AppSection.Sessions -> 0
     AppSection.Artifacts -> 1
@@ -1497,7 +1497,9 @@ private fun RowScope.PhoneDockTabItem(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = label,
-                    style = if (selected) TabDockSelectedLabelStyle else TabDockUnselectedLabelStyle,
+                    style = KettuType.tag.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
                     color = contentTint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1578,12 +1580,24 @@ private fun TabletMainShell(
             )
         }
         is AppRoute.BotPage -> {
-            val botName = app.hostById(detailRoute.hostId)?.state?.value?.bot(detailRoute.botId)?.name
-            TabletColumn3Context.Bot(hostId = detailRoute.hostId, botId = detailRoute.botId, name = botName)
+            val hostState = app.hostById(detailRoute.hostId)?.state?.value
+            val botName = hostState?.bot(detailRoute.botId)?.name
+            TabletColumn3Context.Bot(
+                hostId = detailRoute.hostId,
+                botId = detailRoute.botId,
+                name = botName,
+                hostName = hostState?.name,
+            )
         }
         is AppRoute.BotChat -> {
-            val botName = app.hostById(detailRoute.hostId)?.state?.value?.bot(detailRoute.botId)?.name
-            TabletColumn3Context.Bot(hostId = detailRoute.hostId, botId = detailRoute.botId, name = botName)
+            val hostState = app.hostById(detailRoute.hostId)?.state?.value
+            val botName = hostState?.bot(detailRoute.botId)?.name
+            TabletColumn3Context.Bot(
+                hostId = detailRoute.hostId,
+                botId = detailRoute.botId,
+                name = botName,
+                hostName = hostState?.name,
+            )
         }
         is AppRoute.Overview -> TabletColumn3Context.None
         else -> TabletColumn3Context.None
@@ -1834,29 +1848,27 @@ private fun TabletMainShell(
                     )
                 }
             },
-            workbenchGridContent = { ref, _ ->
+            workbenchGridContent = { ref, onOpenPanel ->
                 val host = app.hostById(ref.hostId)
                 if (host != null) {
-                    val hostUi by host.state.collectAsState()
                     val summary = host.sessionSummary(ref.sessionId)
-                    val sessionModel = remember(host.id, ref.sessionId) { host.sessionModel(ref.sessionId) }
-                    val sessionUi by sessionModel.state.collectAsState()
-                    val projectPath = summary?.folder
-                        ?: sessionUi.sessionView?.projectPath
-                        ?: hostUi.projects.firstOrNull()?.path
-                        ?: ""
                     val title = summary?.title?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Session")
-                    SessionWorkbenchPane(
+                    SessionWorkbenchContent(
                         app = app,
                         host = host,
                         sessionRef = ref,
-                        projectPath = projectPath,
                         title = title,
-                        showGridHeader = false,
+                        showHeader = false,
+                        onSelectPanel = { panel ->
+                            when (panel) {
+                                is WorkbenchPanel.PluginPanel -> workbenchState.openPluginPanel(panel.panelId)
+                                else -> panel.toSessionPanelKind()?.let(onOpenPanel)
+                            }
+                        },
                         onSelectAction = { action -> dispatchWorkbenchSessionAction(action, sessionActionBridge) },
-                        onNavigate = onNavigate,
-                        onOpenPluginSettings = { pid -> onNavigate(AppRoute.PluginHome(host.id, pid)) },
-                        onClosePane = { workbenchState.close() },
+                        onOpenMarketplace = { onNavigate(AppRoute.Marketplace(host.id)) },
+                        onClose = { workbenchState.close() },
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             },
@@ -1880,6 +1892,7 @@ private fun TabletMainShell(
                             onBack = backToGrid,
                             onNavigate = onNavigate,
                             sessionRef = ref,
+                            embedded = true,
                         )
                         SessionPanelKind.Changes -> ChangesPanelScreen(
                             app = app,
@@ -1888,6 +1901,7 @@ private fun TabletMainShell(
                             onBack = backToGrid,
                             onNavigate = onNavigate,
                             sessionRef = ref,
+                            embedded = true,
                         )
                         SessionPanelKind.Terminal -> SurfacesPanelScreen(
                             app = app,
@@ -1925,6 +1939,7 @@ private fun TabletMainShell(
                             sessionRef = ref,
                             onBack = backToGrid,
                             onNavigate = onNavigate,
+                            embedded = true,
                         )
                         SessionPanelKind.SubSessions -> SubSessionsPanelScreen(
                             app = app,
@@ -1932,12 +1947,14 @@ private fun TabletMainShell(
                             sessionRef = ref,
                             onBack = backToGrid,
                             onNavigate = onNavigate,
+                            embedded = true,
                         )
                         SessionPanelKind.Requests -> ModelRequestsPanelScreen(
                             app = app,
                             host = host,
                             sessionRef = ref,
                             onBack = backToGrid,
+                            embedded = true,
                         )
                         SessionPanelKind.Artifacts -> SessionWorkbenchArtifactsPane(
                             app = app,
@@ -1959,6 +1976,31 @@ private fun TabletMainShell(
                     }
                 }
             },
+            workbenchPluginPanelContent = { ref, panelId ->
+                val host = app.hostById(ref.hostId)
+                if (host != null) {
+                    val hostUi by host.state.collectAsState()
+                    val summary = host.sessionSummary(ref.sessionId)
+                    val sessionModel = remember(host.id, ref.sessionId) { host.sessionModel(ref.sessionId) }
+                    val sessionUi by sessionModel.state.collectAsState()
+                    val projectPath = summary?.folder
+                        ?: sessionUi.sessionView?.projectPath
+                        ?: hostUi.projects.firstOrNull()?.path
+                        ?: ""
+                    val backToGrid = { workbenchState.backToGrid() }
+                    PluginPanelScreen(
+                        app = app,
+                        host = host,
+                        panelId = panelId,
+                        onBack = backToGrid,
+                        sessionRef = ref,
+                        projectPath = projectPath,
+                        onOpenPluginSettings = { pid -> onNavigate(AppRoute.PluginHome(host.id, pid)) },
+                        onRemovedFromWorkbench = backToGrid,
+                        embedded = true,
+                    )
+                }
+            },
             botColumnContent = { hostId, botId, tab ->
                 val host = app.hostById(hostId)
                 if (host != null) {
@@ -1969,6 +2011,7 @@ private fun TabletMainShell(
                         section = tab,
                         onNavigate = onNavigate,
                         onBack = { workbenchState.close() },
+                        embedded = true,
                     )
                 }
             },
@@ -1979,6 +2022,7 @@ private fun TabletMainShell(
                     parentId = sel.parentId,
                     onBack = { workbenchState.close() },
                     onNavigate = onNavigate,
+                    embedded = true,
                 )
             },
         )
@@ -2450,22 +2494,24 @@ private fun SessionRouteWithWorkbenchHost(
         }
     }
 
-    SessionScreen(
-        app = app,
-        host = host,
-        sessionRef = sessionRef,
-        routineRun = routineRun,
-        onBack = onBack,
-        onNavigate = onNavigate,
-        onOpenWorkbench = {
-            if (tabletWorkbench != null) {
-                tabletWorkbench.toggle()
-            } else {
-                phoneWorkbenchOpen = true
-            }
-        },
-        onOpenSwarm = openSwarm,
-    )
+    ProvideThreadRefs(app = app, host = host, onNavigate = onNavigate) {
+        SessionScreen(
+            app = app,
+            host = host,
+            sessionRef = sessionRef,
+            routineRun = routineRun,
+            onBack = onBack,
+            onNavigate = onNavigate,
+            onOpenWorkbench = {
+                if (tabletWorkbench != null) {
+                    tabletWorkbench.toggle()
+                } else {
+                    phoneWorkbenchOpen = true
+                }
+            },
+            onOpenSwarm = openSwarm,
+        )
+    }
 
     if (phoneWorkbenchOpen && tabletWorkbench == null) {
         val hostUi by host.state.collectAsState()

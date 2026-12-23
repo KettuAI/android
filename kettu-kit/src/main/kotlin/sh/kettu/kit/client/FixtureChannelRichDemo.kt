@@ -4,9 +4,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.core.str
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Registers rich offline demo fixtures (Bots, Swarm, Artifacts, Routines, Files/Editor/Changes,
@@ -467,8 +471,7 @@ internal fun registerRichDemoFixtures(
         }
         """.trimIndent(),
     )
-    channel.respondJson(
-        "providers.list",
+    val providers = KettuJson.parseToJsonElement(
         """
         [
           {
@@ -506,9 +509,25 @@ internal fun registerRichDemoFixtures(
           }
         ]
         """.trimIndent(),
+    ).jsonArray
+    channel.respondJson(
+        "providers.presets",
+        """
+        {
+          "sequence": 1, "updatedAt": "2026-12-01", "pricesAsOf": "2026-12-01", "source": "bundled",
+          "presets": [
+            {
+              "id": "deepseek", "name": "DeepSeek", "icon": "deepseek", "category": "official", "authKind": "bearer",
+              "endpoints": { "anthropic": "https://api.deepseek.com/anthropic", "chat": "https://api.deepseek.com/v1" },
+              "models": [
+                { "id": "deepseek-r2", "name": "DeepSeek R2", "contextWindow": 128000, "price": null, "recommended": true }
+              ]
+            }
+          ]
+        }
+        """.trimIndent(),
     )
-    channel.respondJson("providers.presets", """{ "sequence": 1, "updatedAt": "2026-12-01", "pricesAsOf": "2026-12-01", "source": "bundled", "presets": [] }""")
-    channel.respondJson("agentProviders.listAll", "{}")
+    registerProviders(channel, providers)
     channel.respondJson("providers.discover", "[]")
     channel.respondJson(
         "sshVault.get",
@@ -1189,4 +1208,41 @@ internal fun createDemoLinuxChannel(nowMs: Double): FixtureChannel {
     channel.respondJson("host.load.watch", """{ "load": { "at": $nowMs, "cpu": { "percent": 11.2, "cores": 16.0 }, "memory": { "used": 8589934592.0, "total": 34359738368.0, "state": "plenty" } } }""")
     channel.respondOk("host.load.unwatch")
     return channel
+}
+
+/** The model providers and the agents that use each, kept for as long as the demo runs. */
+private fun registerProviders(channel: FixtureChannel, first: JsonArray) {
+    val providers = CopyOnWriteArrayList(first)
+    channel.handle("providers.list") { JsonArray(providers.toList()) }
+    channel.handle("providers.get") { params ->
+        providers.firstOrNull { it.jsonObject.str("id") == params.str("providerId") }
+    }
+    channel.handle("providers.create") { params ->
+        val made = JsonObject(
+            params - "apiKey" +
+                mapOf("id" to JsonPrimitive("prov-${providers.size + 1}"), "kind" to JsonPrimitive("preset")),
+        )
+        made.also { providers.add(it) }
+    }
+
+    val kept = ConcurrentHashMap<String, JsonArray>()
+    kept["claude-code"] = KettuJson.parseToJsonElement(
+        """[{ "providerId": "prov-openrouter", "mainModel": "anthropic/claude-sonnet-4.6", "convert": true }]""",
+    ).jsonArray
+    fun config(agentId: String): JsonObject = buildJsonObject {
+        put("bindings", kept[agentId] ?: JsonArray(emptyList()))
+    }
+    channel.handle("agentProviders.listAll") { JsonObject(kept.keys.associateWith { config(it) }) }
+    channel.handle("agentProviders.setSelected") { params ->
+        val agentId = params.str("agentId").orEmpty()
+        kept[agentId] = params.getValue("selections").jsonArray
+        config(agentId)
+    }
+    channel.handle("agentProviders.disconnect") { params ->
+        val agentId = params.str("agentId").orEmpty()
+        kept[agentId] = JsonArray(
+            kept[agentId].orEmpty().filter { it.jsonObject.str("providerId") != params.str("providerId") },
+        )
+        config(agentId)
+    }
 }

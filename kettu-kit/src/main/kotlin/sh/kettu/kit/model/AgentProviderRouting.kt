@@ -70,6 +70,7 @@ sealed class ProviderSelectionDecision {
 object AgentProviderRouting {
     private const val PROVIDER_CHOICE_PREFIX = "kettu-provider:"
 
+    /** The protocols each harness speaks on its own, the ones it prefers first. */
     private val supportedProtocolsByHarness: Map<String, List<ProviderProtocol>> = mapOf(
         "claude-code" to listOf(ProviderProtocol.ANTHROPIC),
         "codex" to listOf(ProviderProtocol.RESPONSES),
@@ -77,27 +78,54 @@ object AgentProviderRouting {
         "pi" to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.CHAT, ProviderProtocol.RESPONSES),
         "deepseek" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC),
         "gemini" to listOf(ProviderProtocol.GEMINI),
+        "goose" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "fast-agent" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC),
+        "codewhale" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC),
+        "deepagents" to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.RESPONSES),
+        "poolside" to listOf(ProviderProtocol.CHAT),
+        "dirac" to listOf(ProviderProtocol.CHAT),
+        "sigit" to listOf(ProviderProtocol.CHAT),
+        "glm" to listOf(ProviderProtocol.CHAT),
+        "kilo" to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.CHAT, ProviderProtocol.RESPONSES),
+        "junie" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "mistral-vibe" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC),
+        "codebuddy" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES),
+        "minion" to listOf(ProviderProtocol.CHAT),
+        "omp" to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.GEMINI),
+        "vtcode" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "qoder" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "qoder-cn" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "crow-cli" to listOf(ProviderProtocol.CHAT),
+        "dimcode" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "kimchi" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "muse" to listOf(ProviderProtocol.RESPONSES),
+        "trae" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "zcode" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC),
+        "cline" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "antigravity" to listOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT),
+        "copilot" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC),
+        "qwen" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC, ProviderProtocol.GEMINI),
+        "stakpak" to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.CHAT),
+        "grok" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.ANTHROPIC),
+        "minimax" to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.GEMINI),
+        "kimi" to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.CHAT, ProviderProtocol.RESPONSES, ProviderProtocol.GEMINI),
+        "droid" to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.RESPONSES, ProviderProtocol.CHAT),
+        "hermes" to listOf(ProviderProtocol.CHAT, ProviderProtocol.RESPONSES),
     )
 
-    private data class ConversionPreference(
-        val agentProtocol: ProviderProtocol,
-        val upstreams: List<ProviderProtocol>,
+    /** Which of a provider's protocols is converted when it lacks the one the agent speaks. */
+    private val conversionOrder: Map<ProviderProtocol, List<ProviderProtocol>> = mapOf(
+        ProviderProtocol.ANTHROPIC to listOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT, ProviderProtocol.RESPONSES),
+        ProviderProtocol.RESPONSES to listOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT, ProviderProtocol.ANTHROPIC),
+        ProviderProtocol.GEMINI to listOf(ProviderProtocol.CHAT, ProviderProtocol.ANTHROPIC, ProviderProtocol.RESPONSES),
+        ProviderProtocol.CHAT to listOf(ProviderProtocol.ANTHROPIC, ProviderProtocol.RESPONSES, ProviderProtocol.GEMINI),
     )
 
-    private val conversionPreferenceByHarness: Map<String, ConversionPreference> = mapOf(
-        "claude-code" to ConversionPreference(
-            ProviderProtocol.ANTHROPIC,
-            listOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT, ProviderProtocol.RESPONSES),
-        ),
-        "codex" to ConversionPreference(
-            ProviderProtocol.RESPONSES,
-            listOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT, ProviderProtocol.ANTHROPIC),
-        ),
-        "gemini" to ConversionPreference(
-            ProviderProtocol.GEMINI,
-            listOf(ProviderProtocol.CHAT, ProviderProtocol.ANTHROPIC, ProviderProtocol.RESPONSES),
-        ),
-    )
+    /** Harnesses that never convert: a provider must offer one of their own protocols. */
+    private val directOnlyHarnesses = setOf("opencode", "pi", "deepseek")
+
+    /** Harnesses that reach every provider through the converter. */
+    private val bridgedHarnesses = setOf("glm")
 
     private val codexEffortLevels = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
     private val codexDefaultEffortLevels = listOf("low", "medium", "high", "xhigh")
@@ -112,6 +140,20 @@ object AgentProviderRouting {
 
     fun supportedProtocols(agentOrHarnessId: String): List<ProviderProtocol> =
         supportedProtocolsByHarness[harnessId(agentOrHarnessId)].orEmpty()
+
+    /** The protocols the agent takes this model on. Stakpak picks one by the model's name. */
+    private fun supportedProtocols(harness: String, modelId: String?): List<ProviderProtocol> {
+        if (harness != "stakpak" || modelId == null) return supportedProtocols(harness)
+        return when {
+            modelId.startsWith("anthropic/") || "claude" in modelId -> listOf(ProviderProtocol.ANTHROPIC)
+            modelId.startsWith("openai/") || "gpt" in modelId -> listOf(ProviderProtocol.CHAT)
+            else -> emptyList()
+        }
+    }
+
+    /** Whether the agent can run a model of this name at all. */
+    fun takesModel(modelId: String, agentId: String): Boolean =
+        supportedProtocols(harnessId(agentId), modelId).isNotEmpty()
 
     fun supportsModelProviders(agentOrHarnessId: String): Boolean =
         supportedProtocols(agentOrHarnessId).isNotEmpty()
@@ -136,30 +178,36 @@ object AgentProviderRouting {
         model: ProviderModel? = null,
     ): ProviderRoute {
         val harness = harnessId(agentId)
-        val supported = supportedProtocols(harness)
-        if (supported.isEmpty()) {
+        if (!supportsModelProviders(harness)) {
             return ProviderRoute.Unavailable(ProviderRoute.UnavailableReason.UNSUPPORTED_AGENT)
         }
+        val supported = supportedProtocols(harness, model?.id)
         val available = modelProtocols(provider, model)
-        for (proto in supported) {
-            if (proto in available) {
-                return ProviderRoute.Direct(proto)
-            }
+        if (supported.isEmpty()) {
+            return ProviderRoute.Unavailable(ProviderRoute.UnavailableReason.NO_COMPATIBLE_PROTOCOL)
         }
         if (available.isEmpty()) {
             return ProviderRoute.Unavailable(ProviderRoute.UnavailableReason.NO_ENDPOINTS)
         }
-        val pref = conversionPreferenceByHarness[harness]
-        if (pref != null) {
-            for (upstream in pref.upstreams) {
-                if (upstream !in available) continue
-                if (!isConversionEnabled(binding)) {
-                    return ProviderRoute.Unavailable(ProviderRoute.UnavailableReason.CONVERSION_DISABLED)
-                }
-                return ProviderRoute.Convert(pref.agentProtocol, upstream)
-            }
+        val shared = supported.firstOrNull { it in available }
+        if (shared != null) {
+            return if (harness in bridgedHarnesses) ProviderRoute.Convert(shared, shared) else ProviderRoute.Direct(shared)
         }
-        return ProviderRoute.Unavailable(ProviderRoute.UnavailableReason.NO_COMPATIBLE_PROTOCOL)
+        val own = supported.first()
+        val upstream = conversionOrder[own]?.firstOrNull { it in available }
+        if (harness in directOnlyHarnesses || upstream == null) {
+            return ProviderRoute.Unavailable(ProviderRoute.UnavailableReason.NO_COMPATIBLE_PROTOCOL)
+        }
+        if (!isConversionEnabled(binding)) {
+            return ProviderRoute.Unavailable(ProviderRoute.UnavailableReason.CONVERSION_DISABLED)
+        }
+        return ProviderRoute.Convert(own, upstream)
+    }
+
+    /** Whether the provider is on for the agent and can be reached. */
+    fun isOn(provider: HostModelProvider, agentId: String, config: AgentProvidersConfig?): Boolean {
+        val binding = config?.bindings?.firstOrNull { it.providerId == provider.id } ?: return false
+        return resolveRoute(agentId, provider, binding).upstreamProtocolOrNull != null
     }
 
     fun resolveProtocol(

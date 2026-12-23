@@ -80,7 +80,9 @@ import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
+import sh.kettu.android.theme.LocalFontPreference
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.toCssFontFamily
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
@@ -269,10 +271,11 @@ private fun DecisionHtmlPreview(
     html: String,
     modifier: Modifier = Modifier,
 ) {
-    val doc = remember(html) {
+    val fontPreference = LocalFontPreference.current
+    val doc = remember(html, fontPreference) {
         """
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>html,body{margin:0;padding:8px;background:transparent;font-family:sans-serif;overflow:hidden;display:flex;align-items:center;justify-content:center;min-height:100%;box-sizing:border-box;}</style>
+        <style>html,body{margin:0;padding:8px;background:transparent;font-family:${fontPreference.toCssFontFamily()};overflow:hidden;display:flex;align-items:center;justify-content:center;min-height:100%;box-sizing:border-box;}</style>
         </head><body>$html</body></html>
         """.trimIndent()
     }

@@ -30,6 +30,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.main.RegisterTabletWorkbenchHeader
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.kit.model.SwarmLaneTaskStatus
 import sh.kettu.kit.model.computeSwarmTimelineSpan
@@ -161,6 +162,11 @@ fun SwarmPanelScreen(
     val panelTitle = snapshot?.title?.takeIf { it.isNotBlank() }
         ?: ctx.badge?.title?.takeIf { it.isNotBlank() }
         ?: KettuStrings.t("Untitled Swarm")
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = panelTitle.takeIf { it.isNotBlank() },
+    )
 
     Column(
         modifier = Modifier

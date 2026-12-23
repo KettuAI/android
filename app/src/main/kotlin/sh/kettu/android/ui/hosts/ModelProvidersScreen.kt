@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
@@ -81,6 +82,7 @@ import sh.kettu.kit.client.setProviderApiKey
 import sh.kettu.kit.client.syncProviderModels
 import sh.kettu.kit.client.testProvider
 import sh.kettu.kit.client.updateProvider
+import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.DiscoveredConfigProvider
 import sh.kettu.kit.model.HostModelProvider
@@ -106,8 +108,7 @@ import sh.kettu.kit.model.ProviderUpdatePatch
 
 /**
  * Model Providers management screen for one computer (`g11-computers`).
- * Strictly honors the one-way provider/agent principle: providers manage only endpoints, keys,
- * balances, and models; agent bindings are chosen on each agent's page (shown read-only here).
+ * A provider has its endpoints, key, balance and models, and the agents it is on for.
  *
  * Exported cleanly for Integration route wiring and also supports built-in detail sub-navigation
  * via [BackHandler] when [onOpenDetail] is omitted.
@@ -130,7 +131,8 @@ fun ModelProvidersScreen(
     var providers by remember(host.id) { mutableStateOf<List<HostModelProvider>>(emptyList()) }
     var discovered by remember(host.id) { mutableStateOf<List<DiscoveredConfigProvider>>(emptyList()) }
     var presets by remember(host.id) { mutableStateOf<ProviderPresetsState?>(null) }
-    var agentConfigs by remember(host.id) { mutableStateOf<Map<String, AgentProvidersConfig>>(emptyMap()) }
+    /** What each agent uses; null until it was read. */
+    var agentConfigs by remember(host.id) { mutableStateOf<Map<String, AgentProvidersConfig>?>(null) }
     var loading by remember(host.id) { mutableStateOf(true) }
     var importingId by remember(host.id) { mutableStateOf<String?>(null) }
     var error by remember(host.id) { mutableStateOf<String?>(null) }
@@ -152,7 +154,7 @@ fun ModelProvidersScreen(
         runCatching {
             providers = host.client.listProviders()
             discovered = runCatching { host.client.discoverConfigProviders() }.getOrDefault(emptyList())
-            agentConfigs = runCatching { host.client.listAllAgentProviders() }.getOrDefault(emptyMap())
+            agentConfigs = runCatching { host.client.listAllAgentProviders() }.getOrDefault(agentConfigs)
             if (presets == null) {
                 presets = runCatching { host.client.providerPresets(refresh = false) }.getOrNull()
             }
@@ -371,7 +373,9 @@ fun ModelProvidersScreen(
                                 if (idx > 0) HostCardDivider()
                                 ProviderListRow(
                                     provider = provider,
-                                    usedByCount = countAgentsUsingProvider(agentConfigs, provider.id),
+                                    usedByCount = hostUi.agentsTakingProviders.count { agent ->
+                                        AgentProviderRouting.isOn(provider, agent.id, agentConfigs?.get(agent.id))
+                                    },
                                     onClick = {
                                         if (onOpenDetail != null) onOpenDetail(provider.id)
                                         else selectedProviderId = provider.id
@@ -384,7 +388,7 @@ fun ModelProvidersScreen(
 
                 item(key = "providers_footnote") {
                     Text(
-                        text = KettuStrings.t("Providers supply endpoints, keys, and models. Choose which providers an agent uses on that agent's page."),
+                        text = KettuStrings.t("A provider supplies the address, key and models. Open one to choose the agents that use it."),
                         style = KettuType.facts,
                         color = colors.ink3,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -404,10 +408,10 @@ fun ModelProvidersScreen(
                     runCatching { presets = host.client.providerPresets(refresh = true) }
                 }
             },
-            onCreated = { created ->
+            onCreated = { created, failure ->
                 showAddSheet = false
                 pendingImportDraft = null
-                app.showToast(KettuStrings.tf("Added %@", created.name))
+                app.showToast(failure ?: KettuStrings.tf("Added %@", created.name))
                 scope.launch { reload() }
                 if (onOpenDetail != null) onOpenDetail(created.id)
                 else selectedProviderId = created.id
@@ -503,8 +507,7 @@ private fun ProviderListRow(
 }
 
 /**
- * Detail & configuration screen for a single model provider.
- * Strictly read-only on agent usage (`agentProviders.listAll`), linking to `AppRoute.AgentDetail`.
+ * Detail & configuration screen for a single model provider, with the agents it is on for.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -513,7 +516,7 @@ fun ModelProviderDetailScreen(
     host: HostModel,
     providerId: String,
     initialProvider: HostModelProvider? = null,
-    agentConfigs: Map<String, AgentProvidersConfig> = emptyMap(),
+    agentConfigs: Map<String, AgentProvidersConfig>? = null,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -573,16 +576,6 @@ fun ModelProviderDetailScreen(
     }
 
     LaunchedEffect(host.id, providerId) { reload() }
-
-    val usedByAgents = remember(bindingsMap, hostUi.agents, providerId) {
-        bindingsMap.entries
-            .filter { (_, cfg) -> cfg.bindings.any { it.providerId == providerId } }
-            .map { (agentId, cfg) ->
-                val agent = hostUi.agents.firstOrNull { it.id == agentId }
-                val mainModel = cfg.bindings.firstOrNull { it.providerId == providerId }?.mainModel.orEmpty()
-                Triple(agentId, agent?.name ?: agentId, mainModel)
-            }
-    }
 
     Column(
         modifier = Modifier
@@ -905,6 +898,20 @@ fun ModelProviderDetailScreen(
                     }
                 }
 
+                val agents = hostUi.agentsTakingProviders
+                if (agents.isNotEmpty()) {
+                    item(key = "prov_agents") {
+                        ProviderAgentsSection(
+                            host = host,
+                            provider = p,
+                            agents = agents,
+                            configs = bindingsMap,
+                            onConfigs = { bindingsMap = bindingsMap.orEmpty() + it },
+                            onRead = { scope.launch { reload() } },
+                        )
+                    }
+                }
+
                 // Models section
                 item(key = "prov_models") {
                     val filteredModels = remember(p.models, modelSearch) {
@@ -1032,43 +1039,6 @@ fun ModelProviderDetailScreen(
                                             }
                                         },
                                     )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Read-only "Used in" agents section (strictly honoring one-way provider/agent principle)
-                item(key = "prov_used_in") {
-                    KettuSectionHeader(title = KettuStrings.t("Used in"), count = usedByAgents.size)
-                    Spacer(Modifier.height(4.dp))
-                    KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-                        if (usedByAgents.isEmpty()) {
-                            Text(
-                                text = KettuStrings.t("Not selected by any agent yet. Choose model providers on each agent's page."),
-                                style = KettuType.facts,
-                                color = colors.ink3,
-                                modifier = Modifier.padding(14.dp),
-                            )
-                        } else {
-                            usedByAgents.forEachIndexed { idx, (agentId, agentName, mainModel) ->
-                                if (idx > 0) HostCardDivider()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onNavigate(AppRoute.AgentDetail(host.id, agentId)) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    AgentMark(agentId = agentId, size = 20.dp)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(text = agentName, style = KettuType.rowTitle, color = colors.ink)
-                                        if (mainModel.isNotBlank()) {
-                                            Text(text = mainModel, style = KettuType.facts, color = colors.ink3)
-                                        }
-                                    }
-                                    KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
                                 }
                             }
                         }
@@ -1434,7 +1404,8 @@ private fun AddModelProviderSheet(
     presetsState: ProviderPresetsState?,
     initialImport: ProviderImportLink? = null,
     onRefreshPresets: () -> Unit,
-    onCreated: (HostModelProvider) -> Unit,
+    /** The new provider, and why it could not be turned on for an agent that was picked. */
+    onCreated: (HostModelProvider, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -1511,7 +1482,16 @@ private fun AddModelProviderSheet(
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<ProviderTestResult?>(null) }
     var creating by remember { mutableStateOf(false) }
+    val hostUi by host.state.collectAsState()
+    /** The agents to turn it on for; none until the user picks them. */
+    var pickedAgents by remember(initialImport) { mutableStateOf(emptySet<String>()) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    fun draftEndpoints() = ProviderEndpoints(
+        anthropic = anthropicUrl.trim().ifEmpty { null },
+        chat = chatUrl.trim().ifEmpty { null },
+        responses = responsesUrl.trim().ifEmpty { null },
+    )
 
     fun applyPreset(preset: ProviderPreset?) {
         selectedPreset = preset
@@ -1551,7 +1531,7 @@ private fun AddModelProviderSheet(
                     text = when (step) {
                         0 -> KettuStrings.t("Add model provider")
                         1 -> KettuStrings.t("Configure endpoint")
-                        else -> KettuStrings.t("Select models")
+                        else -> KettuStrings.t("Agents and models")
                     },
                     style = KettuType.navTitle,
                     color = colors.ink,
@@ -1653,11 +1633,7 @@ private fun AddModelProviderSheet(
                                     mono = true,
                                 )
 
-                                val builtEndpoints = ProviderEndpoints(
-                                    anthropic = anthropicUrl.trim().ifEmpty { null },
-                                    chat = chatUrl.trim().ifEmpty { null },
-                                    responses = responsesUrl.trim().ifEmpty { null },
-                                )
+                                val builtEndpoints = draftEndpoints()
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1728,6 +1704,12 @@ private fun AddModelProviderSheet(
                     }
 
                     else -> {
+                        val draft = HostModelProvider(id = "", name = name, endpoints = draftEndpoints())
+                        val able = hostUi.agentsTakingProviders.filter { draft.reaches(it) }
+                        if (able.isNotEmpty()) {
+                            ProviderAgentPicks(agents = able, picked = pickedAgents, onPicked = { pickedAgents = it })
+                        }
+                        KettuSectionHeader(title = KettuStrings.t("Models"), count = draftModels.count { it.enabled })
                         KettuCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1812,11 +1794,7 @@ private fun AddModelProviderSheet(
                                                     icon = selectedPreset?.icon,
                                                     presetId = selectedPreset?.id,
                                                     followPresetUpdates = selectedPreset != null,
-                                                    endpoints = ProviderEndpoints(
-                                                        anthropic = anthropicUrl.trim().ifEmpty { null },
-                                                        chat = chatUrl.trim().ifEmpty { null },
-                                                        responses = responsesUrl.trim().ifEmpty { null },
-                                                    ),
+                                                    endpoints = draftEndpoints(),
                                                     authKind = authKind,
                                                     headers = mergedHeaders,
                                                     apiKey = apiKey.trim().ifEmpty { null },
@@ -1826,8 +1804,16 @@ private fun AddModelProviderSheet(
                                                 ),
                                             )
                                         }.onSuccess { created ->
+                                            val ids = able.map { it.id }.filter { it in pickedAgents }
+                                            val failure = if (ids.isEmpty()) null else try {
+                                                host.switchProvider(created, on = true, agentIds = ids).failure
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                e.message
+                                            }
                                             creating = false
-                                            onCreated(created)
+                                            onCreated(created, failure)
                                         }.onFailure { err ->
                                             creating = false
                                             error = err.message ?: KettuStrings.t("Could not create provider")
@@ -1842,11 +1828,6 @@ private fun AddModelProviderSheet(
         }
     }
 }
-
-private fun countAgentsUsingProvider(
-    agentConfigs: Map<String, AgentProvidersConfig>,
-    providerId: String,
-): Int = agentConfigs.values.count { cfg -> cfg.bindings.any { it.providerId == providerId } }
 
 private fun protocolLabel(proto: ProviderProtocol): String = when (proto) {
     ProviderProtocol.ANTHROPIC -> "Anthropic"

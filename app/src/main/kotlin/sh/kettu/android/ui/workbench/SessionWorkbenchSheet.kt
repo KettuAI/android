@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -87,6 +88,25 @@ sealed class WorkbenchPanel {
     data object Requests : WorkbenchPanel()
     data object Artifacts : WorkbenchPanel()
     data class PluginPanel(val panelId: PluginPanelId) : WorkbenchPanel()
+}
+
+/**
+ * Maps a built-in [WorkbenchPanel] tile selection onto its canonical [SessionPanelKind],
+ * returning `null` for declarative [WorkbenchPanel.PluginPanel] destinations.
+ */
+fun WorkbenchPanel.toSessionPanelKind(): SessionPanelKind? = when (this) {
+    WorkbenchPanel.Swarm -> SessionPanelKind.Swarm
+    WorkbenchPanel.Files -> SessionPanelKind.Files
+    WorkbenchPanel.Changes -> SessionPanelKind.Changes
+    WorkbenchPanel.Terminal -> SessionPanelKind.Terminal
+    WorkbenchPanel.Browser -> SessionPanelKind.Browser
+    WorkbenchPanel.Devices -> SessionPanelKind.Devices
+    WorkbenchPanel.Computer -> SessionPanelKind.Computer
+    WorkbenchPanel.Board -> SessionPanelKind.Board
+    WorkbenchPanel.SubSessions -> SessionPanelKind.SubSessions
+    WorkbenchPanel.Requests -> SessionPanelKind.Requests
+    WorkbenchPanel.Artifacts -> SessionPanelKind.Artifacts
+    is WorkbenchPanel.PluginPanel -> null
 }
 
 /** Bottom-list session utility actions shown below the Workbench tile grid. */

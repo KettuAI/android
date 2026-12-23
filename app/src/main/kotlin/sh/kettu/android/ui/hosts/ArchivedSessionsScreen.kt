@@ -69,6 +69,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.DustKey
@@ -95,6 +96,7 @@ import sh.kettu.kit.model.ArchivedDateBucket
 import sh.kettu.kit.model.ArchivedDateGroup
 import sh.kettu.kit.model.ArchivedProjectFilter
 import sh.kettu.kit.model.ArchivedSessionsModel
+import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.kit.model.SessionSummary
 
 /**
@@ -241,12 +243,12 @@ fun ArchivedSessionsRedesignScreen(
             .fillMaxSize()
             .background(colors.app),
     ) {
+        ThemeBackgroundLayer(region = KettuThemeBackgroundRegion.WINDOW)
         Column(modifier = Modifier.fillMaxSize()) {
             // Top bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.app)
                     .topSafeInsetPadding(),
             ) {
                 Row(
@@ -906,7 +908,7 @@ private fun ArchivedSessionRowItem(
             onOpenedKeyChange = onOpenedSwipeKeyChange,
             trailingActions = trailingSwipe,
             contentBackground = colors.app,
-            idleBackground = colors.app,
+            idleBackground = Color.Transparent,
             modifier = Modifier.dustAnchor(key = dustKey, part = DustPart.Primary, background = colors.app),
         ) { isRevealed, close ->
             Box {

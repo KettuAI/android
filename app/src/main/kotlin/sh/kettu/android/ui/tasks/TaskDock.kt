@@ -32,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -127,6 +126,16 @@ internal fun taskNeedKey(need: TaskNeed): String = when (need) {
     is TaskNeed.EndMerge -> "merge/${need.stepId}"
     TaskNeed.Unknown -> "unknown"
 }
+
+/**
+ * The need the dock shows: the one with [shownKey] while it still waits, otherwise the first one.
+ */
+internal fun shownTaskNeed(needs: List<TaskNeed>, shownKey: String?): TaskNeed? =
+    needs.firstOrNull { taskNeedKey(it) == shownKey } ?: needs.firstOrNull()
+
+/** True when the round under review handed in a document that can be opened. */
+internal fun taskReviewHasDocument(need: TaskNeed.Review, rounds: List<RoundView>): Boolean =
+    rounds.any { it.id == need.roundId && it.document != null }
 
 internal fun taskAgentName(
     round: RoundView?,
@@ -223,6 +232,8 @@ internal fun TaskReviewDock(
     agents: List<AgentStatus>,
     localeKey: String,
     busy: Boolean,
+    shownKey: String?,
+    onShownKeyChange: (String) -> Unit,
     onFold: (() -> Unit)? = null,
     onOpenDocument: (roundId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
@@ -233,12 +244,12 @@ internal fun TaskReviewDock(
     modifier: Modifier = Modifier,
 ) {
     val needs = remember(view.status, view.needs) { activeTaskNeeds(view) }
-    if (needs.isEmpty()) return
-
-    var index by remember(view.id) { mutableIntStateOf(0) }
-    val safeIndex = index.coerceIn(0, needs.lastIndex)
-    val need = needs[safeIndex]
+    val need = shownTaskNeed(needs, shownKey) ?: return
+    val shownIndex = needs.indexOf(need)
     val needKey = remember(need) { taskNeedKey(need) }
+
+    // Keep the step on screen by its key, so a list that changes elsewhere never swaps it.
+    LaunchedEffect(needKey) { onShownKeyChange(needKey) }
 
     var note by remember(needKey) { mutableStateOf("") }
     var chosenOutcome by remember(needKey) { mutableStateOf<String?>(null) }
@@ -359,13 +370,15 @@ internal fun TaskReviewDock(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .clip(CircleShape)
-                                    .clickable { index = (safeIndex - 1 + needs.size) % needs.size },
+                                    .clickable {
+                                        onShownKeyChange(taskNeedKey(needs[(shownIndex - 1 + needs.size) % needs.size]))
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 KettuIconView(icon = KettuIcon.ChevronLeft, size = 13.dp, tint = colors.ink2)
                             }
                             Text(
-                                text = "${safeIndex + 1}/${needs.size}",
+                                text = "${shownIndex + 1}/${needs.size}",
                                 style = KettuType.tag.tabular,
                                 color = colors.ink3,
                             )
@@ -373,7 +386,9 @@ internal fun TaskReviewDock(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .clip(CircleShape)
-                                    .clickable { index = (safeIndex + 1) % needs.size },
+                                    .clickable {
+                                        onShownKeyChange(taskNeedKey(needs[(shownIndex + 1) % needs.size]))
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.ink2)

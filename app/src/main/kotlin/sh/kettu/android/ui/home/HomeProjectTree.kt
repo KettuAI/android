@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -346,7 +347,7 @@ internal fun HomeTreeProjectRow(
         onOpenedKeyChange = onOpenedSwipeKeyChange,
         trailingActions = trailingSwipe,
         contentBackground = colors.app,
-        idleBackground = colors.app,
+        idleBackground = Color.Transparent,
         modifier = modifier,
     ) { isRevealed, close ->
         Box(
@@ -755,7 +756,7 @@ internal fun HomeTreeSessionRow(
         leadingActions = leadingActions,
         trailingActions = trailingActions,
         contentBackground = colors.app,
-        idleBackground = colors.app,
+        idleBackground = Color.Transparent,
         modifier = Modifier.dustAnchor(key = dustKey, part = DustPart.Primary, background = colors.app),
     ) { isRevealed, close ->
         Box(modifier = Modifier.fillMaxWidth()) {
