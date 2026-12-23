@@ -69,6 +69,9 @@ object PopSpec {
     val HeldSide = 16.dp
     val HeldRadius = 14.dp
     val HeldGap = 16.dp
+
+    /** What stays free past a held row that stepped aside for a long menu. */
+    val HeldMargin = 28.dp
 }
 
 object BarSpec {

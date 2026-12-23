@@ -90,7 +90,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -1430,7 +1432,7 @@ data class KettuToast(
     val onAction: (() -> Unit)? = null,
 )
 
-/** A dark pill over the bars at the bottom; a tap or a pull down puts it away. */
+/** A dark pill over the bars at the bottom; a pull down puts it away. */
 @Composable
 fun KettuToastBar(
     toast: KettuToast,
@@ -1454,20 +1456,18 @@ fun KettuToastBar(
                     pulled = 0f
                 },
             )
-            .clickable(onClick = onDismiss)
             .heightIn(min = 44.dp)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         SelectionContainer(Modifier.weight(1f, fill = false)) {
-            Text(
-                text = toast.message,
-                modifier = Modifier.padding(vertical = 8.dp),
+            MiddleEllipsisText(
+                toast.message,
                 style = KettuType.body.copy(fontSize = 14.5.sp),
                 color = colors.toastInk,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(vertical = 8.dp),
             )
         }
         if (toast.actionLabel != null && toast.onAction != null) {
@@ -1619,9 +1619,14 @@ fun KettuDialogTextField(
     )
     val shape = RoundedCornerShape(12.dp)
 
+    // The caret starts behind what is already there.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = if (field.text == value) field else field.copy(text = value),
+        onValueChange = {
+            field = it
+            if (it.text != value) onValueChange(it.text)
+        },
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)

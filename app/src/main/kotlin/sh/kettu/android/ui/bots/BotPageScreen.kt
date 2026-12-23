@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -387,7 +388,8 @@ fun BotPageScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
-                            .kettuHazeSource(hazeState),
+                            .kettuHazeSource(hazeState)
+                            .keepsClosingTap(),
                         contentPadding = PaddingValues(top = 12.dp, bottom = 104.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

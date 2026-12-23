@@ -71,6 +71,7 @@ import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
+import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.hosts.MemoryDegradedLayerCard
 import sh.kettu.android.ui.hosts.MemoryEditorSheet
 import sh.kettu.android.ui.hosts.MemorySourcePill
@@ -289,7 +290,7 @@ fun BotMemoryView(
     val showSemanticBadge = botStatus.supportsSemanticSearch || queryMode == "semantic"
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().keepsClosingTap(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

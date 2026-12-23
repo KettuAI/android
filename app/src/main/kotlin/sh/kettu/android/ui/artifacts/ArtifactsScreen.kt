@@ -646,7 +646,7 @@ fun ArtifactsTabScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = topBarOverlayPad + 8.dp,
+                    top = topBarOverlayPad,
                     bottom = bottomClearance,
                 ),
                 verticalArrangement = Arrangement.spacedBy(0.dp),

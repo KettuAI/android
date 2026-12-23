@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -35,6 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -129,6 +133,18 @@ fun SwipeRevealRow(
         }
     }
 
+    val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    if (!isOtherOrNoneOpened) {
+        DisposableEffect(itemKey) {
+            val row = OpenSwipe.Row(
+                bounds = { place[0]?.takeIf { it.isAttached }?.boundsInRoot() },
+                close = { if (latestOpenedKey == itemKey) latestOnOpenedKeyChange(null) },
+            )
+            OpenSwipe.opened(row)
+            onDispose { OpenSwipe.gone(row) }
+        }
+    }
+
     // Counted here, as the offset itself is written a moment later and would lose quick moves.
     val dragged = remember(itemKey) { mutableFloatStateOf(0f) }
     val dragState = rememberDraggableState { delta ->
@@ -195,6 +211,7 @@ fun SwipeRevealRow(
         modifier = modifier
             .fillMaxWidth()
             .onSizeChanged { rowWidth = it.width }
+            .onPlaced { place[0] = it }
             .clipToBounds(),
     ) {
         // 左侧露出的按钮组（右滑显示）

@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -199,7 +200,7 @@ fun BotTasksView(
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().keepsClosingTap(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,

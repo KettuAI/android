@@ -2988,5 +2988,8 @@
   "Menu": "菜单",
   "Fingerprint, face or screen lock to open Kettu": "用指纹、面容或锁屏密码打开 Kettu",
   "This phone": "这部手机",
-  "Show the tabs": "显示标签栏"
+  "Show the tabs": "显示标签栏",
+  "Alert tones by kind of notice": "按通知类型区分提示音",
+  "Couldn't load the sessions": "无法加载会话",
+  "Couldn't load the sessions on %@": "无法加载 %@ 上的会话"
 }

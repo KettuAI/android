@@ -130,6 +130,7 @@ import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
 import sh.kettu.android.ui.common.RowDustHostOverlay
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
+import sh.kettu.android.ui.common.closesOpenSwipe
 import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.kettuHazeSource
 import sh.kettu.android.ui.common.rememberDustCoordinator
@@ -232,7 +233,6 @@ fun KettuAppRoot(
     // 使用 remember 稳定顶层导航回调，避免每次 AppUiState 刷新都生成新 lambda 引发子树重组
     val pushRoute: (AppRoute) -> Unit = remember(app, backStacks) {
         { route: AppRoute ->
-            app.setComputerMenuOpen(false)
             val sec = app.state.value.section
             val stack = backStacks[sec].orEmpty()
             if (stack.lastOrNull() != route) {
@@ -262,7 +262,6 @@ fun KettuAppRoot(
 
     val selectSection: (AppSection) -> Unit = remember(app, backStacks) {
         { targetSection: AppSection ->
-            app.setComputerMenuOpen(false)
             if (app.state.value.section == targetSection) {
                 // 再次点击当前 Tab 返回该 Tab 根目录
                 backStacks[targetSection] = emptyList()
@@ -281,7 +280,6 @@ fun KettuAppRoot(
 
     val replaceStack: (AppSection, List<AppRoute>) -> Unit = remember(app, backStacks) {
         { targetSection: AppSection, stack: List<AppRoute> ->
-            app.setComputerMenuOpen(false)
             if (app.state.value.section != targetSection) {
                 app.setSection(targetSection)
             }
@@ -322,10 +320,10 @@ fun KettuAppRoot(
         app.consumePendingRoute()
     }
 
-    // 顶部悬浮 Toast 自动消失（带操作按钮停留 4.5 秒，普通提示停留 2.6 秒）
+    // A note with something to undo stays 5 seconds, any other 2.6.
     LaunchedEffect(ui.toast?.id) {
         val t = ui.toast ?: return@LaunchedEffect
-        val durationMs = if (t.actionLabel != null && t.onAction != null) 4500L else 2600L
+        val durationMs = if (t.actionLabel != null && t.onAction != null) 5000L else 2600L
         delay(durationMs)
         if (app.state.value.toast?.id == t.id) {
             app.dismissToast()
@@ -402,7 +400,8 @@ fun KettuAppRoot(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.app),
+            .background(colors.app)
+            .closesOpenSwipe(),
     ) {
         if (ui.phase == AppPhase.Welcome) {
             KettuProtectedSurface {

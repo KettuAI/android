@@ -36,8 +36,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import sh.kettu.android.ui.main.TabTitle
 import sh.kettu.android.ui.main.TitlePill
-import sh.kettu.android.ui.home.listText
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
@@ -592,71 +592,30 @@ fun RoutinesTabScreen(
         reportTopBarScrolled?.invoke(activeScrolled)
     }
 
+    val refreshButton: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(colors.subtle)
+                .clickable(enabled = !refreshing) {
+                    scope.launch { reloadAll(targetHosts) }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (refreshing) {
+                DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+            } else {
+                KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
+            }
+        }
+    }
     val headerBg = if (onBack != null) colors.app else Color.Transparent
     val headerBlock: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Top page header row (transparent on tab root so background matches colors.app seamlessly)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(headerBg)
-                    .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier)
-                    .padding(
-                        start = if (onBack != null) 8.dp else 20.dp,
-                        end = 16.dp,
-                        top = 10.dp,
-                        bottom = 10.dp,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (onBack != null) {
-                    KettuGlassIconButton(
-                        icon = KettuIcon.Back,
-                        contentDescription = KettuStrings.t("Back"),
-                        onClick = onBack,
-                        hazeState = null,
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = KettuStrings.t("Routines"),
-                        style = if (onBack != null) KettuType.navTitle else listText(28f, FontWeight.Bold),
-                        color = colors.ink,
-                    )
-                    if (effectiveHostId != null) {
-                        val hName = targetHostStateById[effectiveHostId]?.name
-                        if (!hName.isNullOrBlank()) {
-                            Text(
-                                text = hName,
-                                style = KettuType.facts,
-                                color = colors.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-
-                // Refresh button
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .clickable(enabled = !refreshing) {
-                            scope.launch { reloadAll(targetHosts) }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (refreshing) {
-                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
-                    } else {
-                        KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
-                    }
-                }
-
-                if (onBack == null) {
+            if (onBack == null) {
+                TabTitle(KettuStrings.t("Routines")) {
+                    refreshButton()
                     if (allHosts.isNotEmpty()) {
                         TitlePill(
                             title = KettuStrings.t("New"),
@@ -669,7 +628,37 @@ fun RoutinesTabScreen(
                             ) { onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId)) },
                         )
                     }
-                } else {
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(headerBg)
+                        .topSafeInsetPadding()
+                        .padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KettuGlassIconButton(
+                        icon = KettuIcon.Back,
+                        contentDescription = KettuStrings.t("Back"),
+                        onClick = onBack,
+                        hazeState = null,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = KettuStrings.t("Routines"), style = KettuType.navTitle, color = colors.ink)
+                        val computer = effectiveHostId?.let { targetHostStateById[it]?.name }
+                        if (!computer.isNullOrBlank()) {
+                            Text(
+                                text = computer,
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    refreshButton()
                     Box(
                         modifier = Modifier
                             .size(34.dp)

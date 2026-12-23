@@ -108,7 +108,7 @@ fun ListRow(
                 Text(
                     title,
                     Modifier.weight(1f).alignByBaseline(),
-                    style = KettuType.body.copy(fontWeight = FontWeight.Medium),
+                    style = listText(16f, FontWeight.Medium),
                     color = colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

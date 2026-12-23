@@ -99,6 +99,7 @@ import sh.kettu.android.ui.home.listText
 import sh.kettu.android.ui.home.projectDisplayName
 import sh.kettu.android.ui.home.toSegmentStates
 import sh.kettu.android.ui.routines.formatShortDateTime
+import sh.kettu.kit.account.AccountStatus
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.routines
 import sh.kettu.kit.client.searchConversations
@@ -184,8 +185,9 @@ fun SearchScreen(app: AppModel, onBack: () -> Unit, onNavigate: (AppRoute) -> Un
         asking = false
     }
 
-    val results = remember(words, hosts, artifacts.toMap(), routines.toMap(), said, language) {
-        findEverything(words, hosts, artifacts, routines, said)
+    val signedIn = app.account.status.collectAsState().value is AccountStatus.SignedIn
+    val results = remember(words, hosts, artifacts.toMap(), routines.toMap(), said, signedIn, language) {
+        findEverything(words, hosts, artifacts, routines, said, signedIn)
     }
     fun remembered() {
         if (trimmed.isNotEmpty()) searches = SearchHistory.add(context, trimmed)
@@ -540,7 +542,6 @@ private fun Under(text: String) = Under(AnnotatedString(text))
 private fun Under(text: AnnotatedString) {
     Text(
         text,
-        Modifier.padding(vertical = 1.2.dp),
         style = KettuType.facts,
         color = Palette.colors.ink3,
         maxLines = 1,
@@ -563,7 +564,6 @@ private fun SaidLine(line: String, words: List<String>) = Under(
 private fun PlaceLine(words: String?, host: String?, platform: String?) {
     val colors = Palette.colors
     Row(
-        Modifier.padding(vertical = 1.2.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

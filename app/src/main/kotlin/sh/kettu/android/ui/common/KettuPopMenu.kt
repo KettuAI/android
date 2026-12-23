@@ -49,6 +49,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuIcon
@@ -227,6 +229,8 @@ private fun PopStage(anchor: PopAnchor, progress: () -> Float, card: @Composable
     val overlays = LocalKettuOverlays.current
     val closeLabel = KettuStrings.t("Close menu")
     val shade = if (Palette.colors.isDark) 0.44f else 0.2f
+    // How far the held row steps aside for a menu that does not fit beside it.
+    var aside by remember { mutableFloatStateOf(0f) }
     Box(
         Modifier
             .fillMaxSize()
@@ -237,7 +241,7 @@ private fun PopStage(anchor: PopAnchor, progress: () -> Float, card: @Composable
                 onClick { anchor.close(); true }
             },
     )
-    anchor.row?.let { HeldRow(it, anchor.bounds.translate(-(overlays?.origin ?: Offset.Zero)), progress) }
+    anchor.row?.let { HeldRow(it, anchor.bounds.translate(-(overlays?.origin ?: Offset.Zero)), { aside }, progress) }
     Layout(content = card, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
         val origin = overlays?.origin ?: Offset.Zero
         val held = anchor.row != null
@@ -252,19 +256,22 @@ private fun PopStage(anchor: PopAnchor, progress: () -> Float, card: @Composable
         val trailing = !held && (button.center.x > width / 2f || button.width > 280.dp.toPx())
         val gap = (if (held) PopSpec.HeldGap else PopSpec.Gap).toPx()
         val room = max(160.dp.toPx(), (if (up) button.top else height - button.bottom) - gap - 56.dp.toPx())
+        val spare = if (held) max(0f, (if (up) height - button.bottom else button.top) - PopSpec.HeldMargin.toPx()) else 0f
         val placeable = measurables.first().measure(
-            Constraints(maxWidth = max(0, width - 20.dp.roundToPx()), maxHeight = room.roundToInt().coerceAtMost(height)),
+            Constraints(maxWidth = max(0, width - 20.dp.roundToPx()), maxHeight = (room + spare).roundToInt().coerceAtMost(height)),
         )
+        // It stays there when the next level is shorter.
+        aside = if (up) max(aside, placeable.height - room) else min(aside, room - placeable.height)
         val x = if (trailing) {
             width - max(10.dp.toPx(), width - button.right - 4.dp.toPx()) - placeable.width
         } else {
             max(10.dp.toPx(), button.left - 8.dp.toPx())
         }.coerceIn(10.dp.toPx(), max(10.dp.toPx(), width - placeable.width - 10.dp.toPx()))
-        val y = (if (up) button.top - gap - placeable.height else button.bottom + gap)
-            .coerceIn(8.dp.toPx(), max(8.dp.toPx(), height - placeable.height - 8.dp.toPx()))
+        val y = aside + (if (up) button.top - gap - placeable.height else button.bottom + gap)
+            .coerceIn(8.dp.toPx() - aside, max(8.dp.toPx(), height - placeable.height - 8.dp.toPx() - aside))
         val pivot = TransformOrigin(
             pivotFractionX = (button.center.x - x) / placeable.width.coerceAtLeast(1),
-            pivotFractionY = ((if (up) button.top else button.bottom) - y) / placeable.height.coerceAtLeast(1),
+            pivotFractionY = ((if (up) button.top else button.bottom) + aside - y) / placeable.height.coerceAtLeast(1),
         )
         layout(width, height) {
             placeable.placeWithLayer(x.roundToInt(), y.roundToInt()) {
@@ -281,7 +288,7 @@ private fun PopStage(anchor: PopAnchor, progress: () -> Float, card: @Composable
 
 /** The row held for the menu, on a card of its own. */
 @Composable
-private fun HeldRow(row: PopAnchor, at: Rect, progress: () -> Float) {
+private fun HeldRow(row: PopAnchor, at: Rect, aside: () -> Float, progress: () -> Float) {
     val colors = Palette.colors
     val shape = RoundedCornerShape(PopSpec.HeldRadius)
     val side = PopSpec.HeldSide
@@ -289,7 +296,7 @@ private fun HeldRow(row: PopAnchor, at: Rect, progress: () -> Float) {
     val size = with(density) { DpSize((at.width.toDp() - side * 2).coerceAtLeast(0.dp), at.height.toDp()) }
     Box(
         Modifier
-            .offset { IntOffset((at.left + side.toPx()).roundToInt(), at.top.roundToInt()) }
+            .offset { IntOffset((at.left + side.toPx()).roundToInt(), (at.top + aside() * progress().coerceIn(0f, 1f)).roundToInt()) }
             .size(size)
             .graphicsLayer { alpha = progress().coerceIn(0f, 1f) }
             .softShadow(shape, Color.Black.copy(alpha = if (colors.isDark) 0.4f else 0.14f), radius = 20.dp, y = 6.dp)

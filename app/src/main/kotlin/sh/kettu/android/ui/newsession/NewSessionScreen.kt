@@ -1,4 +1,8 @@
 package sh.kettu.android.ui.newsession
+import android.content.res.Configuration
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalConfiguration
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
@@ -653,6 +657,18 @@ fun NewSessionScreen(
 
     // Attachments controller & pickers
     val editorFocusRequester = remember { FocusRequester() }
+    // The page opens ready to type. A keyboard with keys needs this on any screen: with no field
+    // focused, its first key would focus the way back, and Space would then press it.
+    val configuration = LocalConfiguration.current
+    val opensTyping = configuration.keyboard == Configuration.KEYBOARD_QWERTY ||
+        configuration.smallestScreenWidthDp < 600 && configuration.screenHeightDp >= 500
+    var focusedOnce by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(onlineHosts.isNotEmpty()) {
+        if (focusedOnce || onlineHosts.isEmpty()) return@LaunchedEffect
+        focusedOnce = true
+        withFrameNanos { }
+        if (opensTyping) runCatching { editorFocusRequester.requestFocus() }
+    }
     val attachmentsController = remember(scope, appContext) {
         NewSessionAttachmentsController(
             scope = scope,

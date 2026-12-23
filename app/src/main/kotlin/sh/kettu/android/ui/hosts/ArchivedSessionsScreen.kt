@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.hosts
+import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -587,7 +588,8 @@ fun ArchivedSessionsRedesignScreen(
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .keepsClosingTap(),
                     contentPadding = PaddingValues(bottom = if (selecting) 104.dp else 28.dp),
                 ) {
                     val uniqueGroups = LazyListKeyUtils.deduplicateAcrossSections(

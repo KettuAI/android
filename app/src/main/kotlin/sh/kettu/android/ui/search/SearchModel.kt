@@ -114,6 +114,8 @@ internal fun findEverything(
     routines: Map<String, List<Routine>>,
     /** What was said, by computer and session. */
     said: Map<String, String>,
+    /** This device is signed in to a Kettu account. */
+    signedIn: Boolean = false,
 ): SearchResults {
     if (words.isEmpty()) return SearchResults()
     val bots = mutableListOf<BotHit>()
@@ -156,7 +158,7 @@ internal fun findEverything(
         sessions = work.distinctBy { it.key }.sortedWith(compareBy<WorkHit> { it.said != null }.thenByDescending { it.at }),
         projects = projects.distinctBy { it.key },
         library = library.distinctBy { it.key },
-        settings = settingsIndex(hosts).filter { matches(it.title, words) || matches(it.detail, words) },
+        settings = settingsIndex(hosts, signedIn).filter { matches(it.title, words) || matches(it.detail, words) },
     )
 }
 
@@ -252,15 +254,16 @@ internal class SettingsEntry(
     val host: HostUiState? = null,
 )
 
-private fun settingsIndex(hosts: List<HostPair>): List<SettingsEntry> = buildList {
+internal fun settingsIndex(hosts: List<HostPair>, signedIn: Boolean): List<SettingsEntry> = buildList {
     val device = Build.MODEL
     fun own(id: String, title: String, detail: String, icon: KettuIcon, route: AppRoute) =
         add(SettingsEntry(id, KettuStrings.t(title), detail, icon, route))
     fun page(page: YouSubPage) = AppRoute.YouPage(page)
     own("settings", "You", KettuStrings.tf("Account, computers, this %@ and the connection", device), KettuIcon.User, AppRoute.You)
-    own("account", "Account", KettuStrings.t("Your Kettu account, its plan and where it is signed in"), KettuIcon.User, page(YouSubPage.Account))
+    if (signedIn) own("account", "Account", KettuStrings.t("Your Kettu account, its plan and where it is signed in"), KettuIcon.User, page(YouSubPage.Account))
     own("name", "Name", KettuStrings.tf("What your computers call this %@", device), KettuIcon.Phone, page(YouSubPage.Name))
     own("notifications", "Notifications", KettuStrings.t("What Kettu tells you about, and how"), KettuIcon.Bell, page(YouSubPage.Notifications))
+    own("notification-sounds", "Notification sounds", KettuStrings.t("Alert tones by kind of notice"), KettuIcon.Volume, page(YouSubPage.Notifications))
     own("lock", "App lock", KettuStrings.t("Fingerprint, face or screen lock to open Kettu"), KettuIcon.Lock, page(YouSubPage.Security))
     own("input", "Input", KettuStrings.t("Return key and sending while a turn runs"), KettuIcon.Keyboard, page(YouSubPage.Input))
     own("appearance", "Appearance", KettuStrings.t("Theme, color mode and text size"), KettuIcon.Appearance, page(YouSubPage.Appearance))
@@ -285,14 +288,17 @@ private fun settingsIndex(hosts: List<HostPair>): List<SettingsEntry> = buildLis
         of("providers", "Model providers", KettuIcon.Plug, AppRoute.ModelProviders(id))
         of("new-sessions", "New sessions", KettuIcon.NewSession, AppRoute.HostSettings(id))
         of("remote", "Remote control", KettuIcon.Devices, manage(HostManagePage.RemoteAccess))
+        of("relay", "Relay", KettuIcon.Relay, manage(HostManagePage.RemoteAccess))
         of("notify", "Notifications from this computer", KettuIcon.Bell, AppRoute.HostNotifications(id))
         of("updates", "Updates", KettuIcon.Download, manage(HostManagePage.Updates))
         of("report", "Report a problem", KettuIcon.Flag, manage(HostManagePage.ReportProblem))
         of("memory", "Memory", KettuIcon.Memory, manage(HostManagePage.Memory))
         of("ssh", "SSH servers", KettuIcon.Server, AppRoute.SshServers(id))
         of("cloud-sync", "Cloud sync", KettuIcon.Cloud, manage(HostManagePage.CloudSync))
+        of("git", "Git", KettuIcon.Branch, AppRoute.HostSettings(id))
         of("archived", "Archived sessions", KettuIcon.Archive, AppRoute.ArchivedSessions(id))
         of("sharing", "Sharing", KettuIcon.Share, manage(HostManagePage.Sharing))
+        of("advanced", "Advanced", KettuIcon.Wrench, AppRoute.HostSettings(id))
         of("files", "Files", KettuIcon.Folder, manage(HostManagePage.HostFiles))
         of("load", "Computer load", KettuIcon.Cpu, AppRoute.HostLoad(id))
         of("marketplace", "Marketplace", KettuIcon.Marketplace, AppRoute.Marketplace(id))
