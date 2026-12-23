@@ -459,6 +459,26 @@ class BotTypesTest {
         assertEquals(SessionOrigin.BOT_MAIN, botMain.origin)
         assertTrue(botMain.isBotMain)
         assertTrue(botMain.isHiddenFromNormalProjectList)
+        assertFalse(botMain.isProjectListed(setOf("bot-1")))
+    }
+
+    @Test
+    fun `a Bot work session shows in its project when it or its Bot says so`() {
+        fun work(visibility: String?) = ModelJson.decodeFromString<SessionSummary>(
+            """
+            {
+              "id": "s", "agentId": "claude-code", "projectPath": "/p", "status": "ready", "origin": "bot_work",
+              "bot": { "botId": "bot-1", "role": "work"${visibility?.let { ", \"visibility\": \"$it\"" }.orEmpty()} }
+            }
+            """.trimIndent(),
+        )
+        assertTrue(work("project").isProjectListed())
+        assertFalse(work("bot_private").isProjectListed(setOf("bot-1")))
+        assertFalse(work("later_value").isProjectListed(setOf("bot-1")))
+        // An older host does not say, so it follows its Bot.
+        assertFalse(work(null).isProjectListed())
+        assertTrue(work(null).isProjectListed(setOf("bot-1")))
+        assertFalse(ModelJson.decodeFromString<BotView>("""{"id":"b","name":"B"}""").showsWorkInProjects)
     }
 
     @Test
