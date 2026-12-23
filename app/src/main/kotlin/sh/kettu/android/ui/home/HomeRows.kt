@@ -189,6 +189,7 @@ private fun HomeSwipe(
     trailingActions = trailing,
     contentBackground = Palette.colors.app,
     idleBackground = androidx.compose.ui.graphics.Color.Transparent,
+    fullSwipe = true,
     modifier = modifier,
 ) { _, _ -> content() }
 

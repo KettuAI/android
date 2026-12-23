@@ -11,6 +11,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.util.lerp
 import androidx.compose.foundation.clickable
@@ -102,12 +103,19 @@ internal fun rememberWaitingTabs(app: AppModel): Set<AppSection> {
 /** Whether the tabs stand at the bottom of this page. Beside a list they stand in it. */
 internal val LocalTabBarShown = staticCompositionLocalOf { false }
 
+/** Whether this window is narrow enough for the tabs to stand at its bottom, for what lies over all pages. */
+@Composable
+internal fun rememberTabsAtBottom(): Boolean {
+    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    return resolveTabletLayoutMode(width) == TabletLayoutMode.Compact
+}
+
 /** How much of the bottom of a tab's page the bars over it take. */
 @Composable
-internal fun rememberBottomBarRoom(app: AppModel): Dp {
+internal fun rememberBottomBarRoom(app: AppModel, tabsShown: Boolean = LocalTabBarShown.current): Dp {
     val request by app.requests.state.collectSliceAsState { it.barHeightDp }
     val safe = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
-    val tabs = if (LocalTabBarShown.current) BarSpec.TabBarHeight + 2.dp else 0.dp
+    val tabs = if (tabsShown) BarSpec.TabBarHeight + 2.dp else 0.dp
     return safe + tabs + request.dp
 }
 

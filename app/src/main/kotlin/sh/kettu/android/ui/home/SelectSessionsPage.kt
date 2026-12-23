@@ -9,6 +9,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.BarSpec
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -92,6 +101,7 @@ internal fun SelectSessionsPage(
         picked.forEach { (host, summary) -> each(host, summary) }
         onClose()
     }
+    val bar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 60.dp
     BackHandler(onBack = onClose)
     Column(
         Modifier
@@ -104,7 +114,7 @@ internal fun SelectSessionsPage(
             Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(96.dp)) { GlassButton(KettuIcon.Close, KettuStrings.t("Close"), onClick = onClose) }
+            Box(Modifier.width(108.dp)) { GlassButton(KettuIcon.Close, KettuStrings.t("Close"), onClick = onClose) }
             Text(
                 if (picked.isEmpty()) KettuStrings.t("Select sessions") else KettuStrings.tf("%lld selected", picked.size),
                 Modifier.weight(1f).semantics { heading() },
@@ -114,22 +124,24 @@ internal fun SelectSessionsPage(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             val whole = all.isNotEmpty() && picked.size == all.size
-            Box(Modifier.width(96.dp), Alignment.CenterEnd) {
+            Box(Modifier.width(108.dp), Alignment.CenterEnd) {
                 Text(
                     KettuStrings.t(if (whole) "Select none" else "Select all"),
                     Modifier
+                        .kettuGlass(CircleShape, shadowElevation = 4.dp)
                         .clickable(remember { MutableInteractionSource() }, null, role = Role.Button) {
                             choose(if (whole) emptySet() else all.mapTo(HashSet()) { it.stableListKey })
                         }
-                        .heightIn(min = 44.dp)
-                        .padding(vertical = 12.dp),
+                        .heightIn(min = 42.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     style = listText(16f, FontWeight.Medium),
                     color = colors.ink,
                     maxLines = 1,
                 )
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bar + 24.dp)) {
             groups.forEach { group ->
                 if (groups.size > 1) {
                     stickyHeader(key = "host:${group.host.id}") {
@@ -176,8 +188,14 @@ internal fun SelectSessionsPage(
                 }
             }
         }
+        Spacer(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bar + BarSpec.BottomFade).background(
+                Brush.verticalGradient(0f to colors.app.copy(alpha = 0f), 0.4f to colors.app.copy(alpha = 0.7f), 1f to colors.app),
+            ),
+        )
         Row(
             Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 8.dp),
@@ -207,6 +225,7 @@ internal fun SelectSessionsPage(
                 enabled = picked.isNotEmpty(),
                 tint = if (picked.isEmpty()) Color.Unspecified else colors.danger,
             ) { deleting = true }
+        }
         }
     }
     if (deleting) {

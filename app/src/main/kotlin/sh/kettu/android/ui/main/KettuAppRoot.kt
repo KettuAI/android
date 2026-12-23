@@ -473,7 +473,7 @@ fun KettuAppRoot(
         }
 
         // Over the bars at the bottom of a tab's first page, and over the keyboard anywhere.
-        val toastRoom = if (tabRootInFront) rememberBottomBarRoom(app) else 0.dp
+        val toastRoom = if (tabRootInFront) rememberBottomBarRoom(app, rememberTabsAtBottom()) else 0.dp
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -536,7 +536,7 @@ private fun CrashReportBannerOverlay(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(bottom = rememberBottomBarRoom(app) + 12.dp),
+            .padding(bottom = rememberBottomBarRoom(app, rememberTabsAtBottom()) + 12.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
