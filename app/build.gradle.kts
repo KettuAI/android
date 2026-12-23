@@ -85,13 +85,12 @@ baselineProfile {
     dexLayoutOptimization = true
 }
 
+// Every build but Debug takes the empty version of what src/debug adds.
+android.sourceSets.matching { it.name in setOf("release", "benchmarkRelease", "nonMinifiedRelease") }.configureEach {
+    kotlin.srcDir("src/shipped/kotlin")
+}
+
 androidComponents {
-    // Every build but Debug takes the empty version of what src/debug adds.
-    onVariants { variant ->
-        if (variant.buildType != "debug") {
-            variant.sources.kotlin?.addStaticSourceDirectory("src/shipped/kotlin")
-        }
-    }
     onVariants(selector().withBuildType("benchmarkRelease")) { variant ->
         variant.buildConfigFields?.put("BENCH", BuildConfigField("boolean", "true", null))
     }
