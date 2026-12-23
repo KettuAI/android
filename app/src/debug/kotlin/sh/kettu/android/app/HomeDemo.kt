@@ -2,14 +2,22 @@ package sh.kettu.android.app
 
 import android.os.Build
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -22,7 +30,7 @@ import sh.kettu.kit.remote.KnownHost
  * Home's states on made-up computers, for a Debug build started with
  * `--ez kettu_demo true --es kettu_demo_home <mode>`. Nothing here reaches a real computer.
  */
-internal enum class HomeDemo {
+private enum class HomeDemo {
     /** Two computers with every kind of row. */
     Full,
 
@@ -58,39 +66,52 @@ internal enum class HomeDemo {
 
     /** A computer that needs an update before it can connect. */
     Outdated,
+
+    /** Two computers where archiving, pinning, renaming and deleting take a moment and then hold. */
+    Live,
+
+    /** One computer that cannot archive, with notes of agents and no request, beside one that is away. */
+    Quiet,
+
+    /** One computer that reconnects beside one that failed to. */
+    Reconnecting,
     ;
 
-    class Computer(val known: KnownHost, val channel: FixtureChannel, val link: HostLinkVisual?)
-
-    fun computers(now: Double): List<Computer> {
+    fun computers(now: Double): List<DemoComputer> {
         val mac = known(1, "MacBook Pro", "macOS")
         val box = known(2, "build-box", "linux")
         return when (this) {
-            Full -> listOf(Computer(mac, macChannel(now), null), Computer(box, boxChannel(now), null))
-            One -> listOf(Computer(mac, macChannel(now) { it.id == "g-command" || !it.asks }, null))
-            Bots -> listOf(Computer(mac, macChannel(now, botSessions), null))
-            Long -> listOf(Computer(mac, macChannel(now, longSessions), null), Computer(box, boxChannel(now), null))
-            Empty -> listOf(Computer(mac, emptyChannel(), null))
+            Full -> listOf(DemoComputer(mac, macChannel(now), null), DemoComputer(box, boxChannel(now), null))
+            One -> listOf(DemoComputer(mac, macChannel(now) { it.id == "g-command" || !it.asks }, null))
+            Bots -> listOf(DemoComputer(mac, macChannel(now, botSessions), null))
+            Long -> listOf(DemoComputer(mac, macChannel(now, longSessions), null), DemoComputer(box, boxChannel(now), null))
+            Empty -> listOf(DemoComputer(mac, emptyChannel(), null))
             None -> emptyList()
-            Away -> listOf(Computer(mac, macChannel(now), null), Computer(box, boxChannel(now), HostLinkVisual.Offline))
-            AllAway -> listOf(Computer(mac, macChannel(now), HostLinkVisual.Offline))
-            Connecting -> listOf(Computer(mac, FixtureChannel(fallback = { _, _ -> awaitCancellation() }), HostLinkVisual.Connecting))
+            Away -> listOf(DemoComputer(mac, macChannel(now), null), DemoComputer(box, boxChannel(now), HostLinkVisual.Offline))
+            AllAway -> listOf(DemoComputer(mac, macChannel(now), HostLinkVisual.Offline))
+            Connecting -> listOf(DemoComputer(mac, FixtureChannel(fallback = { _, _ -> awaitCancellation() }), HostLinkVisual.Connecting))
             Error -> listOf(
-                Computer(
+                DemoComputer(
                     mac,
                     FixtureChannel(fallback = { _, _ -> throw HostRpcException("internal", "The list could not be read") }),
                     null,
                 ),
             )
-            Old -> listOf(Computer(mac, oldChannel(now), null))
-            Outdated -> listOf(Computer(mac, macChannel(now), HostLinkVisual.Failed))
+            Old -> listOf(DemoComputer(mac, oldChannel(now), null))
+            Outdated -> listOf(DemoComputer(mac, macChannel(now), HostLinkVisual.Failed))
+            Live -> listOf(DemoComputer(mac, liveChannel(now), null), DemoComputer(box, boxChannel(now), null))
+            Quiet -> listOf(DemoComputer(mac, quietChannel(now), null), DemoComputer(box, boxChannel(now), HostLinkVisual.Offline))
+            Reconnecting -> listOf(
+                DemoComputer(mac, macChannel(now), HostLinkVisual.Reconnecting),
+                DemoComputer(box, boxChannel(now), HostLinkVisual.Failed),
+            )
         }
     }
-
-    companion object {
-        fun of(name: String?): HomeDemo? = entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
-    }
 }
+
+/** The computers of the state called [name], or null when there is none of that name. */
+internal fun homeDemo(name: String?): List<DemoComputer>? =
+    HomeDemo.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }?.computers(System.currentTimeMillis().toDouble())
 
 private fun known(seed: Int, name: String, system: String) = KnownHost(
     name = name,
@@ -107,7 +128,7 @@ private const val API = "/Users/me/Dev/notes-api"
 /** A session that waits, runs, failed or ended [minutes] ago. */
 private class DemoSession(
     val id: String,
-    val title: String,
+    val title: String?,
     val project: String? = TRACKER,
     val agent: String = "claude-code",
     val minutes: Double,
@@ -286,6 +307,104 @@ private fun macChannel(now: Double, sessions: List<DemoSession> = macSessions, k
         .respond("bots.list", bots(now))
 }
 
+private const val DAY = 86_400_000.0
+
+private val liveSessions = macSessions + listOf(
+    DemoSession("g-tests", "Run the midnight cases", agent = "codex", minutes = 2.0, running = true, parent = "g-ready"),
+    DemoSession("g-untitled", null, minutes = 15.0),
+    DemoSession(
+        "g-wordy",
+        "Rewrite the settings screen so that every switch, picker and note of it fits on the smallest phone",
+        WEB,
+        minutes = 18.0,
+    ),
+)
+
+/** Keeps what is done to its sessions and Bots, each change after a moment as over a slow connection. */
+private fun liveChannel(now: Double): FixtureChannel {
+    val channel = macChannel(now, liveSessions)
+    val sessions = LinkedHashMap(liveSessions.associate { it.id to it.summary(now) })
+    val views = LinkedHashMap(
+        bots(now, unused = true).getValue("bots").jsonArray.associate { it.jsonObject.getValue("id").jsonPrimitive.content to it },
+    )
+
+    fun JsonObject.id() = getValue("sessionId").jsonPrimitive.content
+    fun JsonObject.on(key: String) = (this[key] as? JsonPrimitive)?.booleanOrNull != false
+    fun tree(id: String): List<String> =
+        listOf(id) + sessions.filter { (it.value["parentId"] as? JsonPrimitive)?.contentOrNull == id }.keys.flatMap(::tree)
+
+    fun change(id: String, vararg fields: Pair<String, JsonElement>) = synchronized(sessions) {
+        sessions[id]?.let { sessions[id] = JsonObject(it + fields) }
+    }
+
+    fun act(method: String, change: (JsonObject) -> Unit) = channel.handle(method) { params ->
+        delay(700)
+        synchronized(sessions) { change(params) }
+        JsonNull
+    }
+    channel.handle("sessions.list") { synchronized(sessions) { JsonArray(sessions.values.toList()) } }
+    act("sessions.archive") { params ->
+        val id = params.id()
+        val at = JsonPrimitive(System.currentTimeMillis().toDouble())
+        if (params.on("subSessions")) {
+            tree(id).forEach { change(it, "archivedAt" to at, "status" to JsonPrimitive("closed")) }
+        } else {
+            tree(id).drop(1).forEach { change(it, "parentId" to JsonNull) }
+            change(id, "archivedAt" to at)
+        }
+    }
+    act("sessions.unarchive") { params -> tree(params.id()).forEach { change(it, "archivedAt" to JsonNull) } }
+    act("sessions.pin") { params ->
+        val at = JsonPrimitive(System.currentTimeMillis().toDouble())
+        change(params.id(), "pinnedAt" to if (params.on("pinned")) at else JsonNull)
+    }
+    act("sessions.markUnread") { params ->
+        change(params.id(), "attention" to JsonPrimitive(if (params.on("unread")) "unread" else "none"))
+    }
+    act("sessions.rename") { params -> change(params.id(), "title" to (params["title"] ?: JsonNull)) }
+    act("sessions.delete") { params -> tree(params.id()).forEach(sessions::remove) }
+    channel.handle("bots.list") { synchronized(sessions) { JsonObject(bots(now) + ("bots" to JsonArray(views.values.toList()))) } }
+    act("bots.delete") { params -> views.remove(params.getValue("botId").jsonPrimitive.content) }
+    channel.handle("bots.dismissIdle") { params ->
+        val ids = params.getValue("botIds").jsonArray.map { it.jsonPrimitive.content }
+        val at = JsonPrimitive(System.currentTimeMillis().toDouble())
+        synchronized(sessions) { for (id in ids) views[id]?.let { views[id] = JsonObject(it.jsonObject + ("idleDismissedAt" to at)) } }
+        buildJsonObject { put("dismissed", ids.size) }
+    }
+    return channel
+}
+
+private fun quietChannel(now: Double): FixtureChannel = macChannel(now) { !it.asks }
+    .fail("sessions.archive", "internal", "The disk is full")
+    .fail("sessions.search", "unknown_method")
+    .fail("bots.delete", "internal", "The disk is full")
+    .respond("bots.list", bots(now, unused = true))
+    .respond("tasks.list", JsonArray(emptyList()))
+    .respond(
+        "agentInbox.list",
+        buildJsonObject {
+            putJsonArray("items") {
+                note("n-report", "g-ready", "The --json flag is ready for review", now - 240_000)
+                note("n-nightly", "g-failed", "Two dependencies have a new major version", now - 2_400_000)
+            }
+        },
+    )
+
+private fun JsonArrayBuilder.note(id: String, session: String, title: String, at: Double) = addJsonObject {
+    put("id", id)
+    put("sessionId", session)
+    put("projectPath", TRACKER)
+    put("agentId", "claude-code")
+    put("agentName", "Claude Code")
+    put("kind", "report")
+    put("renderKind", "report")
+    put("title", title)
+    put("createdAt", at)
+    put("updatedAt", at)
+    put("unread", true)
+    put("status", "open")
+}
+
 private fun boxChannel(now: Double) = FixtureChannel.demoLinux(nowMs = now).sessions(boxSessions, now).projects(boxProjects, now)
 
 private fun emptyChannel() = FixtureChannel.demo().sessions(emptyList(), 0.0).projects(emptyList(), 0.0)
@@ -382,13 +501,14 @@ private fun task(now: Double): JsonObject = buildJsonObject {
     put("updatedAt", now - 480_000)
 }
 
-private fun bots(now: Double): JsonObject = buildJsonObject {
+private fun bots(now: Double, unused: Boolean = false): JsonObject = buildJsonObject {
     putJsonArray("bots") {
         bot(0, "b-dev", "Dev", "architect", "fox", "running", now, active = 2)
         bot(1, "b-argus", "Argus", "owl", "indigo", "idle", now, unread = true)
         bot(2, "b-atlas", "Atlas", "sentinel", "cyan", "idle", now, chats = true)
         bot(3, "b-nova", "Nova", "spark", "amber", "needs_you", now, needs = 1)
         bot(4, "b-ops", "Ops", "anvil", "slate", "paused", now, paused = true)
+        if (unused) bot(5, "b-scout", "Scout", "owl", "slate", "idle", now, usedAt = now - 50 * DAY)
     }
     putJsonArray("requests") {
         request("q-ship", "b-dev", "Ship the 0.0.11 build", "running", now)
@@ -410,6 +530,7 @@ private fun JsonArrayBuilder.bot(
     unread: Boolean = false,
     paused: Boolean = false,
     chats: Boolean = false,
+    usedAt: Double = now - 60_000,
 ) = addJsonObject {
     put("id", id)
     put("name", name)
@@ -426,9 +547,9 @@ private fun JsonArrayBuilder.bot(
     put("unread", unread)
     put("activeCount", active)
     put("needsYouCount", needs)
-    put("createdAt", now - (900 - 100 * order) * 3_600_000.0)
-    put("updatedAt", now - 60_000)
-    put("lastActivityAt", now - 60_000)
+    put("createdAt", minOf(now - (900 - 100 * order) * 3_600_000.0, usedAt))
+    put("updatedAt", usedAt)
+    put("lastActivityAt", usedAt)
     if (chats) {
         putJsonArray("chats") {
             chat("main", "Main", now)

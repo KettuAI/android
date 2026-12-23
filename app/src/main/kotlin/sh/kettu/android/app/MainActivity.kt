@@ -163,7 +163,7 @@ class MainActivity : AppCompatActivity() {
         if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent?.getBooleanExtra("kettu_demo", false) == true) {
             appModel.loadDemoHostIfEmpty(
                 bench = intent.getBooleanExtra("kettu_bench", false),
-                home = if (BuildConfig.DEBUG) HomeDemo.of(intent.getStringExtra("kettu_demo_home")) else null,
+                home = homeDemo(intent.getStringExtra("kettu_demo_home")),
             )
         }
     }

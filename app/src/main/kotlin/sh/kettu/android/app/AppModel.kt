@@ -987,7 +987,7 @@ class AppModel(val context: Context) {
     }
 
     /** Loads offline demo host(s) in debug/benchmark builds without touching real paired hosts. */
-    internal fun loadDemoHostIfEmpty(bench: Boolean = false, home: HomeDemo? = null) {
+    internal fun loadDemoHostIfEmpty(bench: Boolean = false, home: List<DemoComputer>? = null) {
         if (hostModels.isNotEmpty()) return
         if (home != null) return loadHomeDemo(home)
         val nowMs = System.currentTimeMillis().toDouble()
@@ -1033,8 +1033,8 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun loadHomeDemo(home: HomeDemo) {
-        for (computer in home.computers(System.currentTimeMillis().toDouble())) {
+    private fun loadHomeDemo(home: List<DemoComputer>) {
+        for (computer in home) {
             val model = HostModel(computer.known, computer.channel, null, this, drafts = drafts)
             demoHostIds += model.id
             hostModels[model.id] = model
