@@ -60,6 +60,7 @@ import sh.kettu.android.ui.common.ActionKind
 import sh.kettu.android.ui.common.ActionSize
 import sh.kettu.android.ui.common.Motion
 import sh.kettu.android.ui.common.PopAnchor
+import sh.kettu.android.ui.common.liftedForMenu
 import sh.kettu.android.ui.common.PopButton
 import sh.kettu.android.ui.common.PopItem
 import sh.kettu.android.ui.common.ProjectIconMark
@@ -103,13 +104,15 @@ private fun Modifier.homeHeld(
     hint: String? = null,
     menu: (() -> List<PopItem>)? = null,
     drag: HomeDrag? = null,
+    /** Given by a row with more over it than this holds, which then carries [liftedForMenu] itself. */
+    row: PopAnchor? = null,
     onTap: () -> Unit,
 ): Modifier {
     val haptics = rememberKettuHaptics()
-    val spot = remember { PopAnchor() }
+    val spot = row ?: remember { PopAnchor() }
     val tap = { if (actions.swiped != null) actions.swiped = null else onTap() }
-    val hold = { if (menu != null) actions.showMenu(spot.rect()) { menu() } }
-    val anchored = popAnchor(spot)
+    val hold = { if (menu != null) actions.showMenu(spot) { menu() } }
+    val anchored = popAnchor(spot).then(if (row == null && menu != null) Modifier.liftedForMenu(spot) else Modifier)
     if (drag == null) {
         return anchored.combinedClickable(
             interactionSource = press,
@@ -229,9 +232,10 @@ internal fun HomeBotRow(
         trailing = emptyList(),
         modifier = modifier,
     ) {
-        Box {
+        val spot = remember { PopAnchor() }
+        Box(Modifier.liftedForMenu(spot)) {
             HomeRowFrame(
-                Modifier.homeHeld(actions, press, menu = { actions.botMenu(item) }, drag = drag) {
+                Modifier.homeHeld(actions, press, menu = { actions.botMenu(item) }, drag = drag, row = spot) {
                     actions.openBot(item.host.id, bot)
                 },
                 height = HomeSize.Bot,

@@ -64,6 +64,11 @@ object PopSpec {
     val TileHeight = 56.dp
     val TileMinWidth = 72.dp
     val Gap = 6.dp
+
+    /** The card of a row held for its menu. */
+    val HeldSide = 16.dp
+    val HeldRadius = 14.dp
+    val HeldGap = 16.dp
 }
 
 object BarSpec {

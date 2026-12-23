@@ -26,6 +26,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -121,6 +133,13 @@ class PopAnchor {
     internal var level by mutableStateOf(emptyList<Int>())
     internal var coordinates: LayoutCoordinates? = null
 
+    /** The row held for this menu, which stands over the darkened page while it is open. */
+    internal var row by mutableStateOf<PopAnchor?>(null)
+
+    /** Set while this row is the one held; [copy] is then what it draws. */
+    internal var lifted by mutableStateOf(false)
+    internal var copy by mutableStateOf<GraphicsLayer?>(null)
+
     /** Where what carries [popAnchor] is in the window now. */
     internal fun rect(): Rect? = coordinates?.takeIf { it.isAttached }?.let { Rect(it.positionInRoot(), it.size.toSize()) }
 
@@ -137,6 +156,20 @@ class PopAnchor {
         open = true
     }
 
+    /** Opens at [held], which carries [liftedForMenu]. */
+    fun showHeld(held: PopAnchor) {
+        val at = held.rect() ?: return
+        row?.lifted = false
+        held.lifted = true
+        row = held
+        show(at)
+    }
+
+    internal fun gone() {
+        row?.lifted = false
+        row = null
+    }
+
     fun close() {
         open = false
     }
@@ -149,6 +182,21 @@ fun rememberPopAnchor(): PopAnchor = remember { PopAnchor() }
 
 fun Modifier.popAnchor(anchor: PopAnchor): Modifier = onGloballyPositioned { anchor.coordinates = it }
 
+/** Lets a row stand over the darkened page, while its menu is open. */
+fun Modifier.liftedForMenu(anchor: PopAnchor): Modifier = drawWithCache {
+    if (!anchor.lifted) {
+        onDrawWithContent { drawContent() }
+    } else {
+        val copy = obtainGraphicsLayer()
+        anchor.copy = copy
+        onDrawWithContent {
+            val row = this
+            copy.record { row.drawContent() }
+            drawLayer(copy)
+        }
+    }
+}
+
 /** The menu of [anchor], drawn over the window while it is open. */
 @Composable
 fun PopMenu(anchor: PopAnchor, items: @Composable () -> List<PopItem>) {
@@ -160,6 +208,7 @@ fun PopMenu(anchor: PopAnchor, items: @Composable () -> List<PopItem>) {
             progress.animateTo(1f, Motion.popOpen())
         } else if (shown) {
             progress.animateTo(0f, Motion.popClose())
+            anchor.gone()
             shown = false
         }
     }
@@ -177,24 +226,31 @@ fun PopMenu(anchor: PopAnchor, items: @Composable () -> List<PopItem>) {
 private fun PopStage(anchor: PopAnchor, progress: () -> Float, card: @Composable () -> Unit) {
     val overlays = LocalKettuOverlays.current
     val closeLabel = KettuStrings.t("Close menu")
+    val shade = if (Palette.colors.isDark) 0.44f else 0.2f
     Box(
         Modifier
             .fillMaxSize()
+            .drawBehind { if (anchor.row != null) drawRect(Color.Black.copy(alpha = shade * progress().coerceIn(0f, 1f))) }
             .pointerInput(anchor) { detectTapGestures(onPress = { anchor.close() }) }
             .semantics {
                 contentDescription = closeLabel
                 onClick { anchor.close(); true }
             },
     )
+    anchor.row?.let { HeldRow(it, anchor.bounds.translate(-(overlays?.origin ?: Offset.Zero)), progress) }
     Layout(content = card, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
-        val origin = overlays?.origin ?: androidx.compose.ui.geometry.Offset.Zero
-        val button = anchor.bounds.translate(-origin.x, -origin.y)
+        val origin = overlays?.origin ?: Offset.Zero
+        val held = anchor.row != null
+        val button = anchor.bounds.translate(-origin.x, -origin.y).let {
+            // The held row's card is narrower than the row, and its menu starts where the card does.
+            if (held) it.copy(left = it.left + (PopSpec.HeldSide + 8.dp).toPx(), right = it.right - PopSpec.HeldSide.toPx()) else it
+        }
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val up = button.center.y > height / 2f
         // A whole row's menu opens under its value, at the row's end.
-        val trailing = button.center.x > width / 2f || button.width > 280.dp.toPx()
-        val gap = PopSpec.Gap.toPx()
+        val trailing = !held && (button.center.x > width / 2f || button.width > 280.dp.toPx())
+        val gap = (if (held) PopSpec.HeldGap else PopSpec.Gap).toPx()
         val room = max(160.dp.toPx(), (if (up) button.top else height - button.bottom) - gap - 56.dp.toPx())
         val placeable = measurables.first().measure(
             Constraints(maxWidth = max(0, width - 20.dp.roundToPx()), maxHeight = room.roundToInt().coerceAtMost(height)),
@@ -221,6 +277,34 @@ private fun PopStage(anchor: PopAnchor, progress: () -> Float, card: @Composable
             }
         }
     }
+}
+
+/** The row held for the menu, on a card of its own. */
+@Composable
+private fun HeldRow(row: PopAnchor, at: Rect, progress: () -> Float) {
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(PopSpec.HeldRadius)
+    val side = PopSpec.HeldSide
+    val density = LocalDensity.current
+    val size = with(density) { DpSize((at.width.toDp() - side * 2).coerceAtLeast(0.dp), at.height.toDp()) }
+    Box(
+        Modifier
+            .offset { IntOffset((at.left + side.toPx()).roundToInt(), at.top.roundToInt()) }
+            .size(size)
+            .graphicsLayer { alpha = progress().coerceIn(0f, 1f) }
+            .softShadow(shape, Color.Black.copy(alpha = if (colors.isDark) 0.4f else 0.14f), radius = 20.dp, y = 6.dp)
+            .clip(shape)
+            .background(if (colors.isDark) colors.raised else colors.card)
+            .drawBehind {
+                // The words keep their distance to the card's edge.
+                val copy = row.copy?.takeIf { !it.isReleased && row.lifted } ?: return@drawBehind
+                val fit = (this.size.width - 8.dp.toPx() + 2 * (side.toPx() - 8.dp.toPx())) / at.width
+                withTransform({
+                    translate((this@drawBehind.size.width - at.width * fit) / 2f, this@drawBehind.size.height * (1f - fit) / 2f)
+                    scale(fit, fit, Offset.Zero)
+                }) { drawLayer(copy) }
+            },
+    )
 }
 
 @Composable

@@ -11,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -67,10 +66,10 @@ internal class HomeActions(
     /** The row whose buttons a swipe has shown. */
     var swiped by mutableStateOf<String?>(null)
 
-    fun showMenu(at: Rect?, items: @Composable () -> List<PopItem>) {
+    fun showMenu(row: PopAnchor, items: @Composable () -> List<PopItem>) {
         swiped = null
         menuItems = items
-        menu.show(at ?: return)
+        menu.showHeld(row)
     }
 
     fun open(route: AppRoute) = navigate()(route)
