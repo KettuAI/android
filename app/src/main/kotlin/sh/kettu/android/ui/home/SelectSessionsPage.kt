@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.BarSpec
 import androidx.compose.ui.graphics.Brush
@@ -77,6 +80,34 @@ private fun selectable(hosts: List<Pair<HostModel, HostUiState>>, shownBotIds: S
         if (projects.isEmpty()) null else SelectGroup(host, state, named + loose)
     }
 
+/**
+ * A bar whose buttons are as wide as their words. The title stands in the middle of the bar, or as
+ * near to it as the buttons let it.
+ */
+@Composable
+private fun TitleBetween(
+    modifier: Modifier,
+    leading: @Composable () -> Unit,
+    title: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+) = Layout(listOf(leading, title, trailing), modifier) { (lead, name, trail), constraints ->
+    val gap = 8.dp.roundToPx()
+    val width = constraints.maxWidth
+    val loose = Constraints(maxWidth = width)
+    val start = lead.first().measure(loose)
+    val end = trail.first().measure(loose)
+    val room = (width - start.width - end.width - gap * 2).coerceAtLeast(0)
+    val middle = name.first().measure(Constraints(maxWidth = room))
+    val height = maxOf(52.dp.roundToPx(), start.height, middle.height, end.height)
+    layout(width, height) {
+        val first = start.width + gap
+        val last = (width - end.width - gap - middle.width).coerceAtLeast(first)
+        start.placeRelative(0, (height - start.height) / 2)
+        middle.placeRelative(((width - middle.width) / 2).coerceIn(first, last), (height - middle.height) / 2)
+        end.placeRelative(width - end.width, (height - end.height) / 2)
+    }
+}
+
 /** Home's sessions with a circle before each, to pin, mark, archive or delete many at once. */
 @Composable
 internal fun SelectSessionsPage(
@@ -111,21 +142,21 @@ internal fun SelectSessionsPage(
             .clickable(remember { MutableInteractionSource() }, null, enabled = false) {}
             .statusBarsPadding(),
     ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(108.dp)) { GlassButton(KettuIcon.Close, KettuStrings.t("Close"), onClick = onClose) }
-            Text(
-                if (picked.isEmpty()) KettuStrings.t("Select sessions") else KettuStrings.tf("%lld selected", picked.size),
-                Modifier.weight(1f).semantics { heading() },
-                style = KettuType.navTitle,
-                color = colors.ink,
-                maxLines = 1,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-            val whole = all.isNotEmpty() && picked.size == all.size
-            Box(Modifier.width(108.dp), Alignment.CenterEnd) {
+        val whole = all.isNotEmpty() && picked.size == all.size
+        TitleBetween(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            leading = { GlassButton(KettuIcon.Close, KettuStrings.t("Close"), onClick = onClose) },
+            title = {
+                Text(
+                    if (picked.isEmpty()) KettuStrings.t("Select sessions") else KettuStrings.tf("%lld selected", picked.size),
+                    Modifier.semantics { heading() },
+                    style = KettuType.navTitle,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            trailing = {
                 Text(
                     KettuStrings.t(if (whole) "Select none" else "Select all"),
                     Modifier
@@ -140,8 +171,8 @@ internal fun SelectSessionsPage(
                     color = colors.ink,
                     maxLines = 1,
                 )
-            }
-        }
+            },
+        )
         Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bar + 24.dp)) {
             groups.forEach { group ->
