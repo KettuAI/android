@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalContext
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.currentCompositionLocalContext
@@ -101,7 +102,12 @@ fun KettuOverlayHost(modifier: Modifier = Modifier, content: @Composable () -> U
     }
 }
 
-/** Draws [content] over the window's pages while this is in the tree. */
+/**
+ * Draws [content] over the window's pages while this is in the tree. The host is told of every
+ * change here: a composable lambda alone does not reliably wake a reader elsewhere in the tree, and
+ * a drawer then missed that it was closed.
+ */
+@NonSkippableComposable
 @Composable
 internal fun OverlayPortal(content: @Composable () -> Unit) {
     val overlays = LocalKettuOverlays.current ?: return
@@ -109,7 +115,7 @@ internal fun OverlayPortal(content: @Composable () -> Unit) {
     val locals = currentCompositionLocalContext
     SideEffect {
         entry.locals = locals
-        entry.content = content
+        entry.content = { content() }
     }
     DisposableEffect(overlays) {
         overlays.entries += entry

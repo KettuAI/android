@@ -2,9 +2,11 @@ package sh.kettu.android.ui.main
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Dp
@@ -146,7 +148,10 @@ fun ComputerDot(
                 .background(colors.limitWarn),
         )
     } else {
-        ConnectionStatusDot(state = hostState.effectiveLinkVisual(), size = size, modifier = modifier)
+        // The dot draws its pulse outside its place, so its edge lines up with the text around it.
+        Box(modifier.size(size), Alignment.Center) {
+            ConnectionStatusDot(state = hostState.effectiveLinkVisual(), size = size, modifier = Modifier.requiredSize(size + 6.dp))
+        }
     }
 }
 
