@@ -314,15 +314,6 @@ fun SessionScreen(
     BackHandler(enabled = sessionState.replyInsteadMode) { sessionModel.setReplyInstead(false) }
     BackHandler(enabled = sessionState.findOpen) { sessionModel.toggleFind(false) }
 
-    // 监听主机动作报错并统一弹出 Toast
-    LaunchedEffect(hostState.actionError) {
-        val err = hostState.actionError
-        if (!err.isNullOrBlank()) {
-            app.showToast(err)
-            host.clearActionError()
-        }
-    }
-
     val summary = sessionState.summary ?: host.sessionSummary(sessionRef.sessionId)
     val view = sessionState.sessionView
     LaunchedEffect(view?.id, summary?.id) {
