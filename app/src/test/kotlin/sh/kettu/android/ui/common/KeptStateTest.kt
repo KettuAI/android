@@ -48,12 +48,17 @@ class KeptStateTest {
     private lateinit var typed: MutableState<String>
     private lateinit var title: MutableState<String>
     private lateinit var cursor: MutableState<Boolean>
+    private lateinit var asked: MutableState<String?>
+    private var note by mutableStateOf<String?>(null)
+    private var leaving: String? = null
     private val closed = mutableListOf<String>()
 
     @Composable
     private fun Page(page: String) = KeptPage(page) {
         typed = rememberKeptState("query") { "" }
         cursor = rememberKeptFocus("query")
+        asked = rememberKeptLive("asked") { null }
+        leaving = rememberLast(note)
         rememberKept("work", forget = { closed += it }) { page }
         KeptPart("rename", open = renaming) {
             if (renaming) title = rememberKeptState("title") { "Old title" }
@@ -203,5 +208,30 @@ class KeptStateTest {
         assertEquals(long, note.read(written))
         assertEquals("short", note.read(note.write("short")))
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a question outlives the layout and not the process`() {
+        window { settle ->
+            asked.value = "Delete?"
+            wide = true
+            settle()
+            assertEquals("Delete?", asked.value)
+        }
+        pages = KeptPages().apply { restore(pages.save()) }
+        window { assertEquals(null, asked.value) }
+    }
+
+    @Test
+    fun `what is gone is still there to leave with`() = window { settle ->
+        note = "Archived"
+        settle()
+        assertEquals("Archived", leaving)
+        note = null
+        settle()
+        assertEquals("Archived", leaving)
+        note = "Restored"
+        settle()
+        assertEquals("Restored", leaving)
     }
 }

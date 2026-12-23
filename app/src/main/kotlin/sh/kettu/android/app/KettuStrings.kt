@@ -11649,6 +11649,7 @@ object KettuStrings {
         m["The computer isn't connected. Try again once it's back."] = "电脑没有连上，连上后再试。"
         m["The computer no longer has %@. Add it again to send it."] = "电脑上已经没有 %@ 了，重新添加后再发送。"
         m["The computer sent an answer this iPhone can't read. Updating Kettu on both may fix it."] = "电脑发来的回应这台 iPhone 无法读取，把两边的 Kettu 都更新后也许能解决。"
+        m["The computer sent an answer this phone can't read. Updating Kettu on both may fix it."] = "电脑发来的回应这台手机无法读取，把两边的 Kettu 都更新后也许能解决。"
         m["The computer was cut off while background work ran; Kettu asked this work to check it and continue"] = "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做"
         m["The computer was cut off; Kettu asked this work to continue from where it stopped"] = "电脑断开过，Kettu 让它从断开的地方接着做"
         m["The conflicts are resolved. Continue it from the terminal."] = "冲突已经解决，请在终端里继续。"

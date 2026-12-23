@@ -184,7 +184,7 @@ fun SearchField(
             name = "search",
             value = text,
             onValueChange = onText,
-            modifier = field.weight(1f).semantics { contentDescription = prompt },
+            modifier = field.weight(1f).focusRequester(typing).semantics { contentDescription = prompt },
             textStyle = KettuType.body.copy(color = colors.ink),
             singleLine = true,
             cursorBrush = SolidColor(colors.control),
@@ -202,7 +202,6 @@ fun SearchField(
             },
         )
         if (text.isNotEmpty()) {
-            val clear = KettuStrings.t("Clear")
             Box(
                 Modifier.size(width = 28.dp, height = 38.dp).clearsField(typing) { onText("") },
                 Alignment.CenterEnd,

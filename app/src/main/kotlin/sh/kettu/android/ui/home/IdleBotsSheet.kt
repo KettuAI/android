@@ -15,9 +15,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +28,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -42,7 +40,12 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DrawerBar
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuDrawer
+import sh.kettu.android.ui.common.LastTouch
 import sh.kettu.android.ui.common.LocalPutAway
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.kit.model.Routine
 
@@ -65,9 +68,15 @@ internal fun idleBots(
 /** The Bots nobody has used for a month: delete some, or keep them all. */
 @Composable
 internal fun IdleBotsCleanupSheet(items: List<HomeBotItem>, onDismiss: () -> Unit) {
-    var working by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    KettuDrawer(visible = true, onClose = { if (!working) onDismiss() }, title = KettuStrings.t("Clean up idle Bots")) {
+    var working by rememberKeptOpen("working")
+    var failure by rememberKeptLive<String?>("failed") { null }
+    val at = rememberKept("at") { LastTouch.anchor() }
+    KettuDrawer(
+        visible = true,
+        onClose = { if (!working) onDismiss() },
+        anchor = at,
+        title = KettuStrings.t("Clean up idle Bots"),
+    ) {
         IdleBots(items, working, onWorking = { working = it }, onFailure = { failure = it })
     }
     failure?.let { reason ->
@@ -92,13 +101,13 @@ private fun IdleBots(
     onFailure: (String) -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val putAway = LocalPutAway.current
     var picked by rememberKeptState("picked") { items.mapTo(HashSet()) { it.key }.toSet() }
     val chosen = items.filter { it.key in picked }
 
     /** Runs [work] with the buttons off; what it says went wrong keeps the drawer open. */
-    fun run(work: suspend () -> Throwable?) {
+    fun run(work: suspend () -> String?) {
         onWorking(true)
         scope.launch {
             val error = try {
@@ -106,7 +115,7 @@ private fun IdleBots(
             } finally {
                 onWorking(false)
             }
-            if (error != null) onFailure(error.message ?: KettuStrings.t("Couldn't clean up Bots")) else putAway()
+            if (error != null) onFailure(error) else putAway()
         }
     }
 
@@ -134,7 +143,12 @@ private fun IdleBots(
         )
         KettuCard(Modifier.fillMaxWidth(), cornerRadius = 16.dp, padding = PaddingValues(0.dp)) {
             AnswerRow(enabled = chosen.isNotEmpty() && !working, onClick = {
-                run { chosen.firstNotNullOfOrNull { it.host.deleteBot(it.bot.id, keepSessions = true).exceptionOrNull() } }
+                run {
+                    chosen.firstNotNullOfOrNull { item ->
+                        item.host.deleteBot(item.bot.id, keepSessions = true).exceptionOrNull()
+                            ?.let { item.host.words(it) ?: KettuStrings.t("Couldn't clean up Bots") }
+                    }
+                }
             }) {
                 if (working) {
                     DotMatrix(size = 14.dp, color = colors.danger, animated = true)

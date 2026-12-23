@@ -45,7 +45,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,7 +101,6 @@ import sh.kettu.android.ui.home.formatRelativeClock
 import sh.kettu.android.ui.projects.formatYearMonthHeader
 import sh.kettu.android.ui.session.SessionBackButton
 import sh.kettu.kit.model.ArchivedDateBucket
-import sh.kettu.kit.model.ArchivedDateGroup
 import sh.kettu.kit.model.ArchivedProjectFilter
 import sh.kettu.kit.model.ArchivedSessionsModel
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
@@ -193,8 +191,8 @@ fun ArchivedSessionsRedesignScreen(
     val activeSelectedIds = remember(selectedIds, visibleIds) { selectedIds.intersect(visibleIds) }
     val hasActiveFilter = projectFilter != ArchivedProjectFilter.All || agentFilter != null || searchWords.isNotEmpty()
 
-    LaunchedEffect(allArchived.isEmpty()) {
-        if (allArchived.isEmpty() && selecting) {
+    LaunchedEffect(online, allArchived.isEmpty()) {
+        if (online && allArchived.isEmpty() && selecting) {
             selecting = false
             selectedIds = emptySet()
         }
@@ -383,7 +381,7 @@ fun ArchivedSessionsRedesignScreen(
                                 singleLine = true,
                                 textStyle = KettuType.facts.copy(color = colors.ink),
                                 cursorBrush = SolidColor(colors.control),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().focusRequester(typing),
                             )
                         }
                         if (query.isNotEmpty()) {

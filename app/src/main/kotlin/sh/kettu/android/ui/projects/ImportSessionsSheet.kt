@@ -28,16 +28,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -108,11 +105,11 @@ fun ImportSessionsSheet(
     fun itemKey(agentId: String, acpSessionId: String): String = "$agentId\n$acpSessionId"
 
     LaunchedEffect(agents.map { it.id }, project.path) {
-        agents.forEach { a ->
-            if (!lists.containsKey(a.id)) lists[a.id] = ImportAgentListState(loading = true)
-        }
+        // Asked again, as after unfolding, it leaves the lists already read alone, older pages included.
+        val unread = agents.filter { lists[it.id]?.sessions.isNullOrEmpty() }
+        unread.forEach { lists[it.id] = ImportAgentListState(loading = true) }
         coroutineScope {
-            agents.map { agent ->
+            unread.map { agent ->
                 async {
                     runCatching { host.client.importableSessions(agent.id, project.path) }
                         .onSuccess { page ->
@@ -124,6 +121,8 @@ fun ImportSessionsSheet(
                             )
                         }
                         .onFailure { err ->
+                            // The layout that asked is gone; the next one asks again.
+                            if (err is CancellationException) throw err
                             lists[agent.id] = ImportAgentListState(
                                 loading = false,
                                 error = host.words(err) ?: KettuStrings.t("Could not read sessions"),

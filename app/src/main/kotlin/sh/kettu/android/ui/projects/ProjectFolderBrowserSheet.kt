@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -248,7 +246,6 @@ private fun ProjectFolderBrowserContent(
                 completion = res
                 listedDrives = null
                 loadError = null
-                if (editingPath) pickedPath = null
             }
             .onFailure { err ->
                 loadError = host.words(err) ?: KettuStrings.t("Could not read this folder")
@@ -309,6 +306,7 @@ private fun ProjectFolderBrowserContent(
         if (editingPath) {
             editingPath = false
         } else if (parentPath != null) {
+            pickedPath = null
             currentDir = parentPath
         }
     }
@@ -399,6 +397,7 @@ private fun ProjectFolderBrowserContent(
                     .clip(CircleShape)
                     .background(if (editingPath) colors.controlTint else colors.subtle)
                     .clickable(enabled = !opening) {
+                        pickedPath = null
                         editingPath = !editingPath
                         if (editingPath) {
                             typedPath = if (atDrives) "" else resolvedFolder
@@ -439,7 +438,10 @@ private fun ProjectFolderBrowserContent(
                     PlainTextField(
                         name = "path",
                         value = typedPath,
-                        onValueChange = { typedPath = it },
+                        onValueChange = {
+                            pickedPath = null
+                            typedPath = it
+                        },
                         singleLine = true,
                         textStyle = KettuType.code.copy(color = colors.ink),
                         cursorBrush = SolidColor(colors.control),
@@ -451,7 +453,10 @@ private fun ProjectFolderBrowserContent(
                         icon = KettuIcon.Close,
                         size = 13.dp,
                         tint = colors.ink3,
-                        modifier = Modifier.clickable { typedPath = "" },
+                        modifier = Modifier.clickable {
+                            pickedPath = null
+                            typedPath = ""
+                        },
                     )
                 }
             }

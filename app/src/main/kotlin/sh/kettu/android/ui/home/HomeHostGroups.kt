@@ -584,6 +584,19 @@ internal fun rememberVerticalDragReorderState(
     return state
 }
 
+/** What a touch on a row has come to before it counts as held. */
+internal enum class RowPress { Down, Tapped, GivenUp }
+
+/**
+ * A finger lifted where it came down taps the row, unless the list took the touch, as it does with
+ * the one that puts the buttons of another row away; [moved] past [slop] it scrolls or swipes.
+ */
+internal fun rowPress(pressed: Boolean, taken: Boolean, moved: Float, slop: Float): RowPress = when {
+    !pressed -> if (taken) RowPress.GivenUp else RowPress.Tapped
+    moved > slop -> RowPress.GivenUp
+    else -> RowPress.Down
+}
+
 /**
  * Visual lift & direct in-place hold-and-drag reorder container for Home project rows.
  *
@@ -656,19 +669,14 @@ internal fun Modifier.inPlaceHoldDragProject(
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            releasedBeforeLongPress = true
-                            if (!change.isConsumed) {
-                                change.consume()
-                            }
-                            break
+                        val moved = change.position - down.position
+                        when (rowPress(change.pressed, change.isConsumed, maxOf(abs(moved.x), abs(moved.y)), touchSlop)) {
+                            RowPress.Down -> continue
+                            RowPress.Tapped -> releasedBeforeLongPress = true
+                            RowPress.GivenUp -> movedBeforeLongPress = true
                         }
-                        val dx = abs(change.position.x - down.position.x)
-                        val dy = abs(change.position.y - down.position.y)
-                        if (dx > touchSlop || dy > touchSlop) {
-                            movedBeforeLongPress = true
-                            break
-                        }
+                        if (!change.pressed) change.consume()
+                        break
                     }
                 }
 

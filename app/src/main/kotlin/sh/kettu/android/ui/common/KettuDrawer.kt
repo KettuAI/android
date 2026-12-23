@@ -160,9 +160,16 @@ fun <T : Any> KettuDrawer(
     fill: Color = Color.Unspecified,
     content: @Composable (T) -> Unit,
 ) {
+    val last = rememberLast(item)
+    KettuDrawer(item != null, onClose, height, anchor, title, fill) { last?.let { content(it) } }
+}
+
+/** [item], or while there is none the last there was, for what still shows it as it leaves. */
+@Composable
+internal fun <T : Any> rememberLast(item: T?): T? {
     var last by remember { mutableStateOf(item) }
     if (item != null && last != item) last = item
-    KettuDrawer(item != null, onClose, height, anchor, title, fill) { last?.let { content(it) } }
+    return item ?: last
 }
 
 private fun PopAnchor.takeSource(): Rect {

@@ -56,12 +56,14 @@ import sh.kettu.android.ui.common.ActionSize
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.Bubble
 import sh.kettu.android.ui.common.KettuDrawer
+import sh.kettu.android.ui.common.LastTouch
 import sh.kettu.android.ui.common.LocalPutAway
 import sh.kettu.android.ui.common.PopAnchor
 import sh.kettu.android.ui.common.SessionIdCopyActions
 import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.copyResumeCommandToClipboard
 import sh.kettu.android.ui.common.copySessionIdToClipboard
+import sh.kettu.android.ui.common.rememberLast
 import sh.kettu.android.ui.projects.ProjectRpcActions
 import sh.kettu.kit.client.runningWork
 import sh.kettu.kit.model.Project
@@ -73,6 +75,8 @@ internal data class ArchiveSessionAsk(
     val host: HostModel,
     val summary: SessionSummary,
     val kids: List<SessionSummary>,
+    /** Where it hangs from in a split layout. */
+    val at: PopAnchor = LastTouch.anchor(),
 )
 
 /**
@@ -352,7 +356,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
  */
 @Composable
 internal fun ArchiveSheet(ask: ArchiveSessionAsk?, app: AppModel, onDismiss: () -> Unit) {
-    KettuDrawer(ask, onDismiss) { ArchiveSheetContent(it, app) }
+    KettuDrawer(ask, onDismiss, anchor = rememberLast(ask)?.at) { ArchiveSheetContent(it, app) }
 }
 
 @Composable

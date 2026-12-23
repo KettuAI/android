@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -42,6 +44,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
@@ -85,15 +89,54 @@ internal fun TabTopBar(
     ) {
         leading()
         YouButton(app) { onNavigate(AppRoute.You) }
-        BoxWithConstraints(Modifier.weight(1f), Alignment.CenterStart) {
-            if (home) ComputerScope(app, onNavigate, named = maxWidth >= BarSpec.NamedComputer * LocalDensity.current.fontScale)
-        }
-        if (home) {
-            UsageAndSearch(app, onNavigate)
-        } else {
-            GlassButton(KettuIcon.Search, KettuStrings.t("Search")) { onNavigate(AppRoute.Search) }
+        // Measured after the buttons at the end, so what they leave is known.
+        Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            if (home) {
+                ComputerAndUsage(
+                    Modifier.weight(1f),
+                    computer = { ComputerScope(app, onNavigate, room = computerRoom(maxWidth / LocalDensity.current.fontScale)) },
+                    usage = { UsageAndSearch(app, onNavigate) },
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+                GlassButton(KettuIcon.Search, KettuStrings.t("Search")) { onNavigate(AppRoute.Search) }
+            }
         }
         trailing()
+    }
+}
+
+/** What of itself the computer button has room for. */
+internal enum class ComputerRoom { Name, Arrow, Mark }
+
+/** [width] at the normal font size, as the button's icons and name grow with the font. */
+internal fun computerRoom(width: Dp): ComputerRoom = when {
+    width >= BarSpec.NamedComputer -> ComputerRoom.Name
+    width >= BarSpec.ArrowComputer -> ComputerRoom.Arrow
+    else -> ComputerRoom.Mark
+}
+
+/** The computer button in what the usage leaves, which gives up its number before that is less than a round button. */
+@Composable
+private fun ComputerAndUsage(
+    modifier: Modifier,
+    computer: @Composable BoxWithConstraintsScope.() -> Unit,
+    usage: @Composable () -> Unit,
+) = Layout(
+    contents = listOf({ BoxWithConstraints(contentAlignment = Alignment.CenterStart, content = computer) }, usage),
+    modifier = modifier,
+) { (first, last), constraints ->
+    val gap = 8.dp.roundToPx()
+    val end = last.first().measure(
+        Constraints(maxWidth = (constraints.maxWidth - BarSpec.GroupCell.roundToPx() - gap).coerceAtLeast(0), maxHeight = constraints.maxHeight),
+    )
+    val start = first.first().measure(
+        Constraints(maxWidth = (constraints.maxWidth - end.width - gap).coerceAtLeast(0), maxHeight = constraints.maxHeight),
+    )
+    val height = maxOf(start.height, end.height)
+    layout(constraints.maxWidth, height) {
+        start.placeRelative(0, (height - start.height) / 2)
+        end.placeRelative(constraints.maxWidth - end.width, (height - end.height) / 2)
     }
 }
 
@@ -124,6 +167,7 @@ private fun UsageAndSearch(app: AppModel, onNavigate: (AppRoute) -> Unit) {
         val percent = tightestPlanPercent(app)
         Box(
             Modifier
+                .weight(1f, fill = false)
                 .clickable(remember { MutableInteractionSource() }, null, role = Role.Button) { onNavigate(AppRoute.Usage()) }
                 .semantics {
                     contentDescription = usage
@@ -160,6 +204,20 @@ private fun tightestPlanPercent(app: AppModel): Int? {
     }
 }
 
+/** A ring and its number behind it, or the ring alone where the number has no room. */
+@Composable
+private fun RingAndNumber(gap: Dp, content: @Composable () -> Unit) = Layout(content) { (ring, number), constraints ->
+    val mark = ring.measure(Constraints())
+    val text = number.measure(Constraints())
+    val whole = mark.width + gap.roundToPx() + text.width
+    val fits = whole <= constraints.maxWidth
+    val height = if (fits) maxOf(mark.height, text.height) else mark.height
+    layout(if (fits) whole else mark.width, height) {
+        mark.placeRelative(0, (height - mark.height) / 2)
+        if (fits) text.placeRelative(whole - text.width, (height - text.height) / 2)
+    }
+}
+
 /** Amber from 70 % and red from 90 %, with its number; the usage icon while there is none. */
 @Composable
 private fun UsageRing(percent: Int?) {
@@ -170,7 +228,7 @@ private fun UsageRing(percent: Int?) {
     }
     val ink = if (percent >= 90) colors.limitBad else if (percent >= 70) colors.limitWarn else colors.limitOk
     val track = colors.ringTrack
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+    RingAndNumber(gap = 5.dp) {
         // The line runs along the ring's edge, half of it outside.
         Canvas(Modifier.padding(1.5.dp).size(15.dp)) {
             val line = 3.dp.toPx()

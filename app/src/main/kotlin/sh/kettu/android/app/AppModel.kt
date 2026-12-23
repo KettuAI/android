@@ -464,6 +464,7 @@ class AppModel(val context: Context) {
         val planDisplayMode: String,
     )
 
+    private val shownLanguage = ShownLanguage(_state.value.language)
     private val widgetSyncLock = Any()
     private var pendingWidgetSync: PendingWidgetSync? = null
     private var widgetSyncJob: Job? = null
@@ -1338,19 +1339,18 @@ class AppModel(val context: Context) {
     fun setLanguage(localeCode: String) {
         val previousLocale = _state.value.language
         if (previousLocale == localeCode && KettuStrings.currentLocale == localeCode) return
-        val displayChanged = effectiveLanguageChanged(previousLocale, localeCode)
         KettuStrings.currentLocale = localeCode
         prefs.edit().putString("language", localeCode).apply()
-        _state.update {
-            it.copy(
-                language = localeCode,
-                languageVersion = if (displayChanged) it.languageVersion + 1 else it.languageVersion,
-            )
-        }
-        if (displayChanged) {
-            notifications.ensureChannels()
-            syncWidgetsAndLiveNotifications()
-        }
+        _state.update { it.copy(language = localeCode) }
+        redrawInLanguage()
+    }
+
+    /** Draws everything anew once the language shown is another, as after the system's settings changed it. */
+    fun redrawInLanguage() {
+        if (!shownLanguage.changed(_state.value.language)) return
+        _state.update { it.copy(languageVersion = it.languageVersion + 1) }
+        notifications.ensureChannels()
+        syncWidgetsAndLiveNotifications()
     }
 
     fun setAppIcon(icon: KettuAppIcon) {
@@ -3280,13 +3280,16 @@ internal fun ExternalNavRoute.toAppRoute(
     ExternalNavRoute.Other -> AppRoute.Overview
 }
 
-/** 判断切换语言偏好后，界面实际生效的展示语言或区域标签是否发生变化。 */
-internal fun effectiveLanguageChanged(
-    previousLocale: String,
-    nextLocale: String,
-    systemLocale: Locale = Locale.getDefault(),
-): Boolean = resolveEffectiveLanguageKey(previousLocale, systemLocale) !=
-    resolveEffectiveLanguageKey(nextLocale, systemLocale)
+/** The language on screen, which follows the user's choice in Kettu and, without one, the system's. */
+internal class ShownLanguage(preference: String, system: Locale = Locale.getDefault()) {
+    private var key = resolveEffectiveLanguageKey(preference, system)
+
+    /** Whether another language is to be shown than when this was last asked. */
+    fun changed(preference: String, system: Locale = Locale.getDefault()): Boolean {
+        val next = resolveEffectiveLanguageKey(preference, system)
+        return (next != key).also { key = next }
+    }
+}
 
 /** 将语言偏好归一化为实际生效的展示语言键，避免中文系统下 system 与 zh-CN 互相误判为语言切换。 */
 private fun resolveEffectiveLanguageKey(

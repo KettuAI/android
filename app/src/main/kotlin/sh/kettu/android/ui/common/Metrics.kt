@@ -83,6 +83,7 @@ object BarSpec {
     val GroupCell = 44.dp
     val GroupIcon = 19.dp
     val NamedComputer = 100.dp
+    val ArrowComputer = 78.dp
     val TabIcon = 21.dp
     val TabBarHeight = 62.dp
     val TabBarInset = 4.dp

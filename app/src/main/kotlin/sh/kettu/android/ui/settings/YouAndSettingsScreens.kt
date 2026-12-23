@@ -5057,9 +5057,9 @@ private fun SecuritySettingsSubScreen(
                     SettingsToggleRow(
                         title = if (KettuStrings.isChinese()) "后台任务视图防截屏保护" else "Hide content in recent apps",
                         subtitle = if (KettuStrings.isChinese()) {
-                            "开启应用锁时切后台自动模糊；启用此项还将阻止系统在多任务预览与截屏中记录画面"
+                            "开启应用锁后，最近任务里就看不到内容；启用此项后，不开应用锁也看不到，并且不能截屏"
                         } else {
-                            "App lock blurs when backgrounded; turning this on also blocks system screenshots and recent-apps previews"
+                            "App lock already keeps Kettu out of recent apps. This does so without the lock, and blocks screenshots too."
                         },
                         icon = KettuIcon.EyeOff,
                         checked = secureRecents,

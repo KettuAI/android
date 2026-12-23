@@ -34,9 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
-import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.AgentMark
@@ -74,8 +71,6 @@ import sh.kettu.kit.model.BotExampleSpec
 import sh.kettu.kit.model.BotGrant
 import sh.kettu.kit.model.BotGrantLevel
 import sh.kettu.kit.model.BotLimits
-import sh.kettu.kit.model.ConfigOption
-import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.menuAgents
 
 /**

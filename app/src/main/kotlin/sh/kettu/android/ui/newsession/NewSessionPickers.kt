@@ -31,9 +31,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1461,7 +1459,7 @@ private fun PickerSearchField(
                 singleLine = true,
                 textStyle = KettuType.facts.copy(fontSize = 15.sp, color = colors.ink),
                 cursorBrush = SolidColor(colors.control),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(typing),
             )
         }
         if (query.isNotEmpty()) {

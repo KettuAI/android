@@ -624,7 +624,7 @@ internal class NewSessionPreparedSessionController(
         }
         val canRetry = canAttemptPrepare(host) && reprepareAttempts < maxReprepareAttempts
         val surfacedError = if (!canRetry && !prepareUnsupported && currentOnline && (host.remote == null || host.isOnline)) {
-            cause?.message?.takeIf { it.isNotBlank() }
+            cause?.let(host::words)
                 ?: KettuStrings.t("Could not prepare session")
         } else {
             null
@@ -693,7 +693,7 @@ internal class NewSessionPreparedSessionController(
                 }
                 if (!disposed && gen == targetGen && currentKey == key) {
                     val surfacedError = if (isRecovery && err?.isPrepareMethodUnsupported() != true) {
-                        err?.message?.takeIf { it.isNotBlank() }
+                        err?.let(host::words)
                             ?: KettuStrings.t("Could not prepare session")
                     } else {
                         null

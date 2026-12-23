@@ -8,6 +8,7 @@ import sh.kettu.android.ui.common.KeptPage
 import sh.kettu.android.ui.common.LocalKeptPages
 import sh.kettu.android.ui.common.rememberKeptPages
 import sh.kettu.android.ui.common.ProvideThreadRefs
+import sh.kettu.android.ui.common.rememberLast
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import androidx.activity.BackEventCompat
@@ -505,7 +506,8 @@ fun KettuAppRoot(
                 enter = slideInVertically { (it - room * 2) / 2 } + fadeIn(),
                 exit = slideOutVertically { (it - room * 2) / 2 } + fadeOut(),
             ) {
-                ui.toast?.let { toast ->
+                // Still drawn while it leaves, when there is none any more.
+                rememberLast(ui.toast)?.let { toast ->
                     KettuToastBar(
                         toast = toast,
                         onDismiss = { app.dismissToast() },
@@ -585,23 +587,22 @@ private fun CrashReportBannerOverlay(
 @Composable
 private fun HostActionErrorDialogHost(hosts: List<HostModel>) {
     val colors = Palette.colors
-    // 仅订阅每台主机的 (name, actionError) 切片，避免流式会话刷新触发此弹窗宿主重组
+    // 仅订阅每台主机的 actionError 切片，避免流式会话刷新触发此弹窗宿主重组
     val hostErrors = hosts.map { host ->
-        val slice by host.state.collectSliceAsState { it.name to it.actionError }
+        val slice by host.state.collectSliceAsState { it.actionError }
         host to slice
     }
     val firstActionError = remember(hostErrors) {
-        hostErrors.firstOrNull { !it.second.second.isNullOrBlank() }
+        hostErrors.firstOrNull { !it.second.isNullOrBlank() }
     }
     if (firstActionError != null) {
-        val (errHost, slice) = firstActionError
-        val (errHostName, errMessage) = slice
+        val (errHost, errMessage) = firstActionError
         AlertDialog(
             onDismissRequest = { errHost.clearActionError() },
             containerColor = colors.card,
             title = {
                 Text(
-                    text = errHostName,
+                    text = KettuStrings.t("Something went wrong"),
                     style = KettuType.navTitle,
                     color = colors.ink,
                 )

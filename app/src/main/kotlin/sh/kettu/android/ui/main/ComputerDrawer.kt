@@ -121,8 +121,7 @@ internal fun ComputerScope(
     app: AppModel,
     onNavigate: (AppRoute) -> Unit,
     modifier: Modifier = Modifier,
-    /** Off where the bar has no room for a name: the mark alone. */
-    named: Boolean = true,
+    room: ComputerRoom = ComputerRoom.Name,
 ) {
     val colors = Palette.colors
     val (hosts, filter) = app.state.collectSliceAsState { it.hosts to it.hostFilter }.value
@@ -140,26 +139,32 @@ internal fun ComputerScope(
             Modifier
                 .kettuGlass(CircleShape, shadowElevation = 4.dp)
                 .height(BarSpec.GroupCell)
-                .padding(start = 13.dp, end = 11.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                .then(if (room == ComputerRoom.Mark) Modifier.width(BarSpec.GroupCell) else Modifier.padding(start = 13.dp, end = 11.dp)),
+            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val name = listText(16f, FontWeight.Medium)
             if (host == null) {
                 KettuIconView(KettuIcon.Layers, size = 18.dp, tint = colors.ink)
-                if (named) Text(KettuStrings.t("All"), style = name, color = colors.ink, maxLines = 1)
+                if (room == ComputerRoom.Name) Text(KettuStrings.t("All"), style = name, color = colors.ink, maxLines = 1)
             } else {
                 val state by host.state.collectAsState()
-                HostSystemIcon(
-                    system = state.platform,
-                    modifier = Modifier.alpha(if (state.isAway) 0.45f else 1f),
-                    size = 16.dp,
-                    tint = colors.ink,
-                )
-                if (named) LineText(state.name, name, colors.ink, Modifier.weight(1f, fill = false))
-                ComputerDot(state, size = 7.dp)
+                Box {
+                    HostSystemIcon(
+                        system = state.platform,
+                        modifier = Modifier.alpha(if (state.isAway) 0.45f else 1f),
+                        size = 16.dp,
+                        tint = colors.ink,
+                    )
+                    // Without room beside it, the dot sits at the mark's corner.
+                    if (room == ComputerRoom.Mark) {
+                        ComputerDot(state, size = 7.dp, Modifier.align(Alignment.BottomEnd).offset(x = 5.dp, y = 3.dp))
+                    }
+                }
+                if (room == ComputerRoom.Name) LineText(state.name, name, colors.ink, Modifier.weight(1f, fill = false))
+                if (room != ComputerRoom.Mark) ComputerDot(state, size = 7.dp)
             }
-            KettuIconView(KettuIcon.UnfoldMore, size = 14.dp, tint = colors.ink3)
+            if (room != ComputerRoom.Mark) KettuIconView(KettuIcon.UnfoldMore, size = 14.dp, tint = colors.ink3)
         }
     }
     val several = hosts.size > 1
@@ -407,13 +412,11 @@ private fun ComputerRow(app: AppModel, host: HostModel, needs: Int, on: Boolean,
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 ComputerDot(state, size = 7.dp)
-                LineText(
-                    way(app, host, state),
-                    KettuType.facts,
-                    if (state.needsKettuUpdate) colors.warning else colors.ink3,
-                    Modifier.weight(1f),
-                )
-                load?.battery?.let { BatteryMark(it, full) }
+                val way = way(app, host, state)
+                ShortFirst(Modifier.weight(1f), gap = 8.dp) {
+                    LineText(way, KettuType.facts, if (state.needsKettuUpdate) colors.warning else colors.ink3)
+                    load?.battery?.let { BatteryMark(it, full) }
+                }
             }
             if (measured) Meters(load, full)
         }
@@ -440,6 +443,34 @@ private fun way(app: AppModel, host: HostModel, state: HostUiState): String {
     ).joinToString(" · ")
 }
 
+/** One or two parts of a line, the second at its end; see [shareLine] for when both don't fit. */
+@Composable
+private fun ShortFirst(modifier: Modifier, gap: Dp, content: @Composable () -> Unit) = Layout(content, modifier) { parts, constraints ->
+    val room = constraints.maxWidth - if (parts.size > 1) gap.roundToPx() else 0
+    val (first, second) = shareLine(
+        parts.first().maxIntrinsicWidth(constraints.maxHeight),
+        parts.getOrNull(1)?.maxIntrinsicWidth(constraints.maxHeight) ?: 0,
+        room,
+    )
+    val placed = parts.zip(listOf(first, second)) { part, width -> part.measure(Constraints(maxWidth = width)) }
+    val height = placed.maxOf { it.height }
+    layout(constraints.maxWidth, height) {
+        placed.forEachIndexed { index, part ->
+            part.placeRelative(if (index == 0) 0 else constraints.maxWidth - part.width, (height - part.height) / 2)
+        }
+    }
+}
+
+/**
+ * How wide two texts of a line are in [room]. When both don't fit, the shorter keeps all its words
+ * up to half of the line and the longer is cut, as a line on iOS shares its width.
+ */
+internal fun shareLine(first: Int, second: Int, room: Int): Pair<Int, Int> {
+    if (first + second <= room) return first to second
+    val short = minOf(first, second, room / 2)
+    return if (first <= second) short to room - short else room - short to short
+}
+
 @Composable
 private fun BatteryMark(battery: HostBattery, full: Boolean) {
     val colors = Palette.colors
@@ -459,7 +490,7 @@ private fun BatteryMark(battery: HostBattery, full: Boolean) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         KettuIconView(icon, size = 14.dp, tint = tint, contentDescription = KettuStrings.t("Battery"))
         val text = listOfNotNull(percent?.let { "$it%" }, left?.let { KettuStrings.tf("%@ left", it) }).joinToString(" · ")
-        if (text.isNotEmpty()) Text(text, style = KettuType.facts.tabular, color = tint, maxLines = 1, softWrap = false)
+        if (text.isNotEmpty()) LineText(text, KettuType.facts.tabular, tint, Modifier.weight(1f, fill = false))
     }
 }
 

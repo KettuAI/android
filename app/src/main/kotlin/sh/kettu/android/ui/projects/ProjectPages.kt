@@ -59,7 +59,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -2051,7 +2050,7 @@ private fun ProjectSearchBar(
                     singleLine = true,
                     textStyle = KettuType.facts.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.control),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(typing),
                 )
             }
             if (query.isNotEmpty()) {
