@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -52,8 +53,8 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HomeSize
 import sh.kettu.android.ui.common.HostLinkVisual
-import sh.kettu.android.ui.common.KettuButton
-import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.ActionButton
+import sh.kettu.android.ui.common.ActionSize
 import sh.kettu.kit.model.PullRequestRef
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.TaskStatus
@@ -134,7 +135,9 @@ internal fun briefTime(at: Double, nowMs: Long = System.currentTimeMillis()): St
 internal fun WaitDot(modifier: Modifier = Modifier, size: Dp = 9.dp) {
     val label = KettuStrings.t("Needs you")
     Box(modifier.width(18.dp).clearAndSetSemantics { contentDescription = label }, Alignment.Center) {
-        Box(Modifier.size(size).background(Palette.colors.attDot, CircleShape))
+        val color = Palette.colors.attDot
+        Box(Modifier.requiredSize(size * 1.75f).background(color.copy(alpha = 0.2f), CircleShape))
+        Box(Modifier.size(size).background(color, CircleShape))
     }
 }
 
@@ -321,7 +324,7 @@ internal fun HomeNotice(
         Box(Modifier.width(HomeSize.Mark), Alignment.Center) { KettuIconView(icon, size = 18.dp, tint = colors.ink2) }
         LineText(text, listText(15f, FontWeight.Medium), colors.ink2, Modifier.weight(1f))
         if (note != null) Text(note, style = KettuType.facts, color = colors.ink3, maxLines = 1, softWrap = false)
-        if (button != null) KettuButton(button, onButton, style = KettuButtonStyle.Subtle, compact = true)
+        if (button != null) ActionButton(button, onButton, size = ActionSize.Small)
     }
 }
 

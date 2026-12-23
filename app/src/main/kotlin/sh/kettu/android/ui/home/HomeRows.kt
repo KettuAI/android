@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -56,8 +55,9 @@ import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.common.DustKey
 import sh.kettu.android.ui.common.DustPart
 import sh.kettu.android.ui.common.HomeSize
-import sh.kettu.android.ui.common.KettuButton
-import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.ActionButton
+import sh.kettu.android.ui.common.ActionKind
+import sh.kettu.android.ui.common.ActionSize
 import sh.kettu.android.ui.common.Motion
 import sh.kettu.android.ui.common.PopAnchor
 import sh.kettu.android.ui.common.PopButton
@@ -279,13 +279,14 @@ internal fun HomeBotRow(
                             if (word != null) {
                                 Text(
                                     word,
+                                    Modifier.alignByBaseline(),
                                     style = listText(15f, FontWeight.SemiBold),
                                     color = if (line.state == HomeBotLine.State.Waits) colors.att else colors.ink,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
                             }
-                            LineText(line.text.lineSequence().first(), listText(15f), colors.ink2, Modifier.weight(1f))
+                            LineText(line.text.lineSequence().first(), listText(15f), colors.ink2, Modifier.weight(1f).alignByBaseline())
                             // The same words again, unseen, keep the room the button over them takes.
                             if (chats > 1) ChatsLabel(chats, 0f, Modifier.clearAndSetSemantics { }, shown = false)
                         }
@@ -310,9 +311,9 @@ private fun BoxScope.ChatsButton(count: Int, open: Boolean, away: Boolean, onTog
                 onClick = onToggle,
             )
             .dimmed(away)
-            .heightIn(min = 44.dp)
-            .padding(start = 12.dp, end = HomeSize.Edge, bottom = 11.dp),
-        contentAlignment = Alignment.BottomEnd,
+            .heightIn(min = 46.dp)
+            .padding(start = 12.dp, end = HomeSize.Edge),
+        contentAlignment = Alignment.CenterEnd,
     ) {
         ChatsLabel(count, chevronTurn(open))
     }
@@ -921,12 +922,14 @@ internal fun HomeNoComputer(onScan: () -> Unit, onOther: () -> Unit) {
                 color = colors.ink3,
                 textAlign = TextAlign.Center,
             )
-            KettuButton(
+            ActionButton(
                 KettuStrings.t("Scan the code"),
                 onScan,
-                Modifier.padding(top = 20.dp).fillMaxWidth(),
+                Modifier.padding(top = 20.dp),
+                kind = ActionKind.Primary,
+                size = ActionSize.Large,
                 icon = KettuIcon.Scan,
-                style = KettuButtonStyle.Primary,
+                fill = true,
             )
             Box(
                 Modifier.padding(top = 6.dp).heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onOther).padding(horizontal = 12.dp),

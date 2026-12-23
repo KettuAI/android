@@ -3,6 +3,11 @@ package sh.kettu.android.ui.home
 import android.os.Build
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import sh.kettu.android.ui.common.BarSpec
+import sh.kettu.android.ui.common.HomeSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -258,6 +263,8 @@ private fun HeldHead(listState: LazyListState, entries: List<Entry>, modifier: M
     }
     val key = held ?: return
     val entry = entries.firstOrNull { it.key == key } ?: return
+    val ground = Palette.colors.app
+    val line = Palette.colors.line
     Box(
         modifier
             .fillMaxWidth()
@@ -268,7 +275,14 @@ private fun HeldHead(listState: LazyListState, entries: List<Entry>, modifier: M
                 IntOffset(0, if (next != null && next.offset < height) next.offset - height else 0)
             }
             .onSizeChanged { height = it.height }
-            .background(Palette.colors.app),
+            // The ground reaches up under the bar, so nothing shows between the two.
+            .drawBehind {
+                val over = BarSpec.TopBarFeather.toPx()
+                drawRect(ground, Offset(0f, -over), Size(size.width, size.height + over))
+                val side = HomeSize.Edge.toPx()
+                val hair = 0.5.dp.toPx()
+                drawRect(line, Offset(side, size.height - hair), Size(size.width - 2 * side, hair))
+            },
     ) { entry.content() }
 }
 
