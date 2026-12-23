@@ -1,7 +1,10 @@
 package sh.kettu.android.ui.projects
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
 import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.keepsClosingTap
+import sh.kettu.android.ui.common.rememberKept
 import sh.kettu.android.ui.common.rememberKeptOpen
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
@@ -230,6 +233,12 @@ fun ProjectPageScreen(
     // Supports in-place project switching without pushing onto the nav stack.
     var activePath by rememberKeptState("project") { initialPath }
     var query by rememberKeptState("query") { "" }
+    // How many layouts draw the page now: none once another page is over it or it is closed.
+    val inFront = rememberKept("in-front") { mutableIntStateOf(0) }
+    DisposableEffect(inFront) {
+        inFront.intValue++
+        onDispose { inFront.intValue-- }
+    }
     var gitStatus by remember { mutableStateOf<GitStatus?>(null) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
     var switcherMenuOpen by rememberKeptOpen("switcher")
@@ -775,7 +784,7 @@ fun ProjectPageScreen(
             host = host,
             project = project,
             onDismiss = { archivingProjectOpen = false },
-            onArchived = onBack,
+            onArchived = { if (inFront.intValue > 0 && activePath == project.path) onBack() },
         )
     }
 

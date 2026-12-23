@@ -54,7 +54,6 @@ import sh.kettu.android.ui.common.ActionKind
 import sh.kettu.android.ui.common.ActionSize
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.Bubble
-import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuDrawer
 import sh.kettu.android.ui.common.LocalPutAway
 import sh.kettu.android.ui.common.SessionIdCopyActions
@@ -472,7 +471,10 @@ private fun kidLine(kid: SessionSummary, work: RunningWork?, nowMs: Long = Syste
     )
 }
 
-/** Confirmation dialog for archiving a project on its host (with Undo toast support). */
+/**
+ * Asks before a project is archived on its computer, which can be undone from the note after it.
+ * Answering closes it at once; what goes wrong then shows as any of the computer's errors.
+ */
 @Composable
 internal fun ArchiveProjectConfirmDialog(
     app: AppModel,
@@ -482,11 +484,8 @@ internal fun ArchiveProjectConfirmDialog(
     onArchived: () -> Unit = {},
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    var working by remember { mutableStateOf(false) }
-
     AlertDialog(
-        onDismissRequest = { if (!working) onDismiss() },
+        onDismissRequest = onDismiss,
         containerColor = colors.card,
         title = {
             Text(
@@ -506,20 +505,17 @@ internal fun ArchiveProjectConfirmDialog(
             )
         },
         dismissButton = {
-            TextButton(enabled = !working, onClick = onDismiss) {
+            TextButton(onClick = onDismiss) {
                 Text(KettuStrings.t("Cancel"), color = colors.ink2)
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !working,
                 onClick = {
-                    working = true
-                    scope.launch {
+                    onDismiss()
+                    app.launchPersistentAction {
                         ProjectRpcActions.archiveProject(host, project.path)
                             .onSuccess {
-                                working = false
-                                onDismiss()
                                 onArchived()
                                 app.showAsyncToast(
                                     message = KettuStrings.t("Project archived"),
@@ -535,18 +531,11 @@ internal fun ArchiveProjectConfirmDialog(
                                     },
                                 )
                             }
-                            .onFailure { err ->
-                                working = false
-                                host.reportActionError(err.message)
-                            }
+                            .onFailure { err -> host.reportActionError(err.message) }
                     }
                 },
             ) {
-                if (working) {
-                    DotMatrix(size = 13.dp, color = colors.danger, animated = true)
-                } else {
-                    Text(KettuStrings.t("Archive"), color = colors.danger)
-                }
+                Text(KettuStrings.t("Archive"), color = colors.danger)
             }
         },
     )
