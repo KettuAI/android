@@ -96,6 +96,13 @@ internal class HomeAsks(
     }
 }
 
+/** The one menu the rows share, and which of them it is open at. */
+@Stable
+internal class HomeRowMenu {
+    val anchor = PopAnchor()
+    var row: String? = null
+}
+
 /** What the rows of Home and of a project do, and the one menu they open at the row held. */
 @Stable
 internal class HomeActions(
@@ -103,19 +110,29 @@ internal class HomeActions(
     private val scope: CoroutineScope,
     private val context: Context,
     val asks: HomeAsks,
+    private val rowMenu: HomeRowMenu,
     private val navigate: () -> (AppRoute) -> Unit,
 ) {
-    val menu = PopAnchor()
+    val menu: PopAnchor get() = rowMenu.anchor
     var menuItems by mutableStateOf<@Composable () -> List<PopItem>>({ emptyList() })
         private set
 
     /** The row whose buttons a swipe has shown. */
     var swiped by mutableStateOf<String?>(null)
 
-    fun showMenu(row: PopAnchor, items: @Composable () -> List<PopItem>) {
+    /** Opens the menu at [row], which is called [key]. */
+    fun showMenu(key: String, row: PopAnchor, items: @Composable () -> List<PopItem>) {
         swiped = null
         menuItems = items
+        rowMenu.row = key
         menu.showHeld(row)
+    }
+
+    /** Keeps the menu open that was open at the row called [key] before this layout drew it as [row]. */
+    fun keepMenu(key: String, row: PopAnchor, items: @Composable () -> List<PopItem>) {
+        if (!menu.open || rowMenu.row != key) return
+        menuItems = items
+        menu.moveTo(row)
     }
 
     fun open(route: AppRoute) = navigate()(route)
@@ -264,7 +281,8 @@ internal fun rememberHomeActions(app: AppModel, navigate: (AppRoute) -> Unit): H
     ) { HomeAsks() }
     val hosts by app.state.collectSliceAsState { it.hosts }
     LaunchedEffect(asks, hosts) { asks.resume(hosts) }
-    return remember(app, scope, context, asks) { HomeActions(app, scope, context, asks) { latest } }
+    val menu = rememberKept("row-menu") { HomeRowMenu() }
+    return remember(app, scope, context, asks, menu) { HomeActions(app, scope, context, asks, menu) { latest } }
 }
 
 /** The menu and the questions of [actions]; put it once in the page that has the rows. */

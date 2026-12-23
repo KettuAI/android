@@ -182,12 +182,18 @@ class PopAnchor {
 
     fun toggle() = if (open) close() else show()
 
-    /** Waits for the control to come to rest in the layout it was moved to, such as in a drawer opening there. */
+    /** Takes [held] for the row whose menu is open, now that another layout draws it. */
+    internal fun moveTo(held: PopAnchor) {
+        held.lifted = true
+        row = held
+    }
+
+    /** Waits for the control, or the row held, to come to rest in the layout it was moved to, such as in a drawer opening there. */
     internal suspend fun follow() {
         var last: Rect? = null
         repeat(20) {
             delay(80)
-            val now = rect()
+            val now = (row ?: this).rect()
             if (now != null && now == last) {
                 bounds = now
                 return

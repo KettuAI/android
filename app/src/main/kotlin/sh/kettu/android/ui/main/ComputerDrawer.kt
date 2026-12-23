@@ -73,12 +73,14 @@ import sh.kettu.android.ui.common.LocalDrawerBottom
 import sh.kettu.android.ui.common.LocalDrawerPulledUp
 import sh.kettu.android.ui.common.LocalPutAway
 import sh.kettu.android.ui.common.Motion
+import sh.kettu.android.ui.common.PopAnchor
 import sh.kettu.android.ui.common.PopButton
 import sh.kettu.android.ui.common.PopItem
 import sh.kettu.android.ui.common.PopMenu
 import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.popAnchor
+import sh.kettu.android.ui.common.rememberKept
 import sh.kettu.android.ui.common.rememberKeptOpen
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.rememberPopAnchor
@@ -266,7 +268,7 @@ private fun ComputerDrawer(app: AppModel, hosts: List<HostModel>, filter: String
                     if (index > 0) {
                         Spacer(Modifier.padding(start = 48.dp).fillMaxWidth().height(0.5.dp).background(colors.line))
                     }
-                    val anchor = rememberPopAnchor()
+                    val anchor = rememberKept("computer:${host.id}") { PopAnchor() }
                     val on = several && picked == host.id
                     PressRow(
                         selected = on,

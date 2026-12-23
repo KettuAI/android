@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.IntState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -115,6 +116,8 @@ private fun Modifier.homeHeld(
     actions: HomeActions,
     press: MutableInteractionSource,
     hint: String? = null,
+    /** The row's name among those of the page, by which its menu finds it again in another layout. */
+    key: String = "",
     menu: (() -> List<PopItem>)? = null,
     drag: HomeDrag? = null,
     /** Given by a row with more over it than this holds, which then carries [liftedForMenu] itself. */
@@ -124,7 +127,8 @@ private fun Modifier.homeHeld(
     val haptics = rememberKettuHaptics()
     val spot = row ?: remember { PopAnchor() }
     val tap = { if (actions.swiped != null) actions.swiped = null else onTap() }
-    val hold = { if (menu != null) actions.showMenu(spot) { menu() } }
+    val hold = { if (menu != null) actions.showMenu(key, spot) { menu() } }
+    if (menu != null) LaunchedEffect(actions, key) { actions.keepMenu(key, spot) { menu() } }
     val anchored = popAnchor(spot).then(if (row == null && menu != null) Modifier.liftedForMenu(spot) else Modifier)
     if (drag == null) {
         return anchored.combinedClickable(
@@ -252,7 +256,7 @@ internal fun HomeBotRow(
         var row by remember { mutableStateOf<LayoutCoordinates?>(null) }
         Box(Modifier.liftedForMenu(spot).onPlaced { row = it }) {
             HomeRowFrame(
-                Modifier.homeHeld(actions, press, menu = { actions.botMenu(item) }, drag = drag, row = spot) {
+                Modifier.homeHeld(actions, press, key = "bot:${item.key}", menu = { actions.botMenu(item) }, drag = drag, row = spot) {
                     actions.openBot(item.host.id, bot)
                 },
                 height = HomeSize.Bot,
@@ -486,6 +490,7 @@ internal fun HomeProjectRow(
                 actions,
                 press,
                 hint = if (empty) null else foldHint(open),
+                key = "project:${item.id}",
                 menu = { actions.projectMenu(item) },
                 drag = drag,
             ) { if (empty) actions.openProject(item) else onToggle() },
@@ -609,6 +614,7 @@ internal fun HomeNodeRow(
                 Modifier.homeHeld(
                     actions,
                     press,
+                    key = "node:${node.stableListKey}",
                     menu = { if (session != null) actions.sessionMenu(node) else actions.taskMenu(node) },
                 ) { if (session != null) actions.openSession(host, session.id) else task?.let { actions.openTask(host, it.id) } },
                 leading = place.leading,
@@ -731,6 +737,7 @@ internal fun HomeBotWorkRow(
                 actions,
                 press,
                 hint = foldHint(open),
+                key = "work:${work.id}",
                 menu = { actions.botWorkMenu(work) },
                 onTap = onToggle,
             ),
@@ -809,6 +816,7 @@ internal fun HomePartHeader(title: String, hosts: List<Pair<HostModel, HostUiSta
                     }
                 },
                 label = label,
+                kept = "add:$title",
                 modifier = PlusRoom.size(44.dp, 36.dp),
             ) { Plus() }
         }
@@ -880,7 +888,7 @@ internal fun HomeComputerHeader(
                     }
                 },
             )
-            .homeHeld(actions, press, hint = foldHint(!folded), menu = only, onTap = onToggle)
+            .homeHeld(actions, press, hint = foldHint(!folded), key = "computer:${host.id}", menu = only, onTap = onToggle)
             .semantics { heading() },
     ) {
         val ink = if (state.isAway) colors.ink3 else colors.ink
@@ -907,6 +915,7 @@ internal fun HomeComputerHeader(
             }
             if (state.isLive) {
                 PopButton(
+                    kept = "add:${host.id}",
                     items = {
                         listOf(
                             PopItem.head(KettuStrings.tf("On %@", state.name)),
