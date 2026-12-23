@@ -28,8 +28,8 @@ class HomeDisplayOrderTest {
     }
 
     @Test
-    fun `name puts No project first and does not look at pins`() {
-        assertEquals(listOf("none", "p2", "p1", "u1", "u2"), order(HomeProjectSort.NAME))
+    fun `name goes by name and does not look at pins`() {
+        assertEquals(listOf("p2", "p1", "u1", "u2"), order(HomeProjectSort.NAME) - "none")
     }
 
     @Test

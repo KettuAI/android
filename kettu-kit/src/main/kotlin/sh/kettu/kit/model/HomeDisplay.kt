@@ -319,7 +319,7 @@ object HomeProjectSorter {
      * - [HomeProjectSort.CUSTOM] keeps the order given, with `No project` first when
      *   [keepNoProjectFirstInCustom] is true;
      * - [HomeProjectSort.RECENT] goes by the last activity alone;
-     * - [HomeProjectSort.NAME] puts `No project` first, then goes by name.
+     * - [HomeProjectSort.NAME] goes by name alone, where `No project`, which has none, comes first.
      */
     fun <T> sortProjects(
         items: List<T>,
@@ -330,16 +330,13 @@ object HomeProjectSorter {
     ): List<T> {
         if (items.size <= 1) return items
         val described = items.map { it to descriptor(it) }
-        val noProjectFirst = compareBy<Pair<T, HomeSortableProject>> { !it.second.isNoProject }
         return when (sort) {
             HomeProjectSort.CUSTOM ->
-                if (keepNoProjectFirstInCustom) described.sortedWith(noProjectFirst) else described
+                if (keepNoProjectFirstInCustom) described.sortedBy { !it.second.isNoProject } else described
             HomeProjectSort.RECENT -> described.sortedByDescending { it.second.updatedAt }
             HomeProjectSort.NAME -> {
                 val collator = createNaturalCollator(locale)
-                described.sortedWith(
-                    noProjectFirst.thenComparator { a, b -> naturalCompare(a.second.name, b.second.name, collator) },
-                )
+                described.sortedWith { a, b -> naturalCompare(a.second.name, b.second.name, collator) }
             }
         }.map { it.first }
     }

@@ -165,7 +165,7 @@ internal data class HomeProject(
 
     val displayName: String get() = project?.name ?: KettuStrings.t("No project")
 
-    /** 用于排序比较的纯文本名称（无项目返回空串，由 `isNoProject` 决定归位）。 */
+    /** The name to sort by. Without a project it is empty, which puts those sessions first. */
     val sortName: String get() = project?.name.orEmpty()
 
     /** Whether this project is pinned on its computer. */
