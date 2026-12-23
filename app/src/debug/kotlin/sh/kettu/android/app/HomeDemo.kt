@@ -376,6 +376,7 @@ private fun liveChannel(now: Double): FixtureChannel {
 
 private fun quietChannel(now: Double): FixtureChannel = macChannel(now) { !it.asks }
     .fail("sessions.archive", "internal", "The disk is full")
+    .fail("projects.archive", "internal", "The disk is full")
     .fail("sessions.search", "unknown_method")
     .fail("bots.delete", "internal", "The disk is full")
     .respond("bots.list", bots(now, unused = true))
@@ -444,35 +445,59 @@ private fun FixtureChannel.sessions(list: List<DemoSession>, now: Double): Fixtu
     }
 }
 
-private fun FixtureChannel.projects(paths: List<String>, now: Double): FixtureChannel = respond(
-    "projects.list",
-    buildJsonArray {
-        paths.forEachIndexed { index, path ->
-            addJsonObject {
-                put("path", path)
-                put("name", path.substringAfterLast('/'))
-                put("missing", false)
-                put("lastOpenedAt", now - index * 60_000)
-                put("order", index)
-                putJsonArray("repositories") {
+private fun FixtureChannel.projects(paths: List<String>, now: Double): FixtureChannel = apply {
+    val projects = LinkedHashMap(paths.mapIndexed { index, path -> path to project(index, path, now) }.toMap())
+    handle("projects.list") { synchronized(projects) { JsonArray(projects.values.toList()) } }
+    for ((method, archived) in listOf("projects.archive" to true, "projects.unarchive" to false)) {
+        handle(method) { params ->
+            delay(700)
+            val path = params.getValue("path").jsonPrimitive.content
+            val at = if (archived) JsonPrimitive(System.currentTimeMillis().toDouble()) else JsonNull
+            synchronized(projects) {
+                JsonObject(projects.getValue(path) + ("archivedAt" to at)).also { projects[path] = it }
+            }
+        }
+    }
+    respond("projects.worktreeSettings", buildJsonObject { put("branchTemplate", "{type}/{slug}") })
+    respondOk("projects.setWorktreeSettings")
+    handle("paths.complete") { params ->
+        val folder = params.getValue("path").jsonPrimitive.content.substringBeforeLast('/', "~") + "/"
+        buildJsonObject {
+            put("folder", folder)
+            putJsonArray("entries") {
+                for (name in listOf("Dev", "Documents", "Downloads")) {
                     addJsonObject {
-                        put("path", path)
-                        put("name", "root")
-                        put("source", "root")
-                        put("git", index != 1)
-                    }
-                }
-                if (path.endsWith("docs")) {
-                    putJsonObject("icon") {
-                        put("kind", "icon")
-                        put("value", "rocket")
-                        put("color", "orange")
+                        put("name", name)
+                        put("kind", "folder")
                     }
                 }
             }
         }
-    },
-)
+    }
+}
+
+private fun project(index: Int, path: String, now: Double): JsonObject = buildJsonObject {
+    put("path", path)
+    put("name", path.substringAfterLast('/'))
+    put("missing", false)
+    put("lastOpenedAt", now - index * 60_000)
+    put("order", index)
+    putJsonArray("repositories") {
+        addJsonObject {
+            put("path", path)
+            put("name", "root")
+            put("source", "root")
+            put("git", index != 1)
+        }
+    }
+    if (path.endsWith("docs")) {
+        putJsonObject("icon") {
+            put("kind", "icon")
+            put("value", "rocket")
+            put("color", "orange")
+        }
+    }
+}
 
 private fun task(now: Double): JsonObject = buildJsonObject {
     put("id", "t-export")
