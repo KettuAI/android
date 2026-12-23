@@ -151,6 +151,12 @@ class ShareActivity : AppCompatActivity() {
         secureScreen.sync()
     }
 
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        (application as KettuApplication).appModel.lock
+            .onTopChanged(onTop = isTopResumedActivity, besideAnotherApp = isInMultiWindowMode)
+    }
+
     override fun onStop() {
         secureScreen.stop()
         super.onStop()

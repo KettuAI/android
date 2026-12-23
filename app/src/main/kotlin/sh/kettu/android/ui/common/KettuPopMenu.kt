@@ -241,11 +241,9 @@ fun PopMenu(anchor: PopAnchor, items: @Composable () -> List<PopItem>) {
             shown = false
         }
     }
-    val locked = LocalAppLocked.current
-    LaunchedEffect(locked) { if (locked) anchor.close() }
     if (!shown) return
     OverlayPortal {
-        BackHandler(enabled = anchor.open) { if (anchor.level.isEmpty()) anchor.close() else anchor.level = anchor.level.dropLast(1) }
+        BackHandler(enabled = anchor.open && !LocalAppCover.current.takesInput) { if (anchor.level.isEmpty()) anchor.close() else anchor.level = anchor.level.dropLast(1) }
         PopStage(anchor, { progress.value }) { PopCard(anchor, items()) }
     }
 }

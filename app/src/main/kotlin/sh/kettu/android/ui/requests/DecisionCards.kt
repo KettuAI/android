@@ -1,5 +1,6 @@
 package sh.kettu.android.ui.requests
 import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.Dialog
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
@@ -68,7 +69,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest

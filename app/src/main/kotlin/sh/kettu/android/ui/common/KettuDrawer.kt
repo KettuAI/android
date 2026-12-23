@@ -134,9 +134,6 @@ fun KettuDrawer(
     // Still open as the page came to this layout, it waits for the control it hangs from.
     if (visible && !present && (!card || anchor.placed)) present = true
     if (!present) return
-    val locked = LocalAppLocked.current
-    val close by rememberUpdatedState(onClose)
-    LaunchedEffect(locked) { if (locked) close() }
     val ground = if (fill == Color.Unspecified) Palette.colors.desk else fill
     OverlayPortal {
         DrawerStage(
@@ -241,7 +238,7 @@ private fun DrawerStage(
         }
     }
 
-    PredictiveBackHandler(enabled = visible) { progress ->
+    PredictiveBackHandler(enabled = visible && !LocalAppCover.current.takesInput) { progress ->
         val reach = with(density) { 90.dp.toPx() }
         try {
             progress.collect { if (from == null) motion.pull = it.progress * reach }

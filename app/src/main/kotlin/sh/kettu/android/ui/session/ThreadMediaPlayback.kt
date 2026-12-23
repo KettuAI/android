@@ -1,5 +1,6 @@
 package sh.kettu.android.ui.session
 import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.Dialog
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
@@ -65,7 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers

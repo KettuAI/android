@@ -30,7 +30,7 @@ import org.junit.jupiter.api.io.TempDir
 import sh.kettu.kit.core.KettuJson
 import java.io.File
 
-private object NoNodes : AbstractApplier<Unit>(Unit) {
+internal object NoNodes : AbstractApplier<Unit>(Unit) {
     override fun insertTopDown(index: Int, instance: Unit) = Unit
     override fun insertBottomUp(index: Int, instance: Unit) = Unit
     override fun remove(index: Int, count: Int) = Unit

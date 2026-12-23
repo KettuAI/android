@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import sh.kettu.android.system.KEY_LOCK_APP
 
 /** Verifies screenshot protection window flag toggling and preference observation lifecycle. */
 class SecureScreenTest {
@@ -33,7 +34,7 @@ class SecureScreenTest {
     fun `applySecureScreen enables FLAG_SECURE and disables recents screenshots when turned on`() {
         val window = FakeSecureScreenWindow()
 
-        applySecureScreen(window, enabled = true)
+        applySecureScreen(window, SecureScreen(screenshots = true, recents = true))
 
         assertTrue(window.flagSecure)
         assertFalse(window.allowsRecentsScreenshot)
@@ -43,10 +44,10 @@ class SecureScreenTest {
     @Test
     fun `applySecureScreen clears FLAG_SECURE and allows recents screenshots when turned off`() {
         val window = FakeSecureScreenWindow()
-        applySecureScreen(window, enabled = true)
+        applySecureScreen(window, SecureScreen(screenshots = true, recents = true))
         window.actions.clear()
 
-        applySecureScreen(window, enabled = false)
+        applySecureScreen(window, SecureScreen(screenshots = false, recents = false))
 
         assertFalse(window.flagSecure)
         assertTrue(window.allowsRecentsScreenshot)
@@ -56,13 +57,14 @@ class SecureScreenTest {
     @Test
     fun `observer syncs on start, reacts to setting changes, ignores unrelated keys, and stops cleanly`() {
         var stored = true
+        var locks = false
         val window = FakeSecureScreenWindow()
         var registeredListener: ((String?) -> Unit)? = null
         var registerCount = 0
         var unregisterCount = 0
 
         val observer = SecureScreenObserver(
-            readEnabled = { stored },
+            read = { SecureScreen.of(hidden = stored, locks = locks, recentsApart = true) },
             registerListener = { listener ->
                 registerCount++
                 registeredListener = listener
@@ -72,7 +74,7 @@ class SecureScreenTest {
                 }
                 unregister
             },
-            apply = { enabled -> applySecureScreen(window, enabled) },
+            apply = { applySecureScreen(window, it) },
         )
 
         // Initial creation sync applies FLAG_SECURE before the first frame.
@@ -109,6 +111,12 @@ class SecureScreenTest {
         assertFalse(window.flagSecure)
         assertTrue(window.allowsRecentsScreenshot)
 
+        // Turning the app lock on hides the recent-apps preview and leaves screenshots alone.
+        locks = true
+        registeredListener?.invoke(KEY_LOCK_APP)
+        assertFalse(window.flagSecure)
+        assertFalse(window.allowsRecentsScreenshot)
+
         // Stopping unregisters the listener so later preference changes are ignored.
         observer.stop()
         assertEquals(1, unregisterCount)
@@ -119,5 +127,13 @@ class SecureScreenTest {
         observer.sync()
         assertTrue(window.flagSecure)
         assertFalse(window.allowsRecentsScreenshot)
+    }
+
+    @Test
+    fun `the app lock keeps Kettu out of the recent apps on every Android`() {
+        assertEquals(SecureScreen(screenshots = false, recents = true), SecureScreen.of(hidden = false, locks = true, recentsApart = true))
+        assertEquals(SecureScreen(screenshots = true, recents = true), SecureScreen.of(hidden = false, locks = true, recentsApart = false))
+        assertEquals(SecureScreen(screenshots = true, recents = true), SecureScreen.of(hidden = true, locks = false, recentsApart = true))
+        assertEquals(SecureScreen(screenshots = false, recents = false), SecureScreen.of(hidden = false, locks = false, recentsApart = true))
     }
 }

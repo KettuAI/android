@@ -1,5 +1,7 @@
 package sh.kettu.android.ui.common
 
+import android.view.View
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -23,37 +25,95 @@ import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
+import androidx.core.content.getSystemService
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import sh.kettu.android.system.AppLockCover
 import sh.kettu.android.theme.Palette
 
-// Sheets, dialogs and menus are windows of their own, above the lock cover drawn in the content,
-// so the app uses these instead of Material's: each closes once Kettu locks, as a tap outside would,
-// and applies Kettu's surface geometry, hairline borders, and drag handle by default.
+// Sheets, dialogs and menus are windows of their own, above the cover drawn over the content, so
+// the app uses these instead of Material's and Compose's: each is out of sight and out of reach
+// while something covers Kettu, and is back with what was typed and the cursor once it is gone.
+// They also apply Kettu's surface geometry, hairline borders, and drag handle by default.
 
-/** Whether Kettu is locked. */
-val LocalAppLocked = compositionLocalOf { false }
+/** What covers Kettu's screens right now. */
+val LocalAppCover = compositionLocalOf { AppLockCover.CLEAR }
+
+/** Whether the keyboard, with the words it suggests, was up when the cover came. */
+internal class CoveredKeyboard {
+    var wasUp = false
+}
+
+internal val LocalCoveredKeyboard = compositionLocalOf { CoveredKeyboard() }
 
 private val SheetTopShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 private val DialogCardShape = RoundedCornerShape(20.dp)
 private val MenuPopoverShape = RoundedCornerShape(18.dp)
 
+/**
+ * Whether a window [wanted] now is there: one asked for under a cover waits until the cover is
+ * gone, and one that was open before the cover stays, hidden by [HideWithCover].
+ */
 @Composable
-private fun DismissWhenLocked(onDismissRequest: () -> Unit) {
-    val dismiss by rememberUpdatedState(onDismissRequest)
-    LaunchedEffect(Unit) { dismiss() }
+internal fun rememberWindowOpen(wanted: Boolean = true): Boolean {
+    val covered = LocalAppCover.current.hidesWindows
+    var opened by remember(wanted) { mutableStateOf(!covered) }
+    if (!covered && !opened) opened = true
+    return wanted && opened
+}
+
+/**
+ * Hides the window this is composed in while something covers Kettu. An invisible window is not in
+ * the picture the app switcher takes, gets no touches, keys or keyboard, and keeps its focus; its
+ * root view must not be `GONE`, which would clear that focus.
+ */
+@Composable
+private fun HideWithCover() {
+    val hidden = LocalAppCover.current.hidesWindows
+    val view = LocalView.current
+    SideEffect { view.rootView.visibility = if (hidden) View.INVISIBLE else View.VISIBLE }
+    HideKeyboardWithCover()
+}
+
+/** Puts the keyboard of the window this is composed in away under a cover, and back up after it. */
+@Composable
+internal fun HideKeyboardWithCover() {
+    val hidden = LocalAppCover.current.hidesWindows
+    val view = LocalView.current
+    val focused = LocalWindowInfo.current.isWindowFocused
+    val covered = LocalCoveredKeyboard.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    SideEffect {
+        if (hidden) {
+            val up = ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            // Only the window that is typed in may put it away.
+            val away = view.context.getSystemService<InputMethodManager>()?.hideSoftInputFromWindow(view.windowToken, 0) == true
+            if (up && away) covered.wasUp = true
+        } else if (focused && covered.wasUp) {
+            covered.wasUp = false
+            keyboard?.show()
+        }
+    }
 }
 
 /** Slim `36×4dp` rounded grabber pill used at the top of Kettu bottom sheets. */
@@ -82,7 +142,7 @@ fun KettuSheetDragHandle(modifier: Modifier = Modifier) {
 internal fun computeSheetTopClearanceDp(statusAndCutoutTopDp: Float): Float =
     statusAndCutoutTopDp.coerceAtLeast(24f) + 24f
 
-/** Kettu-styled [androidx.compose.material3.ModalBottomSheet], closed while Kettu is locked. */
+/** Kettu-styled [androidx.compose.material3.ModalBottomSheet], hidden while something covers Kettu. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModalBottomSheet(
@@ -100,10 +160,7 @@ fun ModalBottomSheet(
     properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (LocalAppLocked.current) {
-        DismissWhenLocked(onDismissRequest)
-        return
-    }
+    if (!rememberWindowOpen()) return
     val statusAndCutoutTop = WindowInsets.statusBars
         .union(WindowInsets.displayCutout)
         .asPaddingValues()
@@ -122,11 +179,13 @@ fun ModalBottomSheet(
         dragHandle = dragHandle,
         contentWindowInsets = contentWindowInsets,
         properties = properties,
-        content = content,
-    )
+    ) {
+        HideWithCover()
+        content()
+    }
 }
 
-/** Kettu-styled [androidx.compose.material3.AlertDialog], closed while Kettu is locked. */
+/** Kettu-styled [androidx.compose.material3.AlertDialog], hidden while something covers Kettu. */
 @Composable
 fun AlertDialog(
     onDismissRequest: () -> Unit,
@@ -144,13 +203,13 @@ fun AlertDialog(
     tonalElevation: Dp = 0.dp,
     properties: DialogProperties = DialogProperties(),
 ) {
-    if (LocalAppLocked.current) {
-        DismissWhenLocked(onDismissRequest)
-        return
-    }
+    if (!rememberWindowOpen()) return
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismissRequest,
-        confirmButton = confirmButton,
+        confirmButton = {
+            HideWithCover()
+            confirmButton()
+        },
         modifier = modifier,
         dismissButton = dismissButton,
         icon = icon,
@@ -166,21 +225,64 @@ fun AlertDialog(
     )
 }
 
-/** Compose's [androidx.compose.ui.window.Dialog], closed while Kettu is locked. */
+/** Compose's [androidx.compose.ui.window.Dialog], hidden while something covers Kettu. */
 @Composable
 fun Dialog(
     onDismissRequest: () -> Unit,
     properties: DialogProperties = DialogProperties(),
     content: @Composable () -> Unit,
 ) {
-    if (LocalAppLocked.current) {
-        DismissWhenLocked(onDismissRequest)
-        return
+    if (!rememberWindowOpen()) return
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        HideWithCover()
+        content()
     }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest, properties = properties, content = content)
 }
 
-/** Kettu-styled [androidx.compose.material3.DropdownMenu], closed while Kettu is locked. */
+/** Compose's [androidx.compose.ui.window.Popup], hidden while something covers Kettu. */
+@Composable
+fun Popup(
+    alignment: Alignment = Alignment.TopStart,
+    offset: IntOffset = IntOffset.Zero,
+    onDismissRequest: (() -> Unit)? = null,
+    properties: PopupProperties = PopupProperties(),
+    content: @Composable () -> Unit,
+) {
+    if (!rememberWindowOpen()) return
+    androidx.compose.ui.window.Popup(
+        alignment = alignment,
+        offset = offset,
+        onDismissRequest = onDismissRequest,
+        properties = properties,
+    ) {
+        HideWithCover()
+        content()
+    }
+}
+
+/** Material's [androidx.compose.material3.DatePickerDialog], hidden while something covers Kettu. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DatePickerDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: @Composable (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!rememberWindowOpen()) return
+    androidx.compose.material3.DatePickerDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = confirmButton,
+        modifier = modifier,
+        dismissButton = dismissButton,
+    ) {
+        HideWithCover()
+        content()
+    }
+}
+
+/** Kettu-styled [androidx.compose.material3.DropdownMenu], hidden while something covers Kettu. */
 @Composable
 fun DropdownMenu(
     expanded: Boolean,
@@ -196,10 +298,8 @@ fun DropdownMenu(
     border: BorderStroke? = BorderStroke(0.5.dp, Palette.colors.lineStrong),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val locked = LocalAppLocked.current
-    if (locked && expanded) DismissWhenLocked(onDismissRequest)
     androidx.compose.material3.DropdownMenu(
-        expanded = expanded && !locked,
+        expanded = rememberWindowOpen(expanded),
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         offset = offset,
@@ -210,6 +310,8 @@ fun DropdownMenu(
         tonalElevation = tonalElevation,
         shadowElevation = shadowElevation,
         border = border,
-        content = content,
-    )
+    ) {
+        HideWithCover()
+        content()
+    }
 }

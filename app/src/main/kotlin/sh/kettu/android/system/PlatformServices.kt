@@ -396,11 +396,29 @@ internal fun openAppPendingIntent(context: Context, requestCode: Int, intent: In
     )
 }
 
+internal const val LOCK_PREFS_NAME = "kettu_lock_prefs"
+internal const val KEY_LOCK_APP = "lockApp"
+
 /** Visual privacy cover state matching iOS `AppLock.Cover`. */
 enum class AppLockCover {
     CLEAR,
     BLURRED,
     LOCKED,
+    ;
+
+    /** Whether the windows above the content, which the cover drawn over it does not reach, are hidden. */
+    val hidesWindows: Boolean get() = this != CLEAR
+
+    /** Whether touches, keys, the keyboard and Back are the cover's instead of what lies under it. */
+    val takesInput: Boolean get() = this == LOCKED
+
+    companion object {
+        fun of(locked: Boolean, obscured: Boolean): AppLockCover = when {
+            locked -> LOCKED
+            obscured -> BLURRED
+            else -> CLEAR
+        }
+    }
 }
 
 /**
@@ -410,9 +428,9 @@ enum class AppLockCover {
  * - 离开终端超过 5 分钟再回来需要重新解锁
  */
 class AppLockController(context: Context) {
-    private val prefs = context.getSharedPreferences("kettu_lock_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(LOCK_PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _lockApp = MutableStateFlow(prefs.getBoolean("lockApp", false))
+    private val _lockApp = MutableStateFlow(prefs.getBoolean(KEY_LOCK_APP, false))
     val lockApp: StateFlow<Boolean> = _lockApp.asStateFlow()
 
     private val _lockDelaySeconds = MutableStateFlow(prefs.getInt("lockDelaySeconds", 60))
@@ -432,14 +450,15 @@ class AppLockController(context: Context) {
 
     /** Current visual cover state (`LOCKED` takes precedence over multitasking `BLURRED`). */
     val cover: AppLockCover
-        get() = when {
-            _locked.value -> AppLockCover.LOCKED
-            _obscured.value -> AppLockCover.BLURRED
-            else -> AppLockCover.CLEAR
-        }
+        get() = AppLockCover.of(locked = _locked.value, obscured = _obscured.value)
 
     private var leftForegroundAtMs: Long = 0L
     private var authenticatingInternal = false
+        set(value) {
+            field = value
+            coverWhileInactive()
+        }
+    private var inactive = false
     private var terminalLeftAtMs: Long = 0L
     private var terminalUnlocked = true
     private var promptActivity: WeakReference<FragmentActivity>? = null
@@ -447,7 +466,7 @@ class AppLockController(context: Context) {
 
     fun setLockApp(on: Boolean) {
         _lockApp.value = on
-        prefs.edit().putBoolean("lockApp", on).apply()
+        prefs.edit().putBoolean(KEY_LOCK_APP, on).apply()
         if (!on) _locked.value = false
     }
 
@@ -469,18 +488,42 @@ class AppLockController(context: Context) {
     fun onEnterBackground() {
         if (authenticatingInternal) return
         leftForegroundAtMs = System.currentTimeMillis()
-        if (_lockApp.value) _obscured.value = true
     }
 
     fun onEnterForeground() {
-        _obscured.value = false
-        if (!_lockApp.value) return
-        if (leftForegroundAtMs > 0L) {
+        if (_lockApp.value && leftForegroundAtMs > 0L) {
             val elapsedSec = (System.currentTimeMillis() - leftForegroundAtMs) / 1000L
             if (elapsedSec >= _lockDelaySeconds.value) {
                 _locked.value = true
             }
         }
+    }
+
+    /**
+     * For an activity's `onTopResumedActivityChanged`: the app switcher shows Kettu live, resumed
+     * and only no longer on top. Beside another app Kettu stays in view while that one is on top.
+     */
+    fun onTopChanged(onTop: Boolean, besideAnotherApp: Boolean) {
+        if (onTop) onActive() else if (!besideAnotherApp) onInactive()
+    }
+
+    /**
+     * Kettu's screen is no longer in front. It is covered until [onActive], which comes after
+     * [onEnterForeground], so nothing shows before the lock.
+     */
+    fun onInactive() {
+        inactive = true
+        coverWhileInactive()
+    }
+
+    fun onActive() {
+        inactive = false
+        coverWhileInactive()
+    }
+
+    /** Not for Kettu's own prompt to unlock or to verify, which may be a screen of the system. */
+    private fun coverWhileInactive() {
+        _obscured.value = inactive && _lockApp.value && !authenticatingInternal
     }
 
     fun unlock(activity: FragmentActivity, title: String, onUnlocked: () -> Unit = {}) {

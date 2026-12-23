@@ -91,7 +91,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import android.view.WindowManager
@@ -113,12 +112,12 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.ConcentricLimitRings
 import sh.kettu.android.ui.common.ContextPie
+import sh.kettu.android.ui.common.Dialog
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
-import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.SessionIdCopyActions
@@ -209,11 +208,6 @@ private fun FloatingComposerMenuDialog(
     onBackRequest: (() -> Boolean)? = null,
     content: @Composable (maxCardHeight: Dp, dismissAnimated: () -> Unit) -> Unit,
 ) {
-    if (LocalAppLocked.current) {
-        LaunchedEffect(Unit) { onDismiss() }
-        return
-    }
-
     val colors = Palette.colors
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()

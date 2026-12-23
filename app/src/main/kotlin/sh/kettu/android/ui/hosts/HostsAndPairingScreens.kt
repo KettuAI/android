@@ -1,5 +1,7 @@
 package sh.kettu.android.ui.hosts
 import sh.kettu.android.app.words
+import sh.kettu.android.system.AppLockCover
+import sh.kettu.android.ui.common.LocalAppCover
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import android.Manifest
 import android.app.Activity
@@ -153,7 +155,6 @@ import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
-import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.settings.localizedNotice
 import sh.kettu.kit.account.AccountStatus
@@ -3005,7 +3006,7 @@ fun PairingScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
-    val locked = LocalAppLocked.current
+    val locked = LocalAppCover.current == AppLockCover.LOCKED
     val colors = Palette.colors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
