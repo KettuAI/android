@@ -42,6 +42,7 @@ import sh.kettu.kit.model.AgentDefaultProviderChoice
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.BotDeliveryAction
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderProtocol
 import sh.kettu.kit.model.ProviderSelectionDecision
@@ -2911,6 +2912,26 @@ class SessionModel(
         fallbackOnRestricted: (suspend () -> Any?)? = null,
         onRestrictedFailure: (() -> Unit)? = null,
         onAnswered: () -> Unit = {},
+    ) {
+        val questions = host.app?.worktreeQuestions
+        if (questions != null && request is ThreadRequest.BotDelivery && decision == BotDeliveryAction.DISCARD.rawValue) {
+            scope.launch {
+                if (!questions.asksAboutDiscard(request.entry.work(host), done = onAnswered)) {
+                    sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onAnswered)
+                }
+            }
+            return
+        }
+        sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onAnswered)
+    }
+
+    private fun sendAnswer(
+        request: ThreadRequest,
+        decision: String,
+        payload: Map<String, Any?>,
+        fallbackOnRestricted: (suspend () -> Any?)?,
+        onRestrictedFailure: (() -> Unit)?,
+        onAnswered: () -> Unit,
     ) {
         host.answers.answer(
             sessionId = ref.sessionId,
