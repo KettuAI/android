@@ -959,7 +959,7 @@ fun HostDashboardScreen(
                         enabled = online,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Memory)) },
                     )
-                    if (remoteDesktopStatus?.supported == true) {
+                    if (remoteDesktopStatus?.isOffered == true) {
                         HostCardDivider()
                         RemoteDesktopHostNavEntry(
                             status = remoteDesktopStatus,

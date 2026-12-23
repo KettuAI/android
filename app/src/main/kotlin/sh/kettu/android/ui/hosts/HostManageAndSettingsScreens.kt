@@ -2233,7 +2233,7 @@ private fun HostRemoteAccessPage(
                 }
 
                 // Remote Desktop readiness & one-tap launch card (hidden on headless/unsupported hosts).
-                if (remoteDesktopStatus?.supported == true) {
+                if (remoteDesktopStatus?.isOffered == true) {
                     item(key = "remote_desktop_section") {
                         RemoteDesktopSettingsSection(
                             status = remoteDesktopStatus,

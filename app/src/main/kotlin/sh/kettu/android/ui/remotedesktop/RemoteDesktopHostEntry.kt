@@ -69,10 +69,6 @@ internal fun remoteDesktopSetupExplanation(
     status: RemoteDesktopHostStatus,
     hostName: String,
 ): String = when {
-    !status.installed -> KettuStrings.tf(
-        "Install and turn on Remote Desktop in Settings on %@. For security, it can only be enabled on the computer.",
-        hostName,
-    )
     !status.enabled -> KettuStrings.tf(
         "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.",
         hostName,
@@ -106,7 +102,7 @@ internal fun RemoteDesktopHostNavEntry(
     online: Boolean,
     onOpenViewer: () -> Unit,
 ) {
-    if (!status.supported) return
+    if (!status.isOffered) return
     val colors = Palette.colors
     var showHint by remember(status.isReady) { mutableStateOf(!status.isReady) }
 
@@ -176,7 +172,7 @@ internal fun RemoteDesktopSettingsSection(
     online: Boolean,
     onOpenViewer: () -> Unit,
 ) {
-    if (!status.supported) return
+    if (!status.isOffered) return
     val colors = Palette.colors
 
     Column(modifier = Modifier.fillMaxWidth()) {

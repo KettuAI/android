@@ -246,6 +246,13 @@ data class RemoteDesktopHostStatus(
     val viewerCount: Int,
     val agentOperator: RemoteDesktopAgentOperator?,
 ) {
+    /**
+     * True when the Remote Desktop plugin is installed on this host. The plugin brings the feature,
+     * so without it the app shows nothing of it.
+     */
+    val isOffered: Boolean
+        get() = supported && installed
+
     /** True when this host can immediately accept a remote desktop viewer session. */
     val isReady: Boolean
         get() = supported && installed && enabled && permissionsReady

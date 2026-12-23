@@ -5154,7 +5154,6 @@ object KettuStrings {
         m["Install a plugin with a session panel from Marketplace to add it to your Workbench."] = "前往应用市场安装支持会话面板的插件，即可添加到工作台。"
         m["Install a workflow from Marketplace to run multi-step tasks."] = "从市场安装工作流，即可运行多步骤需求。"
         m["Install agents"] = "安装智能体"
-        m["Install and turn on Remote Desktop in Settings on %@. For security, it can only be enabled on the computer."] = "请在 %@ 的“设置”中安装并开启远程桌面。出于安全考虑，仅支持在本机开启。"
         m["Install and turn on Remote Desktop locally on %@."] = "请在 %@ 上本地安装并开启远程桌面。"
         m["Install and update CLI tools"] = "安装和更新 CLI 工具"
         m["Install and use"] = "安装并使用"

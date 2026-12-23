@@ -1346,7 +1346,6 @@
   "Inspect pull requests, catch regressions, and report concrete findings.": "审查拉取请求、捕获回归问题并汇报具体发现。",
   "Install a workflow from Marketplace to run multi-step tasks.": "从市场安装工作流，即可运行多步骤需求。",
   "Install agents": "安装智能体",
-  "Install and turn on Remote Desktop in Settings on %@. For security, it can only be enabled on the computer.": "请在 %@ 的“设置”中安装并开启远程桌面。出于安全考虑，仅支持在本机开启。",
   "Install and update CLI tools": "安装和更新 CLI 工具",
   "Install Bot channel plugins from Kettu Marketplace to connect external messaging platforms and bridges.": "从 Kettu 市场安装 Bot 渠道插件，即可连接外部消息平台与桥接服务。",
   "Install bundle": "安装整合包",
