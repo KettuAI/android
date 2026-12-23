@@ -83,7 +83,7 @@ class MainActivity : AppCompatActivity() {
                 // Recreated, as after a font size change or a process death: its intent was handled
                 // before, and the pages come back from the saved state, the tab in front from here.
                 savedInstanceState.getString(SECTION)
-                    ?.let { name -> AppSection.entries.firstOrNull { it.name == name } }
+                    ?.let(AppSection::saved)
                     ?.takeIf { it != appModel.state.value.section }
                     ?.let(appModel::setSection)
             }

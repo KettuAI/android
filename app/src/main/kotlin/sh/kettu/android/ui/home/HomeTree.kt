@@ -5,10 +5,9 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.common.LazyListKeyUtils
+import sh.kettu.android.ui.projects.ProjectRpcActions
 import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.LastTurn
-import sh.kettu.kit.model.Project
-import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.ProjectOrderItem
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
@@ -86,7 +85,18 @@ internal data class HomeNode(
     val task: TaskSummary? = null,
     val children: List<HomeChild> = emptyList(),
     val subagents: List<SessionSummary> = emptyList(),
+    /** A task that belongs to No project: started from a session without one, or in a scratch folder. */
+    val taskScratch: Boolean = false,
 ) : ProjectOrderItem {
+    /** The conversation whose suggestion card started the task, which hangs first under it. */
+    val startedHereSession: SessionSummary? get() = children.firstOrNull { it.startedHere }?.session
+
+    /** The Bot whose work session it is; null for any other session and for a task. */
+    val workBotId: String?
+        get() = session?.takeIf { it.origin == SessionOrigin.BOT_WORK }?.bot?.botId?.takeIf { it.isNotEmpty() }
+
+    override val orderAliasId: String? get() = startedHereSession?.id
+
     val parentId: String get() = session?.id ?: task?.id ?: ""
     val id: String get() = "${host.id}/$parentId"
     val isTask: Boolean get() = task != null
@@ -119,24 +129,28 @@ internal data class HomeNode(
     }
 
     override val pinnedAt: Double?
-        get() = session?.pinnedAt ?: task?.pinnedAt
+        get() = session?.pinnedAt ?: task?.pinnedAt ?: startedHereSession?.pinnedAt
 
     val projectPath: String
         get() = session?.projectPath ?: task?.projectPath ?: ""
 
     val scratch: Boolean
-        get() = session?.scratch == true
+        get() = session?.scratch ?: taskScratch
+
+    /** What a Bot's work session asks, its Bot handles, so the session itself never waits for you. */
+    private val isBotWork: Boolean get() = session?.origin == SessionOrigin.BOT_WORK
 
     val ownWaits: Boolean
         get() = when {
-            session != null -> session.isWaitingUser
+            session != null -> !isBotWork && session.isWaitingUser
             task != null -> task.status == TaskStatus.RUNNING && task.needsYou
             else -> false
         }
 
     val ownRuns: Boolean
         get() = when {
-            session != null -> session.isWorking
+            session != null -> session.isWorking ||
+                (isBotWork && (session.isWaitingUser || session.status == SessionStatus.AWAITING_PERMISSION))
             task != null -> task.status == TaskStatus.RUNNING && task.running
             else -> false
         }
@@ -211,7 +225,7 @@ internal data class HomeNode(
             if (sub.isWaitingUser) count++
         }
         when {
-            session != null && session.isWaitingUser -> count += 1
+            session != null && !isBotWork && session.isWaitingUser -> count += 1
             task != null && task.status == TaskStatus.RUNNING && task.needsYou -> {
                 count += maxOf(1, task.steps.count { it.state == StepState.NEEDS_YOU })
             }
@@ -221,7 +235,7 @@ internal data class HomeNode(
 
     val requestAgents: List<String>
         get() = buildList {
-            if (session != null && session.isWaitingUser) add(session.agentId)
+            if (session != null && !isBotWork && session.isWaitingUser) add(session.agentId)
             if (task != null && task.status == TaskStatus.RUNNING) {
                 addAll(task.steps.filter { it.state == StepState.NEEDS_YOU }.mapNotNull { it.agentId })
             }
@@ -278,8 +292,16 @@ internal class HostHomeDerivedCache(
     val state: HostUiState,
     val tree: List<HomeNode>,
 ) {
-    val projects: List<HomeProject> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        HomeProject.computeRowsForHost(host = host, state = state, tree = tree)
+    /** The rows last made, with the Bots whose work sessions showed in them. */
+    @Volatile
+    private var madeProjects: Pair<Set<String>, List<HomeProject>>? = null
+
+    /** The computer's projects, with the work sessions of [shownBotIds] and those moved there. */
+    fun projects(shownBotIds: Set<String>): List<HomeProject> {
+        madeProjects?.let { (ids, rows) -> if (ids == shownBotIds) return rows }
+        val rows = HomeProject.computeRowsForHost(host, state, tree + projectBotWorkNodes(host, state, shownBotIds))
+        madeProjects = shownBotIds to rows
+        return rows
     }
 
     val overviewAttentionCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -337,6 +359,61 @@ internal fun hostHomeDerivedCache(host: HostModel, state: HostUiState): HostHome
 /** Builds the Home/Project tree for one host (excluding archived, prepared, and Bot sessions). */
 internal fun buildHostHomeTree(host: HostModel, state: HostUiState): List<HomeNode> =
     hostHomeDerivedCache(host, state).tree
+
+/** The Bot work sessions that show in their projects here, running or done, but the archived ones. */
+private fun projectBotWorkNodes(host: HostModel, state: HostUiState, shownBotIds: Set<String>): List<HomeNode> {
+    val work = state.sessions.filter {
+        it.origin == SessionOrigin.BOT_WORK && it.prepared == null && it.isProjectListed(shownBotIds) &&
+            !state.isSessionArchived(it.id)
+    }
+    if (work.isEmpty()) return emptyList()
+    val live = state.sessions.filter { !state.isSessionArchived(it.id) }.associateBy { it.id }
+    val under = live.values.filter { it.parentId != null }.groupBy { it.parentId }
+    val oldest = compareBy<SessionSummary> { it.createdAt }.thenBy { it.id }
+    fun agents(id: String) = under[id].orEmpty().filter { it.origin == SessionOrigin.SUBAGENT }.sortedWith(oldest)
+    return work.distinctBy { it.id }.filter { it.parentId == null || it.parentId !in live }.map { summary ->
+        val seen = mutableSetOf(summary.id)
+        val children = mutableListOf<HomeChild>()
+        fun collect(id: String, level: Int) {
+            for (kid in under[id].orEmpty().filter { it.origin == SessionOrigin.USER }.sortedWith(oldest)) {
+                if (!seen.add(kid.id)) continue
+                children += HomeChild(session = kid, level = level, subagents = agents(kid.id))
+                collect(kid.id, 2)
+            }
+        }
+        collect(summary.id, 1)
+        HomeNode(host = host, hostState = state, session = summary, children = children, subagents = agents(summary.id))
+    }
+}
+
+private val GeneratedScratchFolder = Regex("scratch-\\d{4}-\\d{2}-\\d{2}-[0-9a-f]{6}", RegexOption.IGNORE_CASE)
+
+/** Whether [path] looks like a folder Kettu makes for a session without a project. */
+private fun isScratchDirectoryPath(path: String): Boolean {
+    val segments = path.split('/', '\\').filter { it.isNotEmpty() }
+    if (segments.any { GeneratedScratchFolder.matches(it) }) return true
+    return segments.indices.any { at ->
+        val parent = segments.getOrNull(at - 1)?.lowercase(Locale.ROOT)
+        segments[at].equals("scratch", ignoreCase = true) && at + 1 < segments.size && parent != null &&
+            (parent == "kettu" || parent == ".kettu" || parent.startsWith("kettu-") || parent.startsWith("kettu "))
+    }
+}
+
+/** Whether a task belongs to No project: what its sessions say first, then where it runs. */
+private fun isTaskScratch(
+    task: TaskSummary,
+    origin: SessionSummary?,
+    byId: Map<String, SessionSummary>,
+    registered: Set<String>,
+    scratchPaths: Set<String>,
+): Boolean {
+    origin?.let { return it.scratch }
+    task.from?.sessionId?.let { byId[it] }?.let { return it.scratch }
+    val path = ProjectRpcActions.normalizePath(task.projectPath)
+    if (path.isNotEmpty() && path in registered) return false
+    if (task.steps.any { step -> step.sessionId?.let { byId[it] }?.scratch == true }) return true
+    return path.isNotEmpty() && (path in scratchPaths || isScratchDirectoryPath(path))
+}
 
 private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeNode> {
     val liveSessions = LazyListKeyUtils.deduplicateByKey(
@@ -409,6 +486,12 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
         )
     }
 
+    val registered = state.projects.flatMapTo(HashSet()) { project ->
+        (listOf(project.path) + project.folders.orEmpty()).map(ProjectRpcActions::normalizePath).filter { it.isNotEmpty() }
+    }
+    val everySession = state.sessions.associateBy { it.id }
+    val scratchPaths = state.sessions.filter { it.scratch }.mapTo(HashSet()) { ProjectRpcActions.normalizePath(it.projectPath) }
+
     for (task in liveTasks) {
         val seen = mutableSetOf<String>()
         val childRows = mutableListOf<HomeChild>()
@@ -438,7 +521,15 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
                 childRows.addAll(collectChildren(sid, 2, seen))
             }
         }
-        nodes.add(HomeNode(host = host, hostState = state, task = task, children = childRows))
+        nodes.add(
+            HomeNode(
+                host = host,
+                hostState = state,
+                task = task,
+                children = childRows,
+                taskScratch = isTaskScratch(task, originSummary, everySession, registered, scratchPaths),
+            ),
+        )
     }
 
     return nodes.sortedByDescending { it.updatedAt }
@@ -449,55 +540,4 @@ internal fun HostUiState.projectDisplayName(path: String): String {
     if (path.isBlank()) return KettuStrings.t("No project")
     return projects.firstOrNull { it.path == path }?.name
         ?: path.trimEnd('/').substringAfterLast('/').ifBlank { path }
-}
-
-/** Grouped project rows on Home: non-archived projects in desktop sidebar order plus No project. */
-@Immutable
-internal data class HomeProjectGroup(
-    val path: String,
-    val scratch: Boolean,
-    val name: String,
-    val nodes: List<HomeNode>,
-    val icon: ProjectIcon? = null,
-    val project: Project? = null,
-)
-
-/**
- * Builds the ordered project list for one host:
- * - No project first (when scratch sessions exist and no project filter is active),
- * - then each non-archived project in desktop sidebar order.
- */
-internal fun buildHomeProjectGroups(
-    hostState: HostUiState,
-    hostNodes: List<HomeNode>,
-    projectFilter: String?,
-): List<HomeProjectGroup> {
-    val groups = mutableListOf<HomeProjectGroup>()
-    val scratchNodes = hostNodes.filter { it.scratch }
-    if (scratchNodes.isNotEmpty() && projectFilter == null) {
-        groups.add(
-            HomeProjectGroup(
-                path = "",
-                scratch = true,
-                name = KettuStrings.t("No project"),
-                nodes = scratchNodes,
-            ),
-        )
-    }
-    for (project in hostState.projects) {
-        if (project.archivedAt != null) continue
-        if (projectFilter != null && project.path != projectFilter) continue
-        val nodesForProject = hostNodes.filter { !it.scratch && it.projectPath == project.path }
-        groups.add(
-            HomeProjectGroup(
-                path = project.path,
-                scratch = false,
-                name = project.name,
-                nodes = nodesForProject,
-                icon = project.icon,
-                project = project,
-            ),
-        )
-    }
-    return groups
 }

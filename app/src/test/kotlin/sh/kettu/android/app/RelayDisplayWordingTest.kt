@@ -2,13 +2,10 @@ package sh.kettu.android.app
 
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.home.compactHeaderConnection
 import sh.kettu.android.ui.main.pickerConnection
-import sh.kettu.android.ui.main.shouldShowInlineAddComputerAction
 import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.DirectAddress
 import sh.kettu.kit.remote.HostReach
@@ -47,7 +44,7 @@ class RelayDisplayWordingTest {
             RelayDisplay.formatConnectionHostRoute(directHost, officialRelayOn = true, signedIn = true).detail,
         )
         assertEquals("Local network", directHost.pickerConnection())
-        assertEquals("Local network", directHost.compactHeaderConnection())
+        assertEquals("LAN", directHost.compactHeaderConnection())
     }
 
     @Test
@@ -73,18 +70,16 @@ class RelayDisplayWordingTest {
         )
 
         assertEquals("Official relay · Tokyo", relayedHost.pickerConnection(snapshot, Relay.MAIN))
-        assertEquals("Official relay · Tokyo", relayedHost.compactHeaderConnection(snapshot, Relay.MAIN))
         assertEquals("Official relay · Tokyo", RelayDisplay.formatHostReachLabel(relayedHost, snapshot, Relay.MAIN))
 
         val unknownRegionHost = relayedHost.copy(
             reach = HostReach.Relay(origin = "https://198.51.100.10:24443", region = "node-abc12345"),
         )
         assertEquals("Official relay", unknownRegionHost.pickerConnection(RelayRegionService.Snapshot(), Relay.MAIN))
-        assertEquals("Official relay", unknownRegionHost.compactHeaderConnection(RelayRegionService.Snapshot(), Relay.MAIN))
     }
 
     @Test
-    fun `outdated computer shows Update Kettu to connect and inline Add a computer shows for 0 or 1 host`() {
+    fun `outdated computer shows Update Kettu to connect`() {
         KettuStrings.currentLocale = "en"
         val outdatedHost = HostUiState(
             id = "h3",
@@ -93,9 +88,5 @@ class RelayDisplayWordingTest {
             closingReason = ClosingReason.UPDATE_HOST,
         )
         assertEquals("Update Kettu to connect", outdatedHost.pickerConnection())
-
-        assertTrue(shouldShowInlineAddComputerAction(0))
-        assertTrue(shouldShowInlineAddComputerAction(1))
-        assertFalse(shouldShowInlineAddComputerAction(2))
     }
 }

@@ -1,6 +1,5 @@
 package sh.kettu.android.ui.newsession
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
@@ -84,7 +83,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -192,7 +190,6 @@ import sh.kettu.kit.model.KettuRole
 import sh.kettu.kit.model.NewWorktree
 import sh.kettu.kit.model.Pace
 import sh.kettu.kit.model.PathFilter
-import sh.kettu.kit.model.PluginMentionItem
 import sh.kettu.kit.model.PluginMentionRef
 import sh.kettu.kit.model.PluginMentionResult
 import sh.kettu.kit.model.Project
@@ -1302,7 +1299,7 @@ private fun NewSessionBodyList(
                             nowMs = form.nowMs,
                             onOpenArtifact = { hid, artId -> onNavigate(AppRoute.Artifact(hid, artId)) },
                             onViewAll = {
-                                app.setSection(AppSection.Artifacts)
+                                app.setSection(AppSection.Library)
                                 onBack()
                             },
                         )

@@ -10,14 +10,16 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,17 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
-import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 
 /** 列表行侧滑后露出的单个操作按钮定义。 */
@@ -52,7 +50,6 @@ data class SwipeRowAction(
     val icon: KettuIcon,
     val label: String,
     val backgroundColor: Color,
-    val contentColor: Color = Color.White,
     val onClick: () -> Unit,
 )
 
@@ -77,7 +74,7 @@ fun SwipeRevealRow(
     onOpenedKeyChange: (String?) -> Unit,
     leadingActions: List<SwipeRowAction> = emptyList(),
     trailingActions: List<SwipeRowAction> = emptyList(),
-    actionWidth: Dp = 74.dp,
+    actionWidth: Dp = 60.dp,
     contentBackground: Color = Palette.colors.app,
     idleBackground: Color = contentBackground,
     modifier: Modifier = Modifier,
@@ -269,41 +266,25 @@ fun SwipeRevealRow(
     }
 }
 
+/** A round button in a pale wash of its color; its name is for screen readers. */
 @Composable
 private fun SwipeActionButton(
     action: SwipeRowAction,
     width: Dp,
     onClick: () -> Unit,
 ) {
+    val tint = action.backgroundColor
     Box(
         modifier = Modifier
             .width(width)
             .fillMaxHeight()
-            .background(action.backgroundColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp),
+            .clickable(role = Role.Button, onClickLabel = action.label, onClick = onClick)
+            .semantics { contentDescription = action.label },
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            KettuIconView(
-                icon = action.icon,
-                size = 18.dp,
-                tint = action.contentColor,
-            )
-            Text(
-                text = action.label,
-                style = KettuType.tag.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 13.sp,
-                ),
-                color = action.contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Box(
+            Modifier.size(42.dp).background(tint.copy(alpha = if (Palette.colors.isDark) 0.22f else 0.13f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { KettuIconView(icon = action.icon, size = 19.dp, tint = tint) }
     }
 }

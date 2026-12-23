@@ -93,7 +93,7 @@ import sh.kettu.kit.model.SessionNavigationHelpers
 val LocalKettuHazeState = compositionLocalOf<HazeState?> { null }
 
 /** Standard height of Kettu's floating phone top bar (excluding status bar inset). */
-const val PHONE_TOP_BAR_HEIGHT_DP = 54
+const val PHONE_TOP_BAR_HEIGHT_DP = 52
 
 /**
  * Top inset (status bar + floating top bar height) provided by [PhoneMainShell] so primary tabs

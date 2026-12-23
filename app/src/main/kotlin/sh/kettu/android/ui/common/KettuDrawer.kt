@@ -12,7 +12,6 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -64,7 +63,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -77,7 +75,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.hazeSource
@@ -89,7 +86,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuIcon
-import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 
@@ -268,7 +264,12 @@ private fun DrawerStage(
             },
     )
 
-    CompositionLocalProvider(LocalPutAway provides { close() }, LocalSplitLayout provides false) {
+    // The page's blur is not what lies behind a drawer's own buttons.
+    CompositionLocalProvider(
+        LocalPutAway provides { close() },
+        LocalSplitLayout provides false,
+        LocalKettuHazeState provides null,
+    ) {
         if (from != null) {
             val origin = overlays?.origin ?: Offset.Zero
             DrawerCard(from.translate(-origin.x, -origin.y), motion, height, title, fill, overlays, depth, content)

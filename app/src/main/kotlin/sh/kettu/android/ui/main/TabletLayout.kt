@@ -215,16 +215,16 @@ fun shouldDockTabletSidebar(
 
 /**
  * Whether Column 2 renders the primary section screen directly when no detail route is open.
- * - `Sessions`: renders directly whenever Column 1 sidebar is not docked ([TabletLayoutMode.Medium]
+ * - `Home`: renders directly whenever Column 1 sidebar is not docked ([TabletLayoutMode.Medium]
  *   foldables/portrait tablets, or [TabletLayoutMode.Docked]/[TabletLayoutMode.Wide] when collapsed).
- * - `Artifacts` / `Routines` / `Usage`: always renders directly in Column 2 (beside the docked sidebar
+ * - `Library` / `Routines` / `Computers`: always renders directly in Column 2 (beside the docked sidebar
  *   when `>= 820dp`, or full-width when collapsed / Medium).
  */
 fun shouldShowPrimaryInDetail(
     hasDetailRoute: Boolean,
     showsDockedSidebar: Boolean,
     selectedSection: AppSection,
-): Boolean = !hasDetailRoute && (selectedSection != AppSection.Sessions || !showsDockedSidebar)
+): Boolean = !hasDetailRoute && (selectedSection != AppSection.Home || !showsDockedSidebar)
 
 /**
  * Whether the top-leading sidebar toggle control is available for the current tablet layout.
@@ -1197,7 +1197,7 @@ private fun TabletSidebarColumn(
 }
 
 // ============================================================================
-// Unified Sidebar Primary Section Rows (Sessions / Artifacts / Routines / Usage)
+// Unified Sidebar Primary Section Rows (Home / Library / Routines / Computers)
 // ============================================================================
 
 /**
@@ -1207,23 +1207,20 @@ private fun TabletSidebarColumn(
 @Composable
 fun TabletSidebarSectionRows(
     selectedSection: AppSection,
+    /** The tabs with something in them that waits for the user. */
+    waiting: Set<AppSection>,
     onSelectSection: (AppSection) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val items = listOf(
-        Triple(AppSection.Sessions, KettuIcon.Sessions, KettuStrings.t("Sessions")),
-        Triple(AppSection.Artifacts, KettuIcon.Artifacts, KettuStrings.t("Artifacts")),
-        Triple(AppSection.Routines, KettuIcon.Routines, KettuStrings.t("Routines")),
-        Triple(AppSection.Usage, KettuIcon.Usage, KettuStrings.t("Usage")),
-    )
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        items.forEach { (section, icon, label) ->
+        AppSection.entries.forEach { section ->
+            val label = section.label
             val active = selectedSection == section
             Row(
                 modifier = Modifier
@@ -1241,11 +1238,7 @@ fun TabletSidebarSectionRows(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                KettuIconView(
-                    icon = icon,
-                    size = 18.dp,
-                    tint = if (active) colors.ink else colors.iconInk,
-                )
+                MarkedIcon(section.icon, marked = section in waiting, size = 18.dp)
                 Text(
                     text = label,
                     style = KettuType.rowTitle.copy(

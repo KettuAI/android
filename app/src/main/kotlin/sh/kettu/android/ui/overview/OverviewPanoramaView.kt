@@ -44,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -464,7 +463,7 @@ internal fun OverviewPanoramaView(
                     onOpenArtifact = { hostId, artId ->
                         onNavigate(AppRoute.Artifact(hostId, artId))
                     },
-                    onViewAllArtifacts = { onSwitchSection(AppSection.Artifacts) },
+                    onViewAllArtifacts = { onSwitchSection(AppSection.Library) },
                 )
             }
 

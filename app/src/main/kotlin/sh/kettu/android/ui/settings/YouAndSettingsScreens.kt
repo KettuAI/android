@@ -1,14 +1,12 @@
 package sh.kettu.android.ui.settings
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -19,13 +17,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -52,7 +46,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -83,7 +76,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -99,12 +91,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.BuildConfig
-import sh.kettu.android.R
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -177,21 +167,17 @@ import sh.kettu.kit.account.SignedInAccount
 import sh.kettu.kit.account.SignedOutReason
 import sh.kettu.kit.client.routines
 import sh.kettu.kit.model.HostPlanSnapshot
-import sh.kettu.kit.model.InstalledTheme
-import sh.kettu.kit.model.KettuThemeConstants
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.pickFullestPlanLimit as pickKitFullestPlanLimit
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.OwnRelay
-import sh.kettu.kit.remote.OwnRelayStatus
 import sh.kettu.kit.remote.Relay
 import sh.kettu.kit.remote.RelayGroup
 import sh.kettu.kit.remote.RelayHostSnapshot
 import sh.kettu.kit.remote.RelayPreference
 import sh.kettu.kit.remote.RelayRegionService
-import sh.kettu.kit.remote.RelayRegions
 import sh.kettu.kit.remote.RelayUse
 import java.text.DateFormat
 import java.text.DecimalFormat
@@ -199,7 +185,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -4492,31 +4477,7 @@ private fun AppearanceSettingsSubScreen(
                 }
             }
 
-            // 3. 底部导航栏标签开关（默认纯图标，对齐 iOS）
-            item(key = "tab_bar_labels") {
-                SettingsGroupSection(
-                    header = if (KettuStrings.isChinese()) "导航栏" else "Navigation",
-                    footer = if (KettuStrings.isChinese()) {
-                        "默认仅显示图标，与 iOS 保持一致；开启后在图标下方显示文字名称。"
-                    } else {
-                        "Icons only by default to match iOS. Turn on to show text labels below tab icons."
-                    },
-                ) {
-                    SettingsItemRow(
-                        title = if (KettuStrings.isChinese()) "底部导航栏显示文字" else "Show tab bar labels",
-                        icon = KettuIcon.Layers,
-                        trailing = {
-                            KettuSwitch(
-                                checked = ui.showTabBarLabels,
-                                onCheckedChange = { app.setShowTabBarLabels(it) },
-                            )
-                        },
-                        onClick = { app.setShowTabBarLabels(!ui.showTabBarLabels) },
-                    )
-                }
-            }
-
-            // 4. 快捷入口：App Icon & Language
+            // 3. 快捷入口：App Icon & Language
             item(key = "app_shortcuts") {
                 SettingsGroupSection {
                     SettingsItemRow(

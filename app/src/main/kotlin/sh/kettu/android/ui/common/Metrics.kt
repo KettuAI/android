@@ -75,8 +75,10 @@ object BarSpec {
     val GroupCell = 44.dp
     val GroupIcon = 19.dp
     val TabIcon = 21.dp
-    val TabCellWidth = 62.dp
-    val TabBarHeight = 58.dp
+    val TabBarHeight = 62.dp
+    val TabBarInset = 4.dp
+    val TabBarSide = 21.dp
+    val TabBarGap = 8.dp
     val TabDot = 8.dp
     val TabDotCut = 2.dp
     val TabBarMaxWidth = 460.dp

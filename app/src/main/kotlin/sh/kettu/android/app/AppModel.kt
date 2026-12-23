@@ -61,6 +61,8 @@ import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.theme.ThemeSoundManager
 import sh.kettu.android.theme.ThemeStore
+import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.home.HomeOnly
 import sh.kettu.android.ui.common.AccountAvatarRegistry
 import sh.kettu.android.ui.common.KettuToast
 import sh.kettu.android.ui.common.SiteIconRegistry
@@ -138,9 +140,7 @@ import sh.kettu.kit.remote.HexCodec
 import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.KnownHostStore
 import sh.kettu.kit.remote.ListedRegion
-import sh.kettu.kit.remote.NoiseKeyPair
 import sh.kettu.kit.remote.OkHttpRelaySocket
-import sh.kettu.kit.remote.OwnRelayEndpoint
 import sh.kettu.kit.remote.OwnRelayHosts
 import sh.kettu.kit.remote.P2PPeerSystem
 import sh.kettu.kit.remote.PairingCode
@@ -168,7 +168,7 @@ enum class HomeGroupMode { Status, Project }
 @Immutable
 data class AppUiState(
     val phase: AppPhase = AppPhase.Welcome,
-    val section: AppSection = AppSection.Sessions,
+    val section: AppSection = AppSection.Home,
     val hostFilter: String? = null,
     val computerMenuOpen: Boolean = false,
     val homeGroupMode: HomeGroupMode = HomeGroupMode.Status,
@@ -203,7 +203,6 @@ data class AppUiState(
     val ownRelayDiscoveries: List<OwnRelayDiscoverySummary> = listOfNotNull(ownRelayDiscovery),
     val appearance: AppearanceMode = AppearanceMode.System,
     val textSizeStep: TextSizeStep? = null,
-    val showTabBarLabels: Boolean = false,
     val language: String = "system",
     val languageVersion: Int = 0,
     val appIcon: KettuAppIcon = KettuAppIcon.Default,
@@ -218,6 +217,14 @@ data class AppUiState(
     val openedPairingLink: OpenedPairingLink? = null,
     val hosts: List<HostModel> = emptyList(),
     val otherAccountHostCount: Int = 0,
+    /** Whether this device has a network. */
+    val online: Boolean = true,
+    /** What Home's list is narrowed to, until the app is closed. */
+    val homeOnly: HomeOnly = HomeOnly.All,
+    val selectingSessions: Boolean = false,
+    val cleaningBots: Boolean = false,
+    /** The computer a project is being opened on, while its folders are shown. */
+    val addingProjectOn: String? = null,
 ) {
     /** 查询首页指定折叠键当前是否处于展开状态（未记录时采用 [defaultOpen]）。 */
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
@@ -537,7 +544,6 @@ class AppModel(val context: Context) {
             ownRelayDiscoveries = savedOwnRelays,
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
-            showTabBarLabels = prefs.getBoolean(KEY_SHOW_TAB_BAR_LABELS, false),
             language = prefs.getString("language", "system") ?: "system",
             appIcon = AppIconSwitcher.current(context),
             chosenDeviceName = prefs.getString("chosenDeviceName", null),
@@ -915,6 +921,7 @@ class AppModel(val context: Context) {
             initialNetwork?.let { isCellularOnlyCapabilities(cm.getNetworkCapabilities(it)) } ?: false
         }.getOrDefault(false)
         lastCellularOnly = initialCellular
+        _state.update { it.copy(online = initialNetwork != null) }
         val filter = NetworkTransitionFilter(
             initialNetworkHandle = initialNetwork?.networkHandle,
             initialCellularOnly = initialCellular,
@@ -923,6 +930,7 @@ class AppModel(val context: Context) {
             cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
+                        _state.update { it.copy(online = true) }
                         val cellular = runCatching {
                             isCellularOnlyCapabilities(cm.getNetworkCapabilities(network))
                         }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
@@ -936,6 +944,7 @@ class AppModel(val context: Context) {
                     }
 
                     override fun onLost(network: Network) {
+                        _state.update { it.copy(online = false) }
                         val cellular = runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false)
                         val decision = filter.onLost(
                             networkHandle = network.networkHandle,
@@ -1047,6 +1056,15 @@ class AppModel(val context: Context) {
         prefs.edit().putString(ONBOARDING_STEPS, steps.joinToString(",")).apply()
     }
 
+    fun setHomeOnly(only: HomeOnly) = _state.update { it.copy(homeOnly = only) }
+
+    fun setSelectingSessions(on: Boolean) = _state.update { it.copy(selectingSessions = on) }
+
+    fun setCleaningBots(on: Boolean) = _state.update { it.copy(cleaningBots = on) }
+
+    /** Shows the folders of a computer to open one as a project there; null puts them away. */
+    fun startAddingProject(hostId: String?) = _state.update { it.copy(addingProjectOn = hostId) }
+
     fun setSection(section: AppSection) {
         _state.update { it.copy(section = section, computerMenuOpen = false) }
     }
@@ -1060,7 +1078,7 @@ class AppModel(val context: Context) {
     }
 
     /**
-     * Picks a computer (or null for All) from [ComputerPickerSheet] or quick menu:
+     * Picks a computer (or null for All) from the computer drawer or its menu:
      * persists the filter across launches, and opens the host page immediately when that computer
      * requires a Kettu desktop update.
      */
@@ -1329,11 +1347,6 @@ class AppModel(val context: Context) {
         _state.update { it.copy(textSizeStep = step) }
     }
 
-    /** Controls whether the phone floating bottom tab bar shows text labels beneath icons (defaults to icon-only). */
-    fun setShowTabBarLabels(show: Boolean) {
-        prefs.edit().putBoolean(KEY_SHOW_TAB_BAR_LABELS, show).apply()
-        _state.update { it.copy(showTabBarLabels = show) }
-    }
 
     /** 切换语言（跟随系统 / English / 简体中文）；仅在生效展示语言真正变化时触发全量重组与系统刷新。 */
     fun setLanguage(localeCode: String) {
@@ -1528,7 +1541,7 @@ class AppModel(val context: Context) {
             finishWelcome()
         }
         val context = buildExternalSessionContext(hostId, sessionId, routineIdHint = routineIdHint)
-        val projectStyle = _state.value.homeProjectStyle
+        val projectStyle = HomeProjectStyle.TREE
         val currentTab = _state.value.section.toExternalTab()
         val hostStatesById = hostModels.mapValues { it.value.state.value }
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
@@ -1578,7 +1591,7 @@ class AppModel(val context: Context) {
         val projectPath = task?.projectPath
         val projectKnown = !projectPath.isNullOrEmpty() &&
             hostState.projects.any { it.path == projectPath && it.archivedAt == null }
-        val projectStyle = _state.value.homeProjectStyle
+        val projectStyle = HomeProjectStyle.TREE
         val currentTab = _state.value.section.toExternalTab()
         val hostStatesById = hostModels.mapValues { it.value.state.value }
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
@@ -1596,12 +1609,12 @@ class AppModel(val context: Context) {
             )
         ) {
             ExternalNavigationAction.KeepCurrent -> {
-                if (projectStyle == HomeProjectStyle.TREE && !projectPath.isNullOrEmpty() && projectKnown) {
+                if (!projectPath.isNullOrEmpty() && projectKnown) {
                     setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
                 }
             }
             is ExternalNavigationAction.Replace -> {
-                if (projectStyle == HomeProjectStyle.TREE && !projectPath.isNullOrEmpty() && projectKnown) {
+                if (!projectPath.isNullOrEmpty() && projectKnown) {
                     setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
                 }
                 pendingBackfillSession = null
@@ -1615,14 +1628,13 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
+    /** Opens Usage over Home, for one computer when the filter points to another. */
     fun openExternalUsage(hostId: String? = null) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
-        val pushScoped = ExternalNavigationPlanner.needsHostScopedPush(hostId, _state.value.hostFilter)
-        val stack = if (pushScoped && hostId != null) listOf(AppRoute.Usage(hostId)) else emptyList()
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = stack)
+        val scoped = hostId?.takeIf { ExternalNavigationPlanner.needsHostScopedPush(it, _state.value.hostFilter) }
+        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Home, stack = listOf(AppRoute.Usage(scoped)))
     }
 
     /** Opens Routines tab (pushing a host-scoped page when the active computer filter points elsewhere). */
@@ -1654,7 +1666,7 @@ class AppModel(val context: Context) {
             routineIdHint = routineIdHint,
         ) ?: return
         val section = _state.value.section
-        val projectStyle = _state.value.homeProjectStyle
+        val projectStyle = HomeProjectStyle.TREE
         ensureTreeProjectExpandedForExternal(context)
         val currentStack = activeTabStacks[section].orEmpty()
         val hostStatesById = hostModels.mapValues { it.value.state.value }
@@ -1677,7 +1689,7 @@ class AppModel(val context: Context) {
 
     /** 展开树模式下从外部入口打开普通项目/无项目会话时，自动展开对应项目以便返回首页即见上下文。 */
     private fun ensureTreeProjectExpandedForExternal(context: ExternalSessionContext?) {
-        if (_state.value.homeProjectStyle != HomeProjectStyle.TREE || context == null) return
+        if (context == null) return
         when (context.origin) {
             SessionOrigin.USER, SessionOrigin.SUBAGENT, SessionOrigin.UNKNOWN, SessionOrigin.TASK -> {
                 if (context.scratch) {
@@ -1848,7 +1860,7 @@ class AppModel(val context: Context) {
                     finishWelcome()
                 }
                 _externalNavQueue.value = ExternalNavCommand(
-                    section = AppSection.Sessions,
+                    section = AppSection.Home,
                     stack = emptyList(),
                 )
             }
@@ -2388,9 +2400,9 @@ class AppModel(val context: Context) {
             writeStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER, nextFlatOrder)
         }
         val hostFoldKey = "host:$hostId"
-        val projectFoldPrefix = "project:$hostId/"
+        val foldPrefixes = listOf("project:$hostId/", "bot:$hostId/", "$hostId/bot-work:")
         val nextHomeFolds = curState.homeFolds.filterKeys { key ->
-            key != hostFoldKey && !key.startsWith(projectFoldPrefix)
+            key != hostFoldKey && foldPrefixes.none(key::startsWith)
         }
         if (nextHomeFolds != curState.homeFolds) {
             writeBooleanMapPref(KEY_HOME_FOLDS, nextHomeFolds)
@@ -3104,7 +3116,6 @@ class AppModel(val context: Context) {
         private const val KEY_HOME_FOLDS = "homeFolds"
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
-        private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
         private const val KEY_TASK_DEFAULT_VIEW_MODE = "taskDefaultViewMode"
         private const val KEY_TASK_VIEW_MODES = "taskViewModes"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
@@ -3115,17 +3126,18 @@ class AppModel(val context: Context) {
 }
 
 private fun AppSection.toExternalTab(): ExternalNavTab = when (this) {
-    AppSection.Sessions -> ExternalNavTab.SESSIONS
-    AppSection.Artifacts -> ExternalNavTab.ARTIFACTS
+    AppSection.Home -> ExternalNavTab.SESSIONS
+    AppSection.Library -> ExternalNavTab.ARTIFACTS
     AppSection.Routines -> ExternalNavTab.ROUTINES
-    AppSection.Usage -> ExternalNavTab.USAGE
+    AppSection.Computers -> ExternalNavTab.COMPUTERS
 }
 
 private fun ExternalNavTab.toAppSection(): AppSection = when (this) {
-    ExternalNavTab.SESSIONS -> AppSection.Sessions
-    ExternalNavTab.ARTIFACTS -> AppSection.Artifacts
+    // Usage opens over Home.
+    ExternalNavTab.SESSIONS, ExternalNavTab.USAGE -> AppSection.Home
+    ExternalNavTab.ARTIFACTS -> AppSection.Library
     ExternalNavTab.ROUTINES -> AppSection.Routines
-    ExternalNavTab.USAGE -> AppSection.Usage
+    ExternalNavTab.COMPUTERS -> AppSection.Computers
 }
 
 internal fun resolveExternalSessionContext(

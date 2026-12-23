@@ -20,20 +20,25 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.DashedFolderMark
 import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.LazyListKeyUtils
+import sh.kettu.android.ui.projects.ProjectRpcActions
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.kettuRaised
+import sh.kettu.kit.model.BotChat
+import sh.kettu.kit.model.BotChatKind
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.HOME_TREE_ROWS_SHOWN
 import sh.kettu.kit.model.HomeSortableProject
+import sh.kettu.kit.model.HomeTreeProjectMeta
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
-import sh.kettu.kit.model.ProjectSessionOrder
+import sh.kettu.kit.model.ProjectSessionGroup
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.homeProjectFoldKey
 import sh.kettu.kit.model.limitHomeTreeRows
 import java.time.Instant
 import java.time.LocalTime
@@ -45,7 +50,7 @@ import java.util.Locale
 // Pure Home domain models (1:1 with iOS HomeProjects.swift, HomeBotsSection.swift, RunLine.swift)
 // ============================================================================
 
-/** Pair of a Bot and its home host for Home's horizontal Bots strip. */
+/** A Bot and the computer it lives on. */
 @Immutable
 internal data class HomeBotItem(
     val host: HostModel,
@@ -53,10 +58,23 @@ internal data class HomeBotItem(
     val bot: BotView,
 ) {
     val key: String get() = "${host.id}/${bot.id}"
+
+    /** What it does now, which its row says and the filter goes by. */
+    val line: HomeBotLine by lazy(LazyThreadSafetyMode.PUBLICATION) { HomeBotLine.of(this) }
+
+    /** Its chats that are not put away, the main one first. */
+    val openChats: List<BotChat> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val open = bot.chats.orEmpty().filter { !it.archived }
+        val main = bot.defaultChatId ?: open.firstOrNull { it.kind == BotChatKind.MAIN }?.id
+        open.filter { it.id == main } + open.filter { it.id != main }
+    }
+
+    /** Where Home keeps whether its chats are open under it. */
+    val chatsFoldKey: String get() = "bot:$key"
 }
 
 /**
- * Per-device ordering logic for Home's horizontal Bots strip (matches iOS `HomeBotOrder`).
+ * The user's own order of the Bots on Home, kept on this device.
  * Bots placed in [savedOrder] appear first in that order; remaining Bots follow oldest-created first.
  */
 object HomeBotOrder {
@@ -180,21 +198,13 @@ internal data class HomeProject(
         )
     }
 
-    /** 当前项目下等待用户响应的请求数量（供折叠后的主机分组头聚合摘要）。 */
+    /** How many requests wait for the user in it. */
     val waitingCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val waiting = line as? Line.Waiting ?: return@lazy 0
-        var total = 0
-        for (node in waiting.nodes) {
-            total += maxOf(1, node.requestsCount)
-        }
-        total
+        nodes.sumOf { if (it.needsYou) maxOf(1, it.requestsCount) else 0 }
     }
 
-    /** 当前项目下正在运行的会话/任务数量（供折叠后的主机分组头聚合摘要）。 */
-    val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val running = line as? Line.Running ?: return@lazy 0
-        running.nodes.size
-    }
+    /** How many of its sessions and tasks run, whatever else waits. */
+    val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) { nodes.count { it.group == HomeGroup.Running } }
 
     val updatedAt: Double by lazy(LazyThreadSafetyMode.PUBLICATION) {
         nodes.firstOrNull()?.updatedAt ?: project?.lastOpenedAt ?: 0.0
@@ -278,48 +288,73 @@ internal data class HomeProject(
         firstSession
     }
 
-    /** 展开树模式按桌面端 `ProjectSessionOrder` 排好的完整根会话列表（惰性缓存，零重复排序）。 */
-    val orderedTreeNodes: List<HomeNode> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        if (nodes.isEmpty()) return@lazy emptyList()
-        val sort = (if (project == null) hostState.noProject?.sessionSort else project.sessionSort)
-            ?: SessionSort.ACTIVITY
-        val order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder
-        val pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN
-        val pinnedOrder = hostState.noProject?.pinnedSessionOrder
-        ProjectSessionOrder.groups(
-            items = nodes,
-            sort = sort,
-            order = order,
-            pinnedSort = pinnedSort,
-            pinnedOrder = pinnedOrder,
-        ).flatMap { it.items }
+    /**
+     * Its sessions and tasks in the order its computer keeps for it, the pinned ones first, with one
+     * row for each Bot that has several work sessions here.
+     */
+    val rows: List<HomeRow> by lazy(LazyThreadSafetyMode.PUBLICATION) { rowGroups().flatMap { it.items } }
+
+    /** [rows] under the headings of a project's page: Pinned, then the days or everything else. */
+    fun rowGroups(): List<ProjectSessionGroup<HomeRow>> = homeRowGroups(
+        hostId = host.id,
+        projectPath = project?.path,
+        nodes = nodes,
+        sort = currentSessionSort,
+        order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder,
+        pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN,
+        pinnedOrder = hostState.noProject?.pinnedSessionOrder,
+    )
+
+    /** The rows Home shows of it: the first five, and any other that waits for the user or runs. */
+    val visibleRows: List<HomeRow> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        limitHomeTreeRows(rows, maxShown = HOME_TREE_ROWS_SHOWN) { row -> row.nodes.any { it.needsYou || it.group == HomeGroup.Running } }
     }
 
-    /** 展开树模式按 5 条截断 + waiting/running 保活规则筛出的可见子会话列表（惰性缓存）。 */
-    val visibleTreeNodes: List<HomeNode> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        if (orderedTreeNodes.isEmpty()) return@lazy emptyList()
-        limitHomeTreeRows(orderedTreeNodes, maxShown = HOME_TREE_ROWS_SHOWN) { node ->
-            node.needsYou || node.running
-        }
-    }
+    /** Where Home keeps whether it is open. */
+    val foldKey: String get() = homeProjectFoldKey(host.id, project?.path)
+
+    val treeMeta: HomeTreeProjectMeta
+        get() = HomeTreeProjectMeta(
+            id = foldKey,
+            isEmpty = nodes.isEmpty(),
+            hasActiveAttention = nodes.any { it.needsYou || it.group == HomeGroup.Running },
+        )
 
     companion object {
         /**
          * 生成单台主机的项目行（共享 [HostHomeDerivedCache]，同一状态快照下零重复建树与排序）。
          */
-        fun rowsForHost(host: HostModel, state: HostUiState): List<HomeProject> =
-            hostHomeDerivedCache(host, state).projects
+        fun rowsForHost(
+            host: HostModel,
+            state: HostUiState,
+            shownBotIds: Set<String> = emptySet(),
+        ): List<HomeProject> = hostHomeDerivedCache(host, state).projects(shownBotIds)
 
         internal fun computeRowsForHost(
             host: HostModel,
             state: HostUiState,
             tree: List<HomeNode>,
         ): List<HomeProject> {
+            // A session in any folder of a project of several belongs to that project.
+            val active = state.projects.filter { it.archivedAt == null }
+            val owner = HashMap<String, String>()
+            for (project in active) {
+                ProjectRpcActions.normalizePath(project.path).takeIf { it.isNotEmpty() }?.let { owner[it] = project.path }
+            }
+            for (project in active) {
+                for (folder in project.folders.orEmpty()) {
+                    ProjectRpcActions.normalizePath(folder).takeIf { it.isNotEmpty() }?.let { owner.putIfAbsent(it, project.path) }
+                }
+            }
             val byPath = HashMap<String, MutableList<HomeNode>>()
             val scratch = mutableListOf<HomeNode>()
             for (node in tree) {
-                if (node.scratch) scratch.add(node)
-                else byPath.getOrPut(node.projectPath) { mutableListOf() }.add(node)
+                if (node.scratch) {
+                    scratch.add(node)
+                } else {
+                    val key = owner[ProjectRpcActions.normalizePath(node.projectPath)] ?: node.projectPath
+                    byPath.getOrPut(key) { mutableListOf() }.add(node)
+                }
             }
             val out = ArrayList<HomeProject>(state.projects.size + 1)
             if (scratch.isNotEmpty()) {
@@ -364,11 +399,14 @@ internal data class HomeProject(
         /**
          * 生成全部主机的平展项目行：`No project` 行在前，随后按主机顺序拼接各主机未归档项目。
          */
-        fun rows(hostPairs: List<Pair<HostModel, HostUiState>>): List<HomeProject> {
+        fun rows(
+            hostPairs: List<Pair<HostModel, HostUiState>>,
+            shownBotIds: Set<String> = emptySet(),
+        ): List<HomeProject> {
             val loose = mutableListOf<HomeProject>()
             val placed = mutableListOf<HomeProject>()
             for ((host, state) in hostPairs) {
-                for (item in rowsForHost(host, state)) {
+                for (item in rowsForHost(host, state, shownBotIds)) {
                     if (item.project == null) loose.add(item) else placed.add(item)
                 }
             }

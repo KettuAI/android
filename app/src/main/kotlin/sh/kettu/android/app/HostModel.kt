@@ -3926,6 +3926,13 @@ class HostModel(
         botScreens.disappear(screen)
     }
 
+    /** Marks a Bot as seen without its page being open: the computer hears that it was shown. */
+    fun markBotSeen(botId: String) {
+        val screen = java.util.UUID.randomUUID()
+        botAppear(screen, botId)
+        botDisappear(screen)
+    }
+
     private fun clearUnreadForVisibleBots() {
         var changed = false
         for (botId in botScreens.shownBotIds) {

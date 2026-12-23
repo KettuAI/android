@@ -1,7 +1,5 @@
 package sh.kettu.android.ui.routines
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -38,6 +36,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import sh.kettu.android.ui.main.TitlePill
+import sh.kettu.android.ui.home.listText
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,7 +81,6 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RoutineRunRef
-import sh.kettu.android.app.SessionRef
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -601,7 +602,7 @@ fun RoutinesTabScreen(
                     .background(headerBg)
                     .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier)
                     .padding(
-                        start = if (onBack != null) 8.dp else 16.dp,
+                        start = if (onBack != null) 8.dp else 20.dp,
                         end = 16.dp,
                         top = 10.dp,
                         bottom = 10.dp,
@@ -620,7 +621,7 @@ fun RoutinesTabScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = KettuStrings.t("Routines"),
-                        style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
+                        style = if (onBack != null) KettuType.navTitle else listText(28f, FontWeight.Bold),
                         color = colors.ink,
                     )
                     if (effectiveHostId != null) {
@@ -655,9 +656,20 @@ fun RoutinesTabScreen(
                     }
                 }
 
-                // Create button: only show inline when pushed as a secondary screen;
-                // when embedded as a primary tab, PhoneUnifiedTopBar already hosts the '+' action.
-                if (onBack != null) {
+                if (onBack == null) {
+                    if (allHosts.isNotEmpty()) {
+                        TitlePill(
+                            title = KettuStrings.t("New"),
+                            icon = KettuIcon.Plus,
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button,
+                                onClickLabel = KettuStrings.t("New routine"),
+                            ) { onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId)) },
+                        )
+                    }
+                } else {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -681,7 +693,7 @@ fun RoutinesTabScreen(
             }
 
             // Host filter chips: only shown on standalone pushed routes; on the primary tab
-            // PhoneUnifiedTopBar's Computer Scope capsule already controls the active host filter.
+            // the computer switcher on Home already controls the active host filter.
             if (onBack != null && hostIdFilter == null && allHosts.size > 1) {
                 Row(
                     modifier = Modifier

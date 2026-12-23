@@ -1,6 +1,5 @@
 package sh.kettu.android.ui.artifacts
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -69,7 +68,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.async
@@ -95,7 +93,6 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
-import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -351,6 +348,8 @@ private data class HostArtifactsBucket(
 fun ArtifactsTabScreen(
     app: AppModel,
     onNavigate: (AppRoute) -> Unit,
+    /** What stands over the artifacts, such as the tab's title. */
+    header: (@Composable () -> Unit)? = null,
 ) {
     val langVersion = LocalLanguageVersion.current
     val _langGuard = langVersion
@@ -652,6 +651,7 @@ fun ArtifactsTabScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
+                if (header != null) item(key = "tab_header", contentType = "tab_header") { header() }
                 // Empty library guide when no live or deleted artifacts exist
                 if (nothingAnywhere) {
                     item(key = "empty_library", contentType = "empty_library") {

@@ -45,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
@@ -122,8 +121,11 @@ class PopAnchor {
     internal var level by mutableStateOf(emptyList<Int>())
     internal var coordinates: LayoutCoordinates? = null
 
+    /** Where what carries [popAnchor] is in the window now. */
+    internal fun rect(): Rect? = coordinates?.takeIf { it.isAttached }?.let { Rect(it.positionInRoot(), it.size.toSize()) }
+
     fun show() {
-        coordinates?.takeIf { it.isAttached }?.let { bounds = Rect(it.positionInRoot(), it.size.toSize()) }
+        rect()?.let { bounds = it }
         level = emptyList()
         open = true
     }

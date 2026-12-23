@@ -1,6 +1,5 @@
 package sh.kettu.android.ui.projects
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -24,7 +23,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -140,7 +138,16 @@ import sh.kettu.android.ui.home.formatShortAgo
 import sh.kettu.android.ui.home.handleArchiveSessionRequest
 import sh.kettu.android.ui.home.isWaitingUser
 import sh.kettu.android.ui.home.isWorking
-import sh.kettu.android.ui.home.sessionSortLabel
+import sh.kettu.android.ui.home.homeSessionSortLabel
+import sh.kettu.android.ui.home.homeRowGroups
+import sh.kettu.android.ui.home.shownProjectBotIds
+import sh.kettu.android.ui.home.rememberHomeActions
+import sh.kettu.android.ui.home.HomeActionsHost
+import sh.kettu.android.ui.home.HomeBotWorkRow
+import sh.kettu.android.ui.home.HomeRow
+import sh.kettu.android.ui.home.LocalHomeStates
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import sh.kettu.android.ui.home.toSegmentStates
 import sh.kettu.android.ui.main.LocalTabletDetailHasBack
 import sh.kettu.android.ui.main.LocalTabletSidebarDocked
@@ -162,9 +169,7 @@ import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectSessionGroup
-import sh.kettu.kit.model.ProjectSessionOrder
 import sh.kettu.kit.model.ProjectWorktreeSettings
-import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
@@ -175,6 +180,11 @@ import sh.kettu.kit.model.menuAgents
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+/** A line of a project's list: a session or a task, or with no [node] the Bot's row that holds several. */
+private class ProjectLine(val row: HomeRow, val node: HomeNode?, val underBot: Boolean) {
+    val key: String get() = node?.stableListKey ?: "work:${row.id}"
+}
 
 private data class ProjectBotWorkItem(
     val bot: BotView,
@@ -245,7 +255,11 @@ fun ProjectPageScreen(
         gitStatus = runCatching { host.client.gitStatus(path) }.getOrNull()
     }
 
-    val hostProjects = remember(host, hostState) { HomeProject.rowsForHost(host, hostState) }
+    // The Bots of every computer decide whose work sessions show in a project here.
+    val shownBotIds by remember(allHosts) {
+        combine(allHosts.map { it.state }) { states -> shownProjectBotIds(states.asList()) }.distinctUntilChanged()
+    }.collectAsState(shownProjectBotIds(allHosts.map { it.state.value }))
+    val hostProjects = remember(host, hostState, shownBotIds) { HomeProject.rowsForHost(host, hostState, shownBotIds) }
     val currentItem = remember(hostProjects, activePath, project) {
         hostProjects.firstOrNull { it.project?.path == activePath }
             ?: HomeProject(host = host, hostState = hostState, project = project, nodes = emptyList())
@@ -302,19 +316,31 @@ fun ProjectPageScreen(
         if (trimmedQuery.isEmpty()) allNodes else allNodes.filter { it.matches(trimmedQuery) }
     }
     val groups = remember(filteredNodes, project, hostState.noProject) {
-        val sort = (if (project == null) hostState.noProject?.sessionSort else project.sessionSort)
-            ?: SessionSort.ACTIVITY
-        val order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder
-        val pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN
-        val pinnedOrder = hostState.noProject?.pinnedSessionOrder
-        ProjectSessionOrder.groups(
-            items = filteredNodes,
-            sort = sort,
-            order = order,
-            pinnedSort = pinnedSort,
-            pinnedOrder = pinnedOrder,
+        homeRowGroups(
+            hostId = host.id,
+            projectPath = project?.path,
+            nodes = filteredNodes,
+            sort = (if (project == null) hostState.noProject?.sessionSort else project.sessionSort) ?: SessionSort.ACTIVITY,
+            order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder,
+            pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN,
+            pinnedOrder = hostState.noProject?.pinnedSessionOrder,
         )
     }
+    // A Bot's work sessions here are one row that opens; a search lists every match by itself.
+    val homeFolds by app.state.collectSliceAsState { it.homeFolds }
+    val lines = remember(groups, homeFolds, trimmedQuery) {
+        groups.map { group ->
+            group.kind to group.items.flatMap { row ->
+                val nodes = row.nodes.map { ProjectLine(row, it, underBot = row.botId != null && trimmedQuery.isEmpty()) }
+                when {
+                    row.botId == null || trimmedQuery.isNotEmpty() -> nodes
+                    homeFolds[row.id] == true -> listOf(ProjectLine(row, null, underBot = false)) + nodes
+                    else -> listOf(ProjectLine(row, null, underBot = false))
+                }
+            }
+        }
+    }
+    val rowActions = rememberHomeActions(app, onNavigate)
 
     val archivedCount = remember(hostState.archivedSessions, activePath) {
         hostState.archivedSessions.count { s ->
@@ -564,8 +590,8 @@ fun ProjectPageScreen(
                                     contentPadding = PaddingValues(bottom = 104.dp),
                                 ) {
                                     val deduplicatedGroups = LazyListKeyUtils.deduplicateAcrossSections(
-                                        sections = groups.map { it.kind to it.items },
-                                        keyOf = { it.stableListKey },
+                                        sections = lines,
+                                        keyOf = { it.key },
                                     )
                                     deduplicatedGroups.forEachIndexed { groupIdx, (groupKind, groupItems) ->
                                         val headerTitle = projectGroupTitle(groupKind, pinnedShown)
@@ -584,7 +610,7 @@ fun ProjectPageScreen(
                                                         color = colors.ink2,
                                                     )
                                                     Text(
-                                                        text = groupItems.size.toString(),
+                                                        text = groupItems.sumOf { if (it.node != null) (if (it.underBot) 0 else 1) else it.row.nodes.size }.toString(),
                                                         style = KettuType.facts,
                                                         color = colors.ink3,
                                                     )
@@ -593,13 +619,37 @@ fun ProjectPageScreen(
                                         }
                                         items(
                                             items = groupItems,
-                                            key = { "proj_${groupIdx}_${groupKind}_${it.stableListKey}" },
-                                            contentType = { node -> if (node.isTask) "project_task_row" else "project_session_row" },
-                                        ) { node ->
+                                            key = { "proj_${groupIdx}_${groupKind}_${it.key}" },
+                                            contentType = { line ->
+                                                when {
+                                                    line.node == null -> "project_bot_row"
+                                                    line.node.isTask -> "project_task_row"
+                                                    else -> "project_session_row"
+                                                }
+                                            },
+                                        ) { line ->
+                                            val node = line.node
+                                            if (node == null) {
+                                                val open = homeFolds[line.row.id] == true
+                                                val states = remember(line.row, shownBotIds) { rowActions.states() }
+                                                CompositionLocalProvider(LocalHomeStates provides states) {
+                                                    HomeBotWorkRow(
+                                                        actions = rowActions,
+                                                        work = line.row,
+                                                        open = open,
+                                                        selected = false,
+                                                        nowMs = nowMs,
+                                                        onToggle = { app.setHomeFold(line.row.id, !open) },
+                                                        leading = 20.dp,
+                                                    )
+                                                }
+                                                return@items
+                                            }
                                             val isExpanded = remember(node.id, foldedParents, node.defaultOpen) {
                                                 val folded = node.id in foldedParents
                                                 if (node.defaultOpen) !folded else folded
                                             }
+                                            Box(Modifier.padding(start = if (line.underBot) 26.dp else 0.dp)) {
                                             ProjectTreeNodeItem(
                                                 app = app,
                                                 node = node,
@@ -632,6 +682,7 @@ fun ProjectPageScreen(
                                                 onArchiveTask = { t -> host.archiveTask(t.id, true) },
                                                 onDeleteTask = { t -> pendingDeleteTask = t },
                                             )
+                                            }
                                         }
                                     }
 
@@ -687,6 +738,8 @@ fun ProjectPageScreen(
             }
         }
     }
+
+    HomeActionsHost(rowActions)
 
     // Import sessions sheet
     if (importingOpen && project != null) {
@@ -1230,7 +1283,7 @@ private fun ProjectTopBar(
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(KettuStrings.t("Sort by"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
-                                        Text(sessionSortLabel(currentSessionSort), style = KettuType.facts, color = colors.ink3)
+                                        Text(homeSessionSortLabel(currentSessionSort), style = KettuType.facts, color = colors.ink3)
                                     }
                                 },
                                 leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },

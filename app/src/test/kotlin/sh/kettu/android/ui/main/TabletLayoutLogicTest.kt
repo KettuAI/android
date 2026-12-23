@@ -122,23 +122,23 @@ class TabletLayoutLogicTest {
                 isFullScreenArtifact = true,
             ),
         )
-        // Sessions root shows empty detail state when docked, and falls back to Home when collapsed.
+        // Home shows empty detail state when docked, and falls back to the list when collapsed.
         assertFalse(
             shouldShowPrimaryInDetail(
                 hasDetailRoute = false,
                 showsDockedSidebar = true,
-                selectedSection = AppSection.Sessions,
+                selectedSection = AppSection.Home,
             ),
         )
         assertTrue(
             shouldShowPrimaryInDetail(
                 hasDetailRoute = false,
                 showsDockedSidebar = false,
-                selectedSection = AppSection.Sessions,
+                selectedSection = AppSection.Home,
             ),
         )
-        // Non-Sessions sections render directly in Column 2 even while the unified sidebar stays docked.
-        for (section in listOf(AppSection.Artifacts, AppSection.Routines, AppSection.Usage)) {
+        // Other sections render directly in Column 2 even while the unified sidebar stays docked.
+        for (section in listOf(AppSection.Library, AppSection.Routines, AppSection.Computers)) {
             assertTrue(
                 shouldShowPrimaryInDetail(
                     hasDetailRoute = false,
@@ -587,7 +587,7 @@ class TabletLayoutLogicTest {
     fun `resolveTabletWorkbenchHeaderStyle aligns docked chrome with columns 1 and 2 while preserving floating cards`() {
         val docked = resolveTabletWorkbenchHeaderStyle(floating = false)
         assertEquals(PHONE_TOP_BAR_HEIGHT_DP, docked.heightDp)
-        assertEquals(54, docked.heightDp)
+        assertEquals(52, docked.heightDp)
         assertEquals(TabletWorkbenchHeaderSurfaceRole.App, docked.surfaceRole)
         assertEquals(TabletWorkbenchHeaderDividerRole.LineSubtle, docked.dividerRole)
         assertTrue(docked.applyTopSafeInset)
