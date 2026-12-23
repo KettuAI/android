@@ -97,10 +97,13 @@ val LocalIconsGrow = staticCompositionLocalOf { true }
 
 /** An icon's [size] grown with the reader's text size, up to [LARGEST_ICON]. */
 @Composable
-private fun grownIcon(size: Dp): Dp =
+internal fun grownIcon(size: Dp): Dp =
     if (LocalIconsGrow.current) size * LocalDensity.current.fontScale.coerceAtMost(LARGEST_ICON) else size
 
-/** A grown icon may reach over the slot a layout gives it, so that what stands beside it keeps its place. */
+/**
+ * A grown icon pushes what stands beside it away. Only in a slot of a fixed width, as at the start of
+ * a list's rows, it reaches over the slot's edges, so that the rows' words stay in one line.
+ */
 private fun Modifier.iconSize(size: Dp, grown: Dp): Modifier = if (grown > size) requiredSize(grown) else size(grown)
 
 /** 绘制 Kettu 套件线条图标（Hugeicons）。 */

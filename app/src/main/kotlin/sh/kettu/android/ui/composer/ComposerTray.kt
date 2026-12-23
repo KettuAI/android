@@ -129,6 +129,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.ThemeBackgroundLayer
+import sh.kettu.android.theme.grownIcon
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.common.AlertDialog
@@ -2896,17 +2897,15 @@ internal fun OnlineAgentMark(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    Box(
-        modifier = modifier.size(size),
-        contentAlignment = Alignment.Center,
-    ) {
+    // As large as the mark is drawn, which grows with the text size.
+    Box(modifier) {
         AgentMark(agentId = agentId, size = size)
         if (online) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .offset(x = 2.dp, y = 2.dp)
-                    .size((size / 3f).coerceAtLeast(5.dp))
+                    .size((grownIcon(size) / 3f).coerceAtLeast(5.dp))
                     .clip(CircleShape)
                     .background(colors.online)
                     .border(1.5.dp, colors.composerCard, CircleShape),
