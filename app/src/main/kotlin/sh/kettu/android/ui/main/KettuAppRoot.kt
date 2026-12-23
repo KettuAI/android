@@ -1,4 +1,9 @@
 package sh.kettu.android.ui.main
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.offset
 import sh.kettu.android.ui.common.ProvideThreadRefs
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
@@ -481,16 +486,19 @@ fun KettuAppRoot(
                 .padding(start = 16.dp, end = 16.dp, bottom = toastRoom + 12.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
+            // While it fades it is drawn as one picture, which has to be large enough for the shadow.
+            val room = with(LocalDensity.current) { TOAST_SHADOW_ROOM.roundToPx() }
             AnimatedVisibility(
                 visible = ui.toast != null,
-                enter = slideInVertically { it / 2 } + fadeIn(),
-                exit = slideOutVertically { it / 2 } + fadeOut(),
+                modifier = Modifier.reachingOut(TOAST_SHADOW_ROOM),
+                enter = slideInVertically { (it - room * 2) / 2 } + fadeIn(),
+                exit = slideOutVertically { (it - room * 2) / 2 } + fadeOut(),
             ) {
                 ui.toast?.let { toast ->
                     KettuToastBar(
                         toast = toast,
                         onDismiss = { app.dismissToast() },
-                        modifier = Modifier.widthIn(max = 520.dp),
+                        modifier = Modifier.padding(TOAST_SHADOW_ROOM).widthIn(max = 520.dp),
                     )
                 }
             }
@@ -522,6 +530,18 @@ fun KettuAppRoot(
     }
     }
     }
+}
+
+/** How far a note's shadow reaches: its blur and its offset. */
+private val TOAST_SHADOW_ROOM = 44.dp
+
+/** Lets the content be [by] larger on every side than the place it takes. */
+private fun Modifier.reachingOut(by: Dp): Modifier = layout { measurable, constraints ->
+    val extra = by.roundToPx() * 2
+    val placeable = measurable.measure(constraints.offset(extra, extra))
+    val width = constraints.constrainWidth(placeable.width - extra)
+    val height = constraints.constrainHeight(placeable.height - extra)
+    layout(width, height) { placeable.place((width - placeable.width) / 2, (height - placeable.height) / 2) }
 }
 
 @Composable
