@@ -148,6 +148,7 @@ import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.ConfigOption
+import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderModel
 import sh.kettu.kit.model.ProviderModelSource
@@ -230,6 +231,7 @@ import sh.kettu.kit.model.filterActiveUserSessions
 import sh.kettu.kit.model.filterArchivedSessions
 import sh.kettu.kit.model.filterVisibleSessions
 import sh.kettu.kit.model.isSessionArchived
+import sh.kettu.kit.model.served
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.kit.remote.ChannelMessage
@@ -466,6 +468,20 @@ data class HostUiState(
         }
         return null
     }
+
+    /** An agent's options as they show while [provider] serves its model. */
+    fun served(
+        options: List<ConfigOption>,
+        provider: SessionProviderView?,
+        agentId: String,
+        picks: Map<String, ConfigValue>,
+    ): List<ConfigOption> = options.served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = agentOptions.firstOrNull { it.agentId == agentId }?.levels,
+        picks = picks,
+    )
 
     /**
      * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API

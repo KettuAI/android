@@ -1986,7 +1986,12 @@ fun orderStartOptionIds(
     return ids.sortedBy(::rank)
 }
 
-/** Overlays pending local picks onto current options and aligns per-model effort levels and cross-form speed picks. */
+/**
+ * Overlays pending local picks onto current options and aligns per-model effort levels and cross-form
+ * speed picks. While another model is picked, the level is the one that model offered when last seen;
+ * for the model in use these options hold the host's own answer, which [levels] and [noLevels], long
+ * out of date as they may be, never replace.
+ */
 fun List<ConfigOption>.showing(
     picks: Map<String, ConfigValue>,
     levels: Map<String, ConfigOption> = emptyMap(),
@@ -1995,12 +2000,11 @@ fun List<ConfigOption>.showing(
     val modelOption = firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     val pickedModel = modelOption?.let { opt ->
         val chosen = picks[opt.id] as? ConfigValue.Text
-        if (chosen != null && opt.takes(chosen)) chosen.value else null
+        chosen?.value?.takeIf { it != opt.stringValue && opt.takes(chosen) }
     }
-    val activeModel = pickedModel ?: modelOption?.stringValue
-    val hidesLevel = activeModel != null && activeModel in noLevels
+    val hidesLevel = pickedModel != null && pickedModel in noLevels
     val hasLevel = any { it.category == ConfigOption.Category.THOUGHT_LEVEL }
-    val addedLevel = if (!hasLevel && !hidesLevel && activeModel != null) levels[activeModel] else null
+    val addedLevel = if (!hasLevel && !hidesLevel && pickedModel != null) levels[pickedModel] else null
 
     fun applyPick(raw: ConfigOption): ConfigOption {
         val directPick = picks[raw.id]
@@ -2021,10 +2025,10 @@ fun List<ConfigOption>.showing(
     for (raw in this) {
         var option = raw
         if (option.category == ConfigOption.Category.THOUGHT_LEVEL) {
-            // Hide thought_level when the active model is known not to offer effort levels.
+            // Hide thought_level when the picked model is known not to offer effort levels.
             if (hidesLevel) continue
-            if (activeModel != null) {
-                levels[activeModel]?.let { option = it }
+            if (pickedModel != null) {
+                levels[pickedModel]?.let { option = it }
             }
         }
         resolved.add(applyPick(option))

@@ -446,13 +446,20 @@ fun ComposerTray(
     val pendingSwitchConfig = remember(
         switchTargetId,
         sessionState.pendingSwitchOptions,
+        activeProvider,
+        hostState.providers,
         hostState.agentOptions,
     ) {
         if (switchTargetId != null) {
-            resolvePendingSwitchOptions(
-                targetAgentId = switchTargetId,
-                pendingPicks = sessionState.pendingSwitchOptions,
-                agentOptions = hostState.agentOptions,
+            hostState.served(
+                options = resolvePendingSwitchOptions(
+                    targetAgentId = switchTargetId,
+                    pendingPicks = sessionState.pendingSwitchOptions,
+                    agentOptions = hostState.agentOptions,
+                ),
+                provider = activeProvider,
+                agentId = switchTargetId,
+                picks = sessionState.pendingSwitchOptions,
             )
         } else {
             emptyList()

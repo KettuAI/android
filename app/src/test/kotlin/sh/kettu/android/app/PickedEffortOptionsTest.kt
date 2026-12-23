@@ -1,0 +1,116 @@
+package sh.kettu.android.app
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import sh.kettu.android.ui.newsession.resolveNewSessionOptions
+import sh.kettu.kit.model.AgentOptions
+import sh.kettu.kit.model.ConfigOption
+import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.HostModelProvider
+import sh.kettu.kit.model.PreparedInfo
+import sh.kettu.kit.model.ProviderModel
+import sh.kettu.kit.model.ProviderProtocol
+import sh.kettu.kit.model.SessionProviderView
+import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SessionView
+import sh.kettu.kit.model.startValues
+
+/** What New session and an open session show and send for the effort that was picked. */
+class PickedEffortOptionsTest {
+
+    private fun select(id: String, category: ConfigOption.Category, value: String, vararg values: String) =
+        ConfigOption(
+            id = id,
+            name = id,
+            category = category,
+            type = "select",
+            value = ConfigValue.Text(value),
+            choices = values.map { ConfigOption.Choice(value = it, name = it) },
+        )
+
+    private fun config(effort: String, vararg levels: String) = listOf(
+        select("model", ConfigOption.Category.MODEL, "opus", "opus", "sonnet"),
+        select("effort", ConfigOption.Category.THOUGHT_LEVEL, effort, *levels),
+    )
+
+    private fun prepared(config: List<ConfigOption>) = SessionSummary(
+        id = "p1",
+        agentId = "claude-code",
+        projectPath = "/work/demo",
+        title = "",
+        status = SessionStatus.READY,
+        prepared = PreparedInfo(config = config, openedAt = 1_000.0),
+    )
+
+    private val gateway = HostModelProvider(
+        id = "gateway",
+        name = "Gateway",
+        models = listOf(ProviderModel(id = "sol", reasoning = true, reasoningLevels = listOf("low", "high", "max"))),
+    )
+    private val sol = SessionProviderView("gateway", "sol", ProviderProtocol.ANTHROPIC)
+
+    private fun List<ConfigOption>.effort() = first { it.id == "effort" }
+
+    @Test
+    fun `new session keeps the host's level over the one the model was last seen at`() {
+        val lastSeen = select("effort", ConfigOption.Category.THOUGHT_LEVEL, "max", "low", "high", "max")
+        val options = resolveNewSessionOptions(
+            prepared = prepared(config("high", "low", "high", "max")),
+            preparedForKey = "k",
+            expectedKey = "k",
+            agentId = "claude-code",
+            agentOptions = listOf(AgentOptions(agentId = "claude-code", levels = mapOf("opus" to lastSeen))),
+            picks = emptyMap(),
+        )
+        assertEquals("high", options.effort().stringValue)
+        assertEquals(ConfigValue.Text("high"), options.startValues(emptyMap())["effort"])
+    }
+
+    @Test
+    fun `new session takes a level only the provider's model has, before and after the agent is ready`() {
+        val own = config("high", "low", "high")
+        val picks = mapOf<String, ConfigValue>("effort" to ConfigValue.Text("max"))
+        for (ready in listOf(false, true)) {
+            val options = resolveNewSessionOptions(
+                prepared = if (ready) prepared(own) else null,
+                preparedForKey = if (ready) "k" else null,
+                expectedKey = "k",
+                agentId = "claude-code",
+                agentOptions = listOf(AgentOptions(agentId = "claude-code", config = own)),
+                picks = picks,
+                provider = sol,
+                providers = listOf(gateway),
+            )
+            assertEquals("max", options.effort().stringValue, "ready=$ready")
+            assertEquals(ConfigValue.Text("max"), options.startValues(picks)["effort"], "ready=$ready")
+        }
+    }
+
+    @Test
+    fun `an open session on a provider shows the levels it reported`() {
+        val state = SessionUiState(
+            ref = SessionRef("h1", "s1"),
+            sessionView = SessionView(
+                id = "s1",
+                agentId = "claude-code",
+                projectPath = "/work/demo",
+                status = SessionStatus.READY,
+                title = "Demo",
+                config = config("high", "low", "high"),
+                provider = sol,
+            ),
+        )
+        fun levels(of: SessionUiState) =
+            of.resolvedConfigOptions(listOf(gateway), emptyList()).effort().choices?.map { it.value }
+
+        assertEquals(listOf("low", "high"), levels(state))
+        // Another model of the provider was picked and the host has not answered yet.
+        val switching = state.copy(
+            hasOptimisticProvider = true,
+            optimisticProvider = sol,
+            sessionView = state.sessionView?.copy(provider = sol.copy(model = "other")),
+        )
+        assertEquals(listOf("low", "high", "max"), levels(switching))
+    }
+}

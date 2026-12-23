@@ -459,3 +459,56 @@ object AgentProviderRouting {
         return if (!trimmed.isNullOrEmpty()) trimmed else modelId
     }
 }
+
+/**
+ * The options as they show while a model provider serves the model: the level is the one the provider's
+ * model offers, at the value picked, else the nearest to the one the options hold. Without a provider
+ * they stay as they are, and so do the ones a session reported while running on it
+ * ([reportedOn]): a session takes no other level than its own.
+ */
+fun List<ConfigOption>.served(
+    by: SessionProviderView?,
+    agentId: String,
+    record: HostModelProvider?,
+    levels: Map<String, ConfigOption>?,
+    picks: Map<String, ConfigValue>,
+    reportedOn: SessionProviderView? = null,
+): List<ConfigOption> {
+    if (by == null) return this
+    val reported = reportedOn != null && reportedOn.providerId == by.providerId && reportedOn.model == by.model
+    if (reported && any { it.category == ConfigOption.Category.MODEL || it.category == ConfigOption.Category.THOUGHT_LEVEL }) {
+        return this
+    }
+    val at = indexOfFirst { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+    val picked = AgentProviderRouting.effortOptionId(agentId)?.let { (picks[it] as? ConfigValue.Text)?.value }
+    val level = AgentProviderRouting.resolveEffortOption(
+        agentId = agentId,
+        providerView = by,
+        providerRecord = record,
+        knownLevels = levels,
+        fallbackOption = getOrNull(at),
+        pickedValue = picked,
+    )
+    return when {
+        level != null && at >= 0 -> mapIndexed { i, option -> if (i == at) level else option }
+        level != null -> {
+            val model = indexOfFirst { it.category == ConfigOption.Category.MODEL }
+            toMutableList().apply { add(if (model >= 0) model + 1 else size, level) }
+        }
+        record?.models?.firstOrNull { it.id == by.model }?.reasoning == false ->
+            filterNot { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
+        else -> this
+    }
+}
+
+/**
+ * The models the agent offers on its own account. On a model provider the session's options name the
+ * provider's model in place of the agent's, so there they come from [agent], what the host lists for
+ * the agent without one, and from these options only when it lists none.
+ */
+fun List<ConfigOption>.officialModels(agent: AgentOptions?, onProvider: Boolean): List<ConfigOption.Choice> {
+    fun List<ConfigOption>.models(): List<ConfigOption.Choice> =
+        firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }?.choices.orEmpty()
+    val own = if (onProvider) agent?.config.orEmpty().models() else emptyList()
+    return own.ifEmpty { models() }
+}

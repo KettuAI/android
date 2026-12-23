@@ -114,6 +114,17 @@ internal fun resolveBotComposerOptions(
     }
 }
 
+/** The picks of a new Bot conversation, starting from the level the Bot itself is set to. */
+internal fun botEffortPicks(
+    bot: BotView,
+    agentId: String,
+    preSessionPicks: Map<String, ConfigValue>,
+): Map<String, ConfigValue> {
+    val level = bot.effort?.takeIf { it.isNotBlank() && agentId == bot.agentId } ?: return preSessionPicks
+    val optionId = AgentProviderRouting.effortOptionId(agentId) ?: return preSessionPicks
+    return mapOf(optionId to ConfigValue.Text(level)) + preSessionPicks
+}
+
 /**
  * Formats the active model label shown inside the Bot composer's model trigger pill.
  * Falls back gracefully to the Bot's configured model (when using the Bot's default agent)
