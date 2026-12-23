@@ -421,7 +421,7 @@ fun SessionWorkbenchContent(
                         subtitle = if (effectiveSummary.subSessionCount > 0) {
                             KettuStrings.tf("%lld active", effectiveSummary.subSessionCount)
                         } else {
-                            KettuStrings.t("None")
+                            KettuStrings.t("None (value)")
                         },
                         dimmed = effectiveSummary.subSessionCount == 0,
                     ),
@@ -446,7 +446,7 @@ fun SessionWorkbenchContent(
                         subtitle = if (effectiveSummary.artifactCount > 0) {
                             effectiveSummary.artifactCount.toString()
                         } else {
-                            KettuStrings.t("None")
+                            KettuStrings.t("None (value)")
                         },
                         dimmed = effectiveSummary.artifactCount == 0,
                     ),

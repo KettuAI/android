@@ -757,7 +757,7 @@ fun SshServerDetailScreen(
                             KettuStrings.t("Tier"),
                             if (server.tier == SshServerTier.PRODUCTION) KettuStrings.t("Production") else KettuStrings.t("Standard"),
                         )
-                        HostFactLine(KettuStrings.t("Credential"), credName ?: KettuStrings.t("None"))
+                        HostFactLine(KettuStrings.t("Credential"), credName ?: KettuStrings.t("None (value)"))
                         if (!jumpName.isNullOrBlank()) {
                             HostFactLine(KettuStrings.t("Jump host"), jumpName)
                         }
@@ -1142,7 +1142,7 @@ private fun SshServerEditorSheet(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val options: List<Pair<String?, String>> = listOf(null to KettuStrings.t("None")) +
+                    val options: List<Pair<String?, String>> = listOf(null to KettuStrings.t("None (value)")) +
                         credentials.map { it.id to it.name }
                     options.forEach { (id, label) ->
                         val picked = credentialId == id

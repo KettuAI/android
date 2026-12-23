@@ -899,7 +899,7 @@ fun HostDashboardScreen(
                         title = KettuStrings.t("Routines"),
                         icon = KettuIcon.Routines,
                         value = activeRoutinesCount?.let {
-                            if (it == 0) KettuStrings.t("None") else KettuStrings.tf("%lld on", it)
+                            if (it == 0) KettuStrings.t("None (value)") else KettuStrings.tf("%lld on", it)
                         },
                         enabled = online,
                         onClick = { onNavigate(AppRoute.Routines(host.id)) },
