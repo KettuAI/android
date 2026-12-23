@@ -51,6 +51,17 @@ class AppIconSplashTest {
         }
     }
 
+    /** The system falls back to the manifest theme for a task that outlived its process. */
+    @Test
+    fun `the manifest theme names no icon where the system can choose one`() {
+        val activity = elements("src/main/AndroidManifest.xml", "activity")
+            .single { it.getAttribute("android:name") == ".app.MainActivity" }
+        val theme = activity.getAttribute("android:theme").removePrefix("@style/")
+        val style = elements("src/main/res/values-v31/themes.xml", "style").single { it.getAttribute("name") == theme }
+        val icon = style.children("item").single { it.getAttribute("name") == "android:windowSplashScreenAnimatedIcon" }
+        assertEquals("@null", icon.textContent)
+    }
+
     private fun styleName(id: Int): String =
         R.style::class.java.fields.single { it.getInt(null) == id }.name.replace('_', '.')
 

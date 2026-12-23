@@ -32,7 +32,7 @@
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|locale|layoutDirection"
-            android:theme="@style/Theme.Kettu.Splash">
+            android:theme="@style/Theme.Kettu.Splash.Launch">
 
             <!-- 默认桌面图标入口由下面 default alias 提供，此处保留主 Activity 定义 -->
             <intent-filter android:autoVerify="true">

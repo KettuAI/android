@@ -96,6 +96,7 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.remotedesktop.RemoteDesktopHostNavEntry
 import sh.kettu.android.ui.remotedesktop.rememberRemoteDesktopStatus
+import sh.kettu.android.ui.remotedesktop.remoteDesktopPathText
 import sh.kettu.kit.client.addProject
 import sh.kettu.kit.client.completePath
 import sh.kettu.kit.client.diagnosticsStatus
@@ -623,12 +624,14 @@ fun HostDashboardScreen(
                                 value = routeStatus.normalPreviewText,
                             )
                         }
-                        HostCardDivider()
-                        HostConnectionDetailRow(
-                            label = KettuStrings.t("Remote Desktop path"),
-                            value = routeStatus.rdStatusText,
-                            muted = !routeStatus.rdAllowed,
-                        )
+                        remoteDesktopPathText(routeStatus, remoteDesktopStatus)?.let { path ->
+                            HostCardDivider()
+                            HostConnectionDetailRow(
+                                label = KettuStrings.t("Remote Desktop path"),
+                                value = path,
+                                muted = !routeStatus.rdAllowed,
+                            )
+                        }
                         if (directAddr != null) {
                             HostCardDivider()
                             HostConnectionDetailRow(
