@@ -9612,11 +9612,7 @@ fun HostNotificationsScreen(
                     KettuCard(modifier = Modifier.fillMaxWidth()) {
                         HostSwitchRow(
                             title = KettuStrings.t("Notifications from this computer"),
-                            subtitle = if (state?.signedIn == false) {
-                                KettuStrings.t("Sign in to Kettu on this computer to receive push notifications.")
-                            } else {
-                                KettuStrings.t("Deliver real-time alerts to this phone")
-                            },
+                            subtitle = KettuStrings.t("Notifies this phone while Kettu is open or keeping its connection"),
                             checked = masterOn,
                             enabled = known,
                             onCheckedChange = { on ->

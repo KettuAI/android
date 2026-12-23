@@ -1502,12 +1502,12 @@ fun YouScreen(
                 val connFooter = if (signedInAccount == null) {
                     if (relayUse.hasOwnRelay) {
                         KettuStrings.tf(
-                            "Without an account this %@ uses your computers' own relays or your own network, and gets no notifications.",
+                            "Without an account this %@ uses your computers' own relays or your own network.",
                             deviceWord,
                         )
                     } else {
                         KettuStrings.tf(
-                            "Without an account this %@ reaches your computers on your own network or VPN only, and gets no notifications.",
+                            "Without an account this %@ reaches your computers on your own network or VPN only.",
                             deviceWord,
                         )
                     }
@@ -1816,11 +1816,7 @@ private fun YouSignInPromptCard(
                     }
                 }
                 Text(
-                    text = if (KettuStrings.isChinese()) {
-                        "在任何网络下都能连回你的电脑，并在智能体等你时收到通知。"
-                    } else {
-                        "Reach your computers from any network, and hear from them when an agent needs you."
-                    },
+                    text = KettuStrings.t("Reach your computers from any network."),
                     style = KettuType.facts.copy(fontSize = 13.5.sp),
                     color = colors.ink3,
                 )
@@ -3756,9 +3752,9 @@ private fun NotificationsSettingsSubScreen(
                                         )
                                         Text(
                                             text = if (KettuStrings.isChinese()) {
-                                                "系统当前未授予通知权限，电脑无法在智能体等待你批准或完成任务时提醒这台设备。"
+                                                "系统没有允许 Kettu 发通知，智能体等你处理或完成任务时没法提醒你。"
                                             } else {
-                                                "Your computers can't alert this device when an agent needs your approval. Allow notifications in Android settings."
+                                                "Kettu can't tell you when an agent waits for you or finishes. Allow notifications in Android settings."
                                             },
                                             style = KettuType.facts,
                                             color = colors.ink2,
@@ -3810,18 +3806,9 @@ private fun NotificationsSettingsSubScreen(
 
             // 2. 总开关与系统通知渠道入口
             item(key = "notif_master") {
-                val localFooter = if (ui.localMode) {
-                    if (KettuStrings.isChinese()) {
-                        "当前处于本地模式，电脑无法通过 Kettu 推送服务发送通知；在「你 › 账号」登录即可开启远程推送。"
-                    } else {
-                        "In Local mode, your computers can't send push notifications. Sign in under You › Account to receive them."
-                    }
-                } else {
-                    null
-                }
                 SettingsGroupSection(
                     header = if (KettuStrings.isChinese()) "通知总控" else "General",
-                    footer = localFooter,
+                    footer = KettuStrings.t("Kettu notifies you while it’s open or keeping its connection, with or without an account."),
                 ) {
                     SettingsToggleRow(
                         title = if (KettuStrings.isChinese()) "允许 Kettu 通知" else "Allow notifications",

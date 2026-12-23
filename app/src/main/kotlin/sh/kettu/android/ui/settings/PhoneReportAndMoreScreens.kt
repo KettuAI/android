@@ -161,7 +161,7 @@ internal fun HelpSettingsSubScreen(
                     id = "notify_widget",
                     icon = KettuIcon.Bell,
                     question = "通知、Live Updates 与桌面小组件如何使用？",
-                    answer = "开启通知后，当智能体等待权限批准、提问或一轮结束时，手机会第一时间收到加密推送；可直接在通知栏点「允许一次」或「拒绝」（若开启生物识别确认，允许需先解锁验证）。长按 Android 桌面还可添加「套餐限额」与「会话待办」Glance 小组件。",
+                    answer = "开启通知后，Kettu 开着或保持连接时，智能体等待权限批准、提问或一轮结束都会通知你（安卓还没有远程推送）；可直接在通知栏点「允许一次」或「拒绝」（若开启生物识别确认，允许需先解锁验证）。长按 Android 桌面还可添加「套餐限额」与「会话待办」Glance 小组件。",
                 ),
                 FaqEntry(
                     id = "troubleshoot",
@@ -194,7 +194,7 @@ internal fun HelpSettingsSubScreen(
                     id = "notify_widget",
                     icon = KettuIcon.Bell,
                     question = "How do notifications, Live Updates, and widgets work?",
-                    answer = "When an agent needs approval or finishes a turn, Kettu sends an encrypted alert with quick Allow once / Deny actions (biometric lock restricts Allow until unlocked). You can also pin Glance home-screen widgets for plan limits and waiting sessions.",
+                    answer = "While Kettu is open or keeping its connection, it notifies you when an agent needs approval or finishes a turn, with quick Allow once / Deny actions (there is no remote push on Android yet; biometric lock restricts Allow until unlocked). You can also pin Glance home-screen widgets for plan limits and waiting sessions.",
                 ),
                 FaqEntry(
                     id = "troubleshoot",

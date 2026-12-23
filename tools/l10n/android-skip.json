@@ -1,0 +1,19 @@
+[
+  "%@ isn't signed in to a Kettu account, so it can't send notifications. Sign in on %@ in Settings › Account.",
+  "%@ sends notifications and Live Activity updates to this %@ only while you're away from it. Turn off to always push in real time.",
+  "%@ will disconnect from the official Kettu relay and stop sending notifications. It stays paired on your local network.",
+  "%@ will tell this %@ when an agent waits for your answer, finishes, or fails. Details stay end-to-end encrypted.",
+  "Check that iOS notifications are allowed in You › Notifications, that the computer is signed in to your Kettu account, and whether Only while I'm away is hiding alerts while you're active at the computer.",
+  "In Local, your computers can't send notifications, which go through Kettu's push service. Sign in to Kettu under You › Account to get them.",
+  "Live push over relay",
+  "No. You can pair directly on your local network or through your own self-hosted relay without signing in. A Kettu account adds the official relay, push notifications and E2EE Cloud sync.",
+  "Notifications when the app is closed",
+  "Only one relay at a time. Notifications still come through your Kettu account.",
+  "Reach your computers from any network, and hear from them when an agent needs you.",
+  "Why didn't I get a push notification when an agent stopped?",
+  "Without an account there are no notifications; you see what needs you when you open Kettu.",
+  "Without an account this %@ reaches your computers on your own network or VPN only, and gets no notifications.",
+  "Without an account this %@ uses your computers' own relays or your own network, and gets no notifications.",
+  "Your computers can't tell this %@ when an agent needs you. Turn them on in iOS Settings.",
+  "Your computers tell this %@ when an agent waits for you, even with Kettu closed."
+]

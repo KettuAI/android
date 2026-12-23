@@ -1480,7 +1480,6 @@ private fun WelcomeStepChooseMode(
                 subtitle = KettuStrings.t("Reach your computers from any network."),
                 points = listOf(
                     KettuIcon.Globe to KettuStrings.t("Any network"),
-                    KettuIcon.Bell to KettuStrings.t("Notifications"),
                     KettuIcon.Bolt to KettuStrings.t("One-tap pairing"),
                     KettuIcon.Lock to KettuStrings.t("End-to-end encrypted"),
                 ),
@@ -2495,8 +2494,8 @@ private fun WelcomeStepLocalNetwork(
                     )
                     HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
                     OnboardingFactRow(
-                        icon = KettuIcon.BellOff,
-                        text = KettuStrings.t("Without an account there are no push notifications; you see what needs you when you open Kettu."),
+                        icon = KettuIcon.Bell,
+                        text = KettuStrings.t("Kettu notifies you while it’s open or keeping its connection, with or without an account."),
                     )
                 }
             }
