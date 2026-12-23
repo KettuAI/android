@@ -126,9 +126,13 @@ internal fun seedPendingSwitchOptions(
     agentOptions: List<AgentOptions>,
 ): Map<String, ConfigValue> {
     val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return emptyMap()
-    val resolved = entry.startConfig()
+    return entry.startConfig().handoffValues()
+}
+
+/** The values a handoff passes on, since the host carries none over: model, effort, model_config, and speed. */
+private fun List<ConfigOption>.handoffValues(): Map<String, ConfigValue> {
     val seeded = LinkedHashMap<String, ConfigValue>()
-    for (opt in resolved) {
+    for (opt in this) {
         val shouldSeed = opt.category == ConfigOption.Category.MODEL ||
             opt.category == ConfigOption.Category.THOUGHT_LEVEL ||
             opt.category == ConfigOption.Category.MODEL_CONFIG ||
@@ -153,6 +157,31 @@ internal fun resolvePendingSwitchOptions(
 ): List<ConfigOption> {
     val entry = agentOptions.firstOrNull { it.agentId == targetAgentId } ?: return emptyList()
     return entry.startConfig(pendingPicks)
+}
+
+/**
+ * What a handoff to another account of the same agent, a model provider or its own sign-in, starts with.
+ * It keeps what is already [staged], so another model picked before sending does not undo the level.
+ */
+internal fun providerHandoffOptions(
+    agentId: String,
+    provider: SessionProviderView?,
+    officialModel: Pair<String, String>?,
+    staged: Map<String, ConfigValue>,
+    agentOptions: List<AgentOptions>,
+    providers: List<HostModelProvider>,
+): Map<String, ConfigValue> {
+    val model = officialModel?.takeIf { provider == null }?.let { (id, value) -> mapOf(id to ConfigValue.Text(value)) }.orEmpty()
+    val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return staged + model
+    val options = entry.startConfig(staged + model).served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = entry.levels,
+        picks = staged,
+    )
+    // The provider names the model itself.
+    return options.filterNot { provider != null && it.category == ConfigOption.Category.MODEL }.handoffValues() + model
 }
 
 /**
@@ -2605,11 +2634,15 @@ class SessionModel(
             }
             is ProviderSelectionDecision.StageHandoff -> {
                 val nextArg = if (nextView != null) SessionProviderArg.Provider(nextView) else SessionProviderArg.Official
-                val handoffOpts = if (nextView == null && modelOptionId != null) {
-                    mapOf(modelOptionId to ConfigValue.Text(selection.modelId))
-                } else {
-                    emptyMap()
-                }
+                val hostState = host.state.value
+                val handoffOpts = providerHandoffOptions(
+                    agentId = currentAgentId,
+                    provider = nextView,
+                    officialModel = modelOptionId?.let { it to selection.modelId },
+                    staged = if (cur.pendingSwitchAgentId == currentAgentId) cur.pendingSwitchOptions else emptyMap(),
+                    agentOptions = hostState.agentOptions,
+                    providers = hostState.providers,
+                )
                 val notice = SessionProviderNotice(
                     target = nextTarget,
                     targetProviderName = selection.provider?.name ?: KettuStrings.t("Official"),

@@ -113,4 +113,28 @@ class PickedEffortOptionsTest {
         )
         assertEquals(listOf("low", "high", "max"), levels(switching))
     }
+
+    @Test
+    fun `a handoff to another account passes on the level it shows`() {
+        val agents = listOf(AgentOptions(agentId = "claude-code", config = config("high", "low", "high")))
+        fun handoff(provider: SessionProviderView?, model: String, staged: Map<String, ConfigValue> = emptyMap()) =
+            providerHandoffOptions("claude-code", provider, "model" to model, staged, agents, listOf(gateway))
+
+        // To its own sign-in, with a level that account has.
+        assertEquals(
+            mapOf<String, ConfigValue>("model" to ConfigValue.Text("sonnet"), "effort" to ConfigValue.Text("high")),
+            handoff(null, "sonnet", staged = mapOf("effort" to ConfigValue.Text("max"))),
+        )
+        // To a provider, which names the model itself, and keeps a level only its model has.
+        assertEquals(mapOf<String, ConfigValue>("effort" to ConfigValue.Text("high")), handoff(sol, "sol"))
+        assertEquals(
+            mapOf<String, ConfigValue>("effort" to ConfigValue.Text("max")),
+            handoff(sol, "sol", staged = mapOf("model" to ConfigValue.Text("sonnet"), "effort" to ConfigValue.Text("max"))),
+        )
+        // The host has not listed the agent's options yet.
+        assertEquals(
+            mapOf<String, ConfigValue>("model" to ConfigValue.Text("sonnet")),
+            providerHandoffOptions("claude-code", null, "model" to "sonnet", emptyMap(), emptyList(), emptyList()),
+        )
+    }
 }

@@ -429,6 +429,8 @@ fun ComposerTray(
     val rawSwitchTargetId = sessionState.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
     val switchTargetId = rawSwitchTargetId?.takeIf { it != agentId }
     val effectiveAgentId = switchTargetId ?: agentId
+    // A handoff to another account of the same agent starts afresh too, so its options are staged alike.
+    val stagedAgentId = switchTargetId ?: agentId.takeIf { it == rawSwitchTargetId }
     val activeProvider = sessionState.effectiveProvider
     val activeProviderRecord = remember(activeProvider, hostState.providers) {
         activeProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
@@ -444,28 +446,28 @@ fun ComposerTray(
     }
     var loadingSwitchOptions by remember(switchTargetId) { mutableStateOf(false) }
     val pendingSwitchConfig = remember(
-        switchTargetId,
+        stagedAgentId,
         sessionState.pendingSwitchOptions,
         activeProvider,
         hostState.providers,
         hostState.agentOptions,
     ) {
-        if (switchTargetId != null) {
+        if (stagedAgentId != null) {
             hostState.served(
                 options = resolvePendingSwitchOptions(
-                    targetAgentId = switchTargetId,
+                    targetAgentId = stagedAgentId,
                     pendingPicks = sessionState.pendingSwitchOptions,
                     agentOptions = hostState.agentOptions,
                 ),
                 provider = activeProvider,
-                agentId = switchTargetId,
+                agentId = stagedAgentId,
                 picks = sessionState.pendingSwitchOptions,
             )
         } else {
             emptyList()
         }
     }
-    val effectiveOptions = if (switchTargetId != null) pendingSwitchConfig else options
+    val effectiveOptions = pendingSwitchConfig.ifEmpty { if (switchTargetId != null) emptyList() else options }
 
     val sessionModelOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
@@ -1594,7 +1596,7 @@ fun ComposerTray(
             hasTurns = if (switchTargetId != null) false else sessionState.hasTurns,
             onPickProvider = { selection -> sessionModel.selectProvider(selection) },
             onSetOption = { optId, value ->
-                if (switchTargetId != null) {
+                if (stagedAgentId != null) {
                     sessionModel.setPendingSwitchOption(optId, value)
                 } else {
                     sessionModel.setConfigOption(optId, value)
@@ -1612,7 +1614,7 @@ fun ComposerTray(
             onSelect = { chosen ->
                 val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen }
                 val apply = {
-                    if (switchTargetId != null) {
+                    if (stagedAgentId != null) {
                         sessionModel.setPendingSwitchOption(modeOption.id, ConfigValue.Text(chosen))
                     } else {
                         sessionModel.setConfigOption(modeOption.id, ConfigValue.Text(chosen))
