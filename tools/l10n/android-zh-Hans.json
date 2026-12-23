@@ -1,4 +1,6 @@
 {
+  "Allow at the computer": "需在电脑上授权",
+  "Its system has to allow this first": "需要先在电脑的系统设置里允许",
   "“%@” and all of its versions will be permanently deleted. This can't be undone.": "“%@”及其所有版本将被永久删除，且无法撤销。",
   "“%@” has %lld sub-sessions. You can archive only this session or archive all of them together.": "“%1$@”包含 %2$lld 个子会话。你可以仅归档此会话，或将其全部一并归档。",
   "(Empty file)": "（空文件）",
@@ -1604,7 +1606,6 @@
   "Moved to the end of the list": "已移到列表末尾",
   "Moved to Trash": "已移至废纸篓",
   "Must be answered one by one": "需要单独处理",
-  "Must be turned on locally on this computer": "需要在本机电脑上开启",
   "Name already in use — choose a unique name": "名称已被占用，请更换名称",
   "Name for this device": "这台设备的名称",
   "Name in use": "名称已占用",
@@ -2837,7 +2838,6 @@
   "Turn off last active relay?": "关闭最后一个启用的中继？",
   "Turn off this relay?": "关闭此中继？",
   "Turn on Developer Mode on the phone": "在手机上开启开发者模式",
-  "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.": "请在 %@ 的“设置 › 远程访问”中开启远程桌面。远程设备无法代为开启。",
   "Turn on the Kettu relay or your own relay to make this computer discoverable.": "开启官方 Kettu 中继或自建中继后，其他设备才能发现这台电脑。",
   "Turn on to choose which terminal apps sync with Kettu": "开启后可选择要与 Kettu 同步的终端应用",
   "Turned on": "已开启",

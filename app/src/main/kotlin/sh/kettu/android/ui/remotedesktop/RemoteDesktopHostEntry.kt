@@ -69,10 +69,6 @@ internal fun remoteDesktopSetupExplanation(
     status: RemoteDesktopHostStatus,
     hostName: String,
 ): String = when {
-    !status.enabled -> KettuStrings.tf(
-        "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.",
-        hostName,
-    )
     !status.permissionsReady -> {
         val missing = buildList {
             if (!status.permissions.screenRecording) add(KettuStrings.t("Screen Recording"))
@@ -127,7 +123,7 @@ internal fun RemoteDesktopHostNavEntry(
             tagText = if (status.isReady) {
                 if (status.viewerCount > 0) KettuStrings.t("Live") else null
             } else {
-                KettuStrings.t("Enable on computer")
+                KettuStrings.t("Allow at the computer")
             },
             tagColor = if (status.isReady) colors.success else colors.warning,
             tagBg = if (status.isReady) colors.successTint else colors.warningTint,
@@ -204,7 +200,7 @@ internal fun RemoteDesktopSettingsSection(
                                 KettuStrings.t("View and control this computer’s screen")
                             }
                         } else {
-                            KettuStrings.t("Must be turned on locally on this computer")
+                            KettuStrings.t("Its system has to allow this first")
                         },
                         style = KettuType.facts,
                         color = colors.ink3,
@@ -214,7 +210,7 @@ internal fun RemoteDesktopSettingsSection(
                     text = if (status.isReady) {
                         KettuStrings.t("Ready")
                     } else {
-                        KettuStrings.t("Enable on computer")
+                        KettuStrings.t("Allow at the computer")
                     },
                     color = if (status.isReady) colors.success else colors.warning,
                     background = if (status.isReady) colors.successTint else colors.warningTint,
