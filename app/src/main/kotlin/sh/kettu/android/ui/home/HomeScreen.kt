@@ -2,9 +2,15 @@ package sh.kettu.android.ui.home
 
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.background
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import sh.kettu.android.ui.common.BarSpec
 import sh.kettu.android.ui.common.HomeSize
 import androidx.compose.foundation.layout.Box
@@ -16,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +58,7 @@ import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.keepsClosingTap
+import sh.kettu.android.ui.common.rememberKept
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.pickerConnection
@@ -133,7 +139,17 @@ fun HomeScreen(
     val settings by app.state.collectSliceAsState { HomeSettings.of(it) }
     val all = settings.hosts
     val filtered = all.firstOrNull { it.id == settings.hostFilter }
-    val listState = rememberLazyListState()
+    // The page's own, so it is at the same row when another layout draws it.
+    val listState = rememberKept(
+        name = "list",
+        save = { list: LazyListState -> buildJsonArray { add(list.firstVisibleItemIndex); add(list.firstVisibleItemScrollOffset) } },
+        restore = { saved -> saved.jsonArray.map { it.jsonPrimitive.int }.let { (row, offset) -> LazyListState(row, offset) } },
+    ) { LazyListState() }
+    // The list keeps its first row where it is. At the top that would hide the tabs the sidebar puts over it.
+    DisposableEffect(listState) {
+        if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) listState.requestScrollToItem(0)
+        onDispose { }
+    }
     val reorder = rememberVerticalDragReorderState(listState)
     val board = remember(all) { HomeBoard(all) }
     LaunchedEffect(board) { board.follow { listState.isScrollInProgress || reorder.draggingItemKey != null } }
