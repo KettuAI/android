@@ -11,6 +11,7 @@ enum class ExternalNavTab {
     ARTIFACTS,
     ROUTINES,
     USAGE,
+    COMPUTERS,
 }
 
 /** Destinations reachable from Android App Shortcuts, Quick Settings tiles, widgets, and `kettu://` system links. */

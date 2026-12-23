@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +56,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -64,6 +64,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
@@ -171,7 +172,7 @@ fun PluginPanelScreen(
                 projectPath = resolvedProjectPath,
             )
         }.onFailure { err ->
-            transportError = err.message ?: KettuStrings.t("Couldn't load plugin panel")
+            transportError = err.words() ?: KettuStrings.t("Couldn't load plugin panel")
         }
         loading = false
     }
@@ -234,7 +235,7 @@ fun PluginPanelScreen(
                     }
                 }
             } catch (e: Throwable) {
-                app.showToast(e.message ?: KettuStrings.t("Action failed"))
+                app.showToast(e.words() ?: KettuStrings.t("Action failed"))
             } finally {
                 runningActionId = null
             }

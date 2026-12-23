@@ -1,7 +1,6 @@
 package sh.kettu.android.ui.routines
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -38,6 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import sh.kettu.android.ui.main.TabTitle
+import sh.kettu.android.ui.main.TitlePill
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,7 +82,6 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RoutineRunRef
-import sh.kettu.android.app.SessionRef
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -287,7 +289,7 @@ internal fun <H> rememberRoutinesHostLoadState(
                 snapshots[id] = (snapshots[id] ?: HostRoutinesSnapshot()).copy(
                     loading = false,
                     loaded = true,
-                    error = err.message ?: fallbackErrorMessage(),
+                    error = err.words() ?: fallbackErrorMessage(),
                 )
             }
         }
@@ -534,7 +536,7 @@ fun RoutinesTabScreen(
             }.onFailure { err ->
                 // 失败回滚快照并弹窗提示
                 if (prevSnap != null) snapshots[host.id] = prevSnap
-                app.showToast(err.message ?: tr(isZh, "Could not update routine", "更新定时任务失败"))
+                app.showToast(err.words() ?: tr(isZh, "Could not update routine", "更新定时任务失败"))
             }
             togglingIds.remove(key)
         }
@@ -548,7 +550,7 @@ fun RoutinesTabScreen(
                     loadHost(host)
                 }
                 .onFailure { err ->
-                    app.showToast(err.message ?: tr(isZh, "Failed to start routine", "立即运行失败"))
+                    app.showToast(err.words() ?: tr(isZh, "Failed to start routine", "立即运行失败"))
                 }
         }
     }
@@ -566,7 +568,7 @@ fun RoutinesTabScreen(
                     app.showToast(tr(isZh, "Routine deleted", "已删除定时任务"))
                 }
                 .onFailure { err ->
-                    app.showToast(err.message ?: tr(isZh, "Could not delete routine", "删除定时任务失败"))
+                    app.showToast(err.words() ?: tr(isZh, "Could not delete routine", "删除定时任务失败"))
                 }
         }
     }
@@ -591,43 +593,65 @@ fun RoutinesTabScreen(
         reportTopBarScrolled?.invoke(activeScrolled)
     }
 
+    val refreshButton: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(colors.subtle)
+                .clickable(enabled = !refreshing) {
+                    scope.launch { reloadAll(targetHosts) }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (refreshing) {
+                DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+            } else {
+                KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
+            }
+        }
+    }
     val headerBg = if (onBack != null) colors.app else Color.Transparent
     val headerBlock: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Top page header row (transparent on tab root so background matches colors.app seamlessly)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(headerBg)
-                    .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier)
-                    .padding(
-                        start = if (onBack != null) 8.dp else 16.dp,
-                        end = 16.dp,
-                        top = 10.dp,
-                        bottom = 10.dp,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (onBack != null) {
+            if (onBack == null) {
+                TabTitle(KettuStrings.t("Routines")) {
+                    refreshButton()
+                    if (allHosts.isNotEmpty()) {
+                        TitlePill(
+                            title = KettuStrings.t("New"),
+                            icon = KettuIcon.Plus,
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button,
+                                onClickLabel = KettuStrings.t("New routine"),
+                            ) { onNavigate(AppRoute.NewRoutine(hostId = effectiveHostId)) },
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(headerBg)
+                        .topSafeInsetPadding()
+                        .padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     KettuGlassIconButton(
                         icon = KettuIcon.Back,
                         contentDescription = KettuStrings.t("Back"),
                         onClick = onBack,
                         hazeState = null,
                     )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = KettuStrings.t("Routines"),
-                        style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
-                        color = colors.ink,
-                    )
-                    if (effectiveHostId != null) {
-                        val hName = targetHostStateById[effectiveHostId]?.name
-                        if (!hName.isNullOrBlank()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = KettuStrings.t("Routines"), style = KettuType.navTitle, color = colors.ink)
+                        val computer = effectiveHostId?.let { targetHostStateById[it]?.name }
+                        if (!computer.isNullOrBlank()) {
                             Text(
-                                text = hName,
+                                text = computer,
                                 style = KettuType.facts,
                                 color = colors.ink3,
                                 maxLines = 1,
@@ -635,29 +659,7 @@ fun RoutinesTabScreen(
                             )
                         }
                     }
-                }
-
-                // Refresh button
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .clickable(enabled = !refreshing) {
-                            scope.launch { reloadAll(targetHosts) }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (refreshing) {
-                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
-                    } else {
-                        KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
-                    }
-                }
-
-                // Create button: only show inline when pushed as a secondary screen;
-                // when embedded as a primary tab, PhoneUnifiedTopBar already hosts the '+' action.
-                if (onBack != null) {
+                    refreshButton()
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -681,7 +683,7 @@ fun RoutinesTabScreen(
             }
 
             // Host filter chips: only shown on standalone pushed routes; on the primary tab
-            // PhoneUnifiedTopBar's Computer Scope capsule already controls the active host filter.
+            // the computer switcher on Home already controls the active host filter.
             if (onBack != null && hostIdFilter == null && allHosts.size > 1) {
                 Row(
                     modifier = Modifier
@@ -1744,7 +1746,7 @@ fun RoutineDetailScreen(
             }
             .onFailure { err ->
                 if (autoSave.state.value.routine == null) {
-                    loadError = err.message ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
+                    loadError = err.words() ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
                 }
             }
         loadRunsPreservingOlder()
@@ -1776,7 +1778,7 @@ fun RoutineDetailScreen(
                 loadError = tr(isZh, "Routine no longer exists", "该定时任务已不存在")
             }
         }.onFailure { err ->
-            loadError = err.message ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
+            loadError = err.words() ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
         }
         loading = false
 
@@ -1919,7 +1921,7 @@ fun RoutineDetailScreen(
                                     app.showToast(tr(isZh, "Run started", "已触发运行"))
                                 }
                                 .onFailure { err ->
-                                    app.showToast(err.message ?: tr(isZh, "Could not start run", "启动运行失败"))
+                                    app.showToast(err.words() ?: tr(isZh, "Could not start run", "启动运行失败"))
                                 }
                             runningNow = false
                         }
@@ -2042,7 +2044,7 @@ fun RoutineDetailScreen(
                                                         app.showToast(tr(isZh, "Stopping run…", "已发送停止指令"))
                                                     }
                                                     .onFailure { err ->
-                                                        app.showToast(err.message ?: tr(isZh, "Failed to stop run", "停止运行失败"))
+                                                        app.showToast(err.words() ?: tr(isZh, "Failed to stop run", "停止运行失败"))
                                                     }
                                                 cancellingRunId = null
                                             }
@@ -2380,7 +2382,7 @@ fun RoutineDetailScreen(
                                                 app.showToast(tr(isZh, "Stop requested", "已请求停止运行"))
                                             }
                                             .onFailure { err ->
-                                                app.showToast(err.message ?: tr(isZh, "Failed to stop run", "停止运行失败"))
+                                                app.showToast(err.words() ?: tr(isZh, "Failed to stop run", "停止运行失败"))
                                             }
                                         cancellingRunId = null
                                     }
@@ -2438,7 +2440,7 @@ fun RoutineDetailScreen(
                                                         olderCursor = if (more.isEmpty()) null else page.older
                                                     }
                                                     .onFailure { err ->
-                                                        app.showToast(err.message ?: KettuStrings.t("Failed to load"))
+                                                        app.showToast(err.words() ?: KettuStrings.t("Failed to load"))
                                                     }
                                                 loadingMoreRuns = false
                                             }
@@ -2513,7 +2515,7 @@ fun RoutineDetailScreen(
                                     onBack()
                                 }
                                 .onFailure { err ->
-                                    app.showToast(err.message ?: tr(isZh, "Failed to delete routine", "删除失败"))
+                                    app.showToast(err.words() ?: tr(isZh, "Failed to delete routine", "删除失败"))
                                 }
                         }
                     },
@@ -2801,7 +2803,7 @@ fun NewRoutineScreen(
                     onNavigate(AppRoute.RoutineDetail(host.id, created.id))
                 }
                 .onFailure { err ->
-                    submitError = err.message ?: tr(isZh, "Failed to create routine", "创建定时任务失败")
+                    submitError = err.words() ?: tr(isZh, "Failed to create routine", "创建定时任务失败")
                 }
             creating = false
         }
@@ -4176,7 +4178,7 @@ private fun formatRelativeFuture(atMs: Double, nowMs: Double, isZh: Boolean): St
     }
 }
 
-private fun formatShortDateTime(atMs: Double, nowMs: Double, isZh: Boolean): String {
+internal fun formatShortDateTime(atMs: Double, nowMs: Double, isZh: Boolean): String {
     val zone = ZoneId.systemDefault()
     val target = Instant.ofEpochMilli(atMs.toLong()).atZone(zone)
     val today = Instant.ofEpochMilli(nowMs.toLong()).atZone(zone).toLocalDate()

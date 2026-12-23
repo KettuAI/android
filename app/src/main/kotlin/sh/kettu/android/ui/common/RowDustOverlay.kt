@@ -51,6 +51,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
+import sh.kettu.android.app.words
 import sh.kettu.kit.client.deleteTask
 import sh.kettu.kit.model.DustPieceSource
 import sh.kettu.kit.model.DustRGBA
@@ -171,7 +172,7 @@ class DustCoordinator(
                     deleteImmediate = { host.deleteSessionNow(sessionId) },
                     performRpc = { host.client.delete(sessionId) },
                     settle = { token, deleted -> host.settleDeleteSession(sessionId, token, deleted) },
-                    onError = { err -> host.reportActionError(err.message) },
+                    onError = { err -> host.reportActionError(err) },
                 )
             } finally {
                 inFlight.remove(key)
@@ -200,7 +201,7 @@ class DustCoordinator(
                     deleteImmediate = { host.deleteTaskNow(taskId) },
                     performRpc = { host.client.deleteTask(taskId) },
                     settle = { token, deleted -> host.settleDeleteTask(taskId, token, deleted) },
-                    onError = { err -> host.reportActionError(err.message) },
+                    onError = { err -> host.reportActionError(err) },
                 )
             } finally {
                 inFlight.remove(key)
@@ -236,7 +237,7 @@ class DustCoordinator(
                     },
                     settle = { _, _ -> },
                     onError = { err ->
-                        val msg = err.message ?: KettuStrings.t("Failed to delete chat")
+                        val msg = host.words(err) ?: KettuStrings.t("Failed to delete chat")
                         host.reportActionError(msg)
                         onError(msg)
                     },

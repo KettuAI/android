@@ -40,7 +40,7 @@ class TerminalClient(
             if (command != null) put("command", ModelJson.encodeToJsonElement(command))
             if (folder != null) put("folder", folder)
             if (sessionId != null) put("sessionId", sessionId)
-        }) ?: throw HostRpcException("internal", "主机对 terminals.create 返回了空响应")
+        }) ?: throw HostRpcException.unreadable("主机对 terminals.create 返回了空响应")
         return ModelJson.decodeFromJsonElement(raw)
     }
 
@@ -58,7 +58,7 @@ class TerminalClient(
         val raw = channel.request("terminals.rename", buildJsonObject {
             put("id", id)
             put("name", name)
-        }) ?: throw HostRpcException("internal", "主机对 terminals.rename 返回了空响应")
+        }) ?: throw HostRpcException.unreadable("主机对 terminals.rename 返回了空响应")
         return ModelJson.decodeFromJsonElement(raw)
     }
 
@@ -101,7 +101,7 @@ class TerminalClient(
     /** 在已退出的终端槽位重新拉起一个 Shell。 */
     suspend fun restart(id: String): TerminalInfo {
         val raw = channel.request("terminals.restart", buildJsonObject { put("id", id) })
-            ?: throw HostRpcException("internal", "主机对 terminals.restart 返回了空响应")
+            ?: throw HostRpcException.unreadable("主机对 terminals.restart 返回了空响应")
         return ModelJson.decodeFromJsonElement(raw)
     }
 

@@ -36,6 +36,25 @@ internal sealed interface PhoneNavEntry {
 }
 
 internal const val TAB_ROOT_STATE_KEY = "tab_root"
+
+/** The bar over a tab's first page and what hangs from it, the same whichever tab is in front. */
+internal const val BAR_PAGE = "bar"
+
+/** Home in the drawer over a page, which can be Home itself. */
+internal const val DRAWER_PAGE = "drawer"
+
+/** The page of a tab with nothing opened on it, as what it holds is kept under. */
+internal fun tabPage(section: AppSection): String = "tab:${section.name}"
+
+/** Every page there is with these stacks, the ones under others too. */
+internal fun openPages(stacks: Map<AppSection, List<AppRoute>>): Set<String> = buildSet {
+    add(BAR_PAGE)
+    add(DRAWER_PAGE)
+    AppSection.entries.forEach { add(tabPage(it)) }
+    for ((section, stack) in stacks) {
+        stack.forEachIndexed { depth, route -> add(PhoneNavEntry.Route(section, depth, route).stateKey) }
+    }
+}
 internal const val TAB_DOCK_OVERSCROLL_DAMPING = 0.18f
 internal const val TAB_DOCK_MAX_STRETCH_X = 0.07f
 internal const val TAB_DOCK_MAX_LIFT_Y = 0.05f

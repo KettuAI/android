@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -104,7 +105,7 @@ fun BotDeleteSheet(
                 onToast(KettuStrings.t("Backup exported"))
             }.onFailure { err ->
                 haptics.reject()
-                error = err.message ?: KettuStrings.t("Couldn't save it")
+                error = err.words() ?: KettuStrings.t("Couldn't save it")
             }
             exporting = false
         }
@@ -131,7 +132,7 @@ fun BotDeleteSheet(
                 .onFailure { err ->
                     exporting = false
                     haptics.reject()
-                    error = err.message ?: KettuStrings.t("Export failed")
+                    error = err.words() ?: KettuStrings.t("Export failed")
                 }
         }
     }
@@ -285,7 +286,7 @@ fun BotDeleteSheet(
                             .onFailure { err ->
                                 deleting = false
                                 haptics.reject()
-                                error = err.message ?: KettuStrings.t("Delete failed")
+                                error = err.words() ?: KettuStrings.t("Delete failed")
                             }
                     }
                 },

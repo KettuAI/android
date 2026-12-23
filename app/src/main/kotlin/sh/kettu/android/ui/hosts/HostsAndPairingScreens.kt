@@ -1,6 +1,8 @@
 package sh.kettu.android.ui.hosts
+import sh.kettu.android.app.words
+import sh.kettu.android.system.AppLockCover
+import sh.kettu.android.ui.common.LocalAppCover
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -48,7 +50,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -63,6 +64,18 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import sh.kettu.android.ui.home.RemoveUnreadComputersDialog
+import sh.kettu.android.ui.home.UnreadComputersNotice
+import sh.kettu.android.ui.home.unreadComputersNote
+import sh.kettu.android.ui.main.TitlePill
+import sh.kettu.android.ui.main.TabTitle
+import sh.kettu.android.ui.main.rememberBottomBarRoom
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.lazy.rememberLazyListState
+import sh.kettu.android.ui.common.rememberLazyListScrolledState
+import sh.kettu.android.ui.common.LocalTopBarScrollReporter
+import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -115,10 +128,8 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -147,7 +158,6 @@ import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
-import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.settings.localizedNotice
 import sh.kettu.kit.account.AccountStatus
@@ -163,7 +173,6 @@ import sh.kettu.kit.remote.AccountPairingFailure
 import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.Discovery
 import sh.kettu.kit.remote.DiscoveryTranscript
-import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.OwnRelay
 import sh.kettu.kit.remote.OwnRelayEndpoint
@@ -624,7 +633,8 @@ internal fun openExternalUrl(context: Context, url: String) {
 @Composable
 fun HostsListScreen(
     app: AppModel,
-    onBack: () -> Unit,
+    /** Null at the root of the Computers tab, which names itself in its list. */
+    onBack: (() -> Unit)?,
     onNavigate: (AppRoute) -> Unit,
 ) {
     val langVersion = LocalLanguageVersion.current
@@ -632,6 +642,7 @@ fun HostsListScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val knownHosts by app.knownHostStore.hostsFlow.collectAsState()
+    val unread by app.knownHostStore.unread.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val fleetState by app.fleetUpdates.state.collectAsState()
     val localUpdateState by app.updater.state.collectAsState()
@@ -645,6 +656,7 @@ fun HostsListScreen(
         app.knownHostStore.accountGroups(currentAccountId)
     }
     var otherAccountsExpanded by remember { mutableStateOf(false) }
+    var confirmRemoveUnread by remember { mutableStateOf(false) }
     var showFleetUpdateSheet by remember { mutableStateOf(false) }
 
     // Same-account discovery state directly below paired computers (Frame 6).
@@ -716,6 +728,18 @@ fun HostsListScreen(
         app.fleetUpdates.bind(ui.hosts)
     }
 
+    if (confirmRemoveUnread && unread.any) {
+        RemoveUnreadComputersDialog(
+            unread = unread,
+            others = ui.hosts.isNotEmpty(),
+            onRemove = {
+                confirmRemoveUnread = false
+                app.removeUnreadComputers()
+            },
+            onDismiss = { confirmRemoveUnread = false },
+        )
+    }
+
     LaunchedEffect(isSignedIn, ui.relayEnabled, ui.localMode, ui.hosts.size) {
         loadAccountComputers()
     }
@@ -748,9 +772,9 @@ fun HostsListScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.desk)
-            .navigationBarsPadding(),
+            .then(if (onBack != null) Modifier.navigationBarsPadding() else Modifier),
     ) {
-        HostPageTopBar(
+        if (onBack != null) HostPageTopBar(
             title = KettuStrings.t("Computers"),
             onBack = onBack,
             trailing = {
@@ -783,11 +807,43 @@ fun HostsListScreen(
             },
         )
 
+        val listState = rememberLazyListState()
+        val scrolled by rememberLazyListScrolledState(listState)
+        val reportScrolled = LocalTopBarScrollReporter.current
+        LaunchedEffect(scrolled, reportScrolled) { reportScrolled?.invoke(scrolled) }
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
+            contentPadding = if (onBack != null) {
+                PaddingValues(top = 12.dp, bottom = 32.dp)
+            } else {
+                PaddingValues(top = LocalTopBarOverlayPadding.current, bottom = rememberBottomBarRoom(app) + 24.dp)
+            },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (onBack == null) {
+                item(key = "tab_title") {
+                    TabTitle(KettuStrings.t("Computers")) {
+                        if (onlineHosts.isNotEmpty()) {
+                            HostTopBarIconButton(
+                                icon = KettuIcon.Refresh,
+                                onClick = { app.fleetUpdates.checkAll(ui.hosts) },
+                                contentDescription = KettuStrings.t("Check all updates"),
+                            )
+                        }
+                        TitlePill(
+                            title = KettuStrings.t("Add"),
+                            icon = KettuIcon.Plus,
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button,
+                                onClickLabel = KettuStrings.t("Add a computer"),
+                            ) { onNavigate(AppRoute.AddComputer) },
+                        )
+                    }
+                }
+            }
             if (pairingState.dismissedCards.isNotEmpty()) {
                 item(key = "pending_pairing_banner") {
                     PendingPairingBanner(
@@ -810,7 +866,18 @@ fun HostsListScreen(
                     )
                 }
             }
-            if (ui.hosts.isEmpty()) {
+            unreadComputersNote(unread, others = ui.hosts.isNotEmpty())?.let { note ->
+                item(key = "unread_computers") {
+                    UnreadComputersNotice(
+                        note = note,
+                        onPair = { onNavigate(AppRoute.AddComputer) },
+                        onRemove = { confirmRemoveUnread = true },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        onRetry = if (ui.hosts.isEmpty()) { -> app.readComputersAgain() } else null,
+                    )
+                }
+            }
+            if (ui.hosts.isEmpty() && !unread.any) {
                 item {
                     KettuCard(
                         modifier = Modifier
@@ -2931,7 +2998,7 @@ internal fun describePairingError(error: Throwable): String = when (error) {
     }
     is PairingException.Dropped -> KettuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> KettuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))
-    else -> error.message ?: KettuStrings.t("Pairing failed")
+    else -> error.words() ?: KettuStrings.t("Pairing failed")
 }
 
 /** 将主机关闭配对通道的原因枚举映射为双语文案。 */
@@ -2967,7 +3034,7 @@ fun PairingScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
-    val locked = LocalAppLocked.current
+    val locked = LocalAppCover.current == AppLockCover.LOCKED
     val colors = Palette.colors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -4254,7 +4321,7 @@ private fun CameraQrScannerPreview(
                 boundCamera = camera
                 camera.cameraControl.enableTorch(torchOn)
             }.onFailure { err ->
-                onCameraError(err.message ?: KettuStrings.t("Unable to start camera. Switch to Paste link instead."))
+                onCameraError(err.words() ?: KettuStrings.t("Unable to start camera. Switch to Paste link instead."))
             }
         }
         providerFuture.addListener(listener, mainExecutor)

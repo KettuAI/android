@@ -1,4 +1,6 @@
 package sh.kettu.android.ui.session
+import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.Dialog
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
@@ -64,7 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -191,7 +192,7 @@ internal fun ThreadAudioPlayerCard(
             if (dur > 0L) durationMs = dur
             loading = false
         }.onFailure { err ->
-            loadError = err.message ?: KettuStrings.t("Couldn't load audio")
+            loadError = err.words() ?: KettuStrings.t("Couldn't load audio")
             loading = false
         }
     }
@@ -514,7 +515,7 @@ internal fun ThreadVideoPlayerCard(
             durationMs = dur
             loading = false
         }.onFailure { err ->
-            loadError = err.message ?: KettuStrings.t("Couldn't load video")
+            loadError = err.words() ?: KettuStrings.t("Couldn't load video")
             loading = false
         }
     }
@@ -664,7 +665,7 @@ internal fun FullscreenVideoDialog(
             }.onSuccess {
                 statusNotice = KettuStrings.t("Saved")
             }.onFailure { err ->
-                statusNotice = err.message ?: KettuStrings.t("Couldn't save file")
+                statusNotice = err.words() ?: KettuStrings.t("Couldn't save file")
             }
         }
     }

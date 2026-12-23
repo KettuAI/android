@@ -996,7 +996,12 @@ data class BotView(
     val handoffs: List<BotHandoffView>? = null,
     val grantAsks: List<BotGrantAsk>? = null,
     val pausedCalls: List<BotPausedCall>? = null,
+    /** Whether its work sessions show under their projects unless one says otherwise. */
+    val showWorkInProjects: Boolean? = null,
 ) {
+    /** True only when the Bot asks for it; unset keeps its work with the Bot. */
+    val showsWorkInProjects: Boolean get() = showWorkInProjects == true
+
     /** Effective aggregate status, ensuring paused flag is reflected when idle. */
     val effectiveStatus: BotStatus
         get() = when {
@@ -1683,6 +1688,8 @@ data class BotSessionRef(
     val sourceKind: BotRequestSourceKind? = null,
     val channelShortLabel: String? = null,
     val channelTitle: String? = null,
+    /** Where a work session shows; null when an older host does not say, and it follows its Bot. */
+    val visibility: BotWorkVisibility? = null,
 ) {
     val badgeLabel: String?
         get() = channelShortLabel?.takeIf { it.isNotBlank() }
@@ -1698,6 +1705,30 @@ data class BotSessionRef(
                 entries.firstOrNull { it.rawValue == raw } ?: WORK
         }
     }
+}
+
+/** Where a Bot's work session shows: with its Bot alone, or under its project too. */
+@Serializable(with = BotWorkVisibilitySerializer::class)
+enum class BotWorkVisibility(val rawValue: String) {
+    BOT_PRIVATE("bot_private"),
+    PROJECT("project");
+
+    companion object {
+        /** A value newer hosts may send stays with the Bot. */
+        fun fromRaw(raw: String?): BotWorkVisibility =
+            entries.firstOrNull { it.rawValue == raw } ?: BOT_PRIVATE
+    }
+}
+
+private object BotWorkVisibilitySerializer : KSerializer<BotWorkVisibility> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("BotWorkVisibility", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: BotWorkVisibility) =
+        encoder.encodeString(value.rawValue)
+
+    override fun deserialize(decoder: Decoder): BotWorkVisibility =
+        BotWorkVisibility.fromRaw(decoder.decodeString())
 }
 
 private object BotSessionRoleSerializer : KSerializer<BotSessionRef.Role> {

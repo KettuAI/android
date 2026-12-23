@@ -100,9 +100,9 @@ sealed class MediaRead {
             return when (kind) {
                 "granted" -> {
                     val bytes = json.bytes("bytes")
-                        ?: throw HostRpcException("internal", "主机返回了损坏的媒体分片数据")
+                        ?: throw HostRpcException.unreadable("主机返回了损坏的媒体分片数据")
                     val mediaEl = json["media"]
-                        ?: throw HostRpcException("internal", "主机缺少 media 字段")
+                        ?: throw HostRpcException.unreadable("主机缺少 media 字段")
                     val media = ModelJson.decodeFromJsonElement<MediaFile>(mediaEl)
                     Granted(
                         media = media,

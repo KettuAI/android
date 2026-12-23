@@ -1591,7 +1591,7 @@ class SessionModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to upload attachment")
+            e.words() ?: KettuStrings.t("Failed to upload attachment")
         }
 
     fun removeAttachment(id: String) {
@@ -1699,7 +1699,7 @@ class SessionModel(
                     val queuedId = host.client.queue(ref.sessionId, content)
                     if (steerNow && queuedId != null) {
                         runCatching { host.client.steer(ref.sessionId, queuedId) }
-                            .onFailure { host.reportActionError(it.message) }
+                            .onFailure { host.reportActionError(it) }
                     }
                 } else {
                     host.client.prompt(ref.sessionId, content)
@@ -1713,7 +1713,7 @@ class SessionModel(
                         _state.update { it.withThread(currentThread) }
                     }
                 }
-                val errText = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Not sent yet")
+                val errText = e.words() ?: KettuStrings.t("Not sent yet")
                 host.reportActionError(errText)
                 if (e is CancellationException) throw e
             } finally {
@@ -1852,7 +1852,7 @@ class SessionModel(
                     if (steerNow && cur.isRunning && queuedId != null) {
                         // 消息已排入队列，仅插话失败时留在队列中并提示错误
                         runCatching { host.client.steer(ref.sessionId, queuedId) }
-                            .onFailure { host.reportActionError(it.message) }
+                            .onFailure { host.reportActionError(it) }
                     }
                 } else {
                     host.client.prompt(ref.sessionId, content)
@@ -1866,7 +1866,7 @@ class SessionModel(
                         if (currentThread != null) {
                             _state.update { it.withThread(currentThread) }
                         }
-                        val errText = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Not sent yet")
+                        val errText = e.words() ?: KettuStrings.t("Not sent yet")
                         host.reportActionError(errText)
                         if (!_state.value.hasDraftPayload) {
                             // 输入框仍为空时自动恢复原草稿内容，方便用户直接重试或修改
@@ -2010,7 +2010,7 @@ class SessionModel(
                 } else {
                     keepUnsent(unsentMessage, e)
                 }
-                val errText = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to hand off to Bot")
+                val errText = e.words() ?: KettuStrings.t("Failed to hand off to Bot")
                 host.reportActionError(errText)
             } finally {
                 sending -= 1
@@ -2024,7 +2024,7 @@ class SessionModel(
     fun sendCommand(text: String) {
         scope.launch {
             runCatching { host.client.prompt(ref.sessionId, listOf(UserContent.Text(text))) }
-                .onFailure { host.reportActionError(it.message) }
+                .onFailure { host.reportActionError(it) }
         }
     }
 
@@ -2183,7 +2183,7 @@ class SessionModel(
         val failure = when (code) {
             "offline" -> null
             "host_restarted" -> KettuStrings.t("Connection dropped before this computer responded")
-            else -> error.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Not sent yet")
+            else -> error.words() ?: KettuStrings.t("Not sent yet")
         }
         val kept = message.copy(failure = failure)
         editDraft { cur -> cur.copy(unsent = (cur.unsent.filterNot { it.id == kept.id } + kept).sortedBy { it.createdAt }) }
@@ -2192,7 +2192,7 @@ class SessionModel(
     fun stopTurn() {
         scope.launch {
             runCatching { host.client.cancel(ref.sessionId) }
-                .onFailure { host.reportActionError(it.message) }
+                .onFailure { host.reportActionError(it) }
         }
     }
 
@@ -2210,7 +2210,7 @@ class SessionModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                host.reportActionError(e.message)
+                host.reportActionError(e)
             } finally {
                 _state.update { it.copy(retryingTurn = false) }
             }
@@ -2236,7 +2236,7 @@ class SessionModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                host.reportActionError(e.message)
+                host.reportActionError(e)
             } finally {
                 _state.update { it.copy(resumingTurn = false) }
             }
@@ -2280,7 +2280,7 @@ class SessionModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                val reason = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Something went wrong")
+                val reason = e.words() ?: KettuStrings.t("Something went wrong")
                 host.reportActionError(KettuStrings.tf("Could not edit from here: %@", reason))
             } finally {
                 _state.update { it.copy(rewinding = false) }
@@ -2322,7 +2322,7 @@ class SessionModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                val reason = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Something went wrong")
+                val reason = e.words() ?: KettuStrings.t("Something went wrong")
                 host.reportActionError(KettuStrings.tf("Could not put back: %@", reason))
             } finally {
                 _state.update { it.copy(puttingBack = false) }
@@ -2829,7 +2829,7 @@ class SessionModel(
     fun unqueuePrompt(id: String) {
         scope.launch {
             runCatching { host.client.unqueue(ref.sessionId, id) }
-                .onFailure { host.reportActionError(it.message) }
+                .onFailure { host.reportActionError(it) }
         }
     }
 
@@ -2843,7 +2843,7 @@ class SessionModel(
                         runCatching { host.client.removeAttachment(attachmentId) }
                     }
                 }
-                .onFailure { host.reportActionError(it.message) }
+                .onFailure { host.reportActionError(it) }
         }
     }
 
@@ -2872,7 +2872,7 @@ class SessionModel(
                         )
                     }
                 }
-                .onFailure { host.reportActionError(it.message) }
+                .onFailure { host.reportActionError(it) }
         }
     }
 
@@ -2883,7 +2883,7 @@ class SessionModel(
         scope.launch {
             try {
                 runCatching { host.client.sendNow(ref.sessionId, id) }
-                    .onFailure { host.reportActionError(it.message) }
+                    .onFailure { host.reportActionError(it) }
             } finally {
                 _state.update { cur ->
                     if (cur.sendingQueuedPromptId == id) cur.copy(sendingQueuedPromptId = null) else cur
@@ -2896,7 +2896,7 @@ class SessionModel(
     fun resumeQueue() {
         scope.launch {
             runCatching { host.client.resumeQueue(ref.sessionId) }
-                .onFailure { host.reportActionError(it.message) }
+                .onFailure { host.reportActionError(it) }
         }
     }
 
@@ -2938,7 +2938,7 @@ class SessionModel(
             runCatching {
                 host.client.runCommand(ref.sessionId, command, notifyAgent)
                 host.app?.showToast(KettuStrings.t("Running in terminal"))
-            }.onFailure { host.reportActionError(it.message) }
+            }.onFailure { host.reportActionError(it) }
         }
     }
 
@@ -2949,7 +2949,7 @@ class SessionModel(
             runCatching {
                 host.client.sideAsk(ref.sessionId, question, quote = quote, agentId = agentId)
                 reloadSnapshot()
-            }.onFailure { host.reportActionError(it.message) }
+            }.onFailure { host.reportActionError(it) }
         }
     }
 

@@ -37,7 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +83,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.words
 import sh.kettu.android.system.ApkInstallFailureReason
 import sh.kettu.android.system.ApkInstaller
 import sh.kettu.android.system.ApkValidationResult
@@ -95,6 +95,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AllowLandscapeEffect
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.FileViewerTarget
 import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.LazyListKeyUtils
@@ -239,7 +240,7 @@ fun FilesPanelScreen(
             gitStatusByPath = mapped
             dirtyFolders = folders
         }.onFailure { err ->
-            loadError = err.message ?: KettuStrings.t("Couldn't list the files")
+            loadError = err.words() ?: KettuStrings.t("Couldn't list the files")
         }
         loading = false
     }
@@ -293,7 +294,7 @@ fun FilesPanelScreen(
             contentMatches = res.matches
             contentTruncated = res.truncated
         }.onFailure { err ->
-            searchError = err.message ?: KettuStrings.t("Search failed")
+            searchError = err.words() ?: KettuStrings.t("Search failed")
         }
         searchingContent = false
     }
@@ -362,7 +363,7 @@ fun FilesPanelScreen(
                     shareOrOpenExportedFile(context, file, mime, preferOpen = false)
                 }
             }.onFailure { err ->
-                app.showToast(err.message ?: KettuStrings.t("Download failed"))
+                app.showToast(err.words() ?: KettuStrings.t("Download failed"))
             }
             archivingZip = false
         }
@@ -381,7 +382,7 @@ fun FilesPanelScreen(
                 )
                 app.apkInstaller.requestInstall(file = file, displayName = name, mimeType = mime)
             }.onFailure { err ->
-                app.showToast(err.message ?: KettuStrings.t("Download failed"))
+                app.showToast(err.words() ?: KettuStrings.t("Download failed"))
             }
             archivingZip = false
         }
@@ -450,7 +451,7 @@ fun FilesPanelScreen(
                             )
                             shareArchiveBytes(context, zip.filename, zip.bytes)
                         }.onFailure { err ->
-                            app.showToast(err.message ?: KettuStrings.t("Download failed"))
+                            app.showToast(err.words() ?: KettuStrings.t("Download failed"))
                         }
                         archivingZip = false
                     }
@@ -967,7 +968,7 @@ fun FilesPanelScreen(
                                 app.showToast(KettuStrings.t("Folder created"))
                             }
                         }.onFailure { err ->
-                            app.showToast(err.message ?: KettuStrings.t("Couldn't create item"))
+                            app.showToast(err.words() ?: KettuStrings.t("Couldn't create item"))
                         }
                         crudBusy = false
                     }
@@ -1014,7 +1015,7 @@ fun FilesPanelScreen(
                                 loadFiles()
                                 app.showToast(KettuStrings.t("Renamed"))
                             }.onFailure { err ->
-                                app.showToast(err.message ?: KettuStrings.t("Rename failed"))
+                                app.showToast(err.words() ?: KettuStrings.t("Rename failed"))
                             }
                             crudBusy = false
                         }
@@ -1071,11 +1072,11 @@ fun FilesPanelScreen(
                                 if (e.isTrashUnavailable) {
                                     permanentDeleteTarget = deleting
                                 } else {
-                                    app.showToast(e.message ?: KettuStrings.t("Delete failed"))
+                                    app.showToast(e.words() ?: KettuStrings.t("Delete failed"))
                                 }
                             } catch (e: Throwable) {
                                 deleteTarget = null
-                                app.showToast(e.message ?: KettuStrings.t("Delete failed"))
+                                app.showToast(e.words() ?: KettuStrings.t("Delete failed"))
                             }
                             crudBusy = false
                         }
@@ -1125,7 +1126,7 @@ fun FilesPanelScreen(
                                 app.showToast(KettuStrings.t("Deleted"))
                             }.onFailure { err ->
                                 permanentDeleteTarget = null
-                                app.showToast(err.message ?: KettuStrings.t("Delete failed"))
+                                app.showToast(err.words() ?: KettuStrings.t("Delete failed"))
                             }
                             crudBusy = false
                         }
@@ -1477,7 +1478,7 @@ fun FileViewerScreen(
             runCatching {
                 shareOrOpenExportedFile(context, existingApk.file, existingApk.mimeType, preferOpen = false)
             }.onFailure { err ->
-                app.showToast(err.message ?: KettuStrings.t("Unable to share file"))
+                app.showToast(err.words() ?: KettuStrings.t("Unable to share file"))
             }
             return
         }
@@ -1492,7 +1493,7 @@ fun FileViewerScreen(
                 )
                 shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
             }.onFailure { err ->
-                app.showToast(err.message ?: KettuStrings.t("Download failed"))
+                app.showToast(err.words() ?: KettuStrings.t("Download failed"))
             }
             downloadingFile = false
         }
@@ -1547,7 +1548,7 @@ fun FileViewerScreen(
                     }
                 }
             }.onFailure { err ->
-                val message = err.message ?: KettuStrings.t("Download failed")
+                val message = err.words() ?: KettuStrings.t("Download failed")
                 apkError = message
                 app.showToast(message)
             }
@@ -1694,7 +1695,7 @@ fun FileViewerScreen(
                 }
             }
         }.onFailure { err ->
-            if (!silent) errorText = err.message ?: KettuStrings.t("Couldn't open this file")
+            if (!silent) errorText = err.words() ?: KettuStrings.t("Couldn't open this file")
         }
         loading = false
     }

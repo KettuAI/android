@@ -2,6 +2,8 @@ package sh.kettu.android.app
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import java.util.EnumMap
 import java.util.EnumSet
 import java.util.concurrent.atomic.AtomicLong
@@ -14,6 +16,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
@@ -232,6 +235,7 @@ import sh.kettu.kit.model.filterVisibleSessions
 import sh.kettu.kit.model.isSessionArchived
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
+import sh.kettu.kit.push.NotificationsUpdate
 import sh.kettu.kit.remote.ChannelMessage
 import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.ConnectionFailure
@@ -356,6 +360,8 @@ data class HostUiState(
     /** Other connected windows/devices currently viewing each session (from `session.viewers` events). */
     val sessionViewers: Map<String, List<SessionViewer>> = emptyMap(),
     val loaded: Boolean = false,
+    /** Why the computer, though connected, last sent no sessions; empty when it did not say, null when it did send them. */
+    val listError: String? = null,
     val actionError: String? = null,
 ) {
     /** 当前活跃的托管 SSH 租约 ID 集合，供时间轴已授权条目的「撤销」按钮状态判断。 */
@@ -936,7 +942,10 @@ class HostModel(
     private val pendingDeleteLock = Any()
     private var lastDeleteToken = 0.0
     private val pendingSessionDeleteDrafts = HashMap<String, PendingSessionDeleteDrafts>()
-    private var notificationChoices: NotificationChoices? = null
+    private val notificationChoices = HostNotificationChoices(
+        read = { remote?.notifications()?.choices ?: NotificationChoices() },
+        write = { update -> remote?.setNotifications(update)?.choices ?: cachedNotificationChoices.with(update) },
+    ).also { if (remote == null) it.remember(NotificationChoices()) }
     private var notificationChoicesPreloadJob: Job? = null
     /** Target key (`hostId\nagentId\nprojectPath`) associated with the held prepared session. */
     private var preparedKey: String? = null
@@ -1068,6 +1077,18 @@ class HostModel(
         ),
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
+
+    /** Shows a demo computer as if its connection were at [link]; a real one follows its channel. */
+    internal fun stageLink(link: HostLinkVisual) {
+        if (remote != null) return
+        _state.update {
+            it.copy(
+                linkVisual = link,
+                lastOnlineMs = if (link == HostLinkVisual.Offline) nowMs() - 7_200_000L else it.lastOnlineMs,
+                closingReason = if (link == HostLinkVisual.Failed) ClosingReason.UPDATE_HOST else it.closingReason,
+            )
+        }
+    }
 
     private val _terminalsRestarted = MutableSharedFlow<List<String>>(
         replay = 0,
@@ -2015,6 +2036,12 @@ class HostModel(
         }
     }
 
+    /** Asks for the lists again after [HostUiState.listError]. */
+    fun retryLists() {
+        _state.update { it.copy(listError = null) }
+        scope.launch { refreshAll() }
+    }
+
     private suspend fun refreshDomainsLocked(
         domains: Set<ListDomain>,
         includeProviders: Boolean,
@@ -2176,6 +2203,8 @@ class HostModel(
 
         if (ListDomain.SESSIONS in domainsToApply) {
             val sessionsResult = fetched.sessions
+            val failure = sessionsResult?.exceptionOrNull()
+            if (sessionsResult != null) _state.update { it.copy(listError = failure?.let { why -> words(why).orEmpty() }) }
             if (sessionsResult != null && sessionsResult.isSuccess) {
                 val concurrentSessionEvents = if (
                     endRevisions[ListDomain.SESSIONS.ordinal] != startRevisions[ListDomain.SESSIONS.ordinal]
@@ -2679,17 +2708,18 @@ class HostModel(
 
     /** Cached per-host notification choices for synchronous checks such as Live Updates reduction. */
     val cachedNotificationChoices: NotificationChoices
-        get() = notificationChoices ?: NotificationChoices()
+        get() = notificationChoices.known ?: NotificationChoices()
+
+    /** This device's notification choices on this computer; null while they are not read. */
+    val knownNotificationChoices: NotificationChoices?
+        get() = notificationChoices.known
 
     /**
      * This device's notification choices on this computer, read once and kept as Settings changes
      * them; the computer's defaults stand in while they cannot be read.
      */
     suspend fun notificationChoices(): NotificationChoices {
-        notificationChoices?.let { return it }
-        val link = remote ?: return NotificationChoices()
-        return runCatching { link.notifications().choices }
-            .onSuccess { notificationChoices = it }
+        return runCatching { notificationChoices.get() }
             .onFailure {
                 app?.crashReports?.log("notifications", "Could not read the notification choices: ${it.message}")
             }
@@ -2697,20 +2727,38 @@ class HostModel(
     }
 
     private fun preloadNotificationChoicesIfNeeded() {
-        if (notificationChoices != null || remote == null) return
+        if (notificationChoices.known != null) return
         if (notificationChoicesPreloadJob?.isActive == true) return
         notificationChoicesPreloadJob = scope.launch {
             notificationChoices()
-            if (notificationChoices != null) {
+            if (notificationChoices.known != null) {
                 runCatching { app?.syncWidgetsAndLiveNotifications() }
             }
         }
     }
 
     fun rememberNotificationChoices(choices: NotificationChoices) {
-        notificationChoices = choices
+        notificationChoices.remember(choices)
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
+
+    /** Changes the choices on the computer, whatever becomes of the page that asked, and says when it can't. */
+    internal fun changeNotificationChoices(update: NotificationsUpdate) {
+        scope.launch {
+            runCatching { notificationChoices.change(update) }
+                .onSuccess { runCatching { app?.syncWidgetsAndLiveNotifications() } }
+                .onFailure {
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    app?.showToast(failureWords(it, _state.value.name.ifBlank { null }))
+                }
+        }
+    }
+
+    /** Mutes a session on the computer, or unmutes it; goes on when the page that asked is left. */
+    suspend fun setSessionMuted(sessionId: String, muted: Boolean): Result<Unit> = scope.async {
+        runCatching { notificationChoices.setMuted(sessionId, muted) }
+            .onSuccess { runCatching { app?.syncWidgetsAndLiveNotifications() } }
+    }.await()
 
     /**
      * Answers a request from its notification. Allow once takes the option the computer offered
@@ -3031,7 +3079,8 @@ class HostModel(
         return job
     }
 
-    fun archiveSession(sessionId: String, cascadeChildren: Boolean = true) {
+    /** Archives a session at once. When the computer could not, [onFailed] runs and the session comes back. */
+    fun archiveSession(sessionId: String, cascadeChildren: Boolean = true, onFailed: () -> Unit = {}) {
         val at = System.currentTimeMillis().toDouble()
         hostCache.archiveNow(sessionId, subSessions = cascadeChildren, at = at)
         publishCache()
@@ -3042,15 +3091,11 @@ class HostModel(
                 publishCache()
                 persistLists()
                 refreshAll()
-                app?.showToast(
-                    message = KettuStrings.t("Session archived"),
-                    actionLabel = KettuStrings.t("Undo"),
-                    onAction = { unarchiveSession(sessionId) },
-                )
             }.onFailure {
+                onFailed()
                 hostCache.archiveSettled(sessionId, at = at, archived = false)
                 publishCache()
-                reportActionError(it.message)
+                reportActionError(it)
             }
         }
     }
@@ -3060,7 +3105,7 @@ class HostModel(
             runCatching {
                 client.unarchive(sessionId)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3170,7 +3215,7 @@ class HostModel(
                 if (err is CancellationException) throw err
                 settleDeleteSession(sessionId, token, deleted = false)
                 onFailed()
-                reportActionError(err.message)
+                reportActionError(err)
             }
         }
     }
@@ -3231,7 +3276,7 @@ class HostModel(
             }.onFailure {
                 settleDeleteTask(taskId, token, deleted = false)
                 onFailed()
-                reportActionError(it.message)
+                reportActionError(it)
             }
         }
     }
@@ -3246,7 +3291,7 @@ class HostModel(
             runCatching {
                 client.rpcUpdateTask(taskId = taskId, pinned = pinned)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3255,7 +3300,7 @@ class HostModel(
             runCatching {
                 client.rpcUpdateTask(taskId = taskId, archived = archived)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3264,7 +3309,7 @@ class HostModel(
             runCatching {
                 client.rpcUpdateTask(taskId = taskId, unread = unread)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3278,7 +3323,7 @@ class HostModel(
                 client.rpcMoveProject(path, before)
             }.onFailure {
                 refreshAll()
-                reportActionError(it.message)
+                reportActionError(it)
             }
         }
     }
@@ -3318,7 +3363,7 @@ class HostModel(
             runCatching {
                 client.pin(sessionId, pinned)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3327,7 +3372,7 @@ class HostModel(
             runCatching {
                 client.markUnread(sessionId, unread)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3336,7 +3381,7 @@ class HostModel(
             runCatching {
                 client.rename(sessionId, title.ifBlank { null })
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3792,7 +3837,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotChanged(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3803,7 +3848,7 @@ class HostModel(
                 client.detachBotSession(sessionId)
                 refreshAll()
                 onSuccess?.invoke()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3815,7 +3860,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3827,7 +3872,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3838,7 +3883,7 @@ class HostModel(
                 val archived = client.archiveDoneBotRequests(botId)
                 refreshAll()
                 onDone?.invoke(archived)
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3935,6 +3980,13 @@ class HostModel(
     /** Releases a foreground Bot screen claim. */
     fun botDisappear(screen: java.util.UUID) {
         botScreens.disappear(screen)
+    }
+
+    /** Marks a Bot as seen without its page being open: the computer hears that it was shown. */
+    fun markBotSeen(botId: String) {
+        val screen = java.util.UUID.randomUUID()
+        botAppear(screen, botId)
+        botDisappear(screen)
     }
 
     private fun clearUnreadForVisibleBots() {
@@ -4507,7 +4559,7 @@ class HostModel(
                         Result.failure(t)
                     }
                     outcome.onFailure { err ->
-                        val message = err.message?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage
+                        val message = err.words() ?: fallbackErrorMessage
                         showGlobalToast(message)
                     }
                     result.complete(outcome)
@@ -4552,6 +4604,12 @@ class HostModel(
                 // Best-effort host cleanup; ignore offline or already-finished login errors.
             }
         }
+    }
+
+    /** Says [error] in its words, naming this computer; nothing for a request that was only given up. */
+    fun reportActionError(error: Throwable) {
+        if (error is CancellationException && error !is TimeoutCancellationException) return
+        reportActionError(failureWords(error, _state.value.name.ifBlank { null }))
     }
 
     fun reportActionError(message: String?) {

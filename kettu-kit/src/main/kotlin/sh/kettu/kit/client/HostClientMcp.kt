@@ -134,7 +134,7 @@ suspend fun HostClient.editMarketServers(
             },
         ) as? JsonObject
         val el = answer?.get("marketplace")
-            ?: throw HostRpcException("internal", "主机 settings.update 缺少 marketplace 字段")
+            ?: throw HostRpcException.unreadable("主机 settings.update 缺少 marketplace 字段")
         ModelJson.decodeFromJsonElement(el)
     } catch (e: HostRpcException) {
         val msg = e.message

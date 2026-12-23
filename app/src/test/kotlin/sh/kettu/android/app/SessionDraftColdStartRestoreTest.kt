@@ -43,6 +43,7 @@ import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.remote.KnownHost
 import java.io.File
 
+/** Tests wait for the last draft to be written, or their folder is filled again while it is removed. */
 class SessionDraftColdStartRestoreTest {
 
     private lateinit var prevLocale: String
@@ -279,6 +280,7 @@ class SessionDraftColdStartRestoreTest {
             firstDrafts.flushNow()
         } finally {
             firstHost.stop()
+            firstDrafts.flushNow()
         }
 
         // Cold start: brand-new DraftStore + HostModel + SessionModel reading persisted JSON from disk.
@@ -339,6 +341,7 @@ class SessionDraftColdStartRestoreTest {
             assertNull(DraftStore(folder = tempDir, delayMillis = 0L).read(coldHost.id, "sess-cross"))
         } finally {
             coldHost.stop()
+            coldDrafts.flushNow()
         }
     }
 
@@ -389,9 +392,11 @@ class SessionDraftColdStartRestoreTest {
             firstDrafts.flushNow()
         } finally {
             firstHost.stop()
+            firstDrafts.flushNow()
         }
 
         var switchParams: JsonObject? = null
+        val coldDrafts = DraftStore(folder = tempDir, delayMillis = 0L)
         val coldHost = sampleHost(
             channel = baseChannel(
                 sessionId = "sess-official",
@@ -399,7 +404,7 @@ class SessionDraftColdStartRestoreTest {
                 agentProviders = agentProviders,
                 onSwitchAgent = { switchParams = it },
             ),
-            drafts = DraftStore(folder = tempDir, delayMillis = 0L),
+            drafts = coldDrafts,
         )
         try {
             val restored = coldHost.sessionModel("sess-official")
@@ -414,6 +419,7 @@ class SessionDraftColdStartRestoreTest {
             assertEquals(JsonNull, switchParams!!["provider"])
         } finally {
             coldHost.stop()
+            coldDrafts.flushNow()
         }
     }
 
@@ -453,6 +459,7 @@ class SessionDraftColdStartRestoreTest {
             firstDrafts.flushNow()
         } finally {
             firstHost.stop()
+            firstDrafts.flushNow()
         }
 
         // Cold start #1: same-agent handoff survives restart.
@@ -487,9 +494,11 @@ class SessionDraftColdStartRestoreTest {
             secondDrafts.flushNow()
         } finally {
             secondHost.stop()
+            secondDrafts.flushNow()
         }
 
         // Cold start #2: cancelled handoff stays cleared on disk while text draft remains.
+        val thirdDrafts = DraftStore(folder = tempDir, delayMillis = 0L)
         val thirdHost = sampleHost(
             channel = baseChannel(
                 sessionId = "sess-handoff",
@@ -497,7 +506,7 @@ class SessionDraftColdStartRestoreTest {
                 provider = initialProvider,
                 withUserTurn = true,
             ),
-            drafts = DraftStore(folder = tempDir, delayMillis = 0L),
+            drafts = thirdDrafts,
         )
         try {
             val session = thirdHost.sessionModel("sess-handoff")
@@ -507,6 +516,7 @@ class SessionDraftColdStartRestoreTest {
             assertTrue(session.state.value.pendingSwitchOptions.isEmpty())
         } finally {
             thirdHost.stop()
+            thirdDrafts.flushNow()
         }
     }
 
@@ -529,6 +539,7 @@ class SessionDraftColdStartRestoreTest {
             firstDrafts.flushNow()
         } finally {
             firstHost.stop()
+            firstDrafts.flushNow()
         }
 
         val secondDrafts = DraftStore(folder = tempDir, delayMillis = 0L)
@@ -544,6 +555,7 @@ class SessionDraftColdStartRestoreTest {
             assertNull(DraftStore(folder = tempDir, delayMillis = 0L).read(secondHost.id, "sess-plugin-only"))
         } finally {
             secondHost.stop()
+            secondDrafts.flushNow()
         }
     }
 
@@ -559,6 +571,7 @@ class SessionDraftColdStartRestoreTest {
             seedDrafts.flushNow()
         } finally {
             seedHost.stop()
+            seedDrafts.flushNow()
         }
 
         // Overwrite persisted files with raw legacy v1 JSON and dirty JSON to verify safe cold-start decode.
@@ -602,7 +615,8 @@ class SessionDraftColdStartRestoreTest {
             Charsets.UTF_8,
         )
 
-        val coldHost = sampleHost(baseChannel("sess-legacy", "codex"), DraftStore(folder = tempDir, delayMillis = 0L))
+        val coldDrafts = DraftStore(folder = tempDir, delayMillis = 0L)
+        val coldHost = sampleHost(baseChannel("sess-legacy", "codex"), coldDrafts)
         try {
             val legacyState = coldHost.sessionModel("sess-legacy").state.value
             assertEquals("from v0.0.37", legacyState.draft)
@@ -623,6 +637,7 @@ class SessionDraftColdStartRestoreTest {
             assertNull(dirtyState.pendingSwitchProvider)
         } finally {
             coldHost.stop()
+            coldDrafts.flushNow()
         }
     }
 }

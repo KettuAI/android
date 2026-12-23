@@ -8,27 +8,32 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import sh.kettu.android.BuildConfig
 import sh.kettu.android.system.AppLockController
+import sh.kettu.android.system.AppLockCover
+import sh.kettu.android.system.AppLockWindow
 import sh.kettu.android.system.AppShortcutsController
 import sh.kettu.android.system.AppUpdateDownloadService
 import sh.kettu.android.system.KettuLockCoverScreen
@@ -41,7 +46,11 @@ import sh.kettu.android.theme.KettuTheme
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.SystemBarsFollowTheme
 import sh.kettu.android.ui.common.AppOrientationLock
-import sh.kettu.android.ui.common.LocalAppLocked
+import sh.kettu.android.ui.common.CoveredKeyboard
+import sh.kettu.android.ui.common.HideKeyboardWithCover
+import sh.kettu.android.ui.common.LocalAppCover
+import sh.kettu.android.ui.common.LocalCoveredKeyboard
+import sh.kettu.android.ui.common.SettleKeyboardOwner
 import sh.kettu.android.ui.settings.createSecureScreenObserver
 import sh.kettu.kit.model.ExternalShortcutDestination
 import sh.kettu.kit.push.PushNotice
@@ -83,7 +92,7 @@ class MainActivity : AppCompatActivity() {
                 // Recreated, as after a font size change or a process death: its intent was handled
                 // before, and the pages come back from the saved state, the tab in front from here.
                 savedInstanceState.getString(SECTION)
-                    ?.let { name -> AppSection.entries.firstOrNull { it.name == name } }
+                    ?.let(AppSection::saved)
                     ?.takeIf { it != appModel.state.value.section }
                     ?.let(appModel::setSection)
             }
@@ -126,6 +135,11 @@ class MainActivity : AppCompatActivity() {
         appModel.onActivityResumed()
     }
 
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        appModel.lock.onTopChanged(onTop = isTopResumedActivity, besideAnotherApp = isInMultiWindowMode)
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         appModel.onActivityLeavingForeground()
@@ -161,7 +175,10 @@ class MainActivity : AppCompatActivity() {
     /** The demo computer of Debug and bench builds, which a recreated activity's pages need too. */
     private fun loadDemoHost(intent: Intent?) {
         if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent?.getBooleanExtra("kettu_demo", false) == true) {
-            appModel.loadDemoHostIfEmpty(bench = intent.getBooleanExtra("kettu_bench", false))
+            appModel.loadDemoHostIfEmpty(
+                bench = intent.getBooleanExtra("kettu_bench", false),
+                home = homeDemo(intent.getStringExtra("kettu_demo_home")),
+            )
         }
     }
 
@@ -239,7 +256,8 @@ class MainActivity : AppCompatActivity() {
 
 /**
  * Kettu's screens behind the app lock: blurred while Kettu is out of sight or locked, under the
- * lock cover while locked, asking to unlock as soon as it locks.
+ * lock cover while locked, asking to unlock as soon as it locks. What is open under the cover stays
+ * open, with its text and its cursor, and is neither seen nor reached until the lock is gone.
  */
 @Composable
 internal fun AppLockGate(
@@ -250,43 +268,61 @@ internal fun AppLockGate(
 ) {
     val locked by lock.locked.collectAsState()
     val obscured by lock.obscured.collectAsState()
-    val focusManager = LocalFocusManager.current
+    val lockOn by lock.lockApp.collectAsState()
+    val cover = AppLockCover.of(locked = locked, obscured = obscured)
+    val coveredKeyboard = remember { CoveredKeyboard() }
+    val unlock = { lock.unlock(activity, KettuStrings.t("Unlock Kettu")) }
+
+    DisposableEffect(lock) {
+        val putAway = coveredKeyboard::putAway
+        lock.onObscured += putAway
+        onDispose { lock.onObscured -= putAway }
+    }
+
+    LifecycleResumeEffect(lock) {
+        lock.onActive()
+        onPauseOrDispose { lock.onInactive() }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (obscured || locked) Modifier.blur(20.dp) else Modifier)
-                .then(if (locked) Modifier.clearAndSetSemantics { } else Modifier),
+                // The field in front keeps its cursor under the cover, and types nothing.
+                .onPreviewKeyEvent { cover.takesInput }
+                .then(if (cover != AppLockCover.CLEAR) Modifier.blur(20.dp) else Modifier)
+                .then(if (cover.takesInput) Modifier.clearAndSetSemantics { } else Modifier),
         ) {
-            CompositionLocalProvider(LocalAppLocked provides locked) {
+            CompositionLocalProvider(LocalAppCover provides cover, LocalCoveredKeyboard provides coveredKeyboard) {
+                HideKeyboardWithCover()
+                if (lockOn) SettleKeyboardOwner()
                 content()
             }
         }
 
         // Modifier.blur draws nothing before Android 12, so the content is hidden outright there.
-        if ((obscured || locked) && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        if (cover != AppLockCover.CLEAR && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             Box(modifier = Modifier.fillMaxSize().background(Palette.colors.app))
         }
 
         RecentsPrivacyBlurOverlay(lock = lock)
 
+        // There from the first locked frame, before the cover's own window is, and fading after it.
         AnimatedVisibility(
             visible = locked,
-            enter = fadeIn(),
+            modifier = Modifier.clearAndSetSemantics { },
+            enter = EnterTransition.None,
             exit = fadeOut(),
         ) {
-            KettuLockCoverScreen(
-                onUnlock = { lock.unlock(activity, KettuStrings.t("Unlock Kettu")) },
-            )
+            KettuLockCoverScreen(onUnlock = unlock)
+        }
+
+        if (locked) {
+            AppLockWindow(onUnlock = unlock, onLeave = { activity.moveTaskToBack(true) })
         }
 
         LaunchedEffect(locked) {
-            if (locked) {
-                // A field under the cover would keep the keyboard and take what is typed.
-                focusManager.clearFocus(force = true)
-                lock.unlock(activity, KettuStrings.t("Unlock Kettu"))
-            }
+            if (locked) unlock()
         }
     }
 }

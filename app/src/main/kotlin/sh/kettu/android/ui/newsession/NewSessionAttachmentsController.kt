@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SharedFile
+import sh.kettu.android.app.words
 import sh.kettu.android.share.discard
 import sh.kettu.android.share.read
 import sh.kettu.android.ui.composer.EMBED_TEXT_MAX_BYTES
@@ -218,7 +219,7 @@ internal class NewSessionAttachmentsController(
                         }
                     }.onFailure { err ->
                         if (err is CancellationException) throw err
-                        batchErrors += err.message?.takeIf { it.isNotBlank() }
+                        batchErrors += err.words()
                             ?: KettuStrings.tf("Cannot read %@.", file.name)
                     }
                     remaining -= 1
@@ -405,7 +406,7 @@ internal class NewSessionAttachmentsController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to upload attachment")
+            e.words() ?: KettuStrings.t("Failed to upload attachment")
         }
     }
 

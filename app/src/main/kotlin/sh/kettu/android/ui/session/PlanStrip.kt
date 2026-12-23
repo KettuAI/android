@@ -48,7 +48,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuIcon
@@ -59,6 +58,7 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.PlanProgressRing
+import sh.kettu.android.ui.common.Popup
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.kettuRaised

@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -39,7 +38,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +70,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -699,6 +699,7 @@ fun ProjectIconMark(
     }
 }
 
+@Serializable
 private enum class ProjectIconPickerTab { Icons, Emoji }
 
 /**
@@ -718,22 +719,18 @@ fun ProjectIconPickerSheet(
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
 
-    var draft by remember(project.path, project.icon) { mutableStateOf(project.icon) }
-    var activeTab by remember(project.path) {
-        mutableStateOf(
-            if (project.icon is ProjectIcon.Emoji) ProjectIconPickerTab.Emoji else ProjectIconPickerTab.Icons,
-        )
+    var draft by rememberKeptState("draft:${project.path}") { project.icon }
+    var activeTab by rememberKeptState("tab:${project.path}") {
+        if (project.icon is ProjectIcon.Emoji) ProjectIconPickerTab.Emoji else ProjectIconPickerTab.Icons
     }
-    var selectedColor by remember(project.path, project.icon) {
-        mutableStateOf((project.icon as? ProjectIcon.Icon)?.color)
-    }
-    var searchQuery by remember(project.path) { mutableStateOf("") }
-    var customEmojiInput by remember(project.path) { mutableStateOf("") }
-    var emojiError by remember(project.path) { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf<String?>(null) }
+    var selectedColor by rememberKeptLive("color:${project.path}") { (project.icon as? ProjectIcon.Icon)?.color }
+    var searchQuery by rememberKeptState("query:${project.path}") { "" }
+    var customEmojiInput by rememberKeptState("emoji:${project.path}") { "" }
+    var emojiError by rememberKeptLive<String?>("not-emoji:${project.path}") { null }
+    var saving by rememberKeptOpen("saving")
+    var saveError by rememberKeptLive<String?>("not-saved") { null }
 
     val activeColor: ProjectIconColor? = (draft as? ProjectIcon.Icon)?.color ?: selectedColor
     val filteredIcons = remember(searchQuery) { ProjectIconCatalog.filterIcons(searchQuery) }
@@ -843,7 +840,8 @@ fun ProjectIconPickerSheet(
                 ) {
                     KettuIconView(icon = KettuIcon.Search, size = 15.dp, tint = colors.ink3)
                     Box(modifier = Modifier.weight(1f)) {
-                        BasicTextField(
+                        PlainTextField(
+                            name = "search",
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             enabled = !saving,
@@ -1028,7 +1026,8 @@ fun ProjectIconPickerSheet(
                                 )
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
-                            BasicTextField(
+                            PlainTextField(
+                                name = "emoji",
                                 value = customEmojiInput,
                                 onValueChange = {
                                     customEmojiInput = it
@@ -1193,7 +1192,7 @@ fun ProjectIconPickerSheet(
                                 }
                                 .onFailure { err ->
                                     saving = false
-                                    saveError = err.message ?: KettuStrings.t("Could not update project icon")
+                                    saveError = err.words() ?: KettuStrings.t("Could not update project icon")
                                 }
                         }
                     },

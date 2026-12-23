@@ -6,6 +6,8 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.view.WindowManager
 import androidx.core.content.edit
+import sh.kettu.android.system.KEY_LOCK_APP
+import sh.kettu.android.system.LOCK_PREFS_NAME
 
 internal const val SECURITY_PREFS_NAME = "kettu_security_ui_prefs"
 internal const val KEY_FLAG_SECURE = "flagSecureRecents"
@@ -17,32 +19,47 @@ internal interface SecureScreenWindow {
     fun setRecentsScreenshotEnabled(enabled: Boolean)
 }
 
+/** What is kept out of pictures of Kettu's windows. */
+internal data class SecureScreen(val screenshots: Boolean, val recents: Boolean) {
+    companion object {
+        /**
+         * The setting [hidden] keeps Kettu out of both. The app lock ([locks]) needs it out of the
+         * recent apps too: the system takes that picture as the user leaves, before a cover is
+         * drawn. Before Android 13 only the flag against screenshots does that ([recentsApart]
+         * false).
+         */
+        fun of(hidden: Boolean, locks: Boolean, recentsApart: Boolean) =
+            SecureScreen(screenshots = hidden || (locks && !recentsApart), recents = hidden || locks)
+    }
+}
+
 /** Reads whether screenshot and recent-apps preview protection is enabled. */
 internal fun readSecureScreenEnabled(context: Context): Boolean =
     context.getSharedPreferences(SECURITY_PREFS_NAME, Context.MODE_PRIVATE)
         .getBoolean(KEY_FLAG_SECURE, false)
+
+private fun readSecureScreen(context: Context): SecureScreen = SecureScreen.of(
+    hidden = readSecureScreenEnabled(context),
+    locks = context.getSharedPreferences(LOCK_PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_LOCK_APP, false),
+    recentsApart = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+)
 
 /** Persists screenshot protection and applies it to [activity] immediately. */
 internal fun saveSecureScreen(activity: Activity, enabled: Boolean) {
     activity.getSharedPreferences(SECURITY_PREFS_NAME, Context.MODE_PRIVATE).edit {
         putBoolean(KEY_FLAG_SECURE, enabled)
     }
-    applySecureScreen(activity, enabled)
+    applySecureScreen(activity.asSecureScreenWindow(), readSecureScreen(activity))
 }
 
-/** Keeps [window] out of screenshots and recent-apps previews, or allows them again. */
-internal fun applySecureScreen(window: SecureScreenWindow, enabled: Boolean) {
-    if (enabled) {
+/** Keeps [window] out of the pictures [secure] names, and allows the others. */
+internal fun applySecureScreen(window: SecureScreenWindow, secure: SecureScreen) {
+    if (secure.screenshots) {
         window.addSecureFlag()
     } else {
         window.clearSecureFlag()
     }
-    window.setRecentsScreenshotEnabled(!enabled)
-}
-
-/** Keeps the activity window out of screenshots and recent-apps previews, or allows them again. */
-internal fun applySecureScreen(activity: Activity, enabled: Boolean) {
-    applySecureScreen(activity.asSecureScreenWindow(), enabled)
+    window.setRecentsScreenshotEnabled(!secure.recents)
 }
 
 private fun Activity.asSecureScreenWindow(): SecureScreenWindow = object : SecureScreenWindow {
@@ -62,19 +79,19 @@ private fun Activity.asSecureScreenWindow(): SecureScreenWindow = object : Secur
 }
 
 /**
- * Keeps an activity window synchronized with the stored screenshot protection preference across
- * activity creation, resumes, and live preference updates.
+ * Keeps an activity window synchronized with the stored screenshot protection and app lock preferences
+ * across activity creation, resumes, and live preference updates.
  */
 internal class SecureScreenObserver(
-    private val readEnabled: () -> Boolean,
+    private val read: () -> SecureScreen,
     private val registerListener: ((String?) -> Unit) -> () -> Unit,
-    private val apply: (Boolean) -> Unit,
+    private val apply: (SecureScreen) -> Unit,
 ) {
     private var unregister: (() -> Unit)? = null
 
     /** Applies the current stored setting immediately. */
     fun sync() {
-        apply(readEnabled())
+        apply(read())
     }
 
     /** Applies the current setting and observes future preference changes until [stop]. */
@@ -82,8 +99,8 @@ internal class SecureScreenObserver(
         sync()
         if (unregister != null) return
         unregister = registerListener { key ->
-            if (key == null || key == KEY_FLAG_SECURE) {
-                apply(readEnabled())
+            if (key == null || key == KEY_FLAG_SECURE || key == KEY_LOCK_APP) {
+                apply(read())
             }
         }
     }
@@ -98,18 +115,18 @@ internal class SecureScreenObserver(
 /** Creates a [SecureScreenObserver] bound to [activity] and its security preferences. */
 internal fun createSecureScreenObserver(activity: Activity): SecureScreenObserver =
     SecureScreenObserver(
-        readEnabled = { readSecureScreenEnabled(activity) },
+        read = { readSecureScreen(activity) },
         registerListener = { onChanged ->
-            val prefs = activity.getSharedPreferences(SECURITY_PREFS_NAME, Context.MODE_PRIVATE)
+            val stores = listOf(SECURITY_PREFS_NAME, LOCK_PREFS_NAME).map { activity.getSharedPreferences(it, Context.MODE_PRIVATE) }
             // Keep a strong reference in the unregister closure so SharedPreferences' weak map retains it.
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                 onChanged(key)
             }
-            prefs.registerOnSharedPreferenceChangeListener(listener)
+            stores.forEach { it.registerOnSharedPreferenceChangeListener(listener) }
             val unregister: () -> Unit = {
-                prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                stores.forEach { it.unregisterOnSharedPreferenceChangeListener(listener) }
             }
             unregister
         },
-        apply = { enabled -> applySecureScreen(activity, enabled) },
+        apply = { secure -> applySecureScreen(activity.asSecureScreenWindow(), secure) },
     )

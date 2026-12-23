@@ -50,6 +50,9 @@ class HostRpcException(
             key == OFFICIAL_RELAY_RESTRICTED_KEY ||
             key == LEGACY_MAIN_RELAY_RESTRICTED_KEY
 
+    /** True when the host answered with something this client can't read; [message] is for the log. */
+    val isUnreadableAnswer: Boolean get() = reason == UNREADABLE_ANSWER
+
     /** True when Remote Desktop was blocked over an official relay (primary or regional) or P2P failed closed. */
     val isOfficialRelayRestricted: Boolean
         get() = officialRelayRestricted ||
@@ -61,12 +64,18 @@ class HostRpcException(
         const val OFFICIAL_RELAY_RESTRICTED_KEY: String = "remoteDesktop.officialRelayRestricted"
         const val LEGACY_MAIN_RELAY_RESTRICTED_KEY: String = "remoteDesktop.mainRelayRestricted"
 
+        private const val UNREADABLE_ANSWER: String = "unreadable_answer"
+
+        /** An answer from the host without what it has to hold, as [detail] says for the log. */
+        fun unreadable(detail: String): HostRpcException =
+            HostRpcException("internal", detail, reason = UNREADABLE_ANSWER)
+
         /** Parses a host JSON error payload (`{ code, message, key?, data? }`) into [HostRpcException]. */
         fun fromHostError(error: JsonElement?, fallbackMessage: String): HostRpcException {
             val code = error.str("code")
             val message = error.str("message")
             if (code == null || message == null) {
-                return HostRpcException("internal", fallbackMessage)
+                return unreadable(fallbackMessage)
             }
             val data = error.obj("data")
             val key = error.str("key") ?: data.str("key")

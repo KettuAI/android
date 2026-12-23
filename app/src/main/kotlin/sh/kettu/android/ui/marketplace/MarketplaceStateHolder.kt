@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.MarketTabKind
+import sh.kettu.android.app.words
 import sh.kettu.kit.model.AgentOwnPlugins
 import sh.kettu.kit.model.BuiltInSkill
 import sh.kettu.kit.model.CatalogServer
@@ -504,7 +505,7 @@ internal class MarketplaceStateHolder {
                 completeLoadMoreCommunityFailure(
                     request = request,
                     activeHostId = activeHostId(),
-                    errorMessage = err.message,
+                    errorMessage = err.words(),
                 )
             }
         }

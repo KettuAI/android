@@ -32,6 +32,10 @@ import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.remote.KnownHost
 import java.io.File
 
+/**
+ * Every test waits for its last draft to be written, or the folder may be filled again while it is
+ * being removed.
+ */
 class SessionPutBackPreserveDraftTest {
 
     private lateinit var prevLocale: String
@@ -212,6 +216,7 @@ class SessionPutBackPreserveDraftTest {
             assertEquals(listOf(savedPage), after.pendingPages)
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -252,13 +257,14 @@ class SessionPutBackPreserveDraftTest {
 
             // Verify persisted draft also retains the newly typed text across cold start.
             drafts.flushNow()
+            val coldDrafts = DraftStore(folder = tempDir, delayMillis = 0L)
             val coldHost = sampleHost(
                 channel = baseChannel(
                     sessionId = "sess-typed-draft",
                     rewound = null,
                     onPutBack = { draftResponseJson(emptyList()) },
                 ),
-                drafts = DraftStore(folder = tempDir, delayMillis = 0L),
+                drafts = coldDrafts,
             )
             try {
                 val restored = coldHost.sessionModel("sess-typed-draft").state.value
@@ -267,9 +273,11 @@ class SessionPutBackPreserveDraftTest {
                 assertEquals(listOf("kept note"), restored.annotations.map { it.note })
             } finally {
                 coldHost.stop()
+                coldDrafts.flushNow()
             }
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -347,6 +355,7 @@ class SessionPutBackPreserveDraftTest {
             assertEquals(listOf("new note"), after.annotations.map { it.note })
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -392,6 +401,7 @@ class SessionPutBackPreserveDraftTest {
             assertEquals(listOf(uploadedAttachment), after.attachments)
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -448,6 +458,7 @@ class SessionPutBackPreserveDraftTest {
             assertTrue(after.pendingPages.isEmpty())
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -494,6 +505,7 @@ class SessionPutBackPreserveDraftTest {
             assertTrue(after.pendingFiles.isEmpty())
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -538,6 +550,7 @@ class SessionPutBackPreserveDraftTest {
             assertEquals(listOf(newAttachment), after.attachments)
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -600,6 +613,7 @@ class SessionPutBackPreserveDraftTest {
             assertEquals(listOf("reply note"), after.annotations.map { it.note })
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 
@@ -631,6 +645,7 @@ class SessionPutBackPreserveDraftTest {
             assertEquals("", after.draft)
         } finally {
             host.stop()
+            drafts.flushNow()
         }
     }
 }

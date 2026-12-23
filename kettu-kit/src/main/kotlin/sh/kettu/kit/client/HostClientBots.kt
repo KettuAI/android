@@ -43,6 +43,7 @@ import sh.kettu.kit.model.BotSpaceList
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.BotWebhookInput
 import sh.kettu.kit.model.BotWebhookSecretResult
+import sh.kettu.kit.model.BotWorkVisibility
 import sh.kettu.kit.model.BotWorkspaceEntry
 import sh.kettu.kit.model.BotWorkspaceFileContent
 import sh.kettu.kit.model.BotWorkspaceList
@@ -131,7 +132,7 @@ suspend fun HostClient.exportBot(botId: String): BotExportResult {
     val fileName = result?.str("fileName")
     val data = result.bytes("bytes")
     if (fileName == null || data == null) {
-        throw HostRpcException("internal", "The host sent a malformed answer.")
+        throw HostRpcException.unreadable("The host sent a malformed answer.")
     }
     return BotExportResult(fileName = fileName, bytes = data)
 }
@@ -436,6 +437,17 @@ suspend fun HostClient.copyBotWorkAsMySession(sessionId: String): BotCopiedSessi
     "bots.copyAsMySession",
     buildJsonObject { put("sessionId", sessionId) },
 )
+
+/** Puts a Bot's work session under its project too, or keeps it with the Bot alone. */
+suspend fun HostClient.setBotWorkVisibility(sessionId: String, visibility: BotWorkVisibility) {
+    channel.request(
+        "sessions.setBotWorkVisibility",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("visibility", visibility.rawValue)
+        },
+    )
+}
 
 /** Detaches a single Bot work session and promotes it into a regular user project session (`bots.detachSession`). */
 suspend fun HostClient.detachBotSession(sessionId: String): Boolean {

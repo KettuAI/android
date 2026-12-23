@@ -36,6 +36,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
+import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.BarSpec
+import sh.kettu.android.ui.common.Motion
+import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.home.LineText
+import sh.kettu.android.ui.home.listText
+import sh.kettu.kit.model.selectOpenAgentInboxItems
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +54,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,14 +93,12 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.bots.BotWorkApprovalRoute
 import sh.kettu.android.ui.bots.findBotWorkRequest
-import sh.kettu.android.ui.bots.isBotWorkHostRestricted
 import sh.kettu.android.ui.bots.resolveBotWorkApprovalRoute
 import sh.kettu.android.ui.bots.resolveBotWorkMainAnswerSession
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
-import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
@@ -199,179 +207,131 @@ internal fun orderSheetEntries(
 }
 
 /**
- * Floating fox-orange-ringed translucent bar mounted directly above the bottom tab bar on every
- * tab root whenever >=1 waiting request awaits input across any paired computer.
+ * What waits for the user, over the tabs of every tab's first page: whose requests, how many and
+ * their names, which a tap answers. With nothing waiting it says what agents posted to look at,
+ * which a tap opens in Overview.
  */
 @Composable
 internal fun FloatingRequestBar(
     app: AppModel,
     visible: Boolean,
+    onOpenOverview: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Squeezed between the round buttons, once the page is scrolled down. */
+    inline: Boolean = false,
 ) {
-    val appState by app.state.collectAsState()
     val requestSnapshot by app.requests.state.collectAsState()
+    val inbox by app.agentInbox.state.collectAsState()
     val (entries, hostStates) = rememberGlobalWaitingEntries(app)
-    val shouldShow = visible && entries.isNotEmpty()
-    val density = LocalDensity.current
-
-    DisposableEffect(shouldShow) {
-        if (!shouldShow) {
-            app.requests.setBarHeightDp(0f)
-        }
-        onDispose {
-            app.requests.setBarHeightDp(0f)
-        }
+    val posted = remember(inbox) {
+        selectOpenAgentInboxItems(inbox, System.currentTimeMillis()).filter { it.item.unread }.map { it.item.title }
     }
+    val hosts by app.state.collectSliceAsState { it.hosts }
+    val online = hosts.filter { hostStates[it.id]?.linkVisual == HostLinkVisual.Online }
+    LaunchedEffect(online.map { it.id }) { app.agentInbox.loadAll(online) }
 
+    val shown = visible && (entries.isNotEmpty() || posted.isNotEmpty())
+    val small by rememberUpdatedState(inline && app.requests.state.value.barHeightDp > 0f)
+    val density = LocalDensity.current
+    DisposableEffect(shown) {
+        if (!shown) app.requests.setBarHeightDp(0f)
+        onDispose { app.requests.setBarHeightDp(0f) }
+    }
+    // What it said last stays while it leaves.
+    var last by remember { mutableStateOf<Pair<List<WaitingRequestEntry>, List<String>>>(entries to posted) }
+    if (shown) last = entries to posted
     AnimatedVisibility(
-        visible = shouldShow,
-        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
+        visible = shown,
+        enter = slideInVertically(Motion.snappy()) { it } + fadeIn(),
+        exit = slideOutVertically(Motion.snappy()) { it } + fadeOut(),
         modifier = modifier,
     ) {
-        if (entries.isNotEmpty()) {
-            RequestBarPill(
-                entries = entries,
-                hostStates = hostStates,
-                activeHostFilter = appState.hostFilter,
-                snapshot = requestSnapshot,
-                onClick = { app.requests.openSheet() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .onSizeChanged { size ->
-                        val dp = with(density) { size.height.toDp().value }
-                        app.requests.setBarHeightDp(dp + 8f)
-                    },
-            )
-        }
+        RequestBarCapsule(
+            entries = last.first,
+            posted = last.second,
+            hostStates = hostStates,
+            snapshot = requestSnapshot,
+            onClick = { if (entries.isEmpty()) onOpenOverview() else app.requests.openSheet() },
+            inline = inline,
+            modifier = Modifier
+                .padding(bottom = 8.dp)
+                .onSizeChanged { size ->
+                    // The page keeps the room of the whole bar, so it does not jump while scrolled.
+                    if (!small) app.requests.setBarHeightDp(with(density) { size.height.toDp().value } + 8f)
+                },
+        )
     }
 }
 
 @Composable
-private fun RequestBarPill(
+private fun RequestBarCapsule(
     entries: List<WaitingRequestEntry>,
+    posted: List<String>,
     hostStates: Map<String, HostUiState>,
-    activeHostFilter: String?,
     snapshot: RequestStore.Snapshot,
     onClick: () -> Unit,
+    inline: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val shape = RoundedCornerShape(30.dp)
-    val single = entries.singleOrNull()
-
-    Box(
-        modifier = modifier
-            .kettuPressScale(pressedScale = 0.97f)
-            .kettuGlass(
-                shape = shape,
-                style = KettuGlassStyle.Tray,
-                borderColor = colors.attRing,
-                borderWidth = 1.dp,
-            )
-            .clickable(onClick = onClick),
+    val press = remember { MutableInteractionSource() }
+    val hint = KettuStrings.t(if (entries.isEmpty()) "Shows what agents posted" else "Shows the requests")
+    Row(
+        modifier
+            .fillMaxWidth()
+            .kettuPressScale(pressedScale = 0.98f, interactionSource = press)
+            .kettuGlass(CircleShape, shadowElevation = 10.dp)
+            .clickable(press, null, onClickLabel = hint, role = Role.Button, onClick = onClick)
+            .heightIn(min = if (inline) BarSpec.SmallBar else BarSpec.RequestBarHeight)
+            .padding(horizontal = if (inline) 10.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (single != null) {
-                Box {
-                    NeedItemMark(item = single.needItem, bot = single.needItem.bot(hostStates), size = 30.dp)
-                    AttentionDot(
-                        size = 9.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 3.dp, y = (-3).dp),
-                    )
-                }
-            } else {
-                // Up to 3 overlapping source marks (deduplicated by source session/task).
-                val shown = entries.distinctBy { it.needItem.id }.take(3)
-                Box(modifier = Modifier.width((30 + (shown.size - 1) * 18).dp)) {
-                    shown.forEachIndexed { idx, entry ->
-                        Box(
-                            modifier = Modifier
-                                .offset(x = (idx * 18).dp)
-                                .border(1.5.dp, colors.card, CircleShape)
-                                .clip(CircleShape),
-                        ) {
-                            NeedItemMark(item = entry.needItem, bot = entry.needItem.bot(hostStates), size = 28.dp)
-                        }
-                    }
+        if (entries.isEmpty()) {
+            KettuIconView(KettuIcon.Overview, size = 17.dp, tint = colors.ink2)
+        } else {
+            // Up to three of those who ask, each once.
+            val faces = entries.map { it.needItem }
+                .distinctBy { it.bot(hostStates)?.botId ?: it.agentIds.firstOrNull() ?: it.id }
+                .take(3)
+            Row(horizontalArrangement = Arrangement.spacedBy((-7).dp)) {
+                faces.forEach { item ->
+                    Box(
+                        Modifier.size(25.dp).background(colors.card, CircleShape).border(0.5.dp, colors.line, CircleShape),
+                        Alignment.Center,
+                    ) { NeedItemMark(item = item, bot = item.bot(hostStates), size = 17.dp, bare = true) }
                 }
             }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                Text(
-                    text = if (single != null) {
-                        single.needItem.name(hostStates)
-                    } else {
-                        KettuStrings.tf("%d need you", entries.size)
-                    },
-                    style = KettuType.rowTitle.copy(fontSize = 15.sp),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                if (single != null) {
-                    val otherHost = activeHostFilter != null && activeHostFilter != single.host.id
-                    val line = waitingEntrySummaryLine(single, snapshot)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        if (otherHost) {
-                            HostSystemIcon(
-                                system = single.hostState.platform,
-                                size = 11.dp,
-                                tint = colors.ink2,
-                            )
-                            Text(
-                                text = "${single.hostState.name} · $line",
-                                style = KettuType.facts.copy(fontSize = 13.5.sp),
-                                color = colors.ink2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        } else {
-                            KettuIconView(
-                                icon = waitingEntryIcon(single, snapshot),
-                                size = 14.dp,
-                                tint = colors.attDot,
-                            )
-                            Text(
-                                text = line,
-                                style = KettuType.facts.copy(fontSize = 13.5.sp),
-                                color = colors.ink2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+        }
+        Column(Modifier.weight(1f)) {
+            LineText(
+                if (entries.isEmpty()) {
+                    KettuStrings.tf("%lld to look at", posted.size)
                 } else {
-                    Text(
-                        text = entries.map { it.needItem.name(hostStates) }.distinct().joinToString(" · "),
-                        style = KettuType.facts.copy(fontSize = 13.5.sp),
-                        color = colors.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                    KettuStrings.tf("%d need you", entries.size)
+                },
+                listText(15f, FontWeight.SemiBold),
+                if (entries.isEmpty()) colors.ink else colors.att,
+            )
+            // The largest text sizes keep the count alone.
+            if (!inline && LocalDensity.current.fontScale < 1.5f) {
+                val only = entries.singleOrNull()
+                LineText(
+                    when {
+                        only != null -> "${only.needItem.name(hostStates)} · ${waitingEntrySummaryLine(only, snapshot)}"
+                        entries.isEmpty() -> posted.joinToString(", ")
+                        else -> entries.joinToString(", ") { it.needItem.name(hostStates) }
+                    },
+                    listText(12f),
+                    colors.ink3,
+                )
             }
-
+        }
+        if (!inline) {
             KettuIconView(
-                icon = KettuIcon.ChevronUp,
-                size = 15.dp,
-                tint = colors.ink3,
+                if (entries.isEmpty()) KettuIcon.ChevronRight else KettuIcon.ChevronUp,
+                size = 13.dp,
+                tint = colors.faint,
             )
         }
     }
@@ -991,7 +951,7 @@ private fun RequestSheetPage(
                                                     item.host.scheduleRefresh()
                                                     onAnswered()
                                                 }.onFailure {
-                                                    taskError = it.message ?: KettuStrings.t("Could not approve step")
+                                                    taskError = it.words() ?: KettuStrings.t("Could not approve step")
                                                 }
                                                 busy = false
                                             }
@@ -1029,7 +989,7 @@ private fun RequestSheetPage(
                                                     item.host.scheduleRefresh()
                                                     onAnswered()
                                                 }.onFailure {
-                                                    taskError = it.message ?: KettuStrings.t("Could not retry step")
+                                                    taskError = it.words() ?: KettuStrings.t("Could not retry step")
                                                 }
                                                 busy = false
                                             }
@@ -1246,8 +1206,12 @@ internal fun NeedItemMark(
     item: NeedItem,
     bot: NeedBot?,
     size: Dp = 30.dp,
+    /** The agent's mark alone at [size], without its circle. */
+    bare: Boolean = false,
 ) {
     val colors = Palette.colors
+    val inner = if (bare) size else size * 0.56f
+    val ground = if (bare) Color.Transparent else colors.subtle
     if (bot != null && bot.bot != null) {
         BotAvatarView(
             avatar = bot.bot.avatar,
@@ -1263,13 +1227,13 @@ internal fun NeedItemMark(
                     modifier = Modifier
                         .size(size)
                         .clip(CircleShape)
-                        .background(colors.subtle),
+                        .background(ground),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (kind.summary.origin == SessionOrigin.SUBAGENT) {
-                        KettuIconView(icon = KettuIcon.Subagent, size = size * 0.56f, tint = colors.iconInk)
+                        KettuIconView(icon = KettuIcon.Subagent, size = inner, tint = colors.iconInk)
                     } else {
-                        AgentMark(agentId = kind.summary.agentId, size = size * 0.56f)
+                        AgentMark(agentId = kind.summary.agentId, size = inner)
                     }
                 }
             }
@@ -1302,10 +1266,10 @@ internal fun NeedItemMark(
                     modifier = Modifier
                         .size(size)
                         .clip(CircleShape)
-                        .background(colors.subtle),
+                        .background(ground),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AgentMark(agentId = kind.routine.agentId, size = size * 0.56f)
+                    AgentMark(agentId = kind.routine.agentId, size = inner)
                 }
             }
         }

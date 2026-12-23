@@ -1,31 +1,15 @@
 package sh.kettu.android.ui.home
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,60 +18,41 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlin.math.abs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
-import sh.kettu.android.app.RelayDisplay
-import sh.kettu.android.theme.HostSystemIcon
-import sh.kettu.android.theme.KettuIcon
-import sh.kettu.android.theme.KettuIconView
-import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
-import sh.kettu.android.theme.tabular
-import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuHaptics
 import sh.kettu.android.ui.common.kettuShadow
-import sh.kettu.android.ui.common.quantizedCyclePhase
-import sh.kettu.android.ui.common.remember30FpsTimeMsState
 import sh.kettu.android.ui.common.rememberKettuHaptics
-import sh.kettu.android.ui.main.ComputerDot
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
 import sh.kettu.kit.model.HomeProjectSorter
-import sh.kettu.kit.model.HomeProjectStyle
 import sh.kettu.kit.model.HomeSequenceOrder
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.Relay
-import sh.kettu.kit.remote.RelayRegionService
-import kotlin.math.abs
 
 // ============================================================================
 // 首页按电脑分组模型、快照计算、H1 分组头、M1 配置菜单与双模式拖拽排序组件
@@ -140,6 +105,7 @@ internal data class HomeProjectsSnapshot(
             sort: HomeProjectSort,
             showEmpty: Boolean,
             flatOrder: List<String>,
+            shownBotIds: Set<String> = emptySet(),
         ): HomeProjectsSnapshot {
             val grouped = several && layout == HomeProjectLayout.COMPUTER
 
@@ -147,7 +113,7 @@ internal data class HomeProjectsSnapshot(
             val rawGroups = ArrayList<HomeHostProjectGroup>(hostPairs.size)
             val allRawItems = ArrayList<HomeProject>()
             for ((host, state) in hostPairs) {
-                val hostRows = HomeProject.rowsForHost(host, state)
+                val hostRows = HomeProject.rowsForHost(host, state, shownBotIds)
                 allRawItems.addAll(hostRows)
                 val sortedHostRows = HomeProjectSorter.sortProjects(
                     items = hostRows,
@@ -189,12 +155,17 @@ internal data class HomeProjectsSnapshot(
             } else {
                 allRawItems
             }
-            val sortedFlatAll = HomeProjectSorter.sortProjects(
-                items = baseFlatAll,
-                sort = sort,
-                keepNoProjectFirstInCustom = true,
-                descriptor = { it.sortable },
-            )
+            val sortedFlatAll = if (sort == HomeProjectSort.CUSTOM) {
+                // Only here do the pinned projects come before the others.
+                baseFlatAll.sortedBy { if (it.project == null) 0 else if (it.isPinned) 1 else 2 }
+            } else {
+                HomeProjectSorter.sortProjects(
+                    items = baseFlatAll,
+                    sort = sort,
+                    keepNoProjectFirstInCustom = true,
+                    descriptor = { it.sortable },
+                )
+            }
             val flatVisible = if (showEmpty) sortedFlatAll else sortedFlatAll.filterNot { it.isEmptyProject }
             val hiddenEmpty = sortedFlatAll.size - flatVisible.size
 
@@ -221,40 +192,19 @@ internal data class HomeProjectsSnapshot(
 internal fun homeHostFoldKey(hostId: String): String = "host:$hostId"
 
 /** 首页分组头右侧使用的超简短连接状态文案，防止挤压长电脑名。 */
-internal fun HostUiState.compactHeaderConnection(
-    regionSnapshot: RelayRegionService.Snapshot = RelayRegionService.Snapshot(),
-    main: String = Relay.MAIN,
-    nowMs: Long = System.currentTimeMillis(),
-): String {
+internal fun HostUiState.compactHeaderConnection(nowMs: Long = System.currentTimeMillis()): String {
     if (needsKettuUpdate) return KettuStrings.t("Update needed")
     if (linkVisual != HostLinkVisual.Online && isActivelyRestartingForUpdate(nowMs)) {
         return KettuStrings.t("Updating…")
     }
     return when (effectiveLinkVisual(nowMs)) {
-        HostLinkVisual.Online -> when (val r = reach) {
-            is HostReach.Direct -> KettuStrings.t("Local network")
-            is HostReach.Relay -> {
-                if (RelayDisplay.isOwnRelayRoute(r, this, regionSnapshot, main)) {
-                    KettuStrings.t("Your relay")
-                } else {
-                    val region = RelayDisplay.resolveOfficialRegionNameOrNull(
-                        origin = r.origin,
-                        snapshot = regionSnapshot,
-                        main = main,
-                        regionHint = r.region,
-                        regionNames = r.regionNames,
-                    )
-                    if (region != null) {
-                        KettuStrings.tf("Official relay · %@", region)
-                    } else {
-                        KettuStrings.t("Official relay")
-                    }
-                }
-            }
+        HostLinkVisual.Online -> when (reach) {
+            is HostReach.Direct -> KettuStrings.t("LAN")
+            is HostReach.Relay -> KettuStrings.t("Relay")
             else -> KettuStrings.t("Online")
         }
         HostLinkVisual.Connecting -> KettuStrings.t("Connecting…")
-        HostLinkVisual.Reconnecting -> KettuStrings.t("Reconnecting…")
+        HostLinkVisual.Reconnecting -> KettuStrings.t("Reconnecting")
         HostLinkVisual.Failed -> KettuStrings.t("Can’t connect")
         HostLinkVisual.Offline -> {
             val since = lastOnlineMs ?: disconnectedAtMs
@@ -266,712 +216,6 @@ internal fun HostUiState.compactHeaderConnection(
         }
     }
 }
-
-// ============================================================================
-// 方案 M1：Projects 标题栏与展示配置菜单
-// ============================================================================
-
-/** 首页 `Projects` 区域标题栏：项目数、非默认状态轻量胶囊（排序/隐藏空项目）与右侧 M1 配置菜单。 */
-@Composable
-internal fun HomeProjectsSectionBar(
-    count: Int,
-    several: Boolean,
-    grouped: Boolean,
-    style: HomeProjectStyle,
-    layout: HomeProjectLayout,
-    sort: HomeProjectSort,
-    showEmptyProjects: Boolean,
-    showBots: Boolean,
-    hiddenEmptyCount: Int,
-    allCollapsed: Boolean,
-    hasCollapsibleSections: Boolean,
-    onSelectStyle: (HomeProjectStyle) -> Unit,
-    onSelectLayout: (HomeProjectLayout) -> Unit,
-    onSelectSort: (HomeProjectSort) -> Unit,
-    onToggleShowEmpty: () -> Unit,
-    onToggleShowBots: () -> Unit,
-    onToggleCollapseAll: () -> Unit,
-    onOpenArchived: () -> Unit,
-) {
-    val colors = Palette.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .semantics(mergeDescendants = true) { heading() },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = KettuStrings.t("Projects"),
-                style = KettuType.section.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                color = colors.ink2,
-                maxLines = 1,
-                softWrap = false,
-            )
-            Text(
-                text = count.toString(),
-                style = KettuType.facts.tabular,
-                color = colors.faint,
-                maxLines = 1,
-                softWrap = false,
-            )
-
-            if (sort != HomeProjectSort.CUSTOM) {
-                HomeDisplayStatusPill(
-                    icon = if (sort == HomeProjectSort.RECENT) KettuIcon.Clock else KettuIcon.Sort,
-                    text = if (sort == HomeProjectSort.RECENT) KettuStrings.t("Recent") else KettuStrings.t("Name"),
-                )
-            }
-            if (!showEmptyProjects && hiddenEmptyCount > 0) {
-                HomeDisplayStatusPill(
-                    icon = null,
-                    text = KettuStrings.tf("%lld empty hidden", hiddenEmptyCount),
-                )
-            }
-        }
-
-        HomeProjectsDisplayMenu(
-            several = several,
-            grouped = grouped,
-            style = style,
-            layout = layout,
-            sort = sort,
-            showEmptyProjects = showEmptyProjects,
-            showBots = showBots,
-            allCollapsed = allCollapsed,
-            hasCollapsibleSections = hasCollapsibleSections,
-            onSelectStyle = onSelectStyle,
-            onSelectLayout = onSelectLayout,
-            onSelectSort = onSelectSort,
-            onToggleShowEmpty = onToggleShowEmpty,
-            onToggleShowBots = onToggleShowBots,
-            onToggleCollapseAll = onToggleCollapseAll,
-            onOpenArchived = onOpenArchived,
-        )
-    }
-}
-
-/** 标题旁展示非默认排序或隐藏空项目提示的紧凑胶囊。 */
-@Composable
-private fun HomeDisplayStatusPill(
-    icon: KettuIcon?,
-    text: String,
-) {
-    val colors = Palette.colors
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(colors.subtle)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        if (icon != null) {
-            KettuIconView(icon = icon, size = 11.dp, tint = colors.ink3)
-        }
-        Text(
-            text = text,
-            style = KettuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-            color = colors.ink3,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/** 方案 M1 扩展：Projects 标题行右侧的展示配置菜单，承载样式切换、布局分组、排序、空项目显示、批量折叠与编辑顺序。 */
-@Composable
-internal fun HomeProjectsDisplayMenu(
-    several: Boolean,
-    grouped: Boolean,
-    style: HomeProjectStyle,
-    layout: HomeProjectLayout,
-    sort: HomeProjectSort,
-    showEmptyProjects: Boolean,
-    showBots: Boolean,
-    allCollapsed: Boolean,
-    hasCollapsibleSections: Boolean,
-    onSelectStyle: (HomeProjectStyle) -> Unit,
-    onSelectLayout: (HomeProjectLayout) -> Unit,
-    onSelectSort: (HomeProjectSort) -> Unit,
-    onToggleShowEmpty: () -> Unit,
-    onToggleShowBots: () -> Unit,
-    onToggleCollapseAll: () -> Unit,
-    onOpenArchived: () -> Unit,
-) {
-    val colors = Palette.colors
-    var mainMenuOpen by remember { mutableStateOf(false) }
-    var mainMenuEverOpened by remember { mutableStateOf(false) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
-    var sortMenuEverOpened by remember { mutableStateOf(false) }
-
-    val optionsLabel = KettuStrings.t("Project options")
-    Box {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .semantics { contentDescription = optionsLabel }
-                .clickable {
-                    mainMenuEverOpened = true
-                    mainMenuOpen = true
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            KettuIconView(icon = KettuIcon.More, size = 17.dp, tint = colors.ink3)
-        }
-
-        // 一级展示配置菜单（懒挂载，首次点击前零 DropdownMenu 节点开销）
-        if (mainMenuEverOpened || mainMenuOpen) {
-            DropdownMenu(
-                expanded = mainMenuOpen,
-                onDismissRequest = { mainMenuOpen = false },
-            ) {
-            // 分节 1（单机与多机均常驻）：项目列表 ↔ 展开树样式单选组
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = KettuStrings.t("Project list"),
-                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                        color = colors.ink,
-                    )
-                },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.ink) },
-                trailingIcon = if (style == HomeProjectStyle.DRILLDOWN) {
-                    { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
-                } else null,
-                onClick = {
-                    mainMenuOpen = false
-                    onSelectStyle(HomeProjectStyle.DRILLDOWN)
-                },
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = KettuStrings.t("Expandable tree"),
-                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                        color = colors.ink,
-                    )
-                },
-                leadingIcon = { KettuIconView(icon = KettuIcon.FolderOpen, size = 16.dp, tint = colors.ink) },
-                trailingIcon = if (style == HomeProjectStyle.TREE) {
-                    { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
-                } else null,
-                onClick = {
-                    mainMenuOpen = false
-                    onSelectStyle(HomeProjectStyle.TREE)
-                },
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-
-            // 分节 2：多台电脑且范围为 All 时提供「按电脑分组 / 平铺列表」
-            if (several) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = KettuStrings.t("By computer"),
-                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                            color = colors.ink,
-                        )
-                    },
-                    leadingIcon = { KettuIconView(icon = KettuIcon.Computer, size = 16.dp, tint = colors.ink) },
-                    trailingIcon = if (layout == HomeProjectLayout.COMPUTER) {
-                        { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
-                    } else null,
-                    onClick = {
-                        mainMenuOpen = false
-                        onSelectLayout(HomeProjectLayout.COMPUTER)
-                    },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = KettuStrings.t("Flat list"),
-                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                            color = colors.ink,
-                        )
-                    },
-                    leadingIcon = { KettuIconView(icon = KettuIcon.List, size = 16.dp, tint = colors.ink) },
-                    trailingIcon = if (layout == HomeProjectLayout.FLAT) {
-                        { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
-                    } else null,
-                    onClick = {
-                        mainMenuOpen = false
-                        onSelectLayout(HomeProjectLayout.FLAT)
-                    },
-                )
-                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-            }
-
-            // 分节 3：排序方式、显示空项目、批量折叠/展开
-            DropdownMenuItem(
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(
-                            text = KettuStrings.t("Sort by"),
-                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = sortLabel(sort),
-                            style = KettuType.facts,
-                            color = colors.ink3,
-                        )
-                    }
-                },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
-                trailingIcon = { KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint) },
-                onClick = {
-                    mainMenuOpen = false
-                    sortMenuEverOpened = true
-                    sortMenuOpen = true
-                },
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = KettuStrings.t("Show empty projects"),
-                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                        color = colors.ink,
-                    )
-                },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Eye, size = 16.dp, tint = colors.ink) },
-                trailingIcon = if (showEmptyProjects) {
-                    { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
-                } else null,
-                onClick = {
-                    mainMenuOpen = false
-                    onToggleShowEmpty()
-                },
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = KettuStrings.t("Show Bots"),
-                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                        color = colors.ink,
-                    )
-                },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Bot, size = 16.dp, tint = colors.ink) },
-                trailingIcon = if (showBots) {
-                    { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
-                } else null,
-                onClick = {
-                    mainMenuOpen = false
-                    onToggleShowBots()
-                },
-            )
-            if (hasCollapsibleSections) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = if (allCollapsed) KettuStrings.t("Expand all") else KettuStrings.t("Collapse all"),
-                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                            color = colors.ink,
-                        )
-                    },
-                    leadingIcon = {
-                        KettuIconView(
-                            icon = if (allCollapsed) KettuIcon.Expand else KettuIcon.Shrink,
-                            size = 16.dp,
-                            tint = colors.ink,
-                        )
-                    },
-                    onClick = {
-                        mainMenuOpen = false
-                        onToggleCollapseAll()
-                    },
-                )
-            }
-
-            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = KettuStrings.t("Archived sessions"),
-                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                        color = colors.ink,
-                    )
-                },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
-                onClick = {
-                    mainMenuOpen = false
-                    onOpenArchived()
-                },
-            )
-            }
-        }
-
-        // 二级「排序方式」选择菜单（懒挂载）
-        if (sortMenuEverOpened || sortMenuOpen) {
-            DropdownMenu(
-                expanded = sortMenuOpen,
-                onDismissRequest = { sortMenuOpen = false },
-            ) {
-                listOf(
-                    HomeProjectSort.CUSTOM to KettuStrings.t("Custom"),
-                    HomeProjectSort.RECENT to KettuStrings.t("Recent activity"),
-                    HomeProjectSort.NAME to KettuStrings.t("Name"),
-                ).forEach { (option, label) ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = label,
-                                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                                color = colors.ink,
-                            )
-                        },
-                        trailingIcon = if (sort == option) {
-                            { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
-                        } else null,
-                        onClick = {
-                            sortMenuOpen = false
-                            onSelectSort(option)
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun sortLabel(sort: HomeProjectSort): String = when (sort) {
-    HomeProjectSort.CUSTOM -> KettuStrings.t("Custom")
-    HomeProjectSort.RECENT -> KettuStrings.t("Recent activity")
-    HomeProjectSort.NAME -> KettuStrings.t("Name")
-}
-
-// ============================================================================
-// 方案 H1：桌面同款轻主机分组头与组内空态提示
-// ============================================================================
-
-/** 方案 H1：36dp 紧凑无分隔线主机分组头（系统图标 + 电脑名 + 项目数 + 紧跟名字的折叠箭头 + 右侧状态）。 */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun HomeHostSectionHeader(
-    group: HomeHostProjectGroup,
-    isFirst: Boolean,
-    collapsed: Boolean,
-    regionSnapshot: RelayRegionService.Snapshot,
-    relayMain: String,
-    nowMs: Long,
-    onToggle: () -> Unit,
-    onShowOnlyHost: () -> Unit,
-    onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val haptic = LocalHapticFeedback.current
-    val kettuHaptics = rememberKettuHaptics()
-    val hostState = group.hostState
-    val visual = hostState.effectiveLinkVisual(nowMs)
-    val offline = visual == HostLinkVisual.Offline
-    val online = visual == HostLinkVisual.Online
-    var menuOpen by remember(group.id) { mutableStateOf(false) }
-    var menuEverOpened by remember(group.id) { mutableStateOf(false) }
-
-    val foldHint = if (collapsed) {
-        KettuStrings.t("Double-tap to expand")
-    } else {
-        KettuStrings.t("Double-tap to collapse")
-    }
-
-    Box(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 36.dp)
-                .combinedClickable(
-                    onClick = {
-                        kettuHaptics.segmentTick()
-                        onToggle()
-                    },
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menuEverOpened = true
-                        menuOpen = true
-                    },
-                )
-                .padding(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = if (isFirst) 2.dp else 12.dp,
-                    bottom = 2.dp,
-                )
-                .semantics(mergeDescendants = true) {
-                    stateDescription = foldHint
-                },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // 左侧：OS 图标 + 电脑名 + 项目数 + 紧跟电脑名的折叠箭头
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                HostSystemIcon(
-                    system = hostState.platform,
-                    size = 13.dp,
-                    tint = colors.ink2,
-                    modifier = Modifier.alpha(if (offline) 0.48f else 1f),
-                )
-                Text(
-                    text = hostState.name,
-                    style = KettuType.facts.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .alpha(if (offline) 0.48f else 1f),
-                )
-                Text(
-                    text = group.visibleProjectCount.toString(),
-                    style = KettuType.facts.copy(fontSize = 12.5.sp).tabular,
-                    color = colors.faint,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                KettuIconView(
-                    icon = if (collapsed) KettuIcon.ChevronRight else KettuIcon.ChevronDown,
-                    size = 12.dp,
-                    tint = colors.faint,
-                )
-            }
-
-            // 右侧状态摘要：折叠且有待审批优先狐狸橙，其次运行中，其余显示简洁连接态
-            when {
-                collapsed && group.waitingCount > 0 -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.5.dp)
-                                .clip(CircleShape)
-                                .background(colors.att),
-                        )
-                        Text(
-                            text = KettuStrings.tf("%lld waiting", group.waitingCount),
-                            style = KettuType.facts.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium).tabular,
-                            color = colors.att,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-
-                collapsed && group.runningCount > 0 -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        InlineRunDots(live = online, dotSize = 2.8.dp)
-                        Text(
-                            text = KettuStrings.tf("%d running", group.runningCount),
-                            style = KettuType.facts.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium).tabular,
-                            color = colors.ink2,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-
-                else -> {
-                    Row(
-                        modifier = Modifier.widthIn(max = 160.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        ComputerDot(hostState = hostState, size = 6.5.dp)
-                        Text(
-                            text = hostState.compactHeaderConnection(regionSnapshot, relayMain, nowMs),
-                            style = KettuType.facts.copy(fontSize = 12.5.sp),
-                            color = if (hostState.needsKettuUpdate) colors.warning else colors.ink3,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-
-        // 长按分组头快捷菜单（懒挂载，未长按前零 DropdownMenu 节点开销）
-        if (menuEverOpened || menuOpen) {
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-            ) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = if (collapsed) {
-                                KettuStrings.tf("Expand %@", hostState.name)
-                            } else {
-                                KettuStrings.tf("Collapse %@", hostState.name)
-                            },
-                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                            color = colors.ink,
-                        )
-                    },
-                    leadingIcon = {
-                        KettuIconView(
-                            icon = if (collapsed) KettuIcon.Expand else KettuIcon.Shrink,
-                            size = 16.dp,
-                            tint = colors.ink,
-                        )
-                    },
-                    onClick = {
-                        menuOpen = false
-                        onToggle()
-                    },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = KettuStrings.tf("Show only %@", hostState.name),
-                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                            color = colors.ink,
-                        )
-                    },
-                    leadingIcon = { KettuIconView(icon = KettuIcon.Filter, size = 16.dp, tint = colors.ink) },
-                    onClick = {
-                        menuOpen = false
-                        onShowOnlyHost()
-                    },
-                )
-                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = KettuStrings.t("Computer settings"),
-                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                            color = colors.ink,
-                        )
-                    },
-                    leadingIcon = { KettuIconView(icon = KettuIcon.Settings, size = 16.dp, tint = colors.ink) },
-                    onClick = {
-                        menuOpen = false
-                        onOpenSettings()
-                    },
-                )
-            }
-        }
-    }
-}
-
-/** 折叠态主机分组头内联三点运行指示器（30 fps 纯 Canvas 重绘，对齐 iOS `RunDots`）。 */
-@Composable
-private fun InlineRunDots(
-    live: Boolean,
-    dotSize: Dp = 2.8.dp,
-) {
-    val colors = Palette.colors
-    val timeMsState = remember30FpsTimeMsState(active = live)
-    val gap = 2.dp
-    val totalWidth = dotSize * 3 + gap * 2
-
-    Canvas(modifier = Modifier.size(width = totalWidth, height = dotSize)) {
-        val phase = if (live) {
-            quantizedCyclePhase(elapsedMs = timeMsState.value, periodMs = 900L, range = 3f)
-        } else {
-            0f
-        }
-        val dPx = dotSize.toPx()
-        val gapPx = gap.toPx()
-        val radius = dPx / 2f
-        val cy = size.height / 2f
-        for (i in 0 until 3) {
-            val alpha = if (!live) {
-                0.5f
-            } else {
-                val dist = abs(phase - i).let { minOf(it, 3f - it) }
-                (1f - (dist / 1.1f).coerceIn(0f, 1f)) * 0.75f + 0.25f
-            }
-            drawCircle(
-                color = if (live) colors.fox.copy(alpha = alpha) else colors.faint.copy(alpha = alpha),
-                radius = radius,
-                center = Offset(radius + i * (dPx + gapPx), cy),
-            )
-        }
-    }
-}
-
-/** 关闭「显示空项目」后某台电脑（或平铺列表）下无活跃项目时的轻提示行，支持一键恢复显示。 */
-@Composable
-internal fun HomeHostEmptyProjectsNote(
-    hiddenCount: Int,
-    onShowAll: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = KettuStrings.tf("^[%lld project](inflect: true) with no sessions", hiddenCount),
-            style = KettuType.facts.copy(fontSize = 13.5.sp),
-            color = colors.ink3,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = KettuStrings.t("Show"),
-            style = KettuType.facts.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
-            color = colors.primaryInk,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onShowAll)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-    }
-}
-
-/** 某台在线/离线电脑下确实没有任何项目（非空项目过滤）时的轻提示行。 */
-@Composable
-internal fun HomeHostNoProjectsHint(
-    hostState: HostUiState,
-    nowMs: Long,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val online = hostState.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
-    Text(
-        text = if (online) {
-            KettuStrings.t("No projects yet")
-        } else {
-            KettuStrings.tf("%@ is offline", hostState.name)
-        },
-        style = KettuType.facts.copy(fontSize = 13.5.sp),
-        color = colors.faint,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-    )
-}
-
-// ============================================================================
-// 双模式真手势垂直拖拽排序控制器与编辑态行组件
-// ============================================================================
 
 /** Minimal immutable layout slot for a visible item in a vertical reorderable list. */
 internal data class VerticalDragItemSlot(
@@ -1050,7 +294,7 @@ internal class VerticalDragReorderState internal constructor(
     var workingOrder by mutableStateOf<List<String>?>(null)
         private set
 
-    /** Current vertical translation offset (px) of the dragged row. */
+    /** Where the dragged row is drawn from its place at [placedTop], which the next layout gives it. */
     var dragOffsetY by mutableFloatStateOf(0f)
         private set
 
@@ -1061,6 +305,9 @@ internal class VerticalDragReorderState internal constructor(
     private var initialOrder: List<String> = emptyList()
     private var commitCallback: ((fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit)? = null
     private var awaitingLayoutSync: Boolean = false
+
+    /** The top of the dragged row's place in the list. With [dragOffsetY] it makes where the finger holds the row. */
+    private var placedTop by mutableFloatStateOf(0f)
     private var pendingLayoutOffsetShift: Float = 0f
 
     /** Reorders [items] according to [workingOrder] when [groupKey] is active; returns [items] otherwise. */
@@ -1099,6 +346,7 @@ internal class VerticalDragReorderState internal constructor(
         initialOrder = groupItemKeys
         workingOrder = groupItemKeys
         dragOffsetY = 0f
+        placedTop = layoutSnapshot().visibleItems.firstOrNull { it.key == itemKey }?.offset?.toFloat() ?: 0f
         overscrollVelocity = 0f
         awaitingLayoutSync = false
         pendingLayoutOffsetShift = 0f
@@ -1117,12 +365,22 @@ internal class VerticalDragReorderState internal constructor(
     fun onAutoScrolled(consumedY: Float, edgeThresholdPx: Float) {
         if (draggingItemKey == null || consumedY == 0f) return
         dragOffsetY += consumedY
+        placedTop -= consumedY
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
-    /** Re-evaluates pending swaps after Compose finishes laying out a prior swap. */
+    /**
+     * How far the dragged row is drawn from where the list has it now. Read while drawing, so the row
+     * stays under the finger in the very frame the rows above it fold and the list moves up.
+     */
+    fun translation(): Float {
+        val top = layoutSnapshot().visibleItems.firstOrNull { it.key == draggingItemKey }?.offset ?: return dragOffsetY
+        return placedTop + dragOffsetY - top
+    }
+
+    /** Looks at the list again after each layout, which a swap or a folded row above changes. */
     fun onFrame(edgeThresholdPx: Float) {
-        if (draggingItemKey == null || !awaitingLayoutSync) return
+        if (draggingItemKey == null) return
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
@@ -1185,6 +443,8 @@ internal class VerticalDragReorderState internal constructor(
         } else if (!layoutSynced) {
             return
         }
+        dragOffsetY += placedTop - currentInfo.offset
+        placedTop = currentInfo.offset.toFloat()
 
         val draggedTop = currentInfo.offset + dragOffsetY
         val draggedBottom = draggedTop + currentInfo.size
@@ -1288,6 +548,7 @@ internal class VerticalDragReorderState internal constructor(
         next.add(to, moved)
         workingOrder = next
         dragOffsetY -= layoutShift
+        placedTop += layoutShift
         awaitingLayoutSync = true
         pendingLayoutOffsetShift = layoutShift
         // Pin first visible item anchor so swapping row 0 does not jump LazyColumn's scroll position.
@@ -1323,6 +584,19 @@ internal fun rememberVerticalDragReorderState(
     return state
 }
 
+/** What a touch on a row has come to before it counts as held. */
+internal enum class RowPress { Down, Tapped, GivenUp }
+
+/**
+ * A finger lifted where it came down taps the row, unless the list took the touch, as it does with
+ * the one that puts the buttons of another row away; [moved] past [slop] it scrolls or swipes.
+ */
+internal fun rowPress(pressed: Boolean, taken: Boolean, moved: Float, slop: Float): RowPress = when {
+    !pressed -> if (taken) RowPress.GivenUp else RowPress.Tapped
+    moved > slop -> RowPress.GivenUp
+    else -> RowPress.Down
+}
+
 /**
  * Visual lift & direct in-place hold-and-drag reorder container for Home project rows.
  *
@@ -1340,10 +614,11 @@ internal fun Modifier.inPlaceHoldDragProject(
     reorderState: VerticalDragReorderState,
     onTap: () -> Unit,
     onLongPressMenu: () -> Unit,
+    onMenuCancel: () -> Unit,
+    press: MutableInteractionSource,
     onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     onAccessibilityStep: ((delta: Int) -> Unit)? = null,
 ): Modifier = composed {
-    val colors = Palette.colors
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val edgeThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
@@ -1352,9 +627,9 @@ internal fun Modifier.inPlaceHoldDragProject(
     val latestDragEnabled by rememberUpdatedState(dragEnabled)
     val latestOnTap by rememberUpdatedState(onTap)
     val latestOnLongPressMenu by rememberUpdatedState(onLongPressMenu)
+    val latestOnMenuCancel by rememberUpdatedState(onMenuCancel)
     val latestOnCommit by rememberUpdatedState(onCommit)
-    val isDragging = reorderState.draggingItemKey == itemKey
-    val shape = RoundedCornerShape(12.dp)
+    val pressScope = rememberCoroutineScope()
 
     val a11yModifier = if (dragEnabled && onAccessibilityStep != null && groupItemKeys.size > 1) {
         val currentIdx = groupItemKeys.indexOf(itemKey)
@@ -1372,34 +647,40 @@ internal fun Modifier.inPlaceHoldDragProject(
     }
 
     this
-        .zIndex(if (isDragging) 10f else 0f)
         .pointerInput(itemKey) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val touchSlop = viewConfiguration.touchSlop
                 var releasedBeforeLongPress = false
                 var movedBeforeLongPress = false
+                val interaction = PressInteraction.Press(down.position)
+                // Shown once the finger rests, so a scroll does not flash each row it starts on.
+                val pressing = pressScope.launch {
+                    delay(80)
+                    press.emit(interaction)
+                }
+                fun release() {
+                    val shown = pressing.isCompleted
+                    pressing.cancel()
+                    if (shown) pressScope.launch { press.emit(PressInteraction.Release(interaction)) }
+                }
 
                 withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            releasedBeforeLongPress = true
-                            if (!change.isConsumed) {
-                                change.consume()
-                            }
-                            break
+                        val moved = change.position - down.position
+                        when (rowPress(change.pressed, change.isConsumed, maxOf(abs(moved.x), abs(moved.y)), touchSlop)) {
+                            RowPress.Down -> continue
+                            RowPress.Tapped -> releasedBeforeLongPress = true
+                            RowPress.GivenUp -> movedBeforeLongPress = true
                         }
-                        val dx = abs(change.position.x - down.position.x)
-                        val dy = abs(change.position.y - down.position.y)
-                        if (dx > touchSlop || dy > touchSlop) {
-                            movedBeforeLongPress = true
-                            break
-                        }
+                        if (!change.pressed) change.consume()
+                        break
                     }
                 }
 
+                release()
                 if (releasedBeforeLongPress) {
                     latestOnTap()
                     return@awaitEachGesture
@@ -1410,11 +691,8 @@ internal fun Modifier.inPlaceHoldDragProject(
 
                 // Long-press threshold reached while held stationary.
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                val canDragNow = latestDragEnabled && latestGroupKeys.size > 1
-                if (!canDragNow) {
-                    latestOnLongPressMenu()
-                    return@awaitEachGesture
-                }
+                latestOnLongPressMenu()
+                if (!latestDragEnabled || latestGroupKeys.size <= 1) return@awaitEachGesture
 
                 var dragStarted = false
                 var accumDy = 0f
@@ -1424,11 +702,7 @@ internal fun Modifier.inPlaceHoldDragProject(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            if (dragStarted) {
-                                reorderState.endDrag(cancelled = false)
-                            } else {
-                                latestOnLongPressMenu()
-                            }
+                            if (dragStarted) reorderState.endDrag(cancelled = false)
                             break
                         }
                         val dy = change.position.y - change.previousPosition.y
@@ -1436,6 +710,7 @@ internal fun Modifier.inPlaceHoldDragProject(
                             accumDy += dy
                             if (abs(change.position.y - down.position.y) > dragTriggerSlop) {
                                 dragStarted = true
+                                latestOnMenuCancel()
                                 change.consume()
                                 reorderState.startDrag(
                                     groupKey = latestGroupKey,
@@ -1457,31 +732,25 @@ internal fun Modifier.inPlaceHoldDragProject(
                 }
             }
         }
-        .graphicsLayer {
-            if (isDragging) {
-                translationY = reorderState.dragOffsetY
-                scaleX = 1.015f
-                scaleY = 1.015f
-            }
-        }
-        .then(
-            if (isDragging) {
-                Modifier
-                    .padding(horizontal = 8.dp)
-                    .kettuShadow(
-                        elevation = 8.dp,
-                        shape = shape,
-                        ambientAlphaLight = 0.08f,
-                        spotAlphaLight = 0.16f,
-                        ambientAlphaDark = 0.30f,
-                        spotAlphaDark = 0.50f,
-                    )
-                    .clip(shape)
-                    .background(colors.card)
-                    .border(0.5.dp, colors.control.copy(alpha = 0.35f), shape)
-            } else {
-                Modifier
-            },
-        )
         .then(a11yModifier)
+}
+
+/** Lifts the row being moved over the others; put it on the list's own item. */
+@Composable
+internal fun Modifier.liftedWhileMoved(state: VerticalDragReorderState, itemKey: String): Modifier {
+    if (state.draggingItemKey != itemKey) return this
+    val shape = RoundedCornerShape(14.dp)
+    return this
+        .zIndex(10f)
+        .graphicsLayer { translationY = state.translation() }
+        .kettuShadow(
+            elevation = 8.dp,
+            shape = shape,
+            ambientAlphaLight = 0.08f,
+            spotAlphaLight = 0.16f,
+            ambientAlphaDark = 0.30f,
+            spotAlphaDark = 0.50f,
+        )
+        .clip(shape)
+        .background(Palette.colors.card)
 }

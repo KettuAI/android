@@ -528,7 +528,7 @@ class BotComposerController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to upload attachment")
+            e.words() ?: KettuStrings.t("Failed to upload attachment")
         }
 
     /** Removes a single uploaded pre-session attachment locally and on the host. */
@@ -885,8 +885,8 @@ class BotComposerController(
         val code = (error as? HostRpcException)?.code
         return when (code) {
             "host_restarted" -> KettuStrings.t("Connection dropped before this computer responded")
-            "offline" -> error.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Computer is offline")
-            else -> error.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to send message")
+            "offline" -> error.words() ?: KettuStrings.t("Computer is offline")
+            else -> error.words() ?: KettuStrings.t("Failed to send message")
         }
     }
 

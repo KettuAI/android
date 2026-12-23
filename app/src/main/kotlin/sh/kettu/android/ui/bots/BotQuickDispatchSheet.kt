@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -421,7 +422,7 @@ fun BotQuickDispatchSheet(
                             onDispatched(req)
                         }.onFailure { err ->
                             dispatching = false
-                            error = err.message ?: KettuStrings.t("Dispatch failed")
+                            error = err.words() ?: KettuStrings.t("Dispatch failed")
                         }
                     }
                 },

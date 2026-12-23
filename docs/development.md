@@ -5,7 +5,7 @@ How to build, test, benchmark, and sign Kettu for Android. What the app does is 
 ## Modules
 
 - `:kettu-kit`: Pure Kotlin JVM core library implementing Noise_IK / IKpsk1 encryption (`BouncyCastle`), direct TCP (2-byte length header) + WebSocket relay + self-hosted pinned relay (`OkHttp`), multi-region RTT discovery, pairing codes (`v1`–`v3`), same-account discovery, end-to-end push decryption, incremental `ThreadState` patches, full RPC clients (`HostClient`, `TerminalClient`, `MobileDeviceClient`), offline `DeviceCache`, and 18-language syntax highlighting. Verified against all shared protocol test vectors.
-- `:app`: Native Jetpack Compose + Material 3 UI (`sh.kettu.android`, `minSdk = 26`, `targetSdk = 36`) covering Welcome onboarding, Home session tree & Needs You inline approvals, streaming Session view with desktop-style Model Picker & request cards, Bots tab & workbench, Workflow Tasks (Timeline + interactive Flowchart canvas), Files / Changes / VT100 Terminal / Remote Devices / Board / Sub-sessions / Model Requests panels, sandboxed Artifacts gallery & viewer (`page-runtime.js`), in-session GenUI renderer, Routines, Usage & Plan Limits charts/heatmap, Computers / Live Load / CameraX+ZXing QR pairing, Marketplace, You & Settings (6 app icons, instant EN/ZH switching, 7 text sizes, biometric lock), Share target, Notifications + Live Updates, and Jetpack Glance widgets.
+- `:app`: Native Jetpack Compose + Material 3 UI (`sh.kettu.android`, `minSdk = 26`, `targetSdk = 36`) covering Welcome onboarding, Home (Bots, projects and sessions in one list) with a bar for what needs you, one search over everything, four icon tabs (Home, Library, Routines, Computers), streaming Session view with desktop-style Model Picker & request cards, Bots workbench, Workflow Tasks (Timeline + interactive Flowchart canvas), Files / Changes / VT100 Terminal / Remote Devices / Board / Sub-sessions / Model Requests panels, sandboxed Artifacts gallery & viewer (`page-runtime.js`), in-session GenUI renderer, Routines, Usage & Plan Limits charts/heatmap, Computers / Live Load / CameraX+ZXing QR pairing, Marketplace, You & Settings (6 app icons, instant EN/ZH switching, 7 text sizes, biometric lock), Share target, Notifications + Live Updates, and Jetpack Glance widgets.
 - `:macrobenchmark`: Macrobenchmarks of startup and of a long session, and the generator of the app's Baseline Profile and Startup Profile ([docs/performance.md](./performance.md)).
 
 ## Building & Testing
@@ -21,6 +21,8 @@ Launch with the built-in offline demo host (Debug builds only):
 ```sh
 adb shell am start -n sh.kettu.android/.launcher.DefaultIcon --ez kettu_demo true
 ```
+
+Add `--es kettu_demo_home <mode>` to open Home in one state: `full`, `one`, `bots`, `long`, `empty`, `none`, `away`, `allaway`, `connecting`, `error`, `old`, `outdated`, `live`, `quiet` or `reconnecting` (`app/src/debug/…/HomeDemo.kt`). In `live`, archiving, pinning, renaming and deleting take a moment and then hold; in `quiet`, archiving fails, renaming finds the computer not connected and pinning gets no answer in time.
 
 ## Regenerating Shared Assets
 

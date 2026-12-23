@@ -23,9 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +42,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -57,6 +56,10 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.projects.ProjectRpcActions
 import sh.kettu.kit.client.checkAgents
 import sh.kettu.kit.client.detectedPrograms
@@ -762,15 +765,15 @@ internal fun NewSessionAgentGuideCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val guideIds = remember { listOf("claude-code", "codex", "opencode", "pi") }
     val statuses = remember(hostState.agents) {
         guideIds.mapNotNull { id -> hostState.agents.firstOrNull { it.id == id } }
     }
-    var detecting by remember(host.id) { mutableStateOf(false) }
-    var detectError by remember(host.id) { mutableStateOf<String?>(null) }
-    val installing = remember(host.id) { mutableStateMapOf<String, Boolean>() }
-    val failures = remember(host.id) { mutableStateMapOf<String, String>() }
+    var detecting by rememberKeptOpen("detecting:${host.id}")
+    var detectError by rememberKeptLive<String?>("not-detected:${host.id}") { null }
+    val installing = rememberKept("installing:${host.id}") { mutableStateMapOf<String, Boolean>() }
+    val failures = rememberKept("not-installed:${host.id}") { mutableStateMapOf<String, String>() }
 
     KettuCard(
         modifier = modifier
@@ -883,7 +886,7 @@ internal fun NewSessionAgentGuideCard(
                                     runCatching { host.client.installAgent(status.id) }
                                         .onSuccess { host.refreshAll() }
                                         .onFailure { err ->
-                                            failures[status.id] = err.message ?: KettuStrings.t("Install failed")
+                                            failures[status.id] = host.words(err) ?: KettuStrings.t("Install failed")
                                         }
                                     installing.remove(status.id)
                                 }
@@ -925,7 +928,7 @@ internal fun NewSessionAgentGuideCard(
                                 host.client.checkAgents()
                                 host.refreshAll()
                             }.onFailure { err ->
-                                detectError = err.message ?: KettuStrings.t("Couldn't detect the agents")
+                                detectError = host.words(err) ?: KettuStrings.t("Couldn't detect the agents")
                             }
                             detecting = false
                         }

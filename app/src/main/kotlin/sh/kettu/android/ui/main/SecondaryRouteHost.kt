@@ -17,6 +17,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.home.isLive
+import sh.kettu.android.ui.home.HomeRowFrame
+import sh.kettu.android.ui.home.LineText
+import sh.kettu.android.ui.home.listText
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -113,24 +122,40 @@ import sh.kettu.android.ui.usage.UsageTabScreen
 import sh.kettu.android.ui.workbench.SessionWorkbenchArtifactsPane
 import sh.kettu.kit.model.PluginPanelId
 
-/**
- * 全量主 Tab 内容分发入口（Sessions / Artifacts / Routines / Usage 全部已真实接线）。
- */
+/** The first page of a tab. */
 @Composable
-fun SecondaryTabPlaceholder(
-    section: AppSection,
-    app: AppModel,
-    onNavigate: (AppRoute) -> Unit,
-) {
-    // 监听语言版本号确保语言切换时即时重组
-    @Suppress("UNUSED_VARIABLE")
-    val langVersion = LocalLanguageVersion.current
-
+internal fun TabRootPage(app: AppModel, section: AppSection, onNavigate: (AppRoute) -> Unit) {
+    LocalLanguageVersion.current
     when (section) {
-        AppSection.Sessions -> HomeScreen(app = app, onNavigate = onNavigate)
-        AppSection.Artifacts -> ArtifactsTabScreen(app = app, onNavigate = onNavigate)
+        AppSection.Home -> HomeScreen(app = app, onNavigate = onNavigate)
+        AppSection.Library -> ArtifactsTabScreen(app = app, onNavigate = onNavigate, header = { LibraryHeader(app, onNavigate) })
         AppSection.Routines -> RoutinesTabScreen(app = app, onNavigate = onNavigate)
-        AppSection.Usage -> UsageTabScreen(app = app, onNavigate = onNavigate)
+        AppSection.Computers -> HostsListScreen(app = app, onBack = null, onNavigate = onNavigate)
+    }
+}
+
+/** Library's title and the way to the Marketplace of the computer shown. */
+@Composable
+private fun LibraryHeader(app: AppModel, onNavigate: (AppRoute) -> Unit) {
+    val colors = Palette.colors
+    val (hosts, filter) = app.state.collectSliceAsState { it.hosts to it.hostFilter }.value
+    val live = hosts.map { it to it.state.collectSliceAsState { state -> state.isLive }.value }
+    val host = hosts.firstOrNull { it.id == filter } ?: live.firstOrNull { it.second }?.first ?: hosts.firstOrNull()
+    Column {
+        TabTitle(KettuStrings.t("Library"))
+        if (host != null) {
+            val press = remember { MutableInteractionSource() }
+            HomeRowFrame(
+                Modifier.clickable(press, null, role = Role.Button) { onNavigate(AppRoute.Marketplace(host.id)) },
+                height = 48.dp,
+                leading = 20.dp,
+                press = press,
+            ) {
+                KettuIconView(KettuIcon.Marketplace, size = 20.dp, tint = colors.ink)
+                LineText(KettuStrings.t("Marketplace"), listText(17f), colors.ink, Modifier.weight(1f))
+                KettuIconView(KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+            }
+        }
     }
 }
 

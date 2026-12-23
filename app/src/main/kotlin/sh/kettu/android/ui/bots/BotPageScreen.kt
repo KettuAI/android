@@ -1,4 +1,6 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -318,13 +320,13 @@ fun BotPageScreen(
                             host.restoreBotChat(bot.id, chat.id)
                                 .onFailure { err ->
                                     app.showToast(
-                                        err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Undo failed"),
+                                        err.words() ?: KettuStrings.t("Undo failed"),
                                     )
                                 }
                         },
                     )
                 }
-                .onFailure { app.showToast(it.message ?: KettuStrings.t("Action failed")) }
+                .onFailure { app.showToast(it.words() ?: KettuStrings.t("Action failed")) }
         }
     }
 
@@ -339,7 +341,7 @@ fun BotPageScreen(
                 }
                 .onFailure { err ->
                     creatingChat = false
-                    app.showToast(err.message ?: KettuStrings.t("Failed to start chat"))
+                    app.showToast(err.words() ?: KettuStrings.t("Failed to start chat"))
                 }
         }
     }
@@ -387,7 +389,8 @@ fun BotPageScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
-                            .kettuHazeSource(hazeState),
+                            .kettuHazeSource(hazeState)
+                            .keepsClosingTap(),
                         contentPadding = PaddingValues(top = 12.dp, bottom = 104.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -810,7 +813,7 @@ fun BotPageScreen(
                         if (clean.isNotEmpty()) {
                             scope.launch {
                                 host.renameBotChat(bot.id, target.id, clean)
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Rename failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Rename failed")) }
                             }
                         }
                     },
@@ -857,7 +860,7 @@ fun BotPageScreen(
                         } else {
                             scope.launch {
                                 host.deleteBotChat(bot.id, cid)
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Delete failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Delete failed")) }
                             }
                         }
                     },

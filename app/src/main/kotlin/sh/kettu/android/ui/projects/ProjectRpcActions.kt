@@ -18,7 +18,6 @@ import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
-import sh.kettu.kit.push.NotificationsUpdate
 
 /**
  * Direct host RPC wrappers and pure project/session logic helpers used across Home and Projects
@@ -178,24 +177,6 @@ object ProjectRpcActions {
         val group = if (projectPath != null) SessionSortGroup.Project(projectPath) else SessionSortGroup.NoProject
         host.client.setSessionSort(sort = sort, group = group)
         host.refreshAll()
-    }
-
-    /** Toggles push notification muting for [sessionId] on [host]. */
-    suspend fun setSessionMuted(host: HostModel, sessionId: String, muted: Boolean): Result<Boolean> = runCatching {
-        val current = host.cachedNotificationChoices
-        val nextMuted = if (muted) {
-            (current.muted + sessionId).distinct()
-        } else {
-            current.muted.filterNot { it == sessionId }
-        }
-        val optimistic = current.copy(muted = nextMuted)
-        host.rememberNotificationChoices(optimistic)
-        val link = host.remote
-        if (link != null) {
-            val updated = link.setNotifications(NotificationsUpdate(muted = nextMuted))
-            host.rememberNotificationChoices(updated.choices)
-        }
-        muted
     }
 
     /** Returns a normalized path with trailing separators stripped (except `/`). */

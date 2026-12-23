@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +89,23 @@ fun KettuIcon.toImageVector(): ImageVector = iconVectorCache.getOrPut(this) {
     }.build()
 }
 
+/** How large an icon grows with the reader's text size, over the size it is given. */
+private const val LARGEST_ICON = 23f / 17f
+
+/** False where an icon keeps its size at every text size, as a project's own mark on Home. */
+val LocalIconsGrow = staticCompositionLocalOf { true }
+
+/** An icon's [size] grown with the reader's text size, up to [LARGEST_ICON]. */
+@Composable
+internal fun grownIcon(size: Dp): Dp =
+    if (LocalIconsGrow.current) size * LocalDensity.current.fontScale.coerceAtMost(LARGEST_ICON) else size
+
+/**
+ * A grown icon pushes what stands beside it away. Only in a slot of a fixed width, as at the start of
+ * a list's rows, it reaches over the slot's edges, so that the rows' words stay in one line.
+ */
+private fun Modifier.iconSize(size: Dp, grown: Dp): Modifier = if (grown > size) requiredSize(grown) else size(grown)
+
 /** 绘制 Kettu 套件线条图标（Hugeicons）。 */
 @Composable
 fun KettuIconView(
@@ -99,7 +118,7 @@ fun KettuIconView(
     Icon(
         imageVector = remember(icon) { icon.toImageVector() },
         contentDescription = contentDescription,
-        modifier = modifier.size(size),
+        modifier = modifier.iconSize(size, grownIcon(size)),
         tint = tint,
     )
 }
@@ -208,7 +227,7 @@ fun HostSystemIcon(
     }
     val pad = if (key == "Windows") 3.2f else 2.4f
     val argb = tint.toArgb()
-    Canvas(modifier = modifier.size(size)) {
+    Canvas(modifier = modifier.iconSize(size, grownIcon(size))) {
         val vbW = 24f + 2f * pad
         val scale = min(this.size.width, this.size.height) / vbW
         matrix.reset()
@@ -576,6 +595,7 @@ fun AgentMark(
     color: String? = null,
     dotRingColor: Color = Palette.colors.card,
 ) {
+    val grown = grownIcon(size)
     val harness = remember(agentId) { agentId.substringBefore("~") }
     val art = remember(harness) { AgentMarkArt.of(harness) }
     val colors = Palette.colors
@@ -585,23 +605,23 @@ fun AgentMark(
     val markContent: @Composable (Modifier) -> Unit = { contentModifier ->
         if (art != null) {
             val density = LocalDensity.current
-            val pxSize = ceil(with(density) { size.toPx() }).toInt().coerceAtLeast(16)
+            val pxSize = ceil(with(density) { grown.toPx() }).toInt().coerceAtLeast(16)
             val bmp = remember(harness, pxSize, colors.isDark, mono, tint) {
                 rasterizeAgentMark(harness, art, pxSize, colors.isDark, mono, tint.toArgb())
             }
             Image(
                 bitmap = bmp,
                 contentDescription = null,
-                modifier = contentModifier.size(size),
+                modifier = contentModifier.iconSize(size, grown),
             )
         } else {
             val initial = (agentId.firstOrNull()?.uppercaseChar() ?: 'A').toString()
             Box(
                 modifier = contentModifier
-                    .size(size)
+                    .iconSize(size, grown)
                     .background(
                         if (mono) Color.Transparent else colors.subtle,
-                        RoundedCornerShape(size * 0.25f),
+                        RoundedCornerShape(grown * 0.25f),
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -618,10 +638,10 @@ fun AgentMark(
     if (dotColor == null) {
         markContent(modifier)
     } else {
-        val dotDiameter = (size.value / 3.4f).coerceIn(4.5f, 7f).dp
+        val dotDiameter = (grown.value / 3.4f).coerceIn(4.5f, 7f).dp
         val ringWidth = (dotDiameter.value * 0.22f).coerceIn(1f, 1.5f).dp
         Box(
-            modifier = modifier.size(size),
+            modifier = modifier.iconSize(size, grown),
             contentAlignment = Alignment.Center,
         ) {
             markContent(Modifier)

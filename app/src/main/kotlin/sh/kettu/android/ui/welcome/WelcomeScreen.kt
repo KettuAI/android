@@ -1,16 +1,15 @@
 package sh.kettu.android.ui.welcome
+import sh.kettu.android.app.HostModel
+import sh.kettu.android.app.NotificationKind
+import sh.kettu.android.system.rememberNotificationAccess
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
-import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
@@ -120,8 +119,6 @@ import sh.kettu.android.ui.hosts.remoteOffNote
 import sh.kettu.kit.account.AccountClient
 import sh.kettu.kit.account.AccountStatus
 import sh.kettu.kit.account.SignInFailure
-import sh.kettu.kit.push.NotificationChoices
-import sh.kettu.kit.push.NotificationsUpdate
 import sh.kettu.kit.remote.AccountComputer
 import sh.kettu.kit.remote.AccountHost
 import sh.kettu.kit.remote.OwnRelay
@@ -224,11 +221,7 @@ fun WelcomeScreen(
     var scannerOpens by remember { mutableIntStateOf(0) }
 
     // Notifications step preferences (4 switches matching g13-system/notify.html)
-    var notifyPermissions by remember { mutableStateOf(true) }
-    var notifyTurnEnded by remember { mutableStateOf(true) }
-    var notifyErrors by remember { mutableStateOf(true) }
     var notifyLive by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
-    var notifPermissionGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
 
     // Pairing link manual entry state
     var pairingInput by remember { mutableStateOf("") }
@@ -248,33 +241,6 @@ fun WelcomeScreen(
         }
     }
 
-    fun applyNotificationChoicesToHosts() {
-        val update = NotificationsUpdate(
-            permission = notifyPermissions,
-            turnEnded = notifyTurnEnded,
-            errors = notifyErrors,
-        )
-        val hosts = ui.hosts
-        if (hosts.isEmpty()) return
-        scope.launch {
-            hosts.forEach { host ->
-                val remote = host.remote ?: return@forEach
-                val result = runCatching { remote.setNotifications(update) }.getOrNull()
-                if (result != null) {
-                    host.rememberNotificationChoices(result.choices)
-                } else {
-                    host.rememberNotificationChoices(
-                        NotificationChoices(
-                            permission = notifyPermissions,
-                            turnEnded = notifyTurnEnded,
-                            errors = notifyErrors,
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
     fun push(next: WelcomeStep) {
         if (backStack.lastOrNull() != next) {
             backStack = backStack + next
@@ -287,19 +253,15 @@ fun WelcomeScreen(
         }
     }
 
-    // Android 13+ POST_NOTIFICATIONS permission launcher
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        notifPermissionGranted = granted
-        app.notifications.liveUpdatesEnabled = notifyLive
-        applyNotificationChoicesToHosts()
+    fun leaveNotifications() {
         if (ui.hosts.isNotEmpty()) {
             app.finishWelcome()
         } else {
             push(WelcomeStep.PairOrDone)
         }
     }
+
+    val notificationAccess = rememberNotificationAccess(app) { leaveNotifications() }
 
     BackHandler(enabled = scannerVisible) {
         scannerVisible = false
@@ -528,38 +490,20 @@ fun WelcomeScreen(
                     )
 
                     WelcomeStep.Notifications -> WelcomeStepNotifications(
-                        notifyPermissions = notifyPermissions,
-                        onNotifyPermissionsChange = { notifyPermissions = it },
-                        notifyTurnEnded = notifyTurnEnded,
-                        onNotifyTurnEndedChange = { notifyTurnEnded = it },
-                        notifyErrors = notifyErrors,
-                        onNotifyErrorsChange = { notifyErrors = it },
+                        hosts = ui.hosts,
                         liveOn = notifyLive,
                         onLiveChange = { notifyLive = it },
-                        permissionGranted = notifPermissionGranted,
+                        permissionGranted = notificationAccess.granted,
                         hasPairedHost = ui.hosts.isNotEmpty(),
                         showGitHubStar = !ui.starDismissed,
                         onOpenGitHubStar = ::openGitHubStar,
                         onEnableNotifications = {
                             app.notifications.liveUpdatesEnabled = notifyLive
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !app.notifications.hasPermission()) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                applyNotificationChoicesToHosts()
-                                if (ui.hosts.isNotEmpty()) {
-                                    app.finishWelcome()
-                                } else {
-                                    push(WelcomeStep.PairOrDone)
-                                }
-                            }
+                            if (notificationAccess.granted) leaveNotifications() else notificationAccess.ask()
                         },
                         onNotNow = {
                             app.notifications.liveUpdatesEnabled = false
-                            if (ui.hosts.isNotEmpty()) {
-                                app.finishWelcome()
-                            } else {
-                                push(WelcomeStep.PairOrDone)
-                            }
+                            leaveNotifications()
                         },
                     )
 
@@ -1536,7 +1480,6 @@ private fun WelcomeStepChooseMode(
                 subtitle = KettuStrings.t("Reach your computers from any network."),
                 points = listOf(
                     KettuIcon.Globe to KettuStrings.t("Any network"),
-                    KettuIcon.Bell to KettuStrings.t("Notifications"),
                     KettuIcon.Bolt to KettuStrings.t("One-tap pairing"),
                     KettuIcon.Lock to KettuStrings.t("End-to-end encrypted"),
                 ),
@@ -2349,12 +2292,7 @@ private fun NumberedInstallLine(
  */
 @Composable
 private fun WelcomeStepNotifications(
-    notifyPermissions: Boolean,
-    onNotifyPermissionsChange: (Boolean) -> Unit,
-    notifyTurnEnded: Boolean,
-    onNotifyTurnEndedChange: (Boolean) -> Unit,
-    notifyErrors: Boolean,
-    onNotifyErrorsChange: (Boolean) -> Unit,
+    hosts: List<HostModel>,
     liveOn: Boolean,
     onLiveChange: (Boolean) -> Unit,
     permissionGranted: Boolean,
@@ -2365,6 +2303,20 @@ private fun WelcomeStepNotifications(
     onNotNow: () -> Unit,
 ) {
     val colors = Palette.colors
+    val read = hosts.filter { it.knownNotificationChoices != null }
+
+    @Composable
+    fun kindRow(kind: NotificationKind, icon: KettuIcon, title: String, subtitle: String) {
+        val on = kind.onAll(read.mapNotNull { it.knownNotificationChoices })
+        NotifySwitchRow(
+            icon = icon,
+            title = title,
+            subtitle = subtitle,
+            checked = on == true,
+            enabled = on != null,
+            onCheckedChange = { wanted -> read.forEach { it.changeNotificationChoices(kind.update(wanted)) } },
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2395,28 +2347,25 @@ private fun WelcomeStepNotifications(
             Spacer(Modifier.height(14.dp))
 
             KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-                NotifySwitchRow(
-                    icon = KettuIcon.Hand,
-                    title = KettuStrings.t("Requests that wait for you"),
-                    subtitle = KettuStrings.t("Allow or deny from the notification"),
-                    checked = notifyPermissions,
-                    onCheckedChange = onNotifyPermissionsChange,
+                kindRow(
+                    NotificationKind.Permission,
+                    KettuIcon.Hand,
+                    KettuStrings.t("Requests that wait for you"),
+                    KettuStrings.t("Allow or deny from the notification"),
                 )
                 HorizontalDivider(Modifier.padding(start = 58.dp), 0.5.dp, colors.lineSubtle)
-                NotifySwitchRow(
-                    icon = KettuIcon.CheckCircle,
-                    title = KettuStrings.t("Finished turns"),
-                    subtitle = KettuStrings.t("When you aren't watching the session"),
-                    checked = notifyTurnEnded,
-                    onCheckedChange = onNotifyTurnEndedChange,
+                kindRow(
+                    NotificationKind.TurnEnded,
+                    KettuIcon.CheckCircle,
+                    KettuStrings.t("Finished turns"),
+                    KettuStrings.t("When you aren't watching the session"),
                 )
                 HorizontalDivider(Modifier.padding(start = 58.dp), 0.5.dp, colors.lineSubtle)
-                NotifySwitchRow(
-                    icon = KettuIcon.Alert,
-                    title = KettuStrings.t("Errors"),
-                    subtitle = KettuStrings.t("A turn or a routine failed"),
-                    checked = notifyErrors,
-                    onCheckedChange = onNotifyErrorsChange,
+                kindRow(
+                    NotificationKind.Errors,
+                    KettuIcon.Alert,
+                    KettuStrings.t("Errors"),
+                    KettuStrings.t("A turn or a routine failed"),
                 )
                 HorizontalDivider(Modifier.padding(start = 58.dp), 0.5.dp, colors.lineSubtle)
                 NotifySwitchRow(
@@ -2476,6 +2425,7 @@ private fun NotifySwitchRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Row(
@@ -2498,7 +2448,7 @@ private fun NotifySwitchRow(
             Text(text = title, style = KettuType.rowTitle.copy(fontSize = 15.sp), color = colors.ink)
             Text(text = subtitle, style = KettuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        KettuSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        KettuSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 
@@ -2544,8 +2494,8 @@ private fun WelcomeStepLocalNetwork(
                     )
                     HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
                     OnboardingFactRow(
-                        icon = KettuIcon.BellOff,
-                        text = KettuStrings.t("Without an account there are no push notifications; you see what needs you when you open Kettu."),
+                        icon = KettuIcon.Bell,
+                        text = KettuStrings.t("Kettu notifies you while it’s open or keeping its connection, with or without an account."),
                     )
                 }
             }

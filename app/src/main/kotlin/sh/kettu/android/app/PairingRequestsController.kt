@@ -333,11 +333,11 @@ class PairingRequestsController(
                 if (addedEntry != null) added.remove(addedEntry)
                 notifiedAddedKeys.remove(req.key)
                 if (add) {
-                    failureMessage = e.message?.takeIf { it.isNotBlank() }
+                    failureMessage = e.words()
                         ?: KettuStrings.t("Couldn't send your answer")
                 } else {
                     removeWaitingKey(req.key, req.hostId, req.requestId)
-                    failureMessage = e.message?.takeIf { it.isNotBlank() }
+                    failureMessage = e.words()
                 }
             }
         }

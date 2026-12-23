@@ -560,30 +560,6 @@ private fun permissionCall(
 }
 
 /**
- * What went wrong with a request to [computer], as the page that asked says it: what happened and
- * what to do next for the failures this device meets on its own, the computer's own words for its
- * refusals.
- */
-internal fun failureWords(error: Throwable, computer: String): String {
-    if (error is SerializationException) {
-        return KettuStrings.tf("%@ sent an answer this phone can't read. Updating Kettu on both may fix it.", computer)
-    }
-    if (error !is HostRpcException) return KettuStrings.t("Something went wrong on this phone. Try again.")
-    return when {
-        error.code == "offline" -> KettuStrings.tf("%@ isn't connected. Try again once it's back.", computer)
-        error.code == "host_restarted" -> KettuStrings.tf("The connection to %@ dropped. Try again once it's back.", computer)
-        error.code == "unknown_method" || error.code == "method_not_found" ->
-            KettuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
-        error.code == "busy" && (error.message.isBlank() || error.message.equals("busy", ignoreCase = true)) ->
-            KettuStrings.tf("%@ is busy with this right now. Try again in a moment.", computer)
-        error.code == "restricted" && error.isOfficialRelayRestricted ->
-            KettuStrings.t("Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.")
-        error.message.isNotBlank() -> error.message
-        else -> KettuStrings.t("Something went wrong on this phone. Try again.")
-    }
-}
-
-/**
  * Whether an answer lets the agent do something, which waits for verification when the user asked
  * for it. Denying, skipping and answering questions never wait.
  */

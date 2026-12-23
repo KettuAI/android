@@ -61,6 +61,8 @@ import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.theme.ThemeSoundManager
 import sh.kettu.android.theme.ThemeStore
+import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.home.HomeOnly
 import sh.kettu.android.ui.common.AccountAvatarRegistry
 import sh.kettu.android.ui.common.KettuToast
 import sh.kettu.android.ui.common.SiteIconRegistry
@@ -121,6 +123,7 @@ import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SiteIconStore
 import sh.kettu.kit.model.ThreadRequest
@@ -138,9 +141,7 @@ import sh.kettu.kit.remote.HexCodec
 import sh.kettu.kit.remote.KnownHost
 import sh.kettu.kit.remote.KnownHostStore
 import sh.kettu.kit.remote.ListedRegion
-import sh.kettu.kit.remote.NoiseKeyPair
 import sh.kettu.kit.remote.OkHttpRelaySocket
-import sh.kettu.kit.remote.OwnRelayEndpoint
 import sh.kettu.kit.remote.OwnRelayHosts
 import sh.kettu.kit.remote.P2PPeerSystem
 import sh.kettu.kit.remote.PairingCode
@@ -161,17 +162,12 @@ import java.util.Locale
 /** 应用顶层阶段：首次引导或主界面。 */
 enum class AppPhase { Welcome, Main }
 
-/** Home 分组方式（按状态或按项目）。 */
-enum class HomeGroupMode { Status, Project }
-
 /** 跨应用全局状态快照。 */
 @Immutable
 data class AppUiState(
     val phase: AppPhase = AppPhase.Welcome,
-    val section: AppSection = AppSection.Sessions,
+    val section: AppSection = AppSection.Home,
     val hostFilter: String? = null,
-    val computerMenuOpen: Boolean = false,
-    val homeGroupMode: HomeGroupMode = HomeGroupMode.Status,
     val showFinishedSubAgents: Boolean = false,
     val foldedParents: Set<String> = emptySet(),
     /** 首页分组等折叠状态映射（主机组键为 `host:$hostId`，展开树项目键为 `project:$hostId/$path`）。 */
@@ -180,8 +176,6 @@ data class AppUiState(
     val hostOrder: List<String> = emptyList(),
     /** 首页项目布局偏好：按电脑分组（默认）或平铺列表。 */
     val homeProjectLayout: HomeProjectLayout = HomeProjectLayout.COMPUTER,
-    /** 首页项目浏览样式偏好：两层项目列表（默认）或桌面同款展开树。 */
-    val homeProjectStyle: HomeProjectStyle = HomeProjectStyle.DRILLDOWN,
     /** 首页项目排序偏好：自定义拖拽（默认）、最近活跃或按名称。 */
     val homeProjectSort: HomeProjectSort = HomeProjectSort.CUSTOM,
     /** 首页是否显示尚无任何会话的空项目（默认开启）。 */
@@ -203,7 +197,6 @@ data class AppUiState(
     val ownRelayDiscoveries: List<OwnRelayDiscoverySummary> = listOfNotNull(ownRelayDiscovery),
     val appearance: AppearanceMode = AppearanceMode.System,
     val textSizeStep: TextSizeStep? = null,
-    val showTabBarLabels: Boolean = false,
     val language: String = "system",
     val languageVersion: Int = 0,
     val appIcon: KettuAppIcon = KettuAppIcon.Default,
@@ -218,6 +211,12 @@ data class AppUiState(
     val openedPairingLink: OpenedPairingLink? = null,
     val hosts: List<HostModel> = emptyList(),
     val otherAccountHostCount: Int = 0,
+    /** Whether this device has a network. */
+    val online: Boolean = true,
+    /** What Home's list is narrowed to, until the app is closed. */
+    val homeOnly: HomeOnly = HomeOnly.All,
+    val selectingSessions: Boolean = false,
+    val cleaningBots: Boolean = false,
 ) {
     /** 查询首页指定折叠键当前是否处于展开状态（未记录时采用 [defaultOpen]）。 */
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
@@ -465,6 +464,7 @@ class AppModel(val context: Context) {
         val planDisplayMode: String,
     )
 
+    private val shownLanguage = ShownLanguage(_state.value.language)
     private val widgetSyncLock = Any()
     private var pendingWidgetSync: PendingWidgetSync? = null
     private var widgetSyncJob: Job? = null
@@ -494,6 +494,8 @@ class AppModel(val context: Context) {
     private fun loadInitialState(): AppUiState {
         val welcomeDone = prefs.getBoolean("welcomeFinished", false) ||
             knownHostStore.hosts.isNotEmpty() ||
+            // Computers are paired, though their records can't be read.
+            knownHostStore.unread.value.any ||
             // An onboarding left midway after signing in comes back to its step.
             (account.status.value is AccountStatus.SignedIn && !prefs.contains(ONBOARDING_STEPS))
         val savedComputerFilter = prefs.getString(KEY_COMPUTER_FILTER, null)
@@ -506,16 +508,12 @@ class AppModel(val context: Context) {
         return AppUiState(
             phase = if (welcomeDone) AppPhase.Main else AppPhase.Welcome,
             hostFilter = savedComputerFilter,
-            homeGroupMode = if (prefs.getString("homeGroupMode", "status") == "project") HomeGroupMode.Project else HomeGroupMode.Status,
             showFinishedSubAgents = prefs.getBoolean("showFinishedSubAgents", false),
             foldedParents = prefs.getStringSet("foldedParents", emptySet())?.toSet() ?: emptySet(),
             homeFolds = readBooleanMapPref(KEY_HOME_FOLDS),
             hostOrder = readStringListPref(HomeDisplayStorageKeys.HOST_ORDER),
             homeProjectLayout = HomeProjectLayout.fromRawValue(
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_LAYOUT, null),
-            ),
-            homeProjectStyle = HomeProjectStyle.fromRawValue(
-                prefs.getString(HomeDisplayStorageKeys.PROJECT_STYLE, null),
             ),
             homeProjectSort = HomeProjectSort.fromRawValue(
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_SORT, null),
@@ -537,7 +535,6 @@ class AppModel(val context: Context) {
             ownRelayDiscoveries = savedOwnRelays,
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
-            showTabBarLabels = prefs.getBoolean(KEY_SHOW_TAB_BAR_LABELS, false),
             language = prefs.getString("language", "system") ?: "system",
             appIcon = AppIconSwitcher.current(context),
             chosenDeviceName = prefs.getString("chosenDeviceName", null),
@@ -794,6 +791,24 @@ class AppModel(val context: Context) {
         }
     }
 
+    /** Reads the paired computers again after they couldn't be read; [asked] says so when that fails again. */
+    fun readComputersAgain(asked: Boolean = true) {
+        scope.launch {
+            withContext(Dispatchers.IO) { knownHostStore.reload() }
+            if (asked && knownHostStore.hosts.isEmpty() && knownHostStore.unread.value.any) {
+                showToast(KettuStrings.t("Still could not read your computers"))
+            }
+        }
+    }
+
+    /** Removes what couldn't be read of the paired computers, and says so when that wasn't saved. */
+    fun removeUnreadComputers() {
+        scope.launch {
+            val removed = withContext(Dispatchers.IO) { runCatching { knownHostStore.removeUnread() }.isSuccess }
+            if (!removed) showToast(KettuStrings.t("Could not remove the pairings that can’t be read"))
+        }
+    }
+
     private fun rebuildVisibleHosts(removedHostIds: Collection<String> = emptyList()) {
         val currentAccountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         val groups = knownHostStore.accountGroups(currentAccountId)
@@ -915,6 +930,7 @@ class AppModel(val context: Context) {
             initialNetwork?.let { isCellularOnlyCapabilities(cm.getNetworkCapabilities(it)) } ?: false
         }.getOrDefault(false)
         lastCellularOnly = initialCellular
+        _state.update { it.copy(online = initialNetwork != null) }
         val filter = NetworkTransitionFilter(
             initialNetworkHandle = initialNetwork?.networkHandle,
             initialCellularOnly = initialCellular,
@@ -923,6 +939,7 @@ class AppModel(val context: Context) {
             cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
+                        _state.update { it.copy(online = true) }
                         val cellular = runCatching {
                             isCellularOnlyCapabilities(cm.getNetworkCapabilities(network))
                         }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
@@ -936,6 +953,7 @@ class AppModel(val context: Context) {
                     }
 
                     override fun onLost(network: Network) {
+                        _state.update { it.copy(online = false) }
                         val cellular = runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false)
                         val decision = filter.onLost(
                             networkHandle = network.networkHandle,
@@ -978,8 +996,9 @@ class AppModel(val context: Context) {
     }
 
     /** Loads offline demo host(s) in debug/benchmark builds without touching real paired hosts. */
-    fun loadDemoHostIfEmpty(bench: Boolean = false) {
+    internal fun loadDemoHostIfEmpty(bench: Boolean = false, home: List<DemoComputer>? = null) {
         if (hostModels.isNotEmpty()) return
+        if (home != null) return loadHomeDemo(home)
         val nowMs = System.currentTimeMillis().toDouble()
         val demoChannel = FixtureChannel.demo(
             nowMs = nowMs,
@@ -1023,6 +1042,22 @@ class AppModel(val context: Context) {
         }
     }
 
+    private fun loadHomeDemo(home: List<DemoComputer>) {
+        for (computer in home) {
+            val model = HostModel(computer.known, computer.channel, null, this, drafts = drafts)
+            demoHostIds += model.id
+            hostModels[model.id] = model
+            val link = computer.link ?: continue
+            scope.launch {
+                // What the computer listed before it went away stays on the page.
+                if (link != HostLinkVisual.Connecting) delay(1_500)
+                model.stageLink(link)
+            }
+        }
+        visibleHostsInitialized = true
+        _state.update { it.copy(phase = AppPhase.Main, hosts = orderedVisibleHosts(it.hostOrder)) }
+    }
+
     /** Plays the rest of the bench session's running turn on the demo computer, at an agent's pace. */
     fun playBenchTurn() {
         val channel = demoChannel ?: return
@@ -1047,8 +1082,14 @@ class AppModel(val context: Context) {
         prefs.edit().putString(ONBOARDING_STEPS, steps.joinToString(",")).apply()
     }
 
+    fun setHomeOnly(only: HomeOnly) = _state.update { it.copy(homeOnly = only) }
+
+    fun setSelectingSessions(on: Boolean) = _state.update { it.copy(selectingSessions = on) }
+
+    fun setCleaningBots(on: Boolean) = _state.update { it.copy(cleaningBots = on) }
+
     fun setSection(section: AppSection) {
-        _state.update { it.copy(section = section, computerMenuOpen = false) }
+        _state.update { it.copy(section = section) }
     }
 
     fun setHostFilter(hostId: String?) {
@@ -1056,11 +1097,11 @@ class AppModel(val context: Context) {
         val editor = prefs.edit()
         if (valid == null) editor.remove(KEY_COMPUTER_FILTER) else editor.putString(KEY_COMPUTER_FILTER, valid)
         editor.apply()
-        _state.update { it.copy(hostFilter = valid, computerMenuOpen = false) }
+        _state.update { it.copy(hostFilter = valid) }
     }
 
     /**
-     * Picks a computer (or null for All) from [ComputerPickerSheet] or quick menu:
+     * Picks a computer (or null for All) from the computer drawer or its menu:
      * persists the filter across launches, and opens the host page immediately when that computer
      * requires a Kettu desktop update.
      */
@@ -1093,15 +1134,6 @@ class AppModel(val context: Context) {
         setHomeBotOrder(base + tail)
     }
 
-    fun setComputerMenuOpen(open: Boolean) {
-        _state.update { it.copy(computerMenuOpen = open) }
-    }
-
-    fun setHomeGroupMode(mode: HomeGroupMode) {
-        prefs.edit().putString("homeGroupMode", if (mode == HomeGroupMode.Project) "project" else "status").apply()
-        _state.update { it.copy(homeGroupMode = mode) }
-    }
-
     fun toggleFoldParent(parentKey: String) {
         val next = _state.value.foldedParents.toMutableSet()
         if (!next.add(parentKey)) next.remove(parentKey)
@@ -1122,13 +1154,6 @@ class AppModel(val context: Context) {
         if (_state.value.homeProjectLayout == layout) return
         prefs.edit().putString(HomeDisplayStorageKeys.PROJECT_LAYOUT, layout.rawValue).apply()
         _state.update { it.copy(homeProjectLayout = layout) }
-    }
-
-    /** 持久化并更新首页项目浏览样式偏好（两层项目列表 / 展开树）。 */
-    fun setHomeProjectStyle(style: HomeProjectStyle) {
-        if (_state.value.homeProjectStyle == style) return
-        prefs.edit().putString(HomeDisplayStorageKeys.PROJECT_STYLE, style.rawValue).apply()
-        _state.update { it.copy(homeProjectStyle = style) }
     }
 
     /** 持久化并更新首页项目排序偏好（自定义 / 最近活跃 / 按名称）。 */
@@ -1329,29 +1354,23 @@ class AppModel(val context: Context) {
         _state.update { it.copy(textSizeStep = step) }
     }
 
-    /** Controls whether the phone floating bottom tab bar shows text labels beneath icons (defaults to icon-only). */
-    fun setShowTabBarLabels(show: Boolean) {
-        prefs.edit().putBoolean(KEY_SHOW_TAB_BAR_LABELS, show).apply()
-        _state.update { it.copy(showTabBarLabels = show) }
-    }
 
     /** 切换语言（跟随系统 / English / 简体中文）；仅在生效展示语言真正变化时触发全量重组与系统刷新。 */
     fun setLanguage(localeCode: String) {
         val previousLocale = _state.value.language
         if (previousLocale == localeCode && KettuStrings.currentLocale == localeCode) return
-        val displayChanged = effectiveLanguageChanged(previousLocale, localeCode)
         KettuStrings.currentLocale = localeCode
         prefs.edit().putString("language", localeCode).apply()
-        _state.update {
-            it.copy(
-                language = localeCode,
-                languageVersion = if (displayChanged) it.languageVersion + 1 else it.languageVersion,
-            )
-        }
-        if (displayChanged) {
-            notifications.ensureChannels()
-            syncWidgetsAndLiveNotifications()
-        }
+        _state.update { it.copy(language = localeCode) }
+        redrawInLanguage()
+    }
+
+    /** Draws everything anew once the language shown is another, as after the system's settings changed it. */
+    fun redrawInLanguage() {
+        if (!shownLanguage.changed(_state.value.language)) return
+        _state.update { it.copy(languageVersion = it.languageVersion + 1) }
+        notifications.ensureChannels()
+        syncWidgetsAndLiveNotifications()
     }
 
     fun setAppIcon(icon: KettuAppIcon) {
@@ -1463,6 +1482,15 @@ class AppModel(val context: Context) {
         filePreviewPrefs.setPreferPreview(kind, preferPreview)
     }
 
+    private val archiver = SessionArchiver({ _state.value.toast }) { toast -> _state.update { it.copy(toast = toast) } }
+
+    /** Archives sessions with one Undo for all; without [subSessions] what hangs under them stays listed. */
+    internal fun archive(sessions: List<Pair<HostModel, SessionSummary>>, subSessions: Boolean = true) =
+        archiver.archive(sessions, subSessions)
+
+    internal fun archive(host: HostModel, summary: SessionSummary, subSessions: Boolean = true) =
+        archive(listOf(host to summary), subSessions)
+
     fun showToast(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
         _state.update { it.copy(toast = KettuToast(message = message, actionLabel = actionLabel, onAction = onAction)) }
     }
@@ -1528,7 +1556,7 @@ class AppModel(val context: Context) {
             finishWelcome()
         }
         val context = buildExternalSessionContext(hostId, sessionId, routineIdHint = routineIdHint)
-        val projectStyle = _state.value.homeProjectStyle
+        val projectStyle = HomeProjectStyle.TREE
         val currentTab = _state.value.section.toExternalTab()
         val hostStatesById = hostModels.mapValues { it.value.state.value }
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
@@ -1578,7 +1606,7 @@ class AppModel(val context: Context) {
         val projectPath = task?.projectPath
         val projectKnown = !projectPath.isNullOrEmpty() &&
             hostState.projects.any { it.path == projectPath && it.archivedAt == null }
-        val projectStyle = _state.value.homeProjectStyle
+        val projectStyle = HomeProjectStyle.TREE
         val currentTab = _state.value.section.toExternalTab()
         val hostStatesById = hostModels.mapValues { it.value.state.value }
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
@@ -1596,12 +1624,12 @@ class AppModel(val context: Context) {
             )
         ) {
             ExternalNavigationAction.KeepCurrent -> {
-                if (projectStyle == HomeProjectStyle.TREE && !projectPath.isNullOrEmpty() && projectKnown) {
+                if (!projectPath.isNullOrEmpty() && projectKnown) {
                     setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
                 }
             }
             is ExternalNavigationAction.Replace -> {
-                if (projectStyle == HomeProjectStyle.TREE && !projectPath.isNullOrEmpty() && projectKnown) {
+                if (!projectPath.isNullOrEmpty() && projectKnown) {
                     setHomeFold(homeProjectFoldKey(hostId, projectPath), true)
                 }
                 pendingBackfillSession = null
@@ -1615,14 +1643,13 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
+    /** Opens Usage over Home, for one computer when the filter points to another. */
     fun openExternalUsage(hostId: String? = null) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
-        val pushScoped = ExternalNavigationPlanner.needsHostScopedPush(hostId, _state.value.hostFilter)
-        val stack = if (pushScoped && hostId != null) listOf(AppRoute.Usage(hostId)) else emptyList()
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = stack)
+        val scoped = hostId?.takeIf { ExternalNavigationPlanner.needsHostScopedPush(it, _state.value.hostFilter) }
+        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Home, stack = listOf(AppRoute.Usage(scoped)))
     }
 
     /** Opens Routines tab (pushing a host-scoped page when the active computer filter points elsewhere). */
@@ -1654,7 +1681,7 @@ class AppModel(val context: Context) {
             routineIdHint = routineIdHint,
         ) ?: return
         val section = _state.value.section
-        val projectStyle = _state.value.homeProjectStyle
+        val projectStyle = HomeProjectStyle.TREE
         ensureTreeProjectExpandedForExternal(context)
         val currentStack = activeTabStacks[section].orEmpty()
         val hostStatesById = hostModels.mapValues { it.value.state.value }
@@ -1677,7 +1704,7 @@ class AppModel(val context: Context) {
 
     /** 展开树模式下从外部入口打开普通项目/无项目会话时，自动展开对应项目以便返回首页即见上下文。 */
     private fun ensureTreeProjectExpandedForExternal(context: ExternalSessionContext?) {
-        if (_state.value.homeProjectStyle != HomeProjectStyle.TREE || context == null) return
+        if (context == null) return
         when (context.origin) {
             SessionOrigin.USER, SessionOrigin.SUBAGENT, SessionOrigin.UNKNOWN, SessionOrigin.TASK -> {
                 if (context.scratch) {
@@ -1848,7 +1875,7 @@ class AppModel(val context: Context) {
                     finishWelcome()
                 }
                 _externalNavQueue.value = ExternalNavCommand(
-                    section = AppSection.Sessions,
+                    section = AppSection.Home,
                     stack = emptyList(),
                 )
             }
@@ -2194,7 +2221,7 @@ class AppModel(val context: Context) {
                 hostModels.remove(finalPaired.id)?.stop()
                 hostModels[finalPaired.id] = HostModel(finalPaired, ch, deviceCache, this, drafts = drafts)
             }
-            knownHostStore.save(finalPaired)
+            knownHostStore.savePaired(finalPaired)
             rebuildVisibleHosts()
             Result.success(finalPaired)
         } catch (e: Throwable) {
@@ -2388,9 +2415,9 @@ class AppModel(val context: Context) {
             writeStringListPref(HomeDisplayStorageKeys.FLAT_PROJECT_ORDER, nextFlatOrder)
         }
         val hostFoldKey = "host:$hostId"
-        val projectFoldPrefix = "project:$hostId/"
+        val foldPrefixes = listOf("project:$hostId/", "bot:$hostId/", "$hostId/bot-work:")
         val nextHomeFolds = curState.homeFolds.filterKeys { key ->
-            key != hostFoldKey && !key.startsWith(projectFoldPrefix)
+            key != hostFoldKey && foldPrefixes.none(key::startsWith)
         }
         if (nextHomeFolds != curState.homeFolds) {
             writeBooleanMapPref(KEY_HOME_FOLDS, nextHomeFolds)
@@ -2413,6 +2440,7 @@ class AppModel(val context: Context) {
         foregroundState.onEnterForeground()
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
+        if (knownHostStore.hosts.isEmpty() && knownHostStore.unread.value.any) readComputersAgain(asked = false)
         pairingRequests.expire()
         refreshOwnRelayDiscoveries()
         syncOwnRelays()
@@ -2532,7 +2560,9 @@ class AppModel(val context: Context) {
                 nowMs = nowMs,
             )
 
-        val liveEligibleWaitingSessions = waitingSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
+        val liveEligibleWaitingSessions = waitingSessions.filter { (h, s) ->
+            isHostEligibleForLiveBackground(h) && countsAsWaiting(s.id, h.cachedNotificationChoices)
+        }
         val liveEligibleKeepAliveRunningSessions = keepAliveRunningSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
         val liveEligibleTotalWaiting = liveEligibleWaitingSessions.sumOf { it.second.permissionCount }
 
@@ -2679,7 +2709,6 @@ class AppModel(val context: Context) {
             val eligibleWaiting = liveEligibleWaitingSessions.filter { (h, s) ->
                 val choices = h.cachedNotificationChoices
                 choices.permission &&
-                    s.id !in choices.muted &&
                     !s.missing &&
                     s.origin != SessionOrigin.SUBAGENT &&
                     !(appInForeground && h.isShowing(s.id))
@@ -3104,7 +3133,6 @@ class AppModel(val context: Context) {
         private const val KEY_HOME_FOLDS = "homeFolds"
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
-        private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
         private const val KEY_TASK_DEFAULT_VIEW_MODE = "taskDefaultViewMode"
         private const val KEY_TASK_VIEW_MODES = "taskViewModes"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
@@ -3115,17 +3143,18 @@ class AppModel(val context: Context) {
 }
 
 private fun AppSection.toExternalTab(): ExternalNavTab = when (this) {
-    AppSection.Sessions -> ExternalNavTab.SESSIONS
-    AppSection.Artifacts -> ExternalNavTab.ARTIFACTS
+    AppSection.Home -> ExternalNavTab.SESSIONS
+    AppSection.Library -> ExternalNavTab.ARTIFACTS
     AppSection.Routines -> ExternalNavTab.ROUTINES
-    AppSection.Usage -> ExternalNavTab.USAGE
+    AppSection.Computers -> ExternalNavTab.COMPUTERS
 }
 
 private fun ExternalNavTab.toAppSection(): AppSection = when (this) {
-    ExternalNavTab.SESSIONS -> AppSection.Sessions
-    ExternalNavTab.ARTIFACTS -> AppSection.Artifacts
+    // Usage opens over Home.
+    ExternalNavTab.SESSIONS, ExternalNavTab.USAGE -> AppSection.Home
+    ExternalNavTab.ARTIFACTS -> AppSection.Library
     ExternalNavTab.ROUTINES -> AppSection.Routines
-    ExternalNavTab.USAGE -> AppSection.Usage
+    ExternalNavTab.COMPUTERS -> AppSection.Computers
 }
 
 internal fun resolveExternalSessionContext(
@@ -3273,13 +3302,16 @@ internal fun ExternalNavRoute.toAppRoute(
     ExternalNavRoute.Other -> AppRoute.Overview
 }
 
-/** 判断切换语言偏好后，界面实际生效的展示语言或区域标签是否发生变化。 */
-internal fun effectiveLanguageChanged(
-    previousLocale: String,
-    nextLocale: String,
-    systemLocale: Locale = Locale.getDefault(),
-): Boolean = resolveEffectiveLanguageKey(previousLocale, systemLocale) !=
-    resolveEffectiveLanguageKey(nextLocale, systemLocale)
+/** The language on screen, which follows the user's choice in Kettu and, without one, the system's. */
+internal class ShownLanguage(preference: String, system: Locale = Locale.getDefault()) {
+    private var key = resolveEffectiveLanguageKey(preference, system)
+
+    /** Whether another language is to be shown than when this was last asked. */
+    fun changed(preference: String, system: Locale = Locale.getDefault()): Boolean {
+        val next = resolveEffectiveLanguageKey(preference, system)
+        return (next != key).also { key = next }
+    }
+}
 
 /** 将语言偏好归一化为实际生效的展示语言键，避免中文系统下 system 与 zh-CN 互相误判为语言切换。 */
 private fun resolveEffectiveLanguageKey(

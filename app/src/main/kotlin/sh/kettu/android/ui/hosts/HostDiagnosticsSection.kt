@@ -44,6 +44,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostManagePage
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -150,7 +151,7 @@ internal fun HostDiagnosticsSection(
                                     val updated = host.client.startDiagnosticsRecording()
                                     onDiagnosticsUpdated(updated)
                                     host.applyDiagnosticsStatus(updated)
-                                }.onFailure { onError(it.message ?: KettuStrings.t("Could not start recording")) }
+                                }.onFailure { onError(it.words() ?: KettuStrings.t("Could not start recording")) }
                                 recordingBusy = false
                             }
                         },
@@ -174,7 +175,7 @@ internal fun HostDiagnosticsSection(
                                             ),
                                         )
                                     }
-                                }.onFailure { onError(it.message ?: KettuStrings.t("Could not stop recording")) }
+                                }.onFailure { onError(it.words() ?: KettuStrings.t("Could not stop recording")) }
                                 recordingBusy = false
                             }
                         },
@@ -238,7 +239,7 @@ internal fun HostDiagnosticsSection(
                                             onSettingsUpdated(updated)
                                         }.onFailure { err ->
                                             verboseOverlay = verboseOverlay.rollback("verboseUntil", token)
-                                            onError(err.message ?: KettuStrings.t("Could not save setting"))
+                                            onError(err.words() ?: KettuStrings.t("Could not save setting"))
                                         }
                                     }
                                 }
@@ -440,7 +441,7 @@ internal fun HostDiagnosticsSection(
                             runCatching {
                                 host.client.clearVerboseRecords()
                                 app.showToast(KettuStrings.t("Detailed records deleted"))
-                            }.onFailure { onError(it.message ?: KettuStrings.t("Could not delete records")) }
+                            }.onFailure { onError(it.words() ?: KettuStrings.t("Could not delete records")) }
                             clearingVerbose = false
                         }
                     },
@@ -475,7 +476,7 @@ internal fun HostDiagnosticsSection(
                             runCatching {
                                 host.client.restartNormally()
                                 app.showToast(KettuStrings.tf("Restarting %@ normally…", hostUi.name))
-                            }.onFailure { onError(it.message ?: KettuStrings.t("Could not restart")) }
+                            }.onFailure { onError(it.words() ?: KettuStrings.t("Could not restart")) }
                             restarting = false
                         }
                     },
@@ -569,7 +570,7 @@ internal fun HostDiagnosticsBanners(
                                             ),
                                         )
                                     }
-                                }.onFailure { onError(it.message ?: KettuStrings.t("Could not stop recording")) }
+                                }.onFailure { onError(it.words() ?: KettuStrings.t("Could not stop recording")) }
                                 stopping = false
                             }
                         },

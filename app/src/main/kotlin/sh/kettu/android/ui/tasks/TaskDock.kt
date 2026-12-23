@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -1321,7 +1322,7 @@ internal fun TaskCommentsModalSheet(
                                 replyingToId = null
                                 refreshComments()
                             }.onFailure { err ->
-                                onToast(err.message ?: KettuStrings.t("Something went wrong"))
+                                onToast(err.words() ?: KettuStrings.t("Something went wrong"))
                             }
                             busy = false
                         }
@@ -1335,7 +1336,7 @@ internal fun TaskCommentsModalSheet(
                                 if (!thread.isResolved && replyingToId == thread.id) replyingToId = null
                                 refreshComments()
                             }.onFailure { err ->
-                                onToast(err.message ?: KettuStrings.t("Something went wrong"))
+                                onToast(err.words() ?: KettuStrings.t("Something went wrong"))
                             }
                             busy = false
                         }
@@ -1367,7 +1368,7 @@ internal fun TaskCommentsModalSheet(
                             draft = ""
                             refreshComments()
                         }.onFailure { err ->
-                            onToast(err.message ?: KettuStrings.t("Something went wrong"))
+                            onToast(err.words() ?: KettuStrings.t("Something went wrong"))
                         }
                         busy = false
                     }
@@ -1477,7 +1478,7 @@ internal fun TaskCommentsModalSheet(
                                     refreshComments()
                                     onToast(KettuStrings.t("Sent to the agent"))
                                 }.onFailure { err ->
-                                    onToast(err.message ?: KettuStrings.t("Something went wrong"))
+                                    onToast(err.words() ?: KettuStrings.t("Something went wrong"))
                                 }
                                 busy = false
                             }

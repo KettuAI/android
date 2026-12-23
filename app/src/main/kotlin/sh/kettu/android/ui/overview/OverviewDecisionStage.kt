@@ -57,6 +57,7 @@ import sh.kettu.android.app.RequestStore
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -634,7 +635,7 @@ internal fun OverviewDecisionStage(
                             onShowToast(KettuStrings.t("Delivery action submitted"), null, null)
                             if (!embeddedInSplit && totalCount <= 1) onBack()
                         }.onFailure { err ->
-                            inlineError = err.message ?: KettuStrings.t("Delivery failed")
+                            inlineError = err.words() ?: KettuStrings.t("Delivery failed")
                         }
                     }
                 },
@@ -657,7 +658,7 @@ internal fun OverviewDecisionStage(
                             onShowToast(KettuStrings.t("Moved to the end of the list"), null, null)
                             if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
                         }.onFailure { err ->
-                            inlineError = err.message
+                            inlineError = err.words()
                         }
                     }
                 },
@@ -1211,7 +1212,7 @@ private fun BlockingStageBody(
                                                     item.host.scheduleRefresh()
                                                     onResolved(KettuStrings.t("Approved"), false, null)
                                                 }.onFailure {
-                                                    onError(it.message)
+                                                    onError(it.words())
                                                 }
                                                 onBusyChange(false)
                                             }
@@ -1241,7 +1242,7 @@ private fun BlockingStageBody(
                                                 item.host.scheduleRefresh()
                                                 onResolved(KettuStrings.t("Retry step"), false, null)
                                             }.onFailure {
-                                                onError(it.message)
+                                                onError(it.words())
                                             }
                                             onBusyChange(false)
                                         }

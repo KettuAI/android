@@ -17,6 +17,9 @@ interface ProjectOrderItem {
     val createdAt: Double
     val updatedAt: Double
     val pinnedAt: Double?
+
+    /** Another id a hand-made order may name it by, such as the session a task was started from. */
+    val orderAliasId: String? get() = null
 }
 
 /** One section of a project page: pinned rows, a date bucket, or all unpinned rows. */
@@ -145,11 +148,12 @@ object ProjectSessionOrder {
         SessionSort.CUSTOM -> {
             val rank = HashMap<String, Int>()
             order?.forEachIndexed { index, id -> rank.putIfAbsent(id, index) }
+            fun rankOf(item: T): Int? = rank[item.itemId] ?: item.orderAliasId?.let { rank[it] }
             items.sortedWith { a, b ->
-                val x = rank[a.itemId]
-                val y = rank[b.itemId]
+                val x = rankOf(a)
+                val y = rankOf(b)
                 when {
-                    x != null && y != null -> x.compareTo(y)
+                    x != null && y != null -> if (x != y) x.compareTo(y) else a.itemId.compareTo(b.itemId)
                     x != null && y == null -> if (unlisted == Unlisted.BOTTOM) -1 else 1
                     x == null && y != null -> if (unlisted == Unlisted.TOP) -1 else 1
                     else -> if (unlisted == Unlisted.TOP) compareNewest(a, b) else comparePinOrder(a, b)

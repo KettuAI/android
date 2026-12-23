@@ -59,12 +59,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.Dialog
 import sh.kettu.kit.model.SwarmLaneAgent
 import sh.kettu.kit.model.SwarmLaneTask
 import sh.kettu.kit.model.SwarmLaneTaskStatus

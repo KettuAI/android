@@ -5,24 +5,31 @@ import org.junit.jupiter.api.Test
 
 class HomeDisplayOrderTest {
 
+    private val items = listOf(
+        HomeSortableProject(id = "u1", isNoProject = false, name = "Unpinned A", updatedAt = 10.0),
+        HomeSortableProject(id = "p1", isNoProject = false, name = "Pinned B", updatedAt = 20.0, isPinned = true),
+        HomeSortableProject(id = "none", isNoProject = true, name = "", updatedAt = 5.0),
+        HomeSortableProject(id = "u2", isNoProject = false, name = "Unpinned C", updatedAt = 30.0),
+        HomeSortableProject(id = "p2", isNoProject = false, name = "Pinned A", updatedAt = 15.0, isPinned = true),
+    )
+
+    private fun order(sort: HomeProjectSort, noProjectFirst: Boolean = true) =
+        HomeProjectSorter.sortProjects(items, sort, keepNoProjectFirstInCustom = noProjectFirst) { it }.map { it.id }
+
     @Test
-    fun `custom sort keeps No project first, pinned among pinned, and unpinned after`() {
-        val items = listOf(
-            HomeSortableProject(id = "u1", isNoProject = false, name = "Unpinned A", updatedAt = 10.0, isPinned = false),
-            HomeSortableProject(id = "p1", isNoProject = false, name = "Pinned B", updatedAt = 20.0, isPinned = true),
-            HomeSortableProject(id = "none", isNoProject = true, name = "", updatedAt = 5.0, isPinned = false),
-            HomeSortableProject(id = "u2", isNoProject = false, name = "Unpinned C", updatedAt = 30.0, isPinned = false),
-            HomeSortableProject(id = "p2", isNoProject = false, name = "Pinned A", updatedAt = 15.0, isPinned = true),
-        )
+    fun `custom keeps the order given, with No project first when asked`() {
+        assertEquals(listOf("none", "u1", "p1", "u2", "p2"), order(HomeProjectSort.CUSTOM))
+        assertEquals(listOf("u1", "p1", "none", "u2", "p2"), order(HomeProjectSort.CUSTOM, noProjectFirst = false))
+    }
 
-        val custom = HomeProjectSorter.sortProjects(items, HomeProjectSort.CUSTOM, keepNoProjectFirstInCustom = true) { it }
-        assertEquals(listOf("none", "p1", "p2", "u1", "u2"), custom.map { it.id })
+    @Test
+    fun `recent goes by activity alone, whatever is pinned`() {
+        assertEquals(listOf("u2", "p1", "p2", "u1", "none"), order(HomeProjectSort.RECENT))
+    }
 
-        val recent = HomeProjectSorter.sortProjects(items, HomeProjectSort.RECENT, keepNoProjectFirstInCustom = true) { it }
-        assertEquals(listOf("none", "p1", "p2", "u2", "u1"), recent.map { it.id })
-
-        val byName = HomeProjectSorter.sortProjects(items, HomeProjectSort.NAME, keepNoProjectFirstInCustom = true) { it }
-        assertEquals(listOf("none", "p2", "p1", "u1", "u2"), byName.map { it.id })
+    @Test
+    fun `name goes by name and does not look at pins`() {
+        assertEquals(listOf("p2", "p1", "u1", "u2"), order(HomeProjectSort.NAME) - "none")
     }
 
     @Test

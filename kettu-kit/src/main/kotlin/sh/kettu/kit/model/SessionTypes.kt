@@ -1160,6 +1160,18 @@ data class SessionSummary(
     /** True when this session belongs to a Bot and must stay hidden from normal active project lists (D9). */
     val isHiddenFromNormalProjectList: Boolean
         get() = isBotMain || (isBotWork && archivedAt == null)
+
+    /**
+     * True when this session appears under a registered project: an ordinary user session, or a Bot
+     * work session put in its project. A session that does not say where it shows follows its Bot,
+     * which is in [shownBotIds] when it shows its work.
+     */
+    fun isProjectListed(shownBotIds: Set<String> = emptySet()): Boolean {
+        if (origin == SessionOrigin.USER) return true
+        val ref = bot ?: return false
+        if (origin != SessionOrigin.BOT_WORK || scratch) return false
+        return ref.visibility?.let { it == BotWorkVisibility.PROJECT } ?: (ref.botId in shownBotIds)
+    }
 }
 
 /** 优先使用列表摘要中的标题（包含用户重命名），尚未入列表前使用会话视图标题。 */

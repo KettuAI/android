@@ -39,6 +39,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -339,7 +340,7 @@ internal fun MemoryDegradedLayerCard(
                                     onSwitchedToBuiltin()
                                 }
                                 .onFailure { err ->
-                                    actionError = err.message ?: KettuStrings.t("Memory operation failed")
+                                    actionError = err.words() ?: KettuStrings.t("Memory operation failed")
                                 }
                             busy = false
                         }

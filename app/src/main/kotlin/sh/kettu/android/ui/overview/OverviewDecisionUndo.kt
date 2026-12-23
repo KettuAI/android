@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.AgentInboxStore
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.kit.model.AgentInboxItem
 import sh.kettu.kit.model.UserContent
 import java.util.concurrent.atomic.AtomicBoolean
@@ -127,7 +128,7 @@ internal suspend fun sendOverviewUndoHoldOff(
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
-        onShowFeedback(t.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Undo failed"))
+        onShowFeedback(t.words() ?: KettuStrings.t("Undo failed"))
         Result.failure(t)
     }
 }
@@ -154,7 +155,7 @@ internal suspend fun undoOverviewInboxDecision(
     result.onSuccess {
         onShowFeedback(KettuStrings.t("Reopened in Needs review"))
     }.onFailure { err ->
-        onShowFeedback(err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Undo failed"))
+        onShowFeedback(err.words() ?: KettuStrings.t("Undo failed"))
     }
     return result
 }
@@ -196,9 +197,9 @@ internal fun launchOverviewInboxDecision(
             )
         }
     }.onFailure { err ->
-        val message = err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Action failed")
+        val message = err.words() ?: KettuStrings.t("Action failed")
         if (stillActive) {
-            onInlineError(err.message ?: message)
+            onInlineError(err.words() ?: message)
         } else {
             onShowToast(message, null, null)
         }

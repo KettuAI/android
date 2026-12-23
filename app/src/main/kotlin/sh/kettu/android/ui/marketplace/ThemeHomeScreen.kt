@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
@@ -48,6 +47,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -57,6 +57,7 @@ import sh.kettu.android.theme.ThemePreviewColors
 import sh.kettu.android.theme.ThemeStore
 import sh.kettu.android.theme.rememberThemeStore
 import sh.kettu.android.theme.toComposeColor
+import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
@@ -167,7 +168,7 @@ fun ThemeHomeScreen(
                     app.showToast(KettuStrings.t("Up to date"))
                 }
             }.onFailure { err ->
-                error = err.message ?: KettuStrings.t("Couldn't check for updates")
+                error = err.words() ?: KettuStrings.t("Couldn't check for updates")
             }
             checkingUpdate = false
         }
@@ -199,7 +200,7 @@ fun ThemeHomeScreen(
                         ?: KettuStrings.t("Couldn't update theme")
                 }
             }.onFailure { err ->
-                error = err.message ?: KettuStrings.t("Couldn't update theme")
+                error = err.words() ?: KettuStrings.t("Couldn't update theme")
             }
             updating = false
         }
@@ -529,7 +530,7 @@ fun ThemeHomeScreen(
                         app.showToast(KettuStrings.tf("Removed \"%@\"", installed.theme.name))
                         onBack()
                     }.onFailure { err ->
-                        error = err.message ?: KettuStrings.t("Couldn't remove theme")
+                        error = err.words() ?: KettuStrings.t("Couldn't remove theme")
                     }
                 }
             },

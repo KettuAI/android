@@ -30,6 +30,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.svgNeedsLightPaper
 import sh.kettu.kit.client.readFile
@@ -223,7 +224,7 @@ internal fun FilePreviewWebView(
                 }
             } catch (e: Throwable) {
                 creationFailed = true
-                val reason = e.message?.takeIf { it.isNotBlank() }
+                val reason = e.words()
                     ?: KettuStrings.t("WebView is unavailable on this device.")
                 mainHandler.post { currentOnRenderFailed(reason) }
                 View(ctx)

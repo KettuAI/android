@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -211,7 +212,7 @@ object ApkInstaller {
         } catch (err: Throwable) {
             Result.failure(
                 IllegalStateException(
-                    err.message ?: KettuStrings.t("Unable to open install permission settings on this device."),
+                    err.words() ?: KettuStrings.t("Unable to open install permission settings on this device."),
                     err,
                 ),
             )
@@ -305,7 +306,7 @@ object ApkInstaller {
         } catch (err: Throwable) {
             ApkLaunchResult.Failure(
                 reason = ApkInstallFailureReason.LAUNCH_REJECTED,
-                message = err.message ?: failureMessage(ApkInstallFailureReason.LAUNCH_REJECTED),
+                message = err.words() ?: failureMessage(ApkInstallFailureReason.LAUNCH_REJECTED),
                 cause = err,
             )
         }

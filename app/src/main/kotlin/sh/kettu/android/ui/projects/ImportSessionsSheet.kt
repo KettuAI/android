@@ -28,24 +28,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -57,6 +56,11 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.home.formatRelativeClock
 import sh.kettu.kit.client.importSession
 import sh.kettu.kit.client.importableSessions
@@ -85,27 +89,27 @@ fun ImportSessionsSheet(
     onImported: (Int) -> Unit = {},
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val hostState by host.state.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val agents = remember(hostState.agents) {
         hostState.agents.menuAgents().filter { it.capabilities?.listSessions == true }
     }
-    val lists = remember { mutableStateMapOf<String, ImportAgentListState>() }
-    var chosenAgentId by remember { mutableStateOf<String?>(null) }
-    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var running by remember { mutableStateOf(false) }
-    var failedByKey by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val lists = rememberKept("lists") { mutableStateMapOf<String, ImportAgentListState>() }
+    var chosenAgentId by rememberKeptState<String?>("agent") { null }
+    var selectedKeys by rememberKeptState("picked") { emptySet<String>() }
+    var running by rememberKeptOpen("running")
+    var failedByKey by rememberKeptLive("failed") { emptyMap<String, String>() }
 
     fun itemKey(agentId: String, acpSessionId: String): String = "$agentId\n$acpSessionId"
 
     LaunchedEffect(agents.map { it.id }, project.path) {
-        agents.forEach { a ->
-            if (!lists.containsKey(a.id)) lists[a.id] = ImportAgentListState(loading = true)
-        }
+        // Asked again, as after unfolding, it leaves the lists already read alone, older pages included.
+        val unread = agents.filter { lists[it.id]?.sessions.isNullOrEmpty() }
+        unread.forEach { lists[it.id] = ImportAgentListState(loading = true) }
         coroutineScope {
-            agents.map { agent ->
+            unread.map { agent ->
                 async {
                     runCatching { host.client.importableSessions(agent.id, project.path) }
                         .onSuccess { page ->
@@ -117,9 +121,11 @@ fun ImportSessionsSheet(
                             )
                         }
                         .onFailure { err ->
+                            // The layout that asked is gone; the next one asks again.
+                            if (err is CancellationException) throw err
                             lists[agent.id] = ImportAgentListState(
                                 loading = false,
-                                error = err.message ?: KettuStrings.t("Could not read sessions"),
+                                error = host.words(err) ?: KettuStrings.t("Could not read sessions"),
                             )
                         }
                 }
@@ -540,7 +546,7 @@ fun ImportSessionsSheet(
                                     importedCount++
                                     selectedKeys = selectedKeys - key
                                 }.onFailure { err ->
-                                    errors[key] = err.message ?: KettuStrings.t("Import failed")
+                                    errors[key] = host.words(err) ?: KettuStrings.t("Import failed")
                                 }
                             }
                             failedByKey = errors

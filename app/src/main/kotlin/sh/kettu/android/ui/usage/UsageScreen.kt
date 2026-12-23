@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.usage
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -4570,7 +4571,7 @@ private fun ResetCreditsSheet(
                                     }
                                 }.onFailure { err ->
                                     haptics.reject()
-                                    feedback = err.message ?: trU(isZh, "Request failed", "请求失败")
+                                    feedback = err.words() ?: trU(isZh, "Request failed", "请求失败")
                                 }
                             } finally {
                                 spending = false

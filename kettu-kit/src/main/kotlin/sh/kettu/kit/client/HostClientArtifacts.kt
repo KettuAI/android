@@ -161,7 +161,7 @@ suspend fun HostClient.printArtifactPdf(id: String, version: Int): ByteArray {
         },
     )
     return raw.bytesVal()
-        ?: throw HostRpcException("internal", "主机对 artifacts.printPdf 返回了无效数据")
+        ?: throw HostRpcException.unreadable("主机对 artifacts.printPdf 返回了无效数据")
 }
 
 suspend fun HostClient.exportArtifact(id: String, version: Int, format: String): ArtifactExportFiles {
@@ -172,7 +172,7 @@ suspend fun HostClient.exportArtifact(id: String, version: Int, format: String):
             put("version", version)
             put("format", format)
         },
-    ) as? JsonObject ?: throw HostRpcException("internal", "主机对 artifacts.export 返回了无效响应")
+    ) as? JsonObject ?: throw HostRpcException.unreadable("主机对 artifacts.export 返回了无效响应")
     val filesArr = result["files"] as? JsonArray ?: JsonArray(emptyList())
     val files = filesArr.mapNotNull { el ->
         val obj = el as? JsonObject ?: return@mapNotNull null

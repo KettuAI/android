@@ -1,4 +1,12 @@
 package sh.kettu.android.ui.hosts
+import sh.kettu.android.ui.common.PlainTextField
+import sh.kettu.android.ui.common.clearsField
+import sh.kettu.android.ui.common.keepsClosingTap
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -26,7 +34,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -38,12 +45,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -93,7 +101,6 @@ import sh.kettu.android.ui.home.formatRelativeClock
 import sh.kettu.android.ui.projects.formatYearMonthHeader
 import sh.kettu.android.ui.session.SessionBackButton
 import sh.kettu.kit.model.ArchivedDateBucket
-import sh.kettu.kit.model.ArchivedDateGroup
 import sh.kettu.kit.model.ArchivedProjectFilter
 import sh.kettu.kit.model.ArchivedSessionsModel
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
@@ -122,14 +129,14 @@ fun ArchivedSessionsRedesignScreen(
     val colors = Palette.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val dustCoordinator = LocalDustCoordinator.current
 
     val hostState by host.state.collectAsState()
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val allArchived = hostState.archivedSessions
 
-    var projectFilter by remember(host.id, initialProjectPath, initialNoProject) {
+    var projectFilter by rememberKept("project-filter") {
         mutableStateOf<ArchivedProjectFilter>(
             when {
                 initialNoProject -> ArchivedProjectFilter.NoProject
@@ -138,15 +145,16 @@ fun ArchivedSessionsRedesignScreen(
             },
         )
     }
-    var agentFilter by remember(host.id) { mutableStateOf<String?>(null) }
-    var query by remember(host.id) { mutableStateOf("") }
-    var selecting by remember(host.id) { mutableStateOf(false) }
-    var selectedIds by remember(host.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var deletingOne by remember { mutableStateOf<SessionSummary?>(null) }
-    var confirmingBatchDelete by remember { mutableStateOf(false) }
+    var agentFilter by rememberKeptState<String?>("agent-filter") { null }
+    var query by rememberKeptState("query") { "" }
+    val typing = remember { FocusRequester() }
+    var selecting by rememberKeptState("selecting:${host.id}") { false }
+    var selectedIds by rememberKeptState("selected:${host.id}") { emptySet<String>() }
+    var deletingOne by rememberKeptLive<SessionSummary?>("delete") { null }
+    var confirmingBatchDelete by rememberKeptOpen("delete-selected")
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
-    var projectMenuOpen by remember { mutableStateOf(false) }
-    var agentMenuOpen by remember { mutableStateOf(false) }
+    var projectMenuOpen by rememberKeptOpen("project-menu")
+    var agentMenuOpen by rememberKeptOpen("agent-menu")
 
     val searchWords = remember(query) { ArchivedSessionsModel.queryWords(query) }
     val shown = remember(allArchived, projectFilter, agentFilter, query, hostState.projects, hostState.agents) {
@@ -183,8 +191,8 @@ fun ArchivedSessionsRedesignScreen(
     val activeSelectedIds = remember(selectedIds, visibleIds) { selectedIds.intersect(visibleIds) }
     val hasActiveFilter = projectFilter != ArchivedProjectFilter.All || agentFilter != null || searchWords.isNotEmpty()
 
-    LaunchedEffect(allArchived.isEmpty()) {
-        if (allArchived.isEmpty() && selecting) {
+    LaunchedEffect(online, allArchived.isEmpty()) {
+        if (online && allArchived.isEmpty() && selecting) {
             selecting = false
             selectedIds = emptySet()
         }
@@ -366,13 +374,14 @@ fun ArchivedSessionsRedesignScreen(
                                     maxLines = 1,
                                 )
                             }
-                            BasicTextField(
+                            PlainTextField(
+                                name = "search",
                                 value = query,
                                 onValueChange = { query = it },
                                 singleLine = true,
                                 textStyle = KettuType.facts.copy(color = colors.ink),
                                 cursorBrush = SolidColor(colors.control),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().focusRequester(typing),
                             )
                         }
                         if (query.isNotEmpty()) {
@@ -381,7 +390,7 @@ fun ArchivedSessionsRedesignScreen(
                                     .size(20.dp)
                                     .clip(CircleShape)
                                     .background(colors.subtle)
-                                    .clickable { query = "" },
+                                    .clearsField(typing) { query = "" },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 KettuIconView(icon = KettuIcon.Close, size = 11.dp, tint = colors.ink3)
@@ -587,7 +596,8 @@ fun ArchivedSessionsRedesignScreen(
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .keepsClosingTap(),
                     contentPadding = PaddingValues(bottom = if (selecting) 104.dp else 28.dp),
                 ) {
                     val uniqueGroups = LazyListKeyUtils.deduplicateAcrossSections(
@@ -874,7 +884,7 @@ private fun ArchivedSessionRowItem(
     onStartSelect: () -> Unit,
 ) {
     val colors = Palette.colors
-    var menuOpen by remember(summary.id) { mutableStateOf(false) }
+    var menuOpen by rememberKeptOpen("menu:${summary.id}")
     val dustKey = DustKey.session(host.id, summary.id)
 
     val trailingSwipe = if (!selecting && online) {

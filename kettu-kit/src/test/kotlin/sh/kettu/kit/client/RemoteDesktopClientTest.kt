@@ -64,6 +64,27 @@ class RemoteDesktopClientTest {
     }
 
     @Test
+    fun `remote control is offered only while the host allows it`() {
+        fun status(installed: Boolean = true, enabled: Boolean = true, permissionsReady: Boolean = true) =
+            RemoteDesktopHostStatus.fromJson(
+                buildJsonObject {
+                    put("supported", true)
+                    put("installed", installed)
+                    put("enabled", enabled)
+                    put("permissionsReady", permissionsReady)
+                },
+            )
+        assertTrue(status().isOffered)
+        assertFalse(status(enabled = false).isOffered)
+        assertFalse(status(installed = false).isOffered)
+        // The system there still has to allow it: offered, and not ready.
+        val waiting = status(permissionsReady = false)
+        assertTrue(waiting.isOffered)
+        assertFalse(waiting.isReady)
+        assertFalse(RemoteDesktopHostStatus.fromJson(buildJsonObject {}).isOffered)
+    }
+
+    @Test
     fun `status and open serialize parameters and parse host responses accurately`() = runTest {
         val channel = FakeHostChannel()
         val client = RemoteDesktopClient(channel)

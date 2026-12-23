@@ -6,12 +6,23 @@ import sh.kettu.android.ui.bots.BotSettingsTab
 import sh.kettu.android.ui.bots.NewBotPrefill
 import sh.kettu.kit.model.PermissionScope
 
-/** Top-level navigation tabs matching iOS AppSection order. */
+/** The tabs, in the bar's order. */
+@Serializable
 enum class AppSection {
-    Sessions,
-    Artifacts,
+    Home,
+    Library,
     Routines,
-    Usage,
+    Computers,
+    ;
+
+    companion object {
+        /** The tab saved under [name], which an earlier version may have called otherwise. */
+        fun saved(name: String): AppSection? = when (name) {
+            "Sessions" -> Home
+            "Artifacts" -> Library
+            else -> entries.firstOrNull { it.name == name }
+        }
+    }
 }
 
 /** 会话引用。 */

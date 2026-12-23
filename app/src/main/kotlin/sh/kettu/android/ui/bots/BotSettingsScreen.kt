@@ -1,4 +1,10 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.KeptPart
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -158,10 +164,10 @@ fun BotSettingsScreen(
     var spaceSummary by remember(host.id, botId) { mutableStateOf<BotSpaceList?>(null) }
     var botRoutines by remember(host.id, botId) { mutableStateOf<List<Routine>>(emptyList()) }
 
-    var avatarPickerOpen by remember { mutableStateOf(false) }
+    var avatarPickerOpen by rememberKeptOpen("avatar-picker")
     var identitySheetOpen by remember { mutableStateOf(false) }
     var roleEditorOpen by remember { mutableStateOf(false) }
-    var addResourceOpen by remember { mutableStateOf(false) }
+    var addResourceOpen by rememberKeptOpen("add-resource")
     var pendingFullConfirm by remember { mutableStateOf<BotGrant?>(null) }
     var newWebhookOpen by remember { mutableStateOf(false) }
     var secretResult by remember { mutableStateOf<BotWebhookSecretResult?>(null) }
@@ -190,7 +196,7 @@ fun BotSettingsScreen(
             }.onSuccess {
                 app.showToast(KettuStrings.t("Backup exported"))
             }.onFailure { err ->
-                app.showToast(err.message ?: KettuStrings.t("Couldn't save it"))
+                app.showToast(err.words() ?: KettuStrings.t("Couldn't save it"))
             }
             exporting = false
         }
@@ -325,7 +331,7 @@ fun BotSettingsScreen(
             scope.launch {
                 host.updateBot(bot.id, changes)
                     .onSuccess { if (successToast != null) app.showToast(successToast) }
-                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Save failed")) }
+                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Save failed")) }
             }
         }
 
@@ -646,7 +652,7 @@ fun BotSettingsScreen(
                                         }
                                         .onFailure { err ->
                                             exporting = false
-                                            app.showToast(err.message ?: KettuStrings.t("Export failed"))
+                                            app.showToast(err.words() ?: KettuStrings.t("Export failed"))
                                         }
                                 }
                             }
@@ -698,7 +704,8 @@ fun BotSettingsScreen(
         }
 
         // Sheets & confirmation dialogs
-        if (avatarPickerOpen) {
+        KeptPart("avatar", open = avatarPickerOpen) {
+            if (!avatarPickerOpen) return@KeptPart
             BotAvatarPickerSheet(
                 initialAvatar = bot.avatar,
                 botName = bot.name,
@@ -739,7 +746,8 @@ fun BotSettingsScreen(
             )
         }
 
-        if (addResourceOpen) {
+        KeptPart("resource", open = addResourceOpen) {
+            if (!addResourceOpen) return@KeptPart
             val grants = bot.effectiveGrants
             BotAddResourceSheet(
                 host = host,
@@ -854,7 +862,7 @@ fun BotSettingsScreen(
                                     }
                                     .onFailure { err ->
                                         movingHome = false
-                                        app.showToast(err.message ?: KettuStrings.t("Move failed"))
+                                        app.showToast(err.words() ?: KettuStrings.t("Move failed"))
                                     }
                             }
                         },
@@ -889,7 +897,7 @@ fun BotSettingsScreen(
                             scope.launch {
                                 host.resetBotMain(bot.id)
                                     .onSuccess { app.showToast(KettuStrings.t("Conversation reset")) }
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Reset failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Reset failed")) }
                             }
                         },
                     ) {
@@ -2441,7 +2449,7 @@ fun BotAddResourceSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val hostState by host.state.collectAsState()
     val targets = hostState.botTargets
     val sshServers: List<ManagedSshServer> = hostState.sshServers
@@ -2451,13 +2459,13 @@ fun BotAddResourceSheet(
         host.refreshSshServers()
     }
 
-    var kind by remember { mutableStateOf(ResourcePickerKind.Project) }
-    var level by remember { mutableStateOf(BotGrantLevel.COMMANDS) }
-    var sshLevel by remember { mutableStateOf(BotSshGrantLevel.READ) }
-    var folderHostId by remember(targets) { mutableStateOf<String?>(null) }
-    var folderPath by remember { mutableStateOf("") }
-    var checkingFolder by remember { mutableStateOf(false) }
-    var folderError by remember { mutableStateOf<String?>(null) }
+    var kind by rememberKeptLive("kind") { ResourcePickerKind.Project }
+    var level by rememberKeptState("level") { BotGrantLevel.COMMANDS }
+    var sshLevel by rememberKeptLive("ssh-level") { BotSshGrantLevel.READ }
+    var folderHostId by rememberKeptState<String?>("folder-computer") { null }
+    var folderPath by rememberKeptState("folder") { "" }
+    var checkingFolder by rememberKeptOpen("checking")
+    var folderError by rememberKeptLive<String?>("failed") { null }
 
     val existingIds = remember(existingGrants) { existingGrants.map { it.id }.toSet() }
 
@@ -2646,7 +2654,7 @@ fun BotAddResourceSheet(
                                     }
                                     .onFailure { err ->
                                         checkingFolder = false
-                                        folderError = err.message ?: KettuStrings.t("Check failed")
+                                        folderError = err.words() ?: KettuStrings.t("Check failed")
                                     }
                             }
                         },

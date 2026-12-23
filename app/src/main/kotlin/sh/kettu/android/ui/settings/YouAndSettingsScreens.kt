@@ -1,16 +1,14 @@
 package sh.kettu.android.ui.settings
+import sh.kettu.android.app.words
+import sh.kettu.android.system.openAppNotificationSettings
+import sh.kettu.android.system.rememberNotificationAccess
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
-import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,13 +17,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -52,7 +46,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -83,7 +76,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -99,12 +91,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.BuildConfig
-import sh.kettu.android.R
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -177,21 +167,17 @@ import sh.kettu.kit.account.SignedInAccount
 import sh.kettu.kit.account.SignedOutReason
 import sh.kettu.kit.client.routines
 import sh.kettu.kit.model.HostPlanSnapshot
-import sh.kettu.kit.model.InstalledTheme
-import sh.kettu.kit.model.KettuThemeConstants
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.pickFullestPlanLimit as pickKitFullestPlanLimit
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.OwnRelay
-import sh.kettu.kit.remote.OwnRelayStatus
 import sh.kettu.kit.remote.Relay
 import sh.kettu.kit.remote.RelayGroup
 import sh.kettu.kit.remote.RelayHostSnapshot
 import sh.kettu.kit.remote.RelayPreference
 import sh.kettu.kit.remote.RelayRegionService
-import sh.kettu.kit.remote.RelayRegions
 import sh.kettu.kit.remote.RelayUse
 import java.text.DateFormat
 import java.text.DecimalFormat
@@ -199,7 +185,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -289,21 +274,6 @@ internal fun openExternalUrl(context: Context, url: String) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-    }
-}
-
-/** Opens Android's per-app notification settings screen. */
-internal fun openAppNotificationSettings(context: Context) {
-    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    runCatching { context.startActivity(intent) }.onFailure {
-        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(fallback) }
     }
 }
 
@@ -1532,12 +1502,12 @@ fun YouScreen(
                 val connFooter = if (signedInAccount == null) {
                     if (relayUse.hasOwnRelay) {
                         KettuStrings.tf(
-                            "Without an account this %@ uses your computers' own relays or your own network, and gets no notifications.",
+                            "Without an account this %@ uses your computers' own relays or your own network.",
                             deviceWord,
                         )
                     } else {
                         KettuStrings.tf(
-                            "Without an account this %@ reaches your computers on your own network or VPN only, and gets no notifications.",
+                            "Without an account this %@ reaches your computers on your own network or VPN only.",
                             deviceWord,
                         )
                     }
@@ -1846,11 +1816,7 @@ private fun YouSignInPromptCard(
                     }
                 }
                 Text(
-                    text = if (KettuStrings.isChinese()) {
-                        "在任何网络下都能连回你的电脑，并在智能体等你时收到通知。"
-                    } else {
-                        "Reach your computers from any network, and hear from them when an agent needs you."
-                    },
+                    text = KettuStrings.t("Reach your computers from any network."),
                     style = KettuType.facts.copy(fontSize = 13.5.sp),
                     color = colors.ink3,
                 )
@@ -2293,7 +2259,7 @@ private fun AccountSettingsSubScreen(
             }.onSuccess { list ->
                 clients = list
             }.onFailure { err ->
-                loadError = err.message ?: KettuStrings.t("Couldn't load the devices.")
+                loadError = err.words() ?: KettuStrings.t("Couldn't load the devices.")
             }
             loadingClients = false
         }
@@ -2615,7 +2581,7 @@ private fun AccountSettingsSubScreen(
                                     if (KettuStrings.isChinese()) "已下线 ${target.name}" else "Signed out ${target.name}",
                                 )
                             }.onFailure { err ->
-                                actionError = err.message ?: KettuStrings.t("Couldn't sign out the device")
+                                actionError = err.words() ?: KettuStrings.t("Couldn't sign out the device")
                             }
                             signingOutClientId = null
                         }
@@ -3719,7 +3685,8 @@ private fun NotificationsSettingsSubScreen(
     val colors = Palette.colors
     val hostPairs = ui.hosts.map { it to it.state.collectAsState().value }
 
-    var systemGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
+    val access = rememberNotificationAccess(app)
+    val systemGranted = access.granted
     var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
     val supportsPromoted = remember { app.notifications.supportsPromotedLiveUpdates() }
     val oemEnv = remember { app.notifications.oemLiveEnvironment() }
@@ -3730,29 +3697,14 @@ private fun NotificationsSettingsSubScreen(
     // 锁屏隐私开关：开启表示隐藏敏感会话与命令内容（对应 showLockScreenDetails == false）
     var hideLockScreenContent by remember { mutableStateOf(!app.notifications.showLockScreenDetails) }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        systemGranted = granted || app.notifications.hasPermission()
-        promotedGranted = app.notifications.canPostPromotedNotifications()
-        if (systemGranted) {
-            app.notifications.ensureChannels()
-            app.syncWidgetsAndLiveNotifications()
-        }
-    }
-
-    // Re-sync system notification & API 36+ promoted live update permissions when returning from Android settings.
+    // Re-sync API 36+ promoted live update permission when returning from Android settings.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val nextSystem = app.notifications.hasPermission()
                 val nextPromoted = app.notifications.canPostPromotedNotifications()
-                val changed = nextSystem != systemGranted || nextPromoted != promotedGranted
-                systemGranted = nextSystem
-                promotedGranted = nextPromoted
-                if (changed) {
-                    if (nextSystem) app.notifications.ensureChannels()
+                if (nextPromoted != promotedGranted) {
+                    promotedGranted = nextPromoted
                     app.syncWidgetsAndLiveNotifications()
                 }
             }
@@ -3800,9 +3752,9 @@ private fun NotificationsSettingsSubScreen(
                                         )
                                         Text(
                                             text = if (KettuStrings.isChinese()) {
-                                                "系统当前未授予通知权限，电脑无法在智能体等待你批准或完成任务时提醒这台设备。"
+                                                "系统没有允许 Kettu 发通知，智能体等你处理或完成任务时没法提醒你。"
                                             } else {
-                                                "Your computers can't alert this device when an agent needs your approval. Allow notifications in Android settings."
+                                                "Kettu can't tell you when an agent waits for you or finishes. Allow notifications in Android settings."
                                             },
                                             style = KettuType.facts,
                                             color = colors.ink2,
@@ -3815,7 +3767,7 @@ private fun NotificationsSettingsSubScreen(
                                         KettuButton(
                                             text = if (KettuStrings.isChinese()) "请求通知权限" else "Allow notifications",
                                             compact = true,
-                                            onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                            onClick = access::ask,
                                         )
                                     }
                                     KettuButton(
@@ -3854,18 +3806,9 @@ private fun NotificationsSettingsSubScreen(
 
             // 2. 总开关与系统通知渠道入口
             item(key = "notif_master") {
-                val localFooter = if (ui.localMode) {
-                    if (KettuStrings.isChinese()) {
-                        "当前处于本地模式，电脑无法通过 Kettu 推送服务发送通知；在「你 › 账号」登录即可开启远程推送。"
-                    } else {
-                        "In Local mode, your computers can't send push notifications. Sign in under You › Account to receive them."
-                    }
-                } else {
-                    null
-                }
                 SettingsGroupSection(
                     header = if (KettuStrings.isChinese()) "通知总控" else "General",
-                    footer = localFooter,
+                    footer = KettuStrings.t("Kettu notifies you while it’s open or keeping its connection, with or without an account."),
                 ) {
                     SettingsToggleRow(
                         title = if (KettuStrings.isChinese()) "允许 Kettu 通知" else "Allow notifications",
@@ -3873,13 +3816,7 @@ private fun NotificationsSettingsSubScreen(
                         icon = KettuIcon.Bell,
                         checked = masterEnabled && systemGranted,
                         onCheckedChange = { wantOn ->
-                            if (wantOn && !systemGranted) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    openAppNotificationSettings(activity)
-                                }
-                            }
+                            if (wantOn && !systemGranted) access.ask()
                             masterEnabled = wantOn
                             app.notifications.enabled = wantOn
                             if (wantOn) {
@@ -4492,31 +4429,7 @@ private fun AppearanceSettingsSubScreen(
                 }
             }
 
-            // 3. 底部导航栏标签开关（默认纯图标，对齐 iOS）
-            item(key = "tab_bar_labels") {
-                SettingsGroupSection(
-                    header = if (KettuStrings.isChinese()) "导航栏" else "Navigation",
-                    footer = if (KettuStrings.isChinese()) {
-                        "默认仅显示图标，与 iOS 保持一致；开启后在图标下方显示文字名称。"
-                    } else {
-                        "Icons only by default to match iOS. Turn on to show text labels below tab icons."
-                    },
-                ) {
-                    SettingsItemRow(
-                        title = if (KettuStrings.isChinese()) "底部导航栏显示文字" else "Show tab bar labels",
-                        icon = KettuIcon.Layers,
-                        trailing = {
-                            KettuSwitch(
-                                checked = ui.showTabBarLabels,
-                                onCheckedChange = { app.setShowTabBarLabels(it) },
-                            )
-                        },
-                        onClick = { app.setShowTabBarLabels(!ui.showTabBarLabels) },
-                    )
-                }
-            }
-
-            // 4. 快捷入口：App Icon & Language
+            // 3. 快捷入口：App Icon & Language
             item(key = "app_shortcuts") {
                 SettingsGroupSection {
                     SettingsItemRow(
@@ -5095,9 +5008,9 @@ private fun SecuritySettingsSubScreen(
                     SettingsToggleRow(
                         title = if (KettuStrings.isChinese()) "后台任务视图防截屏保护" else "Hide content in recent apps",
                         subtitle = if (KettuStrings.isChinese()) {
-                            "开启应用锁时切后台自动模糊；启用此项还将阻止系统在多任务预览与截屏中记录画面"
+                            "开启应用锁后，最近任务里就看不到内容；启用此项后，不开应用锁也看不到，并且不能截屏"
                         } else {
-                            "App lock blurs when backgrounded; turning this on also blocks system screenshots and recent-apps previews"
+                            "App lock already keeps Kettu out of recent apps. This does so without the lock, and blocks screenshots too."
                         },
                         icon = KettuIcon.EyeOff,
                         checked = secureRecents,

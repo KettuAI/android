@@ -124,7 +124,7 @@ class FleetUpdateController internal constructor(
                             val result = host.checkForUpdate()
                             result.exceptionOrNull()?.let { err ->
                                 _state.update { cur ->
-                                    cur.copy(localErrors = cur.localErrors + (host.id to (err.message ?: KettuStrings.t("Update check failed"))))
+                                    cur.copy(localErrors = cur.localErrors + (host.id to (err.words() ?: KettuStrings.t("Update check failed"))))
                                 }
                             }
                         }
@@ -254,7 +254,7 @@ class FleetUpdateController internal constructor(
 
         result.onFailure { err ->
             _state.update { cur ->
-                cur.copy(localErrors = cur.localErrors + (host.id to (err.message ?: KettuStrings.t("Update failed"))))
+                cur.copy(localErrors = cur.localErrors + (host.id to (err.words() ?: KettuStrings.t("Update failed"))))
             }
         }
 
@@ -284,7 +284,7 @@ class FleetUpdateController internal constructor(
                 host.confirmUpdate(requestId, action).onFailure { err ->
                     if (action != UpdateConfirmationAction.CANCEL) {
                         _state.update { cur ->
-                            cur.copy(localErrors = cur.localErrors + (host.id to (err.message ?: KettuStrings.t("Confirmation failed"))))
+                            cur.copy(localErrors = cur.localErrors + (host.id to (err.words() ?: KettuStrings.t("Confirmation failed"))))
                         }
                     }
                 }
@@ -305,7 +305,7 @@ class FleetUpdateController internal constructor(
                 val result = host.restartToUpdate()
                 result.onFailure { err ->
                     _state.update { cur ->
-                        cur.copy(localErrors = cur.localErrors + (host.id to (err.message ?: KettuStrings.t("Restart failed"))))
+                        cur.copy(localErrors = cur.localErrors + (host.id to (err.words() ?: KettuStrings.t("Restart failed"))))
                     }
                 }
                 if (result.isSuccess) {

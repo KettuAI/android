@@ -10,19 +10,23 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,18 +36,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
-import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 
 /** 列表行侧滑后露出的单个操作按钮定义。 */
@@ -52,9 +56,11 @@ data class SwipeRowAction(
     val icon: KettuIcon,
     val label: String,
     val backgroundColor: Color,
-    val contentColor: Color = Color.White,
     val onClick: () -> Unit,
 )
+
+/** How much of the row's width a full swipe takes. */
+private const val FULL_SWIPE = 0.6f
 
 private val EmptySwipeClose: () -> Unit = {}
 
@@ -77,9 +83,11 @@ fun SwipeRevealRow(
     onOpenedKeyChange: (String?) -> Unit,
     leadingActions: List<SwipeRowAction> = emptyList(),
     trailingActions: List<SwipeRowAction> = emptyList(),
-    actionWidth: Dp = 74.dp,
+    actionWidth: Dp = 60.dp,
     contentBackground: Color = Palette.colors.app,
     idleBackground: Color = contentBackground,
+    /** Pulled over most of its width and let go, the row does what its outermost button does. */
+    fullSwipe: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable (isRevealed: Boolean, close: () -> Unit) -> Unit,
 ) {
@@ -97,6 +105,9 @@ fun SwipeRevealRow(
     val leadingWidthPx = with(density) { (actionWidth * leadingActions.size).toPx() }
     val trailingWidthPx = with(density) { (actionWidth * trailingActions.size).toPx() }
     val maxOverscrollPx = with(density) { 20.dp.toPx() }
+    var rowWidth by remember { mutableIntStateOf(0) }
+    val latestLeading by rememberUpdatedState(leadingActions)
+    val latestTrailing by rememberUpdatedState(trailingActions)
 
     val offsetX = remember(itemKey) { Animatable(0f) }
     var thresholdCrossedSide by remember(itemKey) { mutableIntStateOf(0) }
@@ -122,22 +133,44 @@ fun SwipeRevealRow(
         }
     }
 
+    val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    if (!isOtherOrNoneOpened) {
+        DisposableEffect(itemKey) {
+            val row = OpenSwipe.Row(
+                bounds = { place[0]?.takeIf { it.isAttached }?.boundsInRoot() },
+                close = { if (latestOpenedKey == itemKey) latestOnOpenedKeyChange(null) },
+            )
+            OpenSwipe.opened(row)
+            onDispose { OpenSwipe.gone(row) }
+        }
+    }
+
+    // Counted here, as the offset itself is written a moment later and would lose quick moves.
+    val dragged = remember(itemKey) { mutableFloatStateOf(0f) }
     val dragState = rememberDraggableState { delta ->
-        val raw = offsetX.value + delta
+        val last = dragged.floatValue
+        val raw = last + delta
         val minBound = if (trailingWidthPx > 0f) -(trailingWidthPx + maxOverscrollPx) else 0f
         val maxBound = if (leadingWidthPx > 0f) (leadingWidthPx + maxOverscrollPx) else 0f
         // 超出按钮总宽时施加阻尼，保持原生弹性手感
-        val damped = when {
-            raw < -trailingWidthPx && trailingWidthPx > 0f -> {
-                val extra = raw + trailingWidthPx
-                -trailingWidthPx + extra * 0.25f
-            }
-            raw > leadingWidthPx && leadingWidthPx > 0f -> {
-                val extra = raw - leadingWidthPx
-                leadingWidthPx + extra * 0.25f
-            }
-            else -> raw
-        }.coerceIn(minBound, maxBound)
+        val damped = if (fullSwipe) {
+            raw.coerceIn(
+                if (trailingWidthPx > 0f) -rowWidth.toFloat() else 0f,
+                if (leadingWidthPx > 0f) rowWidth.toFloat() else 0f,
+            )
+        } else {
+            when {
+                raw < -trailingWidthPx && trailingWidthPx > 0f -> {
+                    val extra = raw + trailingWidthPx
+                    -trailingWidthPx + extra * 0.25f
+                }
+                raw > leadingWidthPx && leadingWidthPx > 0f -> {
+                    val extra = raw - leadingWidthPx
+                    leadingWidthPx + extra * 0.25f
+                }
+                else -> raw
+            }.coerceIn(minBound, maxBound)
+        }
         // Fire semantic threshold haptic once when crossing into the reveal zone.
         if (trailingWidthPx > 0f && damped <= -trailingWidthPx * 0.4f) {
             if (thresholdCrossedSide != -1) {
@@ -155,6 +188,12 @@ fun SwipeRevealRow(
         ) {
             thresholdCrossedSide = 0
         }
+        if (fullSwipe && rowWidth > 0) {
+            val far = kotlin.math.abs(damped) >= rowWidth * FULL_SWIPE
+            val was = kotlin.math.abs(last) >= rowWidth * FULL_SWIPE
+            if (far != was) haptics.threshold()
+        }
+        dragged.floatValue = damped
         scope.launch {
             offsetX.snapTo(damped)
         }
@@ -171,6 +210,8 @@ fun SwipeRevealRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .onSizeChanged { rowWidth = it.width }
+            .onPlaced { place[0] = it }
             .clipToBounds(),
     ) {
         // 左侧露出的按钮组（右滑显示）
@@ -226,6 +267,7 @@ fun SwipeRevealRow(
                     orientation = Orientation.Horizontal,
                     state = dragState,
                     onDragStarted = {
+                        dragged.floatValue = offsetX.value
                         thresholdCrossedSide = when {
                             trailingWidthPx > 0f && offsetX.value <= -trailingWidthPx * 0.4f -> -1
                             leadingWidthPx > 0f && offsetX.value >= leadingWidthPx * 0.4f -> 1
@@ -237,8 +279,10 @@ fun SwipeRevealRow(
                         }
                     },
                     onDragStopped = { velocity ->
-                        val current = offsetX.value
+                        val current = dragged.floatValue
+                        val whole = fullSwipe && rowWidth > 0 && kotlin.math.abs(current) >= rowWidth * FULL_SWIPE
                         val target = when {
+                            whole -> 0f
                             // 左滑露出右侧按钮（归档 / 删除）
                             current < 0f && trailingWidthPx > 0f -> {
                                 val openTrailing = velocity < -550f ||
@@ -261,6 +305,7 @@ fun SwipeRevealRow(
                         scope.launch {
                             offsetX.animateTo(target, animationSpec = SwipeSettleSpring)
                         }
+                        if (whole) (if (current > 0f) latestLeading.first() else latestTrailing.last()).onClick()
                     },
                 ),
         ) {
@@ -269,41 +314,25 @@ fun SwipeRevealRow(
     }
 }
 
+/** A round button in a pale wash of its color; its name is for screen readers. */
 @Composable
 private fun SwipeActionButton(
     action: SwipeRowAction,
     width: Dp,
     onClick: () -> Unit,
 ) {
+    val tint = action.backgroundColor
     Box(
         modifier = Modifier
             .width(width)
             .fillMaxHeight()
-            .background(action.backgroundColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp),
+            .clickable(role = Role.Button, onClickLabel = action.label, onClick = onClick)
+            .semantics { contentDescription = action.label },
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            KettuIconView(
-                icon = action.icon,
-                size = 18.dp,
-                tint = action.contentColor,
-            )
-            Text(
-                text = action.label,
-                style = KettuType.tag.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 13.sp,
-                ),
-                color = action.contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Box(
+            Modifier.size(42.dp).background(tint.copy(alpha = if (Palette.colors.isDark) 0.22f else 0.13f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { KettuIconView(icon = action.icon, size = 19.dp, tint = tint) }
     }
 }

@@ -29,6 +29,7 @@ const sources = [
 const androidOverlayPath = join(here, 'android-zh-Hans.json')
 const androidOverridesPath = join(here, 'android-overrides.json')
 const androidEnPath = join(here, 'android-en.json')
+const androidSkipPath = join(here, 'android-skip.json')
 
 const iosZhMap = new Map()
 const zhMap = new Map()
@@ -55,6 +56,14 @@ for (const file of sources) {
       enOverridesMap.set(key, enVal)
     }
   }
+}
+
+// Leave out iOS wording that is wrong on Android and unused there, such as promises of push.
+for (const key of JSON.parse(readFileSync(androidSkipPath, 'utf8'))) {
+  if (!zhMap.delete(key)) {
+    throw new Error(`android-skip.json key=${JSON.stringify(key)} does not exist in iOS Localizable.xcstrings; remove it`)
+  }
+  enOverridesMap.delete(key)
 }
 
 // Merge Android-only zh-Hans entries with a strict anti-collision guard against iOS keys.
@@ -179,12 +188,24 @@ object KettuStrings {
 
     /** Translates and formats a template compatible with Apple/iOS placeholders (%@, %lld, inflection). */
     fun tf(en: String, vararg args: Any?): String {
-        return formatAppleTemplate(
+        val text = formatAppleTemplate(
             template = t(en),
             locale = if (isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US,
             args = args,
         )
+        return if (isChinese()) closeUpDeviceWord(text, args) else text
     }
+
+    private val DEVICE_WORDS = setOf("设备", "手机")
+
+    /**
+     * Templates set a placeholder off with spaces for the "iPhone" iOS puts there. A Chinese word for
+     * the device takes none between it and other Chinese.
+     */
+    private fun closeUpDeviceWord(text: String, args: Array<out Any?>): String =
+        args.filter { it in DEVICE_WORDS }.distinct().fold(text) { line, word ->
+            line.replace(Regex("(?<=[\\u4e00-\\u9fff]) \${word}"), "\${word}").replace(Regex("\${word} (?=[\\u4e00-\\u9fff])"), "\${word}")
+        }
 
     private val INFLECT_REGEX = Regex("""\\^\\[([^\\]]+)\\]\\(inflect:\\s*true\\)""")
     private val APPLE_STR_REGEX = Regex("""%(\\d+\\$)?@""")

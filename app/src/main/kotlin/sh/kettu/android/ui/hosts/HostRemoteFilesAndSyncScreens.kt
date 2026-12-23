@@ -56,6 +56,7 @@ import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.system.ApkInstaller
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -178,7 +179,7 @@ internal fun HostFileBrowserScreen(
         error = null
         runCatching {
             currentDir = host.client.fsListDir(path, includeHidden = includeHidden)
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not open folder") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not open folder") }
         loading = false
     }
 
@@ -192,7 +193,7 @@ internal fun HostFileBrowserScreen(
             if (initialPath != null && currentDir == null) {
                 currentDir = host.client.fsListDir(initialPath, includeHidden = includeHidden)
             }
-        }.onFailure { error = it.message ?: KettuStrings.t("Host file browsing is not supported by this host.") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Host file browsing is not supported by this host.") }
         loading = false
     }
 
@@ -347,7 +348,7 @@ internal fun HostFileBrowserScreen(
                                                             }
                                                         }
                                                     }
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         }
@@ -413,7 +414,7 @@ internal fun HostFileBrowserScreen(
                                                             shareOrOpenExportedFile(context, file, mime, preferOpen = false)
                                                         }
                                                     }
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         },
@@ -490,7 +491,7 @@ internal fun HostFileBrowserScreen(
                                 val nextPath = base.trimEnd('/', '\\') + sep + name
                                 host.client.fsMkdir(nextPath)
                                 openDir(base)
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -531,7 +532,7 @@ internal fun HostFileBrowserScreen(
                                     )
                                 }
                                 if (dirPath != null) openDir(dirPath)
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -594,7 +595,7 @@ fun HostCloudSyncScreen(
         error = null
         runCatching {
             syncState = syncState.reset(host.client.syncStatus())
-        }.onFailure { error = it.message ?: KettuStrings.t("Cloud Sync is not supported by this host.") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Cloud Sync is not supported by this host.") }
         loading = false
     }
 
@@ -619,7 +620,7 @@ fun HostCloudSyncScreen(
                     runCatching {
                         val updated = block()
                         syncState = syncState.onServerSnapshot(updated)
-                    }.onFailure { error = it.message }
+                    }.onFailure { error = it.words() }
                 }
             } finally {
                 actionBusy = false
@@ -642,7 +643,7 @@ fun HostCloudSyncScreen(
                     syncState = syncState.commit(key, token, updated)
                 }.onFailure { err ->
                     syncState = syncState.rollback(key, token)
-                    error = err.message
+                    error = err.words()
                 }
             }
         }

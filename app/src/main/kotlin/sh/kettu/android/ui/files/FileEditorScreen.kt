@@ -59,6 +59,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -307,10 +308,10 @@ fun FileEditorScreen(
                 if (e.isFileConflict && !forceOverwrite) {
                     showConflictDialog = true
                 } else {
-                    saveError = e.message ?: KettuStrings.t("Couldn't save the file")
+                    saveError = e.words() ?: KettuStrings.t("Couldn't save the file")
                 }
             } catch (e: Throwable) {
-                saveError = e.message ?: KettuStrings.t("Couldn't save the file")
+                saveError = e.words() ?: KettuStrings.t("Couldn't save the file")
             } finally {
                 saving = false
             }
@@ -335,7 +336,7 @@ fun FileEditorScreen(
                     }
                 }
             } catch (e: Throwable) {
-                saveError = e.message ?: KettuStrings.t("Couldn't reload the file")
+                saveError = e.words() ?: KettuStrings.t("Couldn't reload the file")
             } finally {
                 saving = false
             }

@@ -1,6 +1,18 @@
 package sh.kettu.android.ui.projects
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.KeptPart
+import sh.kettu.android.ui.common.PlainTextField
+import sh.kettu.android.ui.common.clearsField
+import sh.kettu.android.ui.common.keepsClosingTap
+import sh.kettu.android.ui.common.keepsFocus
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -24,14 +36,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,13 +59,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -88,7 +99,6 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
-import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.ChildRowMenuKind
 import sh.kettu.android.ui.common.DotMatrix
@@ -99,7 +109,6 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
-import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSwitch
@@ -125,14 +134,16 @@ import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.home.ArchiveProjectConfirmDialog
 import sh.kettu.android.ui.home.ArchiveSessionAsk
-import sh.kettu.android.ui.home.ArchiveSessionConfirmSheet
+import sh.kettu.android.ui.home.ArchiveSheet
+import sh.kettu.android.ui.home.DeleteSessionDialog
+import sh.kettu.android.ui.home.DeleteTaskDialog
+import sh.kettu.android.ui.home.RenameSessionDialog
 import sh.kettu.android.ui.home.HomeChild
 import sh.kettu.android.ui.home.HomeNode
 import sh.kettu.android.ui.home.HomeProject
 import sh.kettu.android.ui.home.HomeSessionContextMenuItems
 import sh.kettu.android.ui.home.SessionAgentBubble
 import sh.kettu.android.ui.home.activeRunPlan
-import sh.kettu.android.ui.home.archiveSessionWithUndo
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.formatLimitResetShort
 import sh.kettu.android.ui.home.formatRelativeClock
@@ -140,7 +151,16 @@ import sh.kettu.android.ui.home.formatShortAgo
 import sh.kettu.android.ui.home.handleArchiveSessionRequest
 import sh.kettu.android.ui.home.isWaitingUser
 import sh.kettu.android.ui.home.isWorking
-import sh.kettu.android.ui.home.sessionSortLabel
+import sh.kettu.android.ui.home.homeSessionSortLabel
+import sh.kettu.android.ui.home.homeRowGroups
+import sh.kettu.android.ui.home.shownProjectBotIds
+import sh.kettu.android.ui.home.rememberHomeActions
+import sh.kettu.android.ui.home.HomeActionsHost
+import sh.kettu.android.ui.home.HomeBotWorkRow
+import sh.kettu.android.ui.home.HomeRow
+import sh.kettu.android.ui.home.LocalHomeStates
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import sh.kettu.android.ui.home.toSegmentStates
 import sh.kettu.android.ui.main.LocalTabletDetailHasBack
 import sh.kettu.android.ui.main.LocalTabletSidebarDocked
@@ -162,9 +182,7 @@ import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectSessionGroup
-import sh.kettu.kit.model.ProjectSessionOrder
 import sh.kettu.kit.model.ProjectWorktreeSettings
-import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
@@ -175,6 +193,11 @@ import sh.kettu.kit.model.menuAgents
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+/** A line of a project's list: a session or a task, or with no [node] the Bot's row that holds several. */
+private class ProjectLine(val row: HomeRow, val node: HomeNode?, val underBot: Boolean) {
+    val key: String get() = node?.stableListKey ?: "work:${row.id}"
+}
 
 private data class ProjectBotWorkItem(
     val bot: BotView,
@@ -203,7 +226,7 @@ fun ProjectPageScreen(
     val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val dustCoordinator = LocalDustCoordinator.current
 
     // 仅订阅项目页实际关心的全局字段切片，不再订阅全部主机的完整流式状态
@@ -214,22 +237,27 @@ fun ProjectPageScreen(
     val requestSnapshot by app.requests.state.collectAsState()
 
     // Supports in-place project switching without pushing onto the nav stack.
-    var activePath by remember(host.id, initialPath) { mutableStateOf(initialPath) }
-    var query by remember { mutableStateOf("") }
+    var activePath by rememberKeptState("project") { initialPath }
+    var query by rememberKeptState("query") { "" }
+    // How many layouts draw the page now: none once another page is over it or it is closed.
+    val inFront = rememberKept("in-front") { mutableIntStateOf(0) }
+    DisposableEffect(inFront) {
+        inFront.intValue++
+        onDispose { inFront.intValue-- }
+    }
     var gitStatus by remember { mutableStateOf<GitStatus?>(null) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
-    var switcherMenuOpen by remember { mutableStateOf(false) }
-    var moreMenuOpen by remember { mutableStateOf(false) }
-    var importingOpen by remember { mutableStateOf(false) }
-    var editingProjectOpen by remember { mutableStateOf(false) }
-    var archivingProjectOpen by remember { mutableStateOf(false) }
-    var removingOpen by remember { mutableStateOf(false) }
-    var archiveSessionAsk by remember { mutableStateOf<ArchiveSessionAsk?>(null) }
-    var activeBotsOpen by remember { mutableStateOf(false) }
-    var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
-    var pendingDeleteTask by remember { mutableStateOf<TaskSummary?>(null) }
+    var switcherMenuOpen by rememberKeptOpen("switcher")
+    var moreMenuOpen by rememberKeptOpen("more")
+    var importingOpen by rememberKeptOpen("importing")
+    var editingProjectOpen by rememberKeptState("editing") { false }
+    var archivingProjectOpen by rememberKeptOpen("archiving")
+    var removingOpen by rememberKeptOpen("removing")
+    var archiveSessionAsk by rememberKeptLive<ArchiveSessionAsk?>("archive-session") { null }
+    var activeBotsOpen by rememberKeptOpen("bots")
+    var renamingSession by rememberKeptState<String?>("renaming") { null }
+    var pendingDeleteSession by rememberKeptLive<SessionSummary?>("delete-session") { null }
+    var pendingDeleteTask by rememberKeptLive<TaskSummary?>("delete-task") { null }
 
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val project = remember(activePath, hostState.projects) {
@@ -245,7 +273,11 @@ fun ProjectPageScreen(
         gitStatus = runCatching { host.client.gitStatus(path) }.getOrNull()
     }
 
-    val hostProjects = remember(host, hostState) { HomeProject.rowsForHost(host, hostState) }
+    // The Bots of every computer decide whose work sessions show in a project here.
+    val shownBotIds by remember(allHosts) {
+        combine(allHosts.map { it.state }) { states -> shownProjectBotIds(states.asList()) }.distinctUntilChanged()
+    }.collectAsState(shownProjectBotIds(allHosts.map { it.state.value }))
+    val hostProjects = remember(host, hostState, shownBotIds) { HomeProject.rowsForHost(host, hostState, shownBotIds) }
     val currentItem = remember(hostProjects, activePath, project) {
         hostProjects.firstOrNull { it.project?.path == activePath }
             ?: HomeProject(host = host, hostState = hostState, project = project, nodes = emptyList())
@@ -302,19 +334,31 @@ fun ProjectPageScreen(
         if (trimmedQuery.isEmpty()) allNodes else allNodes.filter { it.matches(trimmedQuery) }
     }
     val groups = remember(filteredNodes, project, hostState.noProject) {
-        val sort = (if (project == null) hostState.noProject?.sessionSort else project.sessionSort)
-            ?: SessionSort.ACTIVITY
-        val order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder
-        val pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN
-        val pinnedOrder = hostState.noProject?.pinnedSessionOrder
-        ProjectSessionOrder.groups(
-            items = filteredNodes,
-            sort = sort,
-            order = order,
-            pinnedSort = pinnedSort,
-            pinnedOrder = pinnedOrder,
+        homeRowGroups(
+            hostId = host.id,
+            projectPath = project?.path,
+            nodes = filteredNodes,
+            sort = (if (project == null) hostState.noProject?.sessionSort else project.sessionSort) ?: SessionSort.ACTIVITY,
+            order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder,
+            pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN,
+            pinnedOrder = hostState.noProject?.pinnedSessionOrder,
         )
     }
+    // A Bot's work sessions here are one row that opens; a search lists every match by itself.
+    val homeFolds by app.state.collectSliceAsState { it.homeFolds }
+    val lines = remember(groups, homeFolds, trimmedQuery) {
+        groups.map { group ->
+            group.kind to group.items.flatMap { row ->
+                val nodes = row.nodes.map { ProjectLine(row, it, underBot = row.botId != null && trimmedQuery.isEmpty()) }
+                when {
+                    row.botId == null || trimmedQuery.isNotEmpty() -> nodes
+                    homeFolds[row.id] == true -> listOf(ProjectLine(row, null, underBot = false)) + nodes
+                    else -> listOf(ProjectLine(row, null, underBot = false))
+                }
+            }
+        }
+    }
+    val rowActions = rememberHomeActions(app, onNavigate)
 
     val archivedCount = remember(hostState.archivedSessions, activePath) {
         hostState.archivedSessions.count { s ->
@@ -420,13 +464,13 @@ fun ProjectPageScreen(
                         val p = project ?: return@ProjectTopBar
                         scope.launch {
                             ProjectRpcActions.pinProject(host, p.path, p.pinnedAt == null)
-                                .onFailure { host.reportActionError(it.message) }
+                                .onFailure { host.reportActionError(it) }
                         }
                     },
                     onChangeSessionSort = { sort ->
                         scope.launch {
                             ProjectRpcActions.setProjectSessionSort(host, activePath, sort)
-                                .onFailure { host.reportActionError(it.message) }
+                                .onFailure { host.reportActionError(it) }
                         }
                     },
                     botsAtWork = botsAtWork,
@@ -560,12 +604,13 @@ fun ProjectPageScreen(
                                 LazyColumn(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .fillMaxWidth(),
+                                        .fillMaxWidth()
+                                        .keepsClosingTap(),
                                     contentPadding = PaddingValues(bottom = 104.dp),
                                 ) {
                                     val deduplicatedGroups = LazyListKeyUtils.deduplicateAcrossSections(
-                                        sections = groups.map { it.kind to it.items },
-                                        keyOf = { it.stableListKey },
+                                        sections = lines,
+                                        keyOf = { it.key },
                                     )
                                     deduplicatedGroups.forEachIndexed { groupIdx, (groupKind, groupItems) ->
                                         val headerTitle = projectGroupTitle(groupKind, pinnedShown)
@@ -584,7 +629,7 @@ fun ProjectPageScreen(
                                                         color = colors.ink2,
                                                     )
                                                     Text(
-                                                        text = groupItems.size.toString(),
+                                                        text = groupItems.sumOf { if (it.node != null) (if (it.underBot) 0 else 1) else it.row.nodes.size }.toString(),
                                                         style = KettuType.facts,
                                                         color = colors.ink3,
                                                     )
@@ -593,13 +638,37 @@ fun ProjectPageScreen(
                                         }
                                         items(
                                             items = groupItems,
-                                            key = { "proj_${groupIdx}_${groupKind}_${it.stableListKey}" },
-                                            contentType = { node -> if (node.isTask) "project_task_row" else "project_session_row" },
-                                        ) { node ->
+                                            key = { "proj_${groupIdx}_${groupKind}_${it.key}" },
+                                            contentType = { line ->
+                                                when {
+                                                    line.node == null -> "project_bot_row"
+                                                    line.node.isTask -> "project_task_row"
+                                                    else -> "project_session_row"
+                                                }
+                                            },
+                                        ) { line ->
+                                            val node = line.node
+                                            if (node == null) {
+                                                val open = homeFolds[line.row.id] == true
+                                                val states = remember(line.row, shownBotIds) { rowActions.states() }
+                                                CompositionLocalProvider(LocalHomeStates provides states) {
+                                                    HomeBotWorkRow(
+                                                        actions = rowActions,
+                                                        work = line.row,
+                                                        open = open,
+                                                        selected = false,
+                                                        nowMs = nowMs,
+                                                        onToggle = { app.setHomeFold(line.row.id, !open) },
+                                                        leading = 20.dp,
+                                                    )
+                                                }
+                                                return@items
+                                            }
                                             val isExpanded = remember(node.id, foldedParents, node.defaultOpen) {
                                                 val folded = node.id in foldedParents
                                                 if (node.defaultOpen) !folded else folded
                                             }
+                                            Box(Modifier.padding(start = if (line.underBot) 26.dp else 0.dp)) {
                                             ProjectTreeNodeItem(
                                                 app = app,
                                                 node = node,
@@ -616,8 +685,7 @@ fun ProjectPageScreen(
                                                 onPinSession = { s -> host.togglePinSession(s.id, !s.isPinned) },
                                                 onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
                                                 onRenameSession = { s ->
-                                                    renamingSession = s
-                                                    renameText = s.title.orEmpty()
+                                                    renamingSession = s.id
                                                 },
                                                 onArchiveSessionAll = { s ->
                                                     handleArchiveSessionRequest(app, host, s) { ask ->
@@ -625,13 +693,14 @@ fun ProjectPageScreen(
                                                     }
                                                 },
                                                 onArchiveSessionOnly = { s ->
-                                                    archiveSessionWithUndo(app, host, s, cascadeChildren = false)
+                                                    app.archive(host, s, subSessions = false)
                                                 },
                                                 onDeleteSession = { s -> pendingDeleteSession = s },
                                                 onPinTask = { t -> host.togglePinTask(t.id, t.pinnedAt == null) },
                                                 onArchiveTask = { t -> host.archiveTask(t.id, true) },
                                                 onDeleteTask = { t -> pendingDeleteTask = t },
                                             )
+                                            }
                                         }
                                     }
 
@@ -688,26 +757,32 @@ fun ProjectPageScreen(
         }
     }
 
+    HomeActionsHost(rowActions)
+
     // Import sessions sheet
-    if (importingOpen && project != null) {
-        ImportSessionsSheet(
-            host = host,
-            project = project,
-            onDismiss = { importingOpen = false },
-            onImported = { count ->
-                app.showToast(KettuStrings.tf("Imported %d sessions", count))
-            },
-        )
+    KeptPart("import-sessions", open = importingOpen) {
+        if (importingOpen && project != null) {
+            ImportSessionsSheet(
+                host = host,
+                project = project,
+                onDismiss = { importingOpen = false },
+                onImported = { count ->
+                    app.showToast(KettuStrings.tf("Imported %d sessions", count))
+                },
+            )
+        }
     }
 
     // Edit project sheet (name, icon, multi-repo management, host folder browser with New Folder)
-    if (editingProjectOpen && project != null) {
-        EditProjectSheet(
-            host = host,
-            project = project,
-            onDismiss = { editingProjectOpen = false },
-            onRemoved = onBack,
-        )
+    KeptPart("edit-project", open = editingProjectOpen) {
+        if (editingProjectOpen && project != null) {
+            EditProjectSheet(
+                host = host,
+                project = project,
+                onDismiss = { editingProjectOpen = false },
+                onRemoved = onBack,
+            )
+        }
     }
 
     // Archive project confirmation dialog with Undo toast
@@ -717,18 +792,12 @@ fun ProjectPageScreen(
             host = host,
             project = project,
             onDismiss = { archivingProjectOpen = false },
-            onArchived = onBack,
+            onArchived = { if (inFront.intValue > 0 && activePath == project.path) onBack() },
         )
     }
 
     // Archive session with running sub-sessions confirmation sheet
-    archiveSessionAsk?.let { ask ->
-        ArchiveSessionConfirmSheet(
-            ask = ask,
-            app = app,
-            onDismiss = { archiveSessionAsk = null },
-        )
-    }
+    ArchiveSheet(ask = archiveSessionAsk, app = app, onDismiss = { archiveSessionAsk = null })
 
     // Remove project confirmation dialog
     if (removingOpen && project != null) {
@@ -758,107 +827,40 @@ fun ProjectPageScreen(
         )
     }
 
-    // Rename session dialog
-    renamingSession?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renamingSession = null },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Rename session"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                KettuDialogTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    placeholder = KettuStrings.t("Session name"),
-                    singleLine = true,
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingSession = null }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        host.renameSession(target.id, renameText)
-                        renamingSession = null
-                    },
-                ) {
-                    Text(KettuStrings.t("Save"), color = colors.control)
-                }
-            },
-        )
+    KeptPart("rename", open = renamingSession != null) {
+        renamingSession?.let(host::sessionSummary)?.let { target ->
+            RenameSessionDialog(
+                id = target.id,
+                title = target.title,
+                onRename = {
+                    renamingSession = null
+                    host.renameSession(target.id, it)
+                },
+                onDismiss = { renamingSession = null },
+            )
+        }
     }
 
-    // Delete session confirmation triggering RowDust dissolve
     pendingDeleteSession?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteSession = null },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Delete session?"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                Text(
-                    text = KettuStrings.tf("This permanently deletes \"%@\".", target.displayTitle),
-                    style = KettuType.body,
-                    color = colors.ink2,
-                )
+        DeleteSessionDialog(
+            title = target.displayTitle,
+            computer = host.state.value.name,
+            onDelete = {
+                pendingDeleteSession = null
+                if (dustCoordinator != null) dustCoordinator.deleteSession(host, target.id, context) else host.deleteSession(target.id)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteSession = null }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val sid = target.id
-                        pendingDeleteSession = null
-                        if (dustCoordinator != null) {
-                            dustCoordinator.deleteSession(host, sid, context)
-                        } else {
-                            host.deleteSession(sid)
-                        }
-                    },
-                ) {
-                    Text(KettuStrings.t("Delete"), color = colors.danger)
-                }
-            },
+            onDismiss = { pendingDeleteSession = null },
         )
     }
 
-    // Delete task confirmation triggering RowDust dissolve
     pendingDeleteTask?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteTask = null },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Delete task?"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                Text(
-                    text = KettuStrings.tf("This permanently deletes \"%@\".", target.title),
-                    style = KettuType.body,
-                    color = colors.ink2,
-                )
+        DeleteTaskDialog(
+            task = target,
+            onDelete = {
+                pendingDeleteTask = null
+                if (dustCoordinator != null) dustCoordinator.deleteTask(host, target.id, context) else host.deleteTask(target.id)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteTask = null }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val tid = target.id
-                        pendingDeleteTask = null
-                        if (dustCoordinator != null) {
-                            dustCoordinator.deleteTask(host, tid, context)
-                        } else {
-                            host.deleteTask(tid)
-                        }
-                    },
-                ) {
-                    Text(KettuStrings.t("Delete"), color = colors.danger)
-                }
-            },
+            onDismiss = { pendingDeleteTask = null },
         )
     }
 }
@@ -935,7 +937,7 @@ private fun ProjectTopBar(
     val colors = Palette.colors
     var switcherEverOpened by remember { mutableStateOf(false) }
     var moreMenuEverOpened by remember { mutableStateOf(false) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by rememberKeptOpen("sort")
     if (switcherMenuOpen) switcherEverOpened = true
     if (moreMenuOpen) moreMenuEverOpened = true
     val duplicateNames = remember(switcherChoices) {
@@ -1230,7 +1232,7 @@ private fun ProjectTopBar(
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(KettuStrings.t("Sort by"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
-                                        Text(sessionSortLabel(currentSessionSort), style = KettuType.facts, color = colors.ink3)
+                                        Text(homeSessionSortLabel(currentSessionSort), style = KettuType.facts, color = colors.ink3)
                                     }
                                 },
                                 leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
@@ -1430,7 +1432,7 @@ private fun ProjectTreeNodeItem(
         task != null -> DustKey.task(node.host.id, task.id)
         else -> node.id
     }
-    var menuOpen by remember(node.id) { mutableStateOf(false) }
+    var menuOpen by rememberKeptOpen("menu:${node.id}")
     var menuEverOpened by remember(node.id) { mutableStateOf(false) }
     val latestOnPinSession by rememberUpdatedState(onPinSession)
     val latestOnMarkSessionReadToggle by rememberUpdatedState(onMarkSessionReadToggle)
@@ -1881,7 +1883,7 @@ private fun ProjectTreeChildRow(
             isStepRow = child.step != null,
         )
     }
-    var menuOpen by remember(child.id) { mutableStateOf(false) }
+    var menuOpen by rememberKeptOpen("menu:${child.id}")
     var menuEverOpened by remember(child.id) { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -2017,6 +2019,7 @@ private fun ProjectSearchBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val typing = remember { FocusRequester() }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -2040,13 +2043,14 @@ private fun ProjectSearchBar(
                         maxLines = 1,
                     )
                 }
-                BasicTextField(
+                PlainTextField(
+                    name = "search",
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
                     textStyle = KettuType.facts.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.control),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(typing),
                 )
             }
             if (query.isNotEmpty()) {
@@ -2055,7 +2059,7 @@ private fun ProjectSearchBar(
                         .size(20.dp)
                         .clip(CircleShape)
                         .background(colors.subtle)
-                        .clickable { onQueryChange("") },
+                        .clearsField(typing) { onQueryChange("") },
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Close, size = 11.dp, tint = colors.ink3)
@@ -2316,7 +2320,7 @@ fun ProjectWorktreeSettingsScreen(
     onBack: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val hostState by host.state.collectAsState()
     val project = remember(hostState.projects, projectPath) {
         hostState.projects.firstOrNull { it.path == projectPath }
@@ -2324,17 +2328,19 @@ fun ProjectWorktreeSettingsScreen(
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val allowed = hostState.terminalAllowed
 
-    var loaded by remember { mutableStateOf<ProjectWorktreeSettings?>(null) }
+    var loaded by rememberKeptState<ProjectWorktreeSettings?>("loaded") { null }
     var loadError by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
-    var branchTemplate by remember { mutableStateOf("") }
-    var copyText by remember { mutableStateOf("") }
-    var setupCmd by remember { mutableStateOf("") }
-    var waitForSetup by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf<String?>(null) }
+    var branchTemplate by rememberKeptState("branch") { "" }
+    var copyText by rememberKeptState("copy") { "" }
+    var setupCmd by rememberKeptState("setup") { "" }
+    var waitForSetup by rememberKeptState("wait") { false }
+    var saving by rememberKeptOpen("saving")
+    var saveError by rememberKeptLive<String?>("not-saved") { null }
 
     LaunchedEffect(projectPath, attempt) {
+        // Reading them again would undo what was typed since.
+        if (loaded != null) return@LaunchedEffect
         loadError = null
         runCatching { host.client.worktreeSettings(projectPath) }
             .onSuccess { settings ->
@@ -2345,7 +2351,7 @@ fun ProjectWorktreeSettingsScreen(
                 waitForSetup = settings.waitForSetup
             }
             .onFailure { err ->
-                loadError = err.message ?: KettuStrings.t("Could not load worktree settings")
+                loadError = host.words(err) ?: KettuStrings.t("Could not load worktree settings")
             }
     }
 
@@ -2409,7 +2415,7 @@ fun ProjectWorktreeSettingsScreen(
                                     }
                                     .onFailure { err ->
                                         saving = false
-                                        saveError = err.message ?: KettuStrings.t("Could not save worktree settings")
+                                        saveError = host.words(err) ?: KettuStrings.t("Could not save worktree settings")
                                     }
                             }
                         },
@@ -2486,7 +2492,7 @@ fun ProjectWorktreeSettingsScreen(
                             singleLine = true,
                             textStyle = KettuType.body.copy(fontFamily = FontFamily.Monospace),
                             placeholder = { Text(ProjectWorktreeSettings.DEFAULT_TEMPLATE) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().keepsFocus("branch"),
                         )
                         Text(
                             text = KettuStrings.tf(
@@ -2509,7 +2515,7 @@ fun ProjectWorktreeSettingsScreen(
                             maxLines = 6,
                             textStyle = KettuType.body.copy(fontFamily = FontFamily.Monospace),
                             placeholder = { Text(".env") },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().keepsFocus("copy"),
                         )
                         Text(
                             text = KettuStrings.t("Paths in the project, one per line, copied into each new worktree. The project’s .worktreeinclude is read too."),
@@ -2529,7 +2535,7 @@ fun ProjectWorktreeSettingsScreen(
                             maxLines = 4,
                             textStyle = KettuType.body.copy(fontFamily = FontFamily.Monospace),
                             placeholder = { Text("pnpm install") },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().keepsFocus("setup"),
                         )
                         Text(
                             text = KettuStrings.tf(

@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.tasks
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Intent
@@ -272,7 +273,7 @@ fun TaskScreen(
                 taskView = null
                 app.taskScreenState.removeTask(taskRef)
             } else if (taskView == null) {
-                loadError = err.message ?: KettuStrings.t("Couldn't open this task")
+                loadError = err.words() ?: KettuStrings.t("Couldn't open this task")
             }
         }
         loading = false
@@ -334,7 +335,7 @@ fun TaskScreen(
                 if (!successToast.isNullOrBlank()) app.showToast(successToast)
                 afterSuccess?.invoke()
             }.onFailure { err ->
-                actionError = err.message ?: KettuStrings.t("Something went wrong")
+                actionError = err.words() ?: KettuStrings.t("Something went wrong")
             }
             busy = false
         }
@@ -893,7 +894,7 @@ fun TaskDocumentScreen(
                 errorText = KettuStrings.t("No document")
             }
         }.onFailure { err ->
-            errorText = err.message ?: KettuStrings.t("Couldn't open this document")
+            errorText = err.words() ?: KettuStrings.t("Couldn't open this document")
         }
         loading = false
     }
@@ -927,7 +928,7 @@ fun TaskDocumentScreen(
             compareError = null
             runCatching { loadVersionMarkdown(doc.artifactId, doc.version - 1) }
                 .onSuccess { previousMarkdown = it }
-                .onFailure { compareError = it.message ?: KettuStrings.t("Couldn't compare the versions") }
+                .onFailure { compareError = it.words() ?: KettuStrings.t("Couldn't compare the versions") }
             compareLoading = false
         }
     }
@@ -1213,7 +1214,7 @@ fun TaskDocumentScreen(
                                             app.showToast(KettuStrings.t("Sent back"))
                                             onBack()
                                         }.onFailure { err ->
-                                            app.showToast(err.message ?: KettuStrings.t("Something went wrong"))
+                                            app.showToast(err.words() ?: KettuStrings.t("Something went wrong"))
                                         }
                                         submitting = false
                                     }
@@ -1239,7 +1240,7 @@ fun TaskDocumentScreen(
                                             app.showToast(KettuStrings.t("Approved"))
                                             onBack()
                                         }.onFailure { err ->
-                                            app.showToast(err.message ?: KettuStrings.t("Something went wrong"))
+                                            app.showToast(err.words() ?: KettuStrings.t("Something went wrong"))
                                         }
                                         submitting = false
                                     }

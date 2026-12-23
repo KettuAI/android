@@ -23,7 +23,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -57,12 +56,14 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSwitch
@@ -191,7 +192,7 @@ fun McpServerDetailScreen(
             } else {
                 emptyList()
             }
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load MCP server") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load MCP server") }
         loading = false
     }
 
@@ -234,7 +235,7 @@ fun McpServerDetailScreen(
                 if (triggerRecheck) {
                     runCatching { host.client.checkMcp(updated.id) }
                 }
-            }.onFailure { error = it.message }
+            }.onFailure { error = it.words() }
             busy = false
         }
     }
@@ -293,7 +294,7 @@ fun McpServerDetailScreen(
                         app.showToast(KettuStrings.tf("%@ connected", title))
                     }
                 }
-            }.onFailure { error = it.message ?: KettuStrings.t("Could not sign in") }
+            }.onFailure { error = it.words() ?: KettuStrings.t("Could not sign in") }
             busy = false
         }
     }
@@ -359,7 +360,7 @@ fun McpServerDetailScreen(
                                             if (foundUpdate != null) KettuStrings.tf("Update v%@ available", foundUpdate)
                                             else KettuStrings.t("Up to date"),
                                         )
-                                    }.onFailure { error = it.message }
+                                    }.onFailure { error = it.words() }
                                     busy = false
                                 }
                             },
@@ -374,7 +375,7 @@ fun McpServerDetailScreen(
                                         host.client.checkMcp(serverId)
                                         reloadDetail()
                                         app.showToast(KettuStrings.t("Checked server"))
-                                    }.onFailure { error = it.message }
+                                    }.onFailure { error = it.words() }
                                     busy = false
                                 }
                             },
@@ -806,7 +807,7 @@ fun McpServerDetailScreen(
                                                             error = if (isUnsupportedServerTerminalError(err)) {
                                                                 formatUnsupportedServerTerminalMessage(hostUi.name)
                                                             } else {
-                                                                err.message
+                                                                err.words()
                                                             }
                                                         }
                                                         busy = false
@@ -828,7 +829,7 @@ fun McpServerDetailScreen(
                                                                 error = if (isUnsupportedServerTerminalError(err)) {
                                                                     formatUnsupportedServerTerminalMessage(hostUi.name)
                                                                 } else {
-                                                                    err.message
+                                                                    err.words()
                                                                 }
                                                             }
                                                             busy = false
@@ -961,7 +962,7 @@ fun McpServerDetailScreen(
                                                 runCatching {
                                                     host.client.checkMcp(server.id)
                                                     reloadDetail()
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         },
@@ -1122,7 +1123,7 @@ fun McpServerDetailScreen(
                                                     host.client.disconnectServer(server.id)
                                                     host.marketplaceState.markInstalledDirty()
                                                     reloadDetail()
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         },
@@ -1429,7 +1430,7 @@ fun McpServerDetailScreen(
                                 host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Server removed"))
                                 onBack()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                         }
                     },
                 ) { Text(KettuStrings.t("Uninstall"), color = colors.dangerStrong) }
@@ -1644,7 +1645,7 @@ private fun McpToolDiffSheet(
                                 host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Tools accepted"))
                                 onAccepted()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -1682,7 +1683,7 @@ private fun McpActivitySheet(
                 since = since,
                 query = query.trim().ifBlank { null },
             )
-        }.onFailure { error = it.message }
+        }.onFailure { error = it.words() }
         loading = false
     }
 
@@ -1816,7 +1817,7 @@ private fun McpLogsSheet(
         loading = true
         error = null
         runCatching { logs = host.client.mcpLogs(server.id) }
-            .onFailure { error = it.message }
+            .onFailure { error = it.words() }
         loading = false
     }
 
@@ -1914,7 +1915,7 @@ private fun McpLogsSheet(
                                                             runCatching {
                                                                 host.client.stopMcp(server.id, log.instance)
                                                                 loadLogs()
-                                                            }.onFailure { error = it.message }
+                                                            }.onFailure { error = it.words() }
                                                         }
                                                     },
                                                 )
@@ -2279,7 +2280,7 @@ private fun McpTerminalAppsSheet(
                                                     host.client.mcpTerminalOff(row.target)
                                                 }
                                                 onChanged(host.client.mcpTerminal())
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
