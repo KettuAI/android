@@ -18,6 +18,7 @@ import sh.kettu.kit.core.arrOrNull
 import sh.kettu.kit.core.str
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Base64
@@ -291,7 +292,7 @@ data class AccountHostGroups(
  *
  * No save writes over what can't be read. A bad record costs its own computer only and stays in the
  * file as it is, until that computer is paired again. A file that can't be read at all is copied
- * aside first, and the copy goes once the computers in it are paired again.
+ * aside first, and the copy goes once the computers in it are paired again, or with [removeUnread].
  */
 class KnownHostStore(val file: File) {
     @Serializable
@@ -312,6 +313,9 @@ class KnownHostStore(val file: File) {
 
     /** The file is there and can't be read, and no copy of it could be made yet. */
     private var uncopied = false
+
+    /** The file on the disk can't be read, copied or not. */
+    private var unreadable = false
     private val _unread = MutableStateFlow(Unread())
     val unread: StateFlow<Unread> = _unread.asStateFlow()
 
@@ -390,6 +394,25 @@ class KnownHostStore(val file: File) {
         }
     }
 
+    /**
+     * Removes what can't be read, for good: the bad records and the copies of a file that couldn't
+     * be. The computers that can be read stay as they are. Throws when that couldn't be saved, with
+     * what is left still [unread].
+     */
+    fun removeUnread() {
+        synchronized(lock) {
+            // It may read by now, and then its computers are not to go.
+            if (unreadable) _hostsFlow.value = load()
+            if (unreadable || badRecords.isNotEmpty()) {
+                replaceFile(_hostsFlow.value, emptyList())
+                badRecords = emptyList()
+            }
+            val left = copies().filterNot { it.delete() }
+            _unread.value = Unread(file = left.isNotEmpty())
+            if (left.isNotEmpty()) throw IOException("Could not delete a kept file")
+        }
+    }
+
     /** 移除某个账号下的全部主机（例如清除旧账号本地缓存时使用）。 */
     fun removeAccount(accountId: String) {
         update { list ->
@@ -436,7 +459,8 @@ class KnownHostStore(val file: File) {
 
     private fun load(): List<KnownHost> {
         val loaded = if (file.exists()) read() else Loaded(emptyList(), emptyList())
-        uncopied = loaded == null && !copyAside()
+        unreadable = loaded == null
+        uncopied = unreadable && !copyAside()
         // Both a good and a bad record of one computer: it was paired again.
         badRecords = loaded?.badRecords.orEmpty().filterNot { bad -> loaded?.hosts.orEmpty().any { bad.isRecordOf(it) } }
         return loaded?.hosts.orEmpty().also(::settleUnread)
@@ -512,6 +536,10 @@ class KnownHostStore(val file: File) {
             if (!copyAside()) Files.move(file.toPath(), nextCopy(copies()).toPath())
             uncopied = false
         }
+        replaceFile(list, bad)
+    }
+
+    private fun replaceFile(list: List<KnownHost>, bad: List<JsonElement>) {
         file.parentFile?.mkdirs()
         val records = list.map { KettuJson.encodeToJsonElement(KnownHost.serializer(), it) } + bad
         val encoded = KettuJson.encodeToString(StoredFile.serializer(), StoredFile(version = 1, hosts = records))
@@ -526,6 +554,8 @@ class KnownHostStore(val file: File) {
         } catch (_: Exception) {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
+        unreadable = false
+        uncopied = false
     }
 
     private companion object {

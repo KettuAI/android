@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.ActionButton
 import sh.kettu.android.ui.common.ActionKind
 import sh.kettu.android.ui.common.ActionSize
+import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.kit.remote.KnownHostStore
 
 /** What is said of paired computers whose records can't be read, beside [others] that can. */
@@ -105,6 +107,7 @@ internal fun HomeUnreadComputers(onRetry: () -> Unit, onPair: () -> Unit, onSett
 internal fun UnreadComputersNotice(
     note: String,
     onPair: () -> Unit,
+    onRemove: () -> Unit,
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
 ) {
@@ -124,7 +127,57 @@ internal fun UnreadComputersNotice(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionButton(KettuStrings.t("Pair again"), onPair, size = ActionSize.Small)
                 if (onRetry != null) ActionButton(KettuStrings.t("Try again"), onRetry, size = ActionSize.Small)
+                ActionButton(KettuStrings.t("Remove"), onRemove, size = ActionSize.Small)
             }
         }
     }
+}
+
+/** Asks before the records that can't be read are removed; nobody can tell whose they are. */
+@Composable
+internal fun RemoveUnreadComputersDialog(
+    unread: KnownHostStore.Unread,
+    others: Boolean,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Palette.colors
+    val one = !unread.file && unread.records == 1
+    val sentences = listOfNotNull(
+        when {
+            unread.file -> KettuStrings.t("Kettu can’t tell which computers they were for.")
+            one -> KettuStrings.t("Kettu can’t tell which computer it was for.")
+            else -> KettuStrings.tf("Kettu can’t tell which %@ computers they were for.", unread.records.toString())
+        },
+        if (others) KettuStrings.t("Your other computers are not affected.") else null,
+        KettuStrings.t(if (one) "To use it later, pair it again." else "To use them later, pair them again."),
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = {
+            Text(
+                KettuStrings.t(
+                    if (one) "Remove the pairing that can’t be read?" else "Remove the pairings that can’t be read?",
+                ),
+                style = KettuType.navTitle,
+                color = colors.ink,
+            )
+        },
+        text = {
+            Text(
+                sentences.joinToString(if (KettuStrings.isChinese()) "" else " "),
+                style = KettuType.body,
+                color = colors.ink2,
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(KettuStrings.t("Cancel"), color = colors.ink2) }
+        },
+        confirmButton = {
+            TextButton(onClick = onRemove) {
+                Text(KettuStrings.t("Remove"), color = colors.dangerStrong, fontWeight = FontWeight.SemiBold)
+            }
+        },
+    )
 }

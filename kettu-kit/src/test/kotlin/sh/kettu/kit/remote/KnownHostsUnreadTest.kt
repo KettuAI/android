@@ -238,6 +238,107 @@ class KnownHostsUnreadTest {
         assertArrayEquals(cut, file.readBytes())
     }
 
+    /** The records of the computers in the file, as they are written. */
+    private fun recordsNamed(vararg names: String) =
+        records().filter { (it.jsonObject["name"] as? JsonPrimitive)?.content in names }
+
+    @Test
+    fun `removing one bad record leaves the others as they are`() {
+        damage(2)
+        val good = recordsNamed("Mac 1", "Mac 3")
+        val store = KnownHostStore(file)
+        store.removeUnread()
+        assertFalse(store.unread.value.any)
+        assertEquals(good, records())
+        assertEquals(listOf(file.name), folder.list().orEmpty().toList())
+        val again = KnownHostStore(file)
+        assertEquals(listOf(host(1), host(3)), again.hosts)
+        assertFalse(again.unread.value.any)
+    }
+
+    @Test
+    fun `removing two bad records leaves the third computer with its own name`() {
+        damage(1, 3)
+        val store = KnownHostStore(file)
+        store.setDisplayName(host(2).id, "Desk")
+        store.removeUnread()
+        assertFalse(store.unread.value.any)
+        val again = KnownHostStore(file)
+        assertEquals(listOf(host(2).copy(displayName = "Desk")), again.hosts)
+        assertFalse(again.unread.value.any)
+    }
+
+    @Test
+    fun `removing a file cut short leaves the computer paired since`() {
+        truncate()
+        val store = KnownHostStore(file)
+        store.savePaired(host(8))
+        assertTrue(store.unread.value.file)
+        store.removeUnread()
+        assertFalse(store.unread.value.any)
+        assertEquals(emptyList<File>(), kept())
+        val again = KnownHostStore(file)
+        assertEquals(listOf(host(8)), again.hosts)
+        assertFalse(again.unread.value.any)
+    }
+
+    @Test
+    fun `removing a file cut short before any pairing does not bring it back`() {
+        truncate()
+        val store = KnownHostStore(file)
+        store.removeUnread()
+        assertFalse(store.unread.value.any)
+        val again = KnownHostStore(file)
+        assertEquals(emptyList<KnownHost>(), again.hosts)
+        assertFalse(again.unread.value.any)
+        assertEquals(emptyList<File>(), kept())
+    }
+
+    @Test
+    fun `removing reads a file that is whole again instead of clearing it`() {
+        val root = write(host(1), host(2))
+        file.writeText("{")
+        val store = KnownHostStore(file)
+        file.writeText(root.toString())
+        store.removeUnread()
+        assertEquals(listOf(host(1), host(2)), store.hosts)
+        assertFalse(store.unread.value.any)
+        assertEquals(listOf(host(1), host(2)), KnownHostStore(file).hosts)
+    }
+
+    @Test
+    fun `a removal that can't be saved changes nothing`() {
+        damage(2)
+        val before = file.readText()
+        val store = KnownHostStore(file)
+        folder.setWritable(false)
+        try {
+            assertThrows(Exception::class.java) { store.removeUnread() }
+            assertEquals(1, store.unread.value.records)
+            assertEquals(listOf(host(1), host(3)), store.hosts)
+        } finally {
+            folder.setWritable(true)
+        }
+        assertEquals(before, file.readText())
+        assertEquals(1, KnownHostStore(file).unread.value.records)
+    }
+
+    @Test
+    fun `a kept file that can't be deleted is still unread`() {
+        val cut = truncate()
+        val store = KnownHostStore(file)
+        store.savePaired(host(8))
+        folder.setWritable(false)
+        try {
+            assertThrows(Exception::class.java) { store.removeUnread() }
+            assertTrue(store.unread.value.file)
+        } finally {
+            folder.setWritable(true)
+        }
+        assertArrayEquals(cut, kept().single().readBytes())
+        assertEquals(listOf(host(8)), KnownHostStore(file).hosts)
+    }
+
     @Test
     fun `a first start has nothing unread`() {
         val store = KnownHostStore(file)

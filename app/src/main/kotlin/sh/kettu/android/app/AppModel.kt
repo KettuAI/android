@@ -801,6 +801,14 @@ class AppModel(val context: Context) {
         }
     }
 
+    /** Removes what couldn't be read of the paired computers, and says so when that wasn't saved. */
+    fun removeUnreadComputers() {
+        scope.launch {
+            val removed = withContext(Dispatchers.IO) { runCatching { knownHostStore.removeUnread() }.isSuccess }
+            if (!removed) showToast(KettuStrings.t("Could not remove the pairings that can’t be read"))
+        }
+    }
+
     private fun rebuildVisibleHosts(removedHostIds: Collection<String> = emptyList()) {
         val currentAccountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         val groups = knownHostStore.accountGroups(currentAccountId)

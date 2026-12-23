@@ -64,6 +64,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import sh.kettu.android.ui.home.RemoveUnreadComputersDialog
 import sh.kettu.android.ui.home.UnreadComputersNotice
 import sh.kettu.android.ui.home.unreadComputersNote
 import sh.kettu.android.ui.main.TitlePill
@@ -655,6 +656,7 @@ fun HostsListScreen(
         app.knownHostStore.accountGroups(currentAccountId)
     }
     var otherAccountsExpanded by remember { mutableStateOf(false) }
+    var confirmRemoveUnread by remember { mutableStateOf(false) }
     var showFleetUpdateSheet by remember { mutableStateOf(false) }
 
     // Same-account discovery state directly below paired computers (Frame 6).
@@ -724,6 +726,18 @@ fun HostsListScreen(
 
     LaunchedEffect(ui.hosts) {
         app.fleetUpdates.bind(ui.hosts)
+    }
+
+    if (confirmRemoveUnread && unread.any) {
+        RemoveUnreadComputersDialog(
+            unread = unread,
+            others = ui.hosts.isNotEmpty(),
+            onRemove = {
+                confirmRemoveUnread = false
+                app.removeUnreadComputers()
+            },
+            onDismiss = { confirmRemoveUnread = false },
+        )
     }
 
     LaunchedEffect(isSignedIn, ui.relayEnabled, ui.localMode, ui.hosts.size) {
@@ -857,6 +871,7 @@ fun HostsListScreen(
                     UnreadComputersNotice(
                         note = note,
                         onPair = { onNavigate(AppRoute.AddComputer) },
+                        onRemove = { confirmRemoveUnread = true },
                         modifier = Modifier.padding(horizontal = 16.dp),
                         onRetry = if (ui.hosts.isEmpty()) { -> app.readComputersAgain() } else null,
                     )
