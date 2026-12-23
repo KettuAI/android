@@ -66,6 +66,9 @@ import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PlainTextField
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.kit.client.completePath
 import sh.kettu.kit.client.fsMkdir
@@ -94,7 +97,7 @@ fun ProjectFolderBrowserSheet(
     onChoose: suspend (String) -> Unit,
 ) {
     val colors = Palette.colors
-    var opening by remember(host.id) { mutableStateOf(false) }
+    var opening by rememberKeptOpen("opening:${host.id}")
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { !opening },
@@ -132,7 +135,7 @@ private fun ProjectFolderBrowserContent(
     onChoose: suspend (String) -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val hostState by host.state.collectAsState()
     var homePath by remember(host.id) { mutableStateOf<String?>(null) }
     val initialPlatform = remember(hostState.platform) {
@@ -152,20 +155,21 @@ private fun ProjectFolderBrowserContent(
     var listedDrives by remember(host.id) { mutableStateOf<List<String>?>(null) }
     var loading by remember(host.id) { mutableStateOf(true) }
     var loadError by remember(host.id) { mutableStateOf<String?>(null) }
-    var attempt by remember(host.id) { mutableIntStateOf(0) }
+    var attempt by rememberKeptLive("attempt:${host.id}") { 0 }
     var requestSeq by remember(host.id) { mutableIntStateOf(0) }
 
-    var pickedPath by remember(currentDir) { mutableStateOf<String?>(null) }
+    // The folder tapped in the one listed; whatever lists another lets go of it.
+    var pickedPath by rememberKeptState<String?>("picked:${host.id}") { null }
     var showHidden by rememberKeptState("hidden:${host.id}") { false }
     var editingPath by rememberKeptState("typing:${host.id}") { false }
     var typedPath by rememberKeptState("typed:${host.id}") { "" }
-    var actionError by remember(host.id) { mutableStateOf<String?>(null) }
+    var actionError by rememberKeptLive<String?>("failed:${host.id}") { null }
 
     // New folder creation dialog state
     var newFolderOpen by rememberKeptState("naming:${host.id}") { false }
     var newFolderName by rememberKeptState("name:${host.id}") { "" }
-    var creatingFolder by remember(host.id) { mutableStateOf(false) }
-    var newFolderError by remember(host.id) { mutableStateOf<String?>(null) }
+    var creatingFolder by rememberKeptOpen("creating:${host.id}")
+    var newFolderError by rememberKeptLive<String?>("not-created:${host.id}") { null }
 
     val atDrives = !editingPath && HostFolderPath.isDrivesSentinel(currentDir)
 

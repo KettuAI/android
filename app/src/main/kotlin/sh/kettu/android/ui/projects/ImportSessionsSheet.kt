@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -58,6 +59,11 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.home.formatRelativeClock
 import sh.kettu.kit.client.importSession
 import sh.kettu.kit.client.importableSessions
@@ -86,18 +92,18 @@ fun ImportSessionsSheet(
     onImported: (Int) -> Unit = {},
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val hostState by host.state.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val agents = remember(hostState.agents) {
         hostState.agents.menuAgents().filter { it.capabilities?.listSessions == true }
     }
-    val lists = remember { mutableStateMapOf<String, ImportAgentListState>() }
-    var chosenAgentId by remember { mutableStateOf<String?>(null) }
-    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var running by remember { mutableStateOf(false) }
-    var failedByKey by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val lists = rememberKept("lists") { mutableStateMapOf<String, ImportAgentListState>() }
+    var chosenAgentId by rememberKeptState<String?>("agent") { null }
+    var selectedKeys by rememberKeptState("picked") { emptySet<String>() }
+    var running by rememberKeptOpen("running")
+    var failedByKey by rememberKeptLive("failed") { emptyMap<String, String>() }
 
     fun itemKey(agentId: String, acpSessionId: String): String = "$agentId\n$acpSessionId"
 

@@ -76,6 +76,12 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.keepsFocus
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.kit.model.BotAvatar
 import sh.kettu.kit.model.BotAvatarPalette
@@ -111,7 +117,7 @@ fun BotAvatarPickerSheet(
     val colors = Palette.colors
     val context = LocalContext.current
     val haptics = rememberKettuHaptics()
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val density = LocalDensity.current
 
     val initialTab = when (initialAvatar) {
@@ -128,19 +134,19 @@ fun BotAvatarPickerSheet(
     val initialMono = (initialAvatar as? BotAvatar.Monogram)?.text?.take(2)
         ?: botName.trim().take(2).uppercase(Locale.ROOT).ifEmpty { "B" }
 
-    var tab by remember { mutableStateOf(initialTab) }
-    var preset by remember { mutableStateOf(initialPreset) }
-    var palette by remember { mutableStateOf(initialPalette) }
-    var monogram by remember { mutableStateOf(initialMono) }
+    var tab by rememberKeptLive("tab") { initialTab }
+    var preset by rememberKeptLive("preset") { initialPreset }
+    var palette by rememberKeptLive("palette") { initialPalette }
+    var monogram by rememberKeptState("monogram") { initialMono }
 
     // Custom photo crop state
-    var pickedBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var cropScale by remember { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.scale?.toFloat() ?: 1f).coerceIn(1f, 3.5f)) }
+    var pickedBitmap by rememberKeptLive<Bitmap?>("photo") { null }
+    var cropScale by rememberKept("scale") { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.scale?.toFloat() ?: 1f).coerceIn(1f, 3.5f)) }
     var lastZoomHapticTick by remember { mutableIntStateOf((cropScale * 10f).roundToInt()) }
-    var cropX by remember { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.x?.toFloat() ?: 0f).coerceIn(-0.45f, 0.45f)) }
-    var cropY by remember { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.y?.toFloat() ?: 0f).coerceIn(-0.45f, 0.45f)) }
-    var uploading by remember { mutableStateOf(false) }
-    var uploadError by remember { mutableStateOf<String?>(null) }
+    var cropX by rememberKept("x") { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.x?.toFloat() ?: 0f).coerceIn(-0.45f, 0.45f)) }
+    var cropY by rememberKept("y") { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.y?.toFloat() ?: 0f).coerceIn(-0.45f, 0.45f)) }
+    var uploading by rememberKeptOpen("uploading")
+    var uploadError by rememberKeptLive<String?>("failed") { null }
 
     val canUploadPhoto = host != null && botId != null && host.isOnline
     val previewSizeDp = 132.dp
@@ -401,6 +407,7 @@ fun BotAvatarPickerSheet(
                                 cursorBrush = SolidColor(colors.control),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .keepsFocus("monogram")
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(colors.subtle)
                                     .padding(horizontal = 12.dp, vertical = 10.dp),

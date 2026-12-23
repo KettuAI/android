@@ -1608,6 +1608,7 @@ fun KettuDialogTextField(
     enabled: Boolean = true,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
+    name: String = "dialog-field",
 ) {
     val colors = Palette.colors
     val interactionSource = remember { MutableInteractionSource() }
@@ -1628,6 +1629,7 @@ fun KettuDialogTextField(
             if (it.text != value) onValueChange(it.text)
         },
         modifier = modifier
+            .keepsFocus(name)
             .fillMaxWidth()
             .heightIn(min = 44.dp)
             .clip(shape)

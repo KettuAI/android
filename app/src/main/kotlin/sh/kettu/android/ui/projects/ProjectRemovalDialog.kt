@@ -15,6 +15,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.kit.client.runningWork
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.RunningWork
@@ -74,7 +75,7 @@ fun ProjectRemovalDialog(
 ) {
     if (project == null) return
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     var stopping by remember(host.id, project.path) { mutableStateOf<List<RunningWork>>(emptyList()) }
     var ready by remember(host.id, project.path) { mutableStateOf(false) }
 

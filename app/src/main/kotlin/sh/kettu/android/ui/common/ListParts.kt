@@ -24,6 +24,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -168,6 +170,7 @@ fun SearchField(
     onSearch: () -> Unit = {},
 ) {
     val colors = Palette.colors
+    val typing = remember { FocusRequester() }
     Row(
         modifier
             .background(colors.subtle, RoundedCornerShape(Palette.radii.control.dp))
@@ -201,10 +204,7 @@ fun SearchField(
         if (text.isNotEmpty()) {
             val clear = KettuStrings.t("Clear")
             Box(
-                Modifier
-                    .size(width = 28.dp, height = 38.dp)
-                    .clickable(remember { MutableInteractionSource() }, null, role = Role.Button) { onText("") }
-                    .semantics { contentDescription = clear },
+                Modifier.size(width = 28.dp, height = 38.dp).clearsField(typing) { onText("") },
                 Alignment.CenterEnd,
             ) { KettuIconView(KettuIcon.XCircle, size = 16.dp, tint = colors.faint) }
         }

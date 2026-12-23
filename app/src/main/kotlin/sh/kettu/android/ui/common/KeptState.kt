@@ -242,9 +242,13 @@ internal inline fun <reified T> rememberKeptState(name: String, noinline init: (
         restore = { mutableStateOf(KettuJson.decodeFromJsonElement(serializer<T>(), it)) },
     ) { mutableStateOf(init()) }
 
+/** What the page says or asks for now, such as a failure or whom to delete; gone once the process ended. */
+@Composable
+internal fun <T> rememberKeptLive(name: String, init: () -> T): MutableState<T> = rememberKept(name) { mutableStateOf(init()) }
+
 /** Whether a menu, sheet or question of the page is open; after the process ended it is not. */
 @Composable
-internal fun rememberKeptOpen(name: String): MutableState<Boolean> = rememberKept(name) { mutableStateOf(false) }
+internal fun rememberKeptOpen(name: String): MutableState<Boolean> = rememberKeptLive(name) { false }
 
 /**
  * Whether the field [name] of the page has the cursor. It stays true while another layout takes the

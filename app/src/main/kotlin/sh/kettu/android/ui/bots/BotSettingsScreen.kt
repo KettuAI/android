@@ -1,5 +1,10 @@
 package sh.kettu.android.ui.bots
 import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.KeptPart
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -159,10 +164,10 @@ fun BotSettingsScreen(
     var spaceSummary by remember(host.id, botId) { mutableStateOf<BotSpaceList?>(null) }
     var botRoutines by remember(host.id, botId) { mutableStateOf<List<Routine>>(emptyList()) }
 
-    var avatarPickerOpen by remember { mutableStateOf(false) }
+    var avatarPickerOpen by rememberKeptOpen("avatar-picker")
     var identitySheetOpen by remember { mutableStateOf(false) }
     var roleEditorOpen by remember { mutableStateOf(false) }
-    var addResourceOpen by remember { mutableStateOf(false) }
+    var addResourceOpen by rememberKeptOpen("add-resource")
     var pendingFullConfirm by remember { mutableStateOf<BotGrant?>(null) }
     var newWebhookOpen by remember { mutableStateOf(false) }
     var secretResult by remember { mutableStateOf<BotWebhookSecretResult?>(null) }
@@ -699,7 +704,8 @@ fun BotSettingsScreen(
         }
 
         // Sheets & confirmation dialogs
-        if (avatarPickerOpen) {
+        KeptPart("avatar", open = avatarPickerOpen) {
+            if (!avatarPickerOpen) return@KeptPart
             BotAvatarPickerSheet(
                 initialAvatar = bot.avatar,
                 botName = bot.name,
@@ -740,7 +746,8 @@ fun BotSettingsScreen(
             )
         }
 
-        if (addResourceOpen) {
+        KeptPart("resource", open = addResourceOpen) {
+            if (!addResourceOpen) return@KeptPart
             val grants = bot.effectiveGrants
             BotAddResourceSheet(
                 host = host,
@@ -2442,7 +2449,7 @@ fun BotAddResourceSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val hostState by host.state.collectAsState()
     val targets = hostState.botTargets
     val sshServers: List<ManagedSshServer> = hostState.sshServers
@@ -2452,13 +2459,13 @@ fun BotAddResourceSheet(
         host.refreshSshServers()
     }
 
-    var kind by remember { mutableStateOf(ResourcePickerKind.Project) }
-    var level by remember { mutableStateOf(BotGrantLevel.COMMANDS) }
-    var sshLevel by remember { mutableStateOf(BotSshGrantLevel.READ) }
-    var folderHostId by remember(targets) { mutableStateOf<String?>(null) }
-    var folderPath by remember { mutableStateOf("") }
-    var checkingFolder by remember { mutableStateOf(false) }
-    var folderError by remember { mutableStateOf<String?>(null) }
+    var kind by rememberKeptLive("kind") { ResourcePickerKind.Project }
+    var level by rememberKeptState("level") { BotGrantLevel.COMMANDS }
+    var sshLevel by rememberKeptLive("ssh-level") { BotSshGrantLevel.READ }
+    var folderHostId by rememberKeptState<String?>("folder-computer") { null }
+    var folderPath by rememberKeptState("folder") { "" }
+    var checkingFolder by rememberKeptOpen("checking")
+    var folderError by rememberKeptLive<String?>("failed") { null }
 
     val existingIds = remember(existingGrants) { existingGrants.map { it.id }.toSet() }
 

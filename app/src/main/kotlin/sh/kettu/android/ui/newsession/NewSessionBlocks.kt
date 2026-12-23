@@ -58,6 +58,10 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.projects.ProjectRpcActions
 import sh.kettu.kit.client.checkAgents
 import sh.kettu.kit.client.detectedPrograms
@@ -763,15 +767,15 @@ internal fun NewSessionAgentGuideCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val guideIds = remember { listOf("claude-code", "codex", "opencode", "pi") }
     val statuses = remember(hostState.agents) {
         guideIds.mapNotNull { id -> hostState.agents.firstOrNull { it.id == id } }
     }
-    var detecting by remember(host.id) { mutableStateOf(false) }
-    var detectError by remember(host.id) { mutableStateOf<String?>(null) }
-    val installing = remember(host.id) { mutableStateMapOf<String, Boolean>() }
-    val failures = remember(host.id) { mutableStateMapOf<String, String>() }
+    var detecting by rememberKeptOpen("detecting:${host.id}")
+    var detectError by rememberKeptLive<String?>("not-detected:${host.id}") { null }
+    val installing = rememberKept("installing:${host.id}") { mutableStateMapOf<String, Boolean>() }
+    val failures = rememberKept("not-installed:${host.id}") { mutableStateMapOf<String, String>() }
 
     KettuCard(
         modifier = modifier

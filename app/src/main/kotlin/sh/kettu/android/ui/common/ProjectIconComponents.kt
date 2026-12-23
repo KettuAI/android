@@ -720,20 +720,18 @@ fun ProjectIconPickerSheet(
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
 
     var draft by rememberKeptState("draft:${project.path}") { project.icon }
     var activeTab by rememberKeptState("tab:${project.path}") {
         if (project.icon is ProjectIcon.Emoji) ProjectIconPickerTab.Emoji else ProjectIconPickerTab.Icons
     }
-    var selectedColor by remember(project.path, project.icon) {
-        mutableStateOf((project.icon as? ProjectIcon.Icon)?.color)
-    }
+    var selectedColor by rememberKeptLive("color:${project.path}") { (project.icon as? ProjectIcon.Icon)?.color }
     var searchQuery by rememberKeptState("query:${project.path}") { "" }
     var customEmojiInput by rememberKeptState("emoji:${project.path}") { "" }
-    var emojiError by remember(project.path) { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf<String?>(null) }
+    var emojiError by rememberKeptLive<String?>("not-emoji:${project.path}") { null }
+    var saving by rememberKeptOpen("saving")
+    var saveError by rememberKeptLive<String?>("not-saved") { null }
 
     val activeColor: ProjectIconColor? = (draft as? ProjectIcon.Icon)?.color ?: selectedColor
     val filteredIcons = remember(searchQuery) { ProjectIconCatalog.filterIcons(searchQuery) }

@@ -4,9 +4,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.PlainTextField
+import sh.kettu.android.ui.common.clearsField
 import sh.kettu.android.ui.common.keepsClosingTap
+import sh.kettu.android.ui.common.keepsFocus
 import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
 import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import androidx.compose.animation.AnimatedVisibility
@@ -62,6 +66,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -221,7 +227,7 @@ fun ProjectPageScreen(
     val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val dustCoordinator = LocalDustCoordinator.current
 
     // 仅订阅项目页实际关心的全局字段切片，不再订阅全部主机的完整流式状态
@@ -248,11 +254,11 @@ fun ProjectPageScreen(
     var editingProjectOpen by rememberKeptState("editing") { false }
     var archivingProjectOpen by rememberKeptOpen("archiving")
     var removingOpen by rememberKeptOpen("removing")
-    var archiveSessionAsk by remember { mutableStateOf<ArchiveSessionAsk?>(null) }
+    var archiveSessionAsk by rememberKeptLive<ArchiveSessionAsk?>("archive-session") { null }
     var activeBotsOpen by rememberKeptOpen("bots")
     var renamingSession by rememberKeptState<String?>("renaming") { null }
-    var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
-    var pendingDeleteTask by remember { mutableStateOf<TaskSummary?>(null) }
+    var pendingDeleteSession by rememberKeptLive<SessionSummary?>("delete-session") { null }
+    var pendingDeleteTask by rememberKeptLive<TaskSummary?>("delete-task") { null }
 
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val project = remember(activePath, hostState.projects) {
@@ -755,15 +761,17 @@ fun ProjectPageScreen(
     HomeActionsHost(rowActions)
 
     // Import sessions sheet
-    if (importingOpen && project != null) {
-        ImportSessionsSheet(
-            host = host,
-            project = project,
-            onDismiss = { importingOpen = false },
-            onImported = { count ->
-                app.showToast(KettuStrings.tf("Imported %d sessions", count))
-            },
-        )
+    KeptPart("import-sessions", open = importingOpen) {
+        if (importingOpen && project != null) {
+            ImportSessionsSheet(
+                host = host,
+                project = project,
+                onDismiss = { importingOpen = false },
+                onImported = { count ->
+                    app.showToast(KettuStrings.tf("Imported %d sessions", count))
+                },
+            )
+        }
     }
 
     // Edit project sheet (name, icon, multi-repo management, host folder browser with New Folder)
@@ -930,7 +938,7 @@ private fun ProjectTopBar(
     val colors = Palette.colors
     var switcherEverOpened by remember { mutableStateOf(false) }
     var moreMenuEverOpened by remember { mutableStateOf(false) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by rememberKeptOpen("sort")
     if (switcherMenuOpen) switcherEverOpened = true
     if (moreMenuOpen) moreMenuEverOpened = true
     val duplicateNames = remember(switcherChoices) {
@@ -1425,7 +1433,7 @@ private fun ProjectTreeNodeItem(
         task != null -> DustKey.task(node.host.id, task.id)
         else -> node.id
     }
-    var menuOpen by remember(node.id) { mutableStateOf(false) }
+    var menuOpen by rememberKeptOpen("menu:${node.id}")
     var menuEverOpened by remember(node.id) { mutableStateOf(false) }
     val latestOnPinSession by rememberUpdatedState(onPinSession)
     val latestOnMarkSessionReadToggle by rememberUpdatedState(onMarkSessionReadToggle)
@@ -1876,7 +1884,7 @@ private fun ProjectTreeChildRow(
             isStepRow = child.step != null,
         )
     }
-    var menuOpen by remember(child.id) { mutableStateOf(false) }
+    var menuOpen by rememberKeptOpen("menu:${child.id}")
     var menuEverOpened by remember(child.id) { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -2012,6 +2020,7 @@ private fun ProjectSearchBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val typing = remember { FocusRequester() }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -2051,7 +2060,7 @@ private fun ProjectSearchBar(
                         .size(20.dp)
                         .clip(CircleShape)
                         .background(colors.subtle)
-                        .clickable { onQueryChange("") },
+                        .clearsField(typing) { onQueryChange("") },
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Close, size = 11.dp, tint = colors.ink3)
@@ -2312,7 +2321,7 @@ fun ProjectWorktreeSettingsScreen(
     onBack: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val hostState by host.state.collectAsState()
     val project = remember(hostState.projects, projectPath) {
         hostState.projects.firstOrNull { it.path == projectPath }
@@ -2327,8 +2336,8 @@ fun ProjectWorktreeSettingsScreen(
     var copyText by rememberKeptState("copy") { "" }
     var setupCmd by rememberKeptState("setup") { "" }
     var waitForSetup by rememberKeptState("wait") { false }
-    var saving by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf<String?>(null) }
+    var saving by rememberKeptOpen("saving")
+    var saveError by rememberKeptLive<String?>("not-saved") { null }
 
     LaunchedEffect(projectPath, attempt) {
         // Reading them again would undo what was typed since.
@@ -2484,7 +2493,7 @@ fun ProjectWorktreeSettingsScreen(
                             singleLine = true,
                             textStyle = KettuType.body.copy(fontFamily = FontFamily.Monospace),
                             placeholder = { Text(ProjectWorktreeSettings.DEFAULT_TEMPLATE) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().keepsFocus("branch"),
                         )
                         Text(
                             text = KettuStrings.tf(
@@ -2507,7 +2516,7 @@ fun ProjectWorktreeSettingsScreen(
                             maxLines = 6,
                             textStyle = KettuType.body.copy(fontFamily = FontFamily.Monospace),
                             placeholder = { Text(".env") },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().keepsFocus("copy"),
                         )
                         Text(
                             text = KettuStrings.t("Paths in the project, one per line, copied into each new worktree. The project’s .worktreeinclude is read too."),
@@ -2527,7 +2536,7 @@ fun ProjectWorktreeSettingsScreen(
                             maxLines = 4,
                             textStyle = KettuType.body.copy(fontFamily = FontFamily.Monospace),
                             placeholder = { Text("pnpm install") },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().keepsFocus("setup"),
                         )
                         Text(
                             text = KettuStrings.tf(

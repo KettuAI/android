@@ -39,6 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +70,10 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.common.clearsField
+import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.composer.PluginMentionGroup
 import sh.kettu.android.ui.main.pickerConnection
@@ -288,7 +294,7 @@ internal fun NewSessionProjectSheet(
 ) {
     val colors = Palette.colors
     var query by rememberKeptState("projects") { "" }
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberKeptOpen("all-projects")
 
     val recentProjects = remember(hostState.projects) {
         hostState.projects
@@ -571,8 +577,8 @@ internal fun NewSessionAgentSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    val busyAgents = remember(host.id) { mutableStateMapOf<String, Boolean>() }
+    val scope = rememberKeptScope()
+    val busyAgents = rememberKept("busy:${host.id}") { mutableStateMapOf<String, Boolean>() }
 
     val usableAgents = remember(hostState.agents) { hostState.agents.menuAgents() }
     val configuredDefaultAgentId = remember(
@@ -1425,6 +1431,7 @@ private fun PickerSearchField(
     placeholder: String,
 ) {
     val colors = Palette.colors
+    val typing = remember { FocusRequester() }
     val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
@@ -1463,7 +1470,7 @@ private fun PickerSearchField(
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(colors.card)
-                    .clickable { onQueryChange("") },
+                    .clearsField(typing) { onQueryChange("") },
                 contentAlignment = Alignment.Center,
             ) {
                 KettuIconView(icon = KettuIcon.Close, size = 11.dp, tint = colors.ink3)

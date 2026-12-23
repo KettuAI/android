@@ -1,6 +1,10 @@
 package sh.kettu.android.ui.bots
 import sh.kettu.android.app.words
+import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.PlainTextField
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
@@ -91,7 +95,7 @@ fun NewBotScreen(
 ) {
     val _lang = LocalLanguageVersion.current
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val appState by app.state.collectAsState()
 
     val allHostPairs = collectKeyedHostStates(appState.hosts)
@@ -146,15 +150,15 @@ fun NewBotScreen(
     var model by rememberKeptState("model") { prefill?.model.orEmpty() }
     var effort by rememberKeptState("effort") { prefill?.effort.orEmpty() }
 
-    var examplesMenuOpen by remember { mutableStateOf(false) }
-    var hostMenuOpen by remember { mutableStateOf(false) }
-    var agentMenuOpen by remember { mutableStateOf(false) }
-    var modelMenuOpen by remember { mutableStateOf(false) }
-    var levelMenuOpen by remember { mutableStateOf(false) }
-    var avatarPickerOpen by remember { mutableStateOf(false) }
-    var addResourceOpen by remember { mutableStateOf(false) }
-    var creating by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var examplesMenuOpen by rememberKeptOpen("examples-menu")
+    var hostMenuOpen by rememberKeptOpen("host-menu")
+    var agentMenuOpen by rememberKeptOpen("agent-menu")
+    var modelMenuOpen by rememberKeptOpen("model-menu")
+    var levelMenuOpen by rememberKeptOpen("level-menu")
+    var avatarPickerOpen by rememberKeptOpen("avatar-picker")
+    var addResourceOpen by rememberKeptOpen("add-resource")
+    var creating by rememberKeptOpen("creating")
+    var error by rememberKeptLive<String?>("failed") { null }
 
     fun applyExample(spec: BotExampleSpec) {
         avatar = spec.avatar
@@ -697,25 +701,29 @@ fun NewBotScreen(
         }
     }
 
-    if (avatarPickerOpen) {
-        BotAvatarPickerSheet(
-            initialAvatar = avatar,
-            botName = name.ifBlank { "B" },
-            onPick = { avatar = it },
-            onDismiss = { avatarPickerOpen = false },
-        )
+    KeptPart("avatar", open = avatarPickerOpen) {
+        if (avatarPickerOpen) {
+            BotAvatarPickerSheet(
+                initialAvatar = avatar,
+                botName = name.ifBlank { "B" },
+                onPick = { avatar = it },
+                onDismiss = { avatarPickerOpen = false },
+            )
+        }
     }
 
-    if (addResourceOpen && host != null) {
-        BotAddResourceSheet(
-            host = host,
-            existingGrants = grants,
-            onAdd = { added ->
-                grants = BotGrant.merging(grants, listOf(added))
-                addResourceOpen = false
-            },
-            onDismiss = { addResourceOpen = false },
-        )
+    KeptPart("resource", open = addResourceOpen) {
+        if (addResourceOpen && host != null) {
+            BotAddResourceSheet(
+                host = host,
+                existingGrants = grants,
+                onAdd = { added ->
+                    grants = BotGrant.merging(grants, listOf(added))
+                    addResourceOpen = false
+                },
+                onDismiss = { addResourceOpen = false },
+            )
+        }
     }
 }
 

@@ -67,6 +67,9 @@ import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.common.kettuRaised
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.FieldPatch
@@ -153,7 +156,7 @@ fun EditProjectSheet(
     onRemoved: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val hostState by host.state.collectAsState()
     val liveProject = remember(hostState.projects, project) {
         hostState.projects.firstOrNull { it.path == project.path } ?: project
@@ -174,15 +177,15 @@ fun EditProjectSheet(
     var draftFolders by rememberKeptState("folders:${project.path}") { initialFolders }
     var draftIgnored by rememberKeptState("ignored:${project.path}") { emptyList<String>() }
     var initialIgnored by rememberKeptState("ignored-before:${project.path}") { emptyList<String>() }
-    var repositories by remember(project.path) { mutableStateOf(project.repositories.orEmpty()) }
+    var repositories by rememberKeptLive("repositories:${project.path}") { project.repositories.orEmpty() }
     val effectiveIcon = if (iconEdited) draftIcon else liveProject.icon
 
     var pickingIcon by rememberKeptState("picking-icon") { false }
     var addingFolder by rememberKeptState("adding-folder") { false }
-    var askingRemove by remember { mutableStateOf(false) }
-    var rescanning by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var askingRemove by rememberKeptOpen("removing")
+    var rescanning by rememberKeptOpen("rescanning")
+    var saving by rememberKeptOpen("saving")
+    var errorMessage by rememberKeptLive<String?>("failed") { null }
 
     // Fetch raw `projects.list` once to read `ignoreRepositories` if the host reports it.
     LaunchedEffect(host.id, project.path, online) {

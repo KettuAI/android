@@ -47,15 +47,17 @@ internal fun HomeAskSheets(app: AppModel, asks: HomeAsks) {
         }
     }
 
-    asks.importingInto?.let { (host, project) ->
-        ImportSessionsSheet(
-            host = host,
-            project = project,
-            onDismiss = { asks.importingInto = null },
-            onImported = { count ->
-                app.showToast(KettuStrings.tf("Imported %d sessions", count))
-            },
-        )
+    KeptPart("import-sessions", open = asks.importingInto != null) {
+        asks.importingInto?.let { (host, project) ->
+            ImportSessionsSheet(
+                host = host,
+                project = project,
+                onDismiss = { asks.importingInto = null },
+                onImported = { count ->
+                    app.showToast(KettuStrings.tf("Imported %d sessions", count))
+                },
+            )
+        }
     }
 
     asks.archivingProject?.let { (host, project) ->

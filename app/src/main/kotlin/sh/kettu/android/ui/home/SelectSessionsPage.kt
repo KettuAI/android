@@ -63,6 +63,8 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.GlassButton
 import sh.kettu.android.ui.common.HomeSize
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSummary
@@ -120,8 +122,8 @@ internal fun SelectSessionsPage(
     val haptics = rememberKettuHaptics()
     val groups = remember(hosts, shownBotIds) { selectable(hosts, shownBotIds) }
     val all = remember(groups) { groups.flatMap { it.projects }.flatMap { it.nodes } }
-    var chosen by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var deleting by remember { mutableStateOf(false) }
+    var chosen by rememberKeptState("chosen") { emptyList<String>() }
+    var deleting by rememberKeptOpen("deleting")
     val nowMs = remember { System.currentTimeMillis() }
     val marked = chosen.toSet()
     val picked = all.filter { it.stableListKey in marked }.mapNotNull { node -> node.session?.let { node.host to it } }

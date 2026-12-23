@@ -1,7 +1,11 @@
 package sh.kettu.android.ui.hosts
 import sh.kettu.android.ui.common.PlainTextField
+import sh.kettu.android.ui.common.clearsField
 import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.common.rememberKept
+import sh.kettu.android.ui.common.rememberKeptLive
+import sh.kettu.android.ui.common.rememberKeptOpen
+import sh.kettu.android.ui.common.rememberKeptScope
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
@@ -47,6 +51,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -125,7 +131,7 @@ fun ArchivedSessionsRedesignScreen(
     val colors = Palette.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberKeptScope()
     val dustCoordinator = LocalDustCoordinator.current
 
     val hostState by host.state.collectAsState()
@@ -143,13 +149,14 @@ fun ArchivedSessionsRedesignScreen(
     }
     var agentFilter by rememberKeptState<String?>("agent-filter") { null }
     var query by rememberKeptState("query") { "" }
-    var selecting by remember(host.id) { mutableStateOf(false) }
-    var selectedIds by remember(host.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var deletingOne by remember { mutableStateOf<SessionSummary?>(null) }
-    var confirmingBatchDelete by remember { mutableStateOf(false) }
+    val typing = remember { FocusRequester() }
+    var selecting by rememberKeptState("selecting:${host.id}") { false }
+    var selectedIds by rememberKeptState("selected:${host.id}") { emptySet<String>() }
+    var deletingOne by rememberKeptLive<SessionSummary?>("delete") { null }
+    var confirmingBatchDelete by rememberKeptOpen("delete-selected")
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
-    var projectMenuOpen by remember { mutableStateOf(false) }
-    var agentMenuOpen by remember { mutableStateOf(false) }
+    var projectMenuOpen by rememberKeptOpen("project-menu")
+    var agentMenuOpen by rememberKeptOpen("agent-menu")
 
     val searchWords = remember(query) { ArchivedSessionsModel.queryWords(query) }
     val shown = remember(allArchived, projectFilter, agentFilter, query, hostState.projects, hostState.agents) {
@@ -385,7 +392,7 @@ fun ArchivedSessionsRedesignScreen(
                                     .size(20.dp)
                                     .clip(CircleShape)
                                     .background(colors.subtle)
-                                    .clickable { query = "" },
+                                    .clearsField(typing) { query = "" },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 KettuIconView(icon = KettuIcon.Close, size = 11.dp, tint = colors.ink3)
@@ -879,7 +886,7 @@ private fun ArchivedSessionRowItem(
     onStartSelect: () -> Unit,
 ) {
     val colors = Palette.colors
-    var menuOpen by remember(summary.id) { mutableStateOf(false) }
+    var menuOpen by rememberKeptOpen("menu:${summary.id}")
     val dustKey = DustKey.session(host.id, summary.id)
 
     val trailingSwipe = if (!selecting && online) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +48,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.LazyListKeyUtils
+import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.formatShortAgo
 import sh.kettu.android.ui.home.projectDisplayName
@@ -83,7 +85,8 @@ internal fun NewSessionHero(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val seed = remember { Random.nextInt(1000) }
+    // One greeting each time the page is opened, whatever layout draws it.
+    val seed by rememberKeptState("greeting") { Random.nextInt(1000) }
     val greeting = remember(hosts, hostStates, profileName, nowMs / 60_000L, seed) {
         val anyLoaded = hosts.any { hostStates[it.id]?.loaded == true }
         val lastStarted = hosts.flatMap { hostStates[it.id]?.visibleSessions.orEmpty() }
