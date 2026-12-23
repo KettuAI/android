@@ -137,4 +137,23 @@ class PickedEffortOptionsTest {
             providerHandoffOptions("claude-code", null, "model" to "sonnet", emptyMap(), emptyList(), emptyList()),
         )
     }
+
+    @Test
+    fun `new session names the agent's own models once it is back on its own account`() {
+        fun named(vararg names: String) = select("model", ConfigOption.Category.MODEL, "opus")
+            .copy(choices = listOf("opus", "sonnet").zip(names.toList()) { value, name -> ConfigOption.Choice(value, name) })
+        fun shown(provider: SessionProviderView?) = resolveNewSessionOptions(
+            prepared = prepared(listOf(named("sol", "sol"))),
+            preparedForKey = "k",
+            expectedKey = "k",
+            agentId = "claude-code",
+            agentOptions = listOf(AgentOptions(agentId = "claude-code", config = listOf(named("My Opus", "Sonnet")))),
+            picks = emptyMap(),
+            provider = provider,
+            providers = listOf(gateway),
+        ).first { it.id == "model" }.choices?.map { it.name }
+
+        assertEquals(listOf("My Opus", "Sonnet"), shown(null))
+        assertEquals(listOf("sol", "sol"), shown(sol))
+    }
 }

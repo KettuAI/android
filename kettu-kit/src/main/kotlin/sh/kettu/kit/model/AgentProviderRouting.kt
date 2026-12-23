@@ -512,3 +512,18 @@ fun List<ConfigOption>.officialModels(agent: AgentOptions?, onProvider: Boolean)
     val own = if (onProvider) agent?.config.orEmpty().models() else emptyList()
     return own.ifEmpty { models() }
 }
+
+/**
+ * The options of a prepared session that is back on the agent's own account. The host leaves the models
+ * of the provider it was on in them until it starts, under the agent's own values, so when a name
+ * differs from what [agent] lists, the models are the listed ones.
+ */
+fun List<ConfigOption>.onOwnAccount(agent: AgentOptions?): List<ConfigOption> {
+    val own = agent?.config.orEmpty().officialModels(agent = null, onProvider = false)
+    val names = own.associate { it.value to it.name }
+    return map { option ->
+        val stale = option.category == ConfigOption.Category.MODEL && !option.isBoolean &&
+            option.choices.orEmpty().any { choice -> names[choice.value]?.let { it != choice.name } == true }
+        if (stale) option.copy(choices = own) else option
+    }
+}

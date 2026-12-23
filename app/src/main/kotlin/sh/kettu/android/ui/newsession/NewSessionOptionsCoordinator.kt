@@ -36,6 +36,7 @@ import sh.kettu.kit.model.activeSpeed
 import sh.kettu.kit.model.applyConfigOptionPick
 import sh.kettu.kit.model.harnessOf
 import sh.kettu.kit.model.mergedWithKettu
+import sh.kettu.kit.model.onOwnAccount
 import sh.kettu.kit.model.orderStartOptionIds
 import sh.kettu.kit.model.resolveCrossSpeedPick
 import sh.kettu.kit.model.served
@@ -60,7 +61,8 @@ internal fun newSessionStartKey(
  *   update immediately after model switches and host model-list refreshes.
  * - Falls back to cached [agentOptions] (`startConfig`) before the prepared session responds or
  *   when offline / talking to an older host without `sessions.prepare`.
- * - While [provider] serves the model, the level is the one its model offers, at the value picked.
+ * - While [provider] serves the model, the level is the one its model offers, at the value picked;
+ *   back on the agent's own account, the models have the agent's own names.
  */
 internal fun resolveNewSessionOptions(
     prepared: SessionSummary?,
@@ -81,6 +83,7 @@ internal fun resolveNewSessionOptions(
         prepared.agentId == agentId
     ) {
         prepared.prepared?.config?.takeIf { it.isNotEmpty() }
+            ?.let { if (provider == null) it.onOwnAccount(known) else it }
     } else {
         null
     }
