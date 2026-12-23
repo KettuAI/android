@@ -70,7 +70,10 @@ private enum class HomeDemo {
     /** Two computers where archiving, pinning, renaming and deleting take a moment and then hold. */
     Live,
 
-    /** One computer that cannot archive, with notes of agents and no request, beside one that is away. */
+    /**
+     * One computer that cannot archive, nor be reached to rename or pin, with notes of agents
+     * and no request, beside one that is away.
+     */
     Quiet,
 
     /** One computer that reconnects beside one that failed to. */
@@ -378,6 +381,8 @@ private fun quietChannel(now: Double): FixtureChannel = macChannel(now) { !it.as
     .fail("sessions.archive", "internal", "The disk is full")
     .fail("projects.archive", "internal", "The disk is full")
     .fail("sessions.search", "unknown_method")
+    .fail("sessions.rename", "offline")
+    .fail("sessions.pin", "timeout")
     .fail("bots.delete", "internal", "The disk is full")
     .respond("bots.list", bots(now, unused = true))
     .respond("tasks.list", JsonArray(emptyList()))

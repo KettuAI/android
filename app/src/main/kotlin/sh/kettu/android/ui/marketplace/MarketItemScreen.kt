@@ -60,6 +60,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -272,7 +273,7 @@ fun MarketItemScreen(
                     }
                 }
             }
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load item") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load item") }
         loading = false
     }
 
@@ -435,7 +436,7 @@ fun MarketItemScreen(
                     else -> error = res.error?.let { ThemeStore.describeThemeError(it) }
                         ?: KettuStrings.t("Couldn't install theme")
                 }
-            }.onFailure { error = it.message ?: KettuStrings.t("Couldn't install theme") }
+            }.onFailure { error = it.words() ?: KettuStrings.t("Couldn't install theme") }
             busy = false
         }
     }
@@ -487,7 +488,7 @@ fun MarketItemScreen(
                         snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", sk.shownName(locale)) to {
                             showSkillAgentsSheet = sk.id
                         }
-                    }.onFailure { error = it.message ?: KettuStrings.t("Could not install skill") }
+                    }.onFailure { error = it.words() ?: KettuStrings.t("Could not install skill") }
                     busy = false
                 }
             }
@@ -504,7 +505,7 @@ fun MarketItemScreen(
                         snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", title) to {
                             showSkillAgentsSheet = keptId
                         }
-                    }.onFailure { error = it.message ?: KettuStrings.t("Could not install skill") }
+                    }.onFailure { error = it.words() ?: KettuStrings.t("Could not install skill") }
                     busy = false
                 }
             }
@@ -520,7 +521,7 @@ fun MarketItemScreen(
                         snackbarState = KettuStrings.tf("%@ is installed · all your agents can use it", addedWf.name) to {
                             onNavigate(AppRoute.WorkflowDetail(activeHost.id, addedWf.id))
                         }
-                    }.onFailure { error = it.message ?: KettuStrings.t("Could not install workflow") }
+                    }.onFailure { error = it.words() ?: KettuStrings.t("Could not install workflow") }
                     busy = false
                 }
             }
@@ -536,7 +537,7 @@ fun MarketItemScreen(
                             runCatching {
                                 val plan = activeHost.client.bundlePrepare(itemId)
                                 bundlePlan = ci to plan
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     }
@@ -562,7 +563,7 @@ fun MarketItemScreen(
                     runCatching {
                         val plan = activeHost.client.inspectPlugin(PluginSource.Kettu(itemId))
                         pluginPlan = plan
-                    }.onFailure { error = it.message ?: KettuStrings.t("Could not prepare plugin") }
+                    }.onFailure { error = it.words() ?: KettuStrings.t("Could not prepare plugin") }
                     busy = false
                 }
             }
@@ -621,7 +622,7 @@ fun MarketItemScreen(
                                                 activeHost.marketplaceState.markInstalledDirty()
                                                 reload()
                                                 app.showToast(KettuStrings.t("Workflow added"))
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -1180,7 +1181,7 @@ fun MarketItemScreen(
                             error = res.error?.let { ThemeStore.describeThemeError(it) }
                                 ?: KettuStrings.t("Couldn't replace this theme.")
                         }
-                    }.onFailure { error = it.message }
+                    }.onFailure { error = it.words() }
                     busy = false
                 }
             },
@@ -1207,7 +1208,7 @@ fun MarketItemScreen(
                             settings = activeHost.client.setMarketSkills(updatedList)
                             activeHost.marketplaceState.markInstalledDirty()
                             app.showToast(KettuStrings.t("Saved"))
-                        }.onFailure { error = it.message }
+                        }.onFailure { error = it.words() }
                     }
                 },
             )
@@ -1255,7 +1256,7 @@ fun MarketItemScreen(
                                 app.showToast(KettuStrings.t("Report sent"))
                                 reportText = ""
                                 showReportDialog = false
-                            }.onFailure { error = it.message ?: KettuStrings.t("Could not submit report") }
+                            }.onFailure { error = it.words() ?: KettuStrings.t("Could not submit report") }
                             reporting = false
                         }
                     },
@@ -2421,7 +2422,7 @@ internal fun MarketMcpInstallFlowSheet(
                                                 ),
                                             )
                                         }
-                                    }.onFailure { error = it.message ?: KettuStrings.t("Could not install server") }
+                                    }.onFailure { error = it.words() ?: KettuStrings.t("Could not install server") }
                                     busy = false
                                 }
                             },
@@ -2533,7 +2534,7 @@ internal fun MarketMcpInstallFlowSheet(
                                                 )
                                             }
                                         }
-                                    }.onFailure { error = it.message ?: KettuStrings.t("Could not sign in") }
+                                    }.onFailure { error = it.words() ?: KettuStrings.t("Could not sign in") }
                                     busy = false
                                 }
                             },

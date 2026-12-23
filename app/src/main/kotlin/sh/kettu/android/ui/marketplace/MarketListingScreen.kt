@@ -50,6 +50,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -108,7 +109,7 @@ fun MarketListingScreen(
         error = null
         runCatching {
             published = host.client.marketPublished()
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load listing") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load listing") }
         loading = false
     }
 
@@ -182,7 +183,7 @@ fun MarketListingScreen(
                                                 )
                                                 app.showToast(KettuStrings.t("Visibility updated"))
                                                 reload()
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -446,7 +447,7 @@ fun MarketListingScreen(
                                             runCatching {
                                                 val res = host.client.versionFiles(listing.id, ver.version)
                                                 filesVersion = ver.version to res
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -599,7 +600,7 @@ fun MarketListingScreen(
                             host.client.updateListing(listing.id, ListingChange(visibility = nextVis))
                             app.showToast(KettuStrings.t("Updated visibility"))
                             reload()
-                        }.onFailure { error = it.message }
+                        }.onFailure { error = it.words() }
                         busy = false
                     }
                 }
@@ -626,7 +627,7 @@ fun MarketListingScreen(
                             host.client.updateListing(listing.id, change)
                             app.showToast(KettuStrings.t("Listing updated"))
                             reload()
-                        }.onFailure { error = it.message }
+                        }.onFailure { error = it.words() }
                         busy = false
                     }
                 }
@@ -659,7 +660,7 @@ fun MarketListingScreen(
                                 host.client.withdrawVersion(listingId, ver)
                                 app.showToast(KettuStrings.t("Version withdrawn"))
                                 reload()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -690,7 +691,7 @@ fun MarketListingScreen(
                                 host.marketplaceState.markCatalogDirty()
                                 app.showToast(KettuStrings.t("Listing deleted"))
                                 onBack()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },

@@ -68,6 +68,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -159,7 +160,7 @@ internal fun OverviewPanoramaView(
                 latestOnShowToast(KettuStrings.tf("Cancelled \"%@\"", label))
             },
             onError = { err ->
-                latestOnShowToast(err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to cancel"))
+                latestOnShowToast(err.words() ?: KettuStrings.t("Failed to cancel"))
             },
             isBusyExternally = { latestBusyJobId != null },
             onStateChanged = { next -> workflowCancelState = next },
@@ -421,7 +422,7 @@ internal fun OverviewPanoramaView(
                             } catch (ce: CancellationException) {
                                 throw ce
                             } catch (err: Throwable) {
-                                onShowToast(err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to cancel"))
+                                onShowToast(err.words() ?: KettuStrings.t("Failed to cancel"))
                             } finally {
                                 busyJobId = null
                             }
@@ -438,7 +439,7 @@ internal fun OverviewPanoramaView(
                             } catch (ce: CancellationException) {
                                 throw ce
                             } catch (err: Throwable) {
-                                err.message?.takeIf { it.isNotBlank() }?.let(onShowToast)
+                                err.words()?.let(onShowToast)
                             } finally {
                                 busyJobId = null
                             }
@@ -495,7 +496,7 @@ internal fun OverviewPanoramaView(
                                             .onSuccess {
                                                 onShowToast(KettuStrings.tf("Started \"%@\"", routine.name))
                                             }
-                                            .onFailure { err -> err.message?.let(onShowToast) }
+                                            .onFailure { err -> err.words()?.let(onShowToast) }
                                         runningRoutineId = null
                                     }
                                 },
@@ -526,7 +527,7 @@ internal fun OverviewPanoramaView(
                                                 .onSuccess {
                                                     onShowToast(KettuStrings.tf("Started \"%@\"", routine.name))
                                                 }
-                                                .onFailure { err -> err.message?.let(onShowToast) }
+                                                .onFailure { err -> err.words()?.let(onShowToast) }
                                             runningRoutineId = null
                                         }
                                     },

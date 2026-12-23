@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.LocalKeptPages
 import sh.kettu.android.ui.common.LocalKeptPlace
@@ -926,7 +927,7 @@ fun NewSessionScreen(
                                 )
                             }
                         },
-                        onFailure = { err -> PluginMentionGroup(pluginRef, decl, emptyList(), err.message) },
+                        onFailure = { err -> PluginMentionGroup(pluginRef, decl, emptyList(), h.words(err)) },
                     )
                 }
             }.awaitAll()
@@ -1303,7 +1304,7 @@ private fun submitNewSession(
                     form.finish(AppRoute.Task(TaskRef(h.id, created.id)))
                 }
                 .onFailure { err ->
-                    form.errorText = err.message ?: KettuStrings.t("Could not start task")
+                    form.errorText = host.words(err) ?: KettuStrings.t("Could not start task")
                     form.submitting = false
                 }
         } else {
@@ -1350,7 +1351,7 @@ private fun submitNewSession(
                 form.finish(AppRoute.Session(SessionRef(h.id, created.id)))
             }.onFailure { err ->
                 uploaded.forEach { att -> launch { runCatching { h.client.removeAttachment(att.id) } } }
-                form.errorText = err.message ?: KettuStrings.t("Could not create session")
+                form.errorText = host.words(err) ?: KettuStrings.t("Could not create session")
                 form.submitting = false
             }
         }

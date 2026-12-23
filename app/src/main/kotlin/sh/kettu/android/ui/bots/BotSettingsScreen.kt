@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -190,7 +191,7 @@ fun BotSettingsScreen(
             }.onSuccess {
                 app.showToast(KettuStrings.t("Backup exported"))
             }.onFailure { err ->
-                app.showToast(err.message ?: KettuStrings.t("Couldn't save it"))
+                app.showToast(err.words() ?: KettuStrings.t("Couldn't save it"))
             }
             exporting = false
         }
@@ -325,7 +326,7 @@ fun BotSettingsScreen(
             scope.launch {
                 host.updateBot(bot.id, changes)
                     .onSuccess { if (successToast != null) app.showToast(successToast) }
-                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Save failed")) }
+                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Save failed")) }
             }
         }
 
@@ -646,7 +647,7 @@ fun BotSettingsScreen(
                                         }
                                         .onFailure { err ->
                                             exporting = false
-                                            app.showToast(err.message ?: KettuStrings.t("Export failed"))
+                                            app.showToast(err.words() ?: KettuStrings.t("Export failed"))
                                         }
                                 }
                             }
@@ -854,7 +855,7 @@ fun BotSettingsScreen(
                                     }
                                     .onFailure { err ->
                                         movingHome = false
-                                        app.showToast(err.message ?: KettuStrings.t("Move failed"))
+                                        app.showToast(err.words() ?: KettuStrings.t("Move failed"))
                                     }
                             }
                         },
@@ -889,7 +890,7 @@ fun BotSettingsScreen(
                             scope.launch {
                                 host.resetBotMain(bot.id)
                                     .onSuccess { app.showToast(KettuStrings.t("Conversation reset")) }
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Reset failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Reset failed")) }
                             }
                         },
                     ) {
@@ -2646,7 +2647,7 @@ fun BotAddResourceSheet(
                                     }
                                     .onFailure { err ->
                                         checkingFolder = false
-                                        folderError = err.message ?: KettuStrings.t("Check failed")
+                                        folderError = err.words() ?: KettuStrings.t("Check failed")
                                     }
                             }
                         },

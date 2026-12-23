@@ -206,7 +206,7 @@ suspend fun HostClient.accountAttach(delegated: DelegatedDaemon): AccountAttachR
         },
     ) as? JsonObject
     val status = AccountAttachResult.Status.fromRaw(result?.str("status"))
-        ?: throw HostRpcException("internal", "Invalid account.attach result")
+        ?: throw HostRpcException.unreadable("Invalid account.attach result")
     return AccountAttachResult(
         status = status,
         accountId = result?.str("accountId"),

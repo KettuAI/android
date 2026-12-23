@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.hosts
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import android.Manifest
 import android.app.Activity
@@ -2968,7 +2969,7 @@ internal fun describePairingError(error: Throwable): String = when (error) {
     }
     is PairingException.Dropped -> KettuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> KettuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))
-    else -> error.message ?: KettuStrings.t("Pairing failed")
+    else -> error.words() ?: KettuStrings.t("Pairing failed")
 }
 
 /** 将主机关闭配对通道的原因枚举映射为双语文案。 */
@@ -4291,7 +4292,7 @@ private fun CameraQrScannerPreview(
                 boundCamera = camera
                 camera.cameraControl.enableTorch(torchOn)
             }.onFailure { err ->
-                onCameraError(err.message ?: KettuStrings.t("Unable to start camera. Switch to Paste link instead."))
+                onCameraError(err.words() ?: KettuStrings.t("Unable to start camera. Switch to Paste link instead."))
             }
         }
         providerFuture.addListener(listener, mainExecutor)

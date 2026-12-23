@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.requests
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
@@ -606,7 +607,7 @@ internal fun DecisionDoneLine(
                         undoing = true
                         scope.launch {
                             runCatching { host.client.undoDecision(sessionId, entry.id) }
-                                .onFailure { err -> onToast(err.message ?: KettuStrings.t("Undo failed")) }
+                                .onFailure { err -> onToast(err.words() ?: KettuStrings.t("Undo failed")) }
                             undoing = false
                         }
                     },

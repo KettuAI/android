@@ -160,7 +160,7 @@ internal class HomeActions(
     fun setMuted(host: HostModel, id: String, muted: Boolean) = launch {
         ProjectRpcActions.setSessionMuted(host, id, muted)
             .onSuccess { app.showToast(KettuStrings.t(if (it) "Notifications muted" else "Notifications unmuted")) }
-            .onFailure { host.reportActionError(it.message) }
+            .onFailure { host.reportActionError(it) }
     }
 
     fun fork(host: HostModel, id: String) = launch {
@@ -169,7 +169,7 @@ internal class HomeActions(
                 host.refreshAll()
                 openSession(host, it.id)
             }
-            .onFailure { host.reportActionError(it.message) }
+            .onFailure { host.reportActionError(it) }
     }
 
     fun openUrl(url: String) {
@@ -210,7 +210,7 @@ internal class HomeActions(
         val moved = ids.filter { id ->
             runCatching { host.client.setBotWorkVisibility(id, visibility) }.onFailure { failure = it }.isSuccess
         }
-        failure?.let { host.reportActionError(it.message) }
+        failure?.let { host.reportActionError(it) }
         return moved
     }
 
@@ -242,7 +242,7 @@ internal class HomeActions(
     }
 
     private fun attempt(host: HostModel, block: suspend () -> Result<*>) = launch {
-        block().onFailure { host.reportActionError(it.message) }
+        block().onFailure { host.reportActionError(it) }
     }
 
     internal val clipboard: Context get() = context

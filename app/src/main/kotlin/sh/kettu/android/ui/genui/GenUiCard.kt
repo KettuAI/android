@@ -51,6 +51,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -180,7 +181,7 @@ fun GenUiTimelineCard(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Action failed")
+                errorMessage = e.words() ?: KettuStrings.t("Action failed")
             } finally {
                 busy = false
             }
@@ -216,7 +217,7 @@ fun GenUiTimelineCard(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Action failed")
+                errorMessage = e.words() ?: KettuStrings.t("Action failed")
             } finally {
                 busy = false
             }
@@ -269,7 +270,7 @@ fun GenUiTimelineCard(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Could not save as Artifact")
+                errorMessage = e.words() ?: KettuStrings.t("Could not save as Artifact")
             } finally {
                 promoting = false
             }

@@ -30,6 +30,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
@@ -88,7 +89,7 @@ fun MarketBuiltinScreen(
             } else {
                 runCatching { host.client.marketSkills().builtIn.orEmpty() }.getOrDefault(emptyList())
             }
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load built-in capabilities") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load built-in capabilities") }
         loading = false
     }
 
@@ -170,7 +171,7 @@ fun MarketBuiltinScreen(
                                             host.client.mcpRetry()
                                             reload()
                                             app.showToast(KettuStrings.t("Retried built-in server"))
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 },
@@ -238,7 +239,7 @@ fun MarketBuiltinScreen(
                                                     val nextOff = if (on) offSet - sk.name else offSet + sk.name
                                                     settings = host.client.setBuiltInSkillsOff(nextOff.toList().sorted())
                                                     host.marketplaceState.markInstalledDirty()
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         },

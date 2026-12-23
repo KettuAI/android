@@ -51,6 +51,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -269,7 +270,7 @@ fun EditProjectSheet(
                 onDismiss()
             }.onFailure { err ->
                 saving = false
-                errorMessage = err.message ?: KettuStrings.t("Couldn't update project")
+                errorMessage = host.words(err) ?: KettuStrings.t("Couldn't update project")
             }
         }
     }
@@ -286,7 +287,7 @@ fun EditProjectSheet(
                 }
                 .onFailure { err ->
                     rescanning = false
-                    errorMessage = err.message ?: KettuStrings.t("Couldn't rescan repositories")
+                    errorMessage = host.words(err) ?: KettuStrings.t("Couldn't rescan repositories")
                 }
         }
     }

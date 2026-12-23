@@ -17,6 +17,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
@@ -2195,7 +2196,7 @@ class HostModel(
         if (ListDomain.SESSIONS in domainsToApply) {
             val sessionsResult = fetched.sessions
             val failure = sessionsResult?.exceptionOrNull()
-            if (sessionsResult != null) _state.update { it.copy(listError = failure?.let { why -> why.message.orEmpty() }) }
+            if (sessionsResult != null) _state.update { it.copy(listError = failure?.let { why -> words(why).orEmpty() }) }
             if (sessionsResult != null && sessionsResult.isSuccess) {
                 val concurrentSessionEvents = if (
                     endRevisions[ListDomain.SESSIONS.ordinal] != startRevisions[ListDomain.SESSIONS.ordinal]
@@ -3062,7 +3063,7 @@ class HostModel(
                 onFailed()
                 hostCache.archiveSettled(sessionId, at = at, archived = false)
                 publishCache()
-                reportActionError(it.message)
+                reportActionError(it)
             }
         }
     }
@@ -3072,7 +3073,7 @@ class HostModel(
             runCatching {
                 client.unarchive(sessionId)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3182,7 +3183,7 @@ class HostModel(
                 if (err is CancellationException) throw err
                 settleDeleteSession(sessionId, token, deleted = false)
                 onFailed()
-                reportActionError(err.message)
+                reportActionError(err)
             }
         }
     }
@@ -3243,7 +3244,7 @@ class HostModel(
             }.onFailure {
                 settleDeleteTask(taskId, token, deleted = false)
                 onFailed()
-                reportActionError(it.message)
+                reportActionError(it)
             }
         }
     }
@@ -3258,7 +3259,7 @@ class HostModel(
             runCatching {
                 client.rpcUpdateTask(taskId = taskId, pinned = pinned)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3267,7 +3268,7 @@ class HostModel(
             runCatching {
                 client.rpcUpdateTask(taskId = taskId, archived = archived)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3276,7 +3277,7 @@ class HostModel(
             runCatching {
                 client.rpcUpdateTask(taskId = taskId, unread = unread)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3290,7 +3291,7 @@ class HostModel(
                 client.rpcMoveProject(path, before)
             }.onFailure {
                 refreshAll()
-                reportActionError(it.message)
+                reportActionError(it)
             }
         }
     }
@@ -3330,7 +3331,7 @@ class HostModel(
             runCatching {
                 client.pin(sessionId, pinned)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3339,7 +3340,7 @@ class HostModel(
             runCatching {
                 client.markUnread(sessionId, unread)
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3348,7 +3349,7 @@ class HostModel(
             runCatching {
                 client.rename(sessionId, title.ifBlank { null })
                 refreshAll()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3804,7 +3805,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotChanged(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3815,7 +3816,7 @@ class HostModel(
                 client.detachBotSession(sessionId)
                 refreshAll()
                 onSuccess?.invoke()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3827,7 +3828,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3839,7 +3840,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -3850,7 +3851,7 @@ class HostModel(
                 val archived = client.archiveDoneBotRequests(botId)
                 refreshAll()
                 onDone?.invoke(archived)
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(it) }
         }
     }
 
@@ -4526,7 +4527,7 @@ class HostModel(
                         Result.failure(t)
                     }
                     outcome.onFailure { err ->
-                        val message = err.message?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage
+                        val message = err.words() ?: fallbackErrorMessage
                         showGlobalToast(message)
                     }
                     result.complete(outcome)
@@ -4571,6 +4572,12 @@ class HostModel(
                 // Best-effort host cleanup; ignore offline or already-finished login errors.
             }
         }
+    }
+
+    /** Says [error] in its words, naming this computer; nothing for a request that was only given up. */
+    fun reportActionError(error: Throwable) {
+        if (error is CancellationException && error !is TimeoutCancellationException) return
+        reportActionError(failureWords(error, _state.value.name.ifBlank { null }))
     }
 
     fun reportActionError(message: String?) {

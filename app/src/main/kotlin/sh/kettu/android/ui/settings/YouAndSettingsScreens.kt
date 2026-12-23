@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.settings
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import android.Manifest
@@ -2278,7 +2279,7 @@ private fun AccountSettingsSubScreen(
             }.onSuccess { list ->
                 clients = list
             }.onFailure { err ->
-                loadError = err.message ?: KettuStrings.t("Couldn't load the devices.")
+                loadError = err.words() ?: KettuStrings.t("Couldn't load the devices.")
             }
             loadingClients = false
         }
@@ -2600,7 +2601,7 @@ private fun AccountSettingsSubScreen(
                                     if (KettuStrings.isChinese()) "已下线 ${target.name}" else "Signed out ${target.name}",
                                 )
                             }.onFailure { err ->
-                                actionError = err.message ?: KettuStrings.t("Couldn't sign out the device")
+                                actionError = err.words() ?: KettuStrings.t("Couldn't sign out the device")
                             }
                             signingOutClientId = null
                         }

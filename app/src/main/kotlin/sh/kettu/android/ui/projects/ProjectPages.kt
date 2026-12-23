@@ -1,6 +1,7 @@
 package sh.kettu.android.ui.projects
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableIntStateOf
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.keepsClosingTap
@@ -458,13 +459,13 @@ fun ProjectPageScreen(
                         val p = project ?: return@ProjectTopBar
                         scope.launch {
                             ProjectRpcActions.pinProject(host, p.path, p.pinnedAt == null)
-                                .onFailure { host.reportActionError(it.message) }
+                                .onFailure { host.reportActionError(it) }
                         }
                     },
                     onChangeSessionSort = { sort ->
                         scope.launch {
                             ProjectRpcActions.setProjectSessionSort(host, activePath, sort)
-                                .onFailure { host.reportActionError(it.message) }
+                                .onFailure { host.reportActionError(it) }
                         }
                     },
                     botsAtWork = botsAtWork,
@@ -2342,7 +2343,7 @@ fun ProjectWorktreeSettingsScreen(
                 waitForSetup = settings.waitForSetup
             }
             .onFailure { err ->
-                loadError = err.message ?: KettuStrings.t("Could not load worktree settings")
+                loadError = host.words(err) ?: KettuStrings.t("Could not load worktree settings")
             }
     }
 
@@ -2406,7 +2407,7 @@ fun ProjectWorktreeSettingsScreen(
                                     }
                                     .onFailure { err ->
                                         saving = false
-                                        saveError = err.message ?: KettuStrings.t("Could not save worktree settings")
+                                        saveError = host.words(err) ?: KettuStrings.t("Could not save worktree settings")
                                     }
                             }
                         },

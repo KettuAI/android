@@ -56,6 +56,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.BrokenThemeNotice
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -1367,7 +1368,7 @@ internal fun rememberThemePackageImportLauncher(
                     }
                 }
             }.onFailure { err ->
-                onError(err.message ?: KettuStrings.t("Couldn't read this theme file."))
+                onError(err.words() ?: KettuStrings.t("Couldn't read this theme file."))
             }
         }
     }

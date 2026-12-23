@@ -49,6 +49,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.YouSubPage
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -107,7 +108,7 @@ fun MarketYouScreen(
         error = null
         runCatching {
             published = host.client.marketPublished()
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load your page") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load your page") }
         loading = false
     }
 
@@ -346,7 +347,7 @@ fun MarketYouScreen(
                                                         host.client.discardPublishDraft(item.draft.id)
                                                         app.showToast(KettuStrings.t("Draft discarded"))
                                                         reload()
-                                                    }.onFailure { error = it.message }
+                                                    }.onFailure { error = it.words() }
                                                 }
                                             },
                                         )
@@ -852,7 +853,7 @@ private fun EditPublisherHandleSheet(
                             host.client.setPublisher(draft.trim())
                             onSaved()
                         }.onFailure { err ->
-                            error = err.message ?: KettuStrings.t("Could not save handle")
+                            error = err.words() ?: KettuStrings.t("Could not save handle")
                         }
                         busy = false
                     }
@@ -898,7 +899,7 @@ fun MarketPublisherScreen(
             val dir = host.client.marketCommunity(publisher = handle)
             items = dir.items
             dir.items.forEach { MarketRouteCache.putCommunity(host.id, it) }
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load publisher") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load publisher") }
         loading = false
     }
 
@@ -1067,7 +1068,7 @@ fun MarketPublisherScreen(
                                                     host.marketplaceState.markInstalledDirty()
                                                     app.showToast(KettuStrings.tf("%@ installed", entry.title))
                                                     reload()
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 installingKeys = installingKeys - entry.key
                                             }
                                         }
@@ -1079,7 +1080,7 @@ fun MarketPublisherScreen(
                                                     host.marketplaceState.markInstalledDirty()
                                                     app.showToast(KettuStrings.tf("%@ installed", entry.title))
                                                     reload()
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 installingKeys = installingKeys - entry.key
                                             }
                                         }

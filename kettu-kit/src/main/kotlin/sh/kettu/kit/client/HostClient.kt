@@ -54,7 +54,7 @@ class HostClient(
             channel.request(method, params)
         } else {
             channel.request(method, params, binaryUploads)
-        } ?: throw HostRpcException("internal", "主机对 $method 返回了空响应")
+        } ?: throw HostRpcException.unreadable("主机对 $method 返回了空响应")
         return ModelJson.decodeFromJsonElement(raw)
     }
 
@@ -106,7 +106,7 @@ class HostClient(
             if (since != null) put("since", since)
         }
         val raw = channel.request("sessions.list", params)
-            ?: throw HostRpcException("internal", "主机对 sessions.list 返回了空响应")
+            ?: throw HostRpcException.unreadable("主机对 sessions.list 返回了空响应")
         return when (raw) {
             is JsonObject -> ModelJson.decodeFromJsonElement<SessionListDelta>(raw)
             is JsonArray -> SessionListDelta(
@@ -115,14 +115,14 @@ class HostClient(
                 changed = ModelJson.decodeFromJsonElement(raw),
                 removed = emptyList(),
             )
-            else -> throw HostRpcException("internal", "主机对 sessions.list 返回了无效响应")
+            else -> throw HostRpcException.unreadable("主机对 sessions.list 返回了无效响应")
         }
     }
 
     /** 返回会话列表及主机是否支持实时轮次状态字段（`turnStartedAt`）。 */
     suspend fun sessionsAndRunState(): SessionsWithRunState {
         val raw = channel.request("sessions.list")
-            ?: throw HostRpcException("internal", "主机对 sessions.list 返回了空响应")
+            ?: throw HostRpcException.unreadable("主机对 sessions.list 返回了空响应")
         val runState = (raw as? JsonArray)?.any { el ->
             val obj = el as? JsonObject
             obj != null && obj["turnStartedAt"] != null && obj["turnStartedAt"] !is JsonNull
@@ -197,7 +197,7 @@ class HostClient(
         }
         watchJob.await()
         val raw = openJob.await()
-            ?: throw HostRpcException("internal", "主机对 sessions.open 返回了空响应")
+            ?: throw HostRpcException.unreadable("主机对 sessions.open 返回了空响应")
         ModelJson.decodeFromJsonElement(raw)
     }
 

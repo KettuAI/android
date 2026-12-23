@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -168,7 +169,7 @@ internal fun MarketPublishWizardSheet(
             }
             step = PublishStep.Check
         }.onFailure { err ->
-            error = err.message ?: KettuStrings.t("Could not check folder")
+            error = err.words() ?: KettuStrings.t("Could not check folder")
         }
         busy = false
     }
@@ -575,7 +576,7 @@ internal fun MarketPublishWizardSheet(
                                         step = PublishStep.Done
                                         onPublished(publishedRes)
                                     }.onFailure { err ->
-                                        error = err.message ?: KettuStrings.t("Could not publish")
+                                        error = err.words() ?: KettuStrings.t("Could not publish")
                                     }
                                     busy = false
                                 }

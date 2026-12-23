@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.semantics.Role
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.BarSpec
 import sh.kettu.android.ui.common.Motion
 import sh.kettu.android.ui.common.collectSliceAsState
@@ -950,7 +951,7 @@ private fun RequestSheetPage(
                                                     item.host.scheduleRefresh()
                                                     onAnswered()
                                                 }.onFailure {
-                                                    taskError = it.message ?: KettuStrings.t("Could not approve step")
+                                                    taskError = it.words() ?: KettuStrings.t("Could not approve step")
                                                 }
                                                 busy = false
                                             }
@@ -988,7 +989,7 @@ private fun RequestSheetPage(
                                                     item.host.scheduleRefresh()
                                                     onAnswered()
                                                 }.onFailure {
-                                                    taskError = it.message ?: KettuStrings.t("Could not retry step")
+                                                    taskError = it.words() ?: KettuStrings.t("Could not retry step")
                                                 }
                                                 busy = false
                                             }

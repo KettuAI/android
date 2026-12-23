@@ -101,7 +101,7 @@ suspend fun HostClient.skillRepository(id: String, refresh: Boolean = false): Ma
 suspend fun HostClient.marketplace(): MarketSettings {
     val settings = channel.request("settings.get") as? JsonObject
     val el = settings?.get("marketplace")
-        ?: throw HostRpcException("internal", "主机 settings.get 缺少 marketplace 字段")
+        ?: throw HostRpcException.unreadable("主机 settings.get 缺少 marketplace 字段")
     return ModelJson.decodeFromJsonElement(el)
 }
 
@@ -113,7 +113,7 @@ private suspend fun HostClient.updateMarketplace(section: JsonObject): MarketSet
         },
     ) as? JsonObject
     val el = answer?.get("marketplace")
-        ?: throw HostRpcException("internal", "主机 settings.update 缺少 marketplace 字段")
+        ?: throw HostRpcException.unreadable("主机 settings.update 缺少 marketplace 字段")
     return ModelJson.decodeFromJsonElement(el)
 }
 

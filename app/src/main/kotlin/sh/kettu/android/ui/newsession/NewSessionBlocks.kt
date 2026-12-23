@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -883,7 +884,7 @@ internal fun NewSessionAgentGuideCard(
                                     runCatching { host.client.installAgent(status.id) }
                                         .onSuccess { host.refreshAll() }
                                         .onFailure { err ->
-                                            failures[status.id] = err.message ?: KettuStrings.t("Install failed")
+                                            failures[status.id] = host.words(err) ?: KettuStrings.t("Install failed")
                                         }
                                     installing.remove(status.id)
                                 }
@@ -925,7 +926,7 @@ internal fun NewSessionAgentGuideCard(
                                 host.client.checkAgents()
                                 host.refreshAll()
                             }.onFailure { err ->
-                                detectError = err.message ?: KettuStrings.t("Couldn't detect the agents")
+                                detectError = host.words(err) ?: KettuStrings.t("Couldn't detect the agents")
                             }
                             detecting = false
                         }

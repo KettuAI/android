@@ -62,6 +62,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.YouSubPage
+import sh.kettu.android.app.words
 import sh.kettu.android.system.AppUpdateState
 import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.MAX_REPORT_SCREENSHOTS
@@ -1810,5 +1811,5 @@ internal fun formatReportFailure(error: Throwable, hostName: String? = null): St
         "Sign in to Kettu under You to send a report from this device."
     }
     is AccountNetworkException -> KettuStrings.t("Couldn't reach Kettu. Try again.")
-    else -> error.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("The report wasn't sent. Try again.")
+    else -> error.words() ?: KettuStrings.t("The report wasn't sent. Try again.")
 }

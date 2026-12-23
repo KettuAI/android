@@ -54,13 +54,13 @@ suspend fun HostClient.readRawFile(
             put("offset", offset)
             put("length", length)
         },
-    ) as? JsonObject ?: throw HostRpcException("internal", "Invalid file.read response")
+    ) as? JsonObject ?: throw HostRpcException.unreadable("Invalid file.read response")
     when (val kind = result.str("kind")) {
         null, "granted" -> Unit
         "not_found" -> throw HostRpcException("not_found", "File not found")
         "forbidden" -> throw HostRpcException("forbidden", "Access denied")
         "is_directory" -> throw HostRpcException("invalid_params", "Path is a directory")
-        else -> throw HostRpcException("internal", "Unexpected file.read response ($kind)")
+        else -> throw HostRpcException.unreadable("Unexpected file.read response ($kind)")
     }
     val bytes = result.bytes("bytes") ?: ByteArray(0)
     val fallbackName = path.substringAfterLast('/').substringAfterLast('\\').ifEmpty { "file" }
@@ -238,8 +238,8 @@ suspend fun HostClient.archiveFiles(
             if (projectPath != null) put("projectPath", projectPath)
             if (filename != null) put("filename", filename)
         },
-    ) as? JsonObject ?: throw HostRpcException("internal", "Invalid file.archive response")
-    val bytes = result.bytes("bytes") ?: throw HostRpcException("internal", "Missing archive bytes")
+    ) as? JsonObject ?: throw HostRpcException.unreadable("Invalid file.archive response")
+    val bytes = result.bytes("bytes") ?: throw HostRpcException.unreadable("Missing archive bytes")
     return FileArchiveResult(
         filename = result.str("filename") ?: filename ?: "archive.zip",
         bytes = bytes,

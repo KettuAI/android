@@ -49,6 +49,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -157,7 +158,7 @@ fun ModelProvidersScreen(
                 presets = runCatching { host.client.providerPresets(refresh = false) }.getOrNull()
             }
         }.onFailure { err ->
-            error = err.message ?: KettuStrings.t("Model providers are not supported by this computer.")
+            error = err.words() ?: KettuStrings.t("Model providers are not supported by this computer.")
         }
         loading = false
     }
@@ -308,7 +309,7 @@ fun ModelProvidersScreen(
                                                         app.showToast(KettuStrings.tf("Imported %@", res.provider.name))
                                                         reload()
                                                     }.onFailure { err ->
-                                                        error = err.message
+                                                        error = err.words()
                                                     }
                                                     importingId = null
                                                 }
@@ -567,7 +568,7 @@ fun ModelProviderDetailScreen(
             if (fresh != null) syncDrafts(fresh)
             bindingsMap = runCatching { host.client.listAllAgentProviders() }.getOrDefault(bindingsMap)
         }.onFailure { err ->
-            error = err.message
+            error = err.words()
         }
         loading = false
     }
@@ -682,7 +683,7 @@ fun ModelProviderDetailScreen(
                                             testResult = res
                                             reload()
                                         }.onFailure { err ->
-                                            error = err.message
+                                            error = err.words()
                                         }
                                         testing = false
                                     }
@@ -770,7 +771,7 @@ fun ModelProviderDetailScreen(
                                     scope.launch {
                                         runCatching {
                                             provider = host.client.updateProvider(p.id, ProviderUpdatePatch(authKind = nextAuth))
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 }
@@ -814,7 +815,7 @@ fun ModelProviderDetailScreen(
                                                 runCatching {
                                                     val updatedBal = host.client.refreshProviderBalance(p.id)
                                                     provider = provider?.copy(balance = updatedBal)
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 refreshingBalance = false
                                             }
                                         },
@@ -874,7 +875,7 @@ fun ModelProviderDetailScreen(
                                             provider = updated
                                             syncDrafts(updated)
                                             app.showToast(KettuStrings.t("Endpoints saved"))
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 },
@@ -895,7 +896,7 @@ fun ModelProviderDetailScreen(
                                                     p.id,
                                                     ProviderUpdatePatch(followPresetUpdates = on),
                                                 )
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -939,7 +940,7 @@ fun ModelProviderDetailScreen(
                                         scope.launch {
                                             runCatching {
                                                 syncPreview = host.client.syncProviderModels(p.id)
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             syncingModels = false
                                         }
                                     },
@@ -1027,7 +1028,7 @@ fun ModelProviderDetailScreen(
                                             scope.launch {
                                                 runCatching {
                                                     provider = host.client.updateProvider(p.id, ProviderUpdatePatch(models = updatedModels))
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         },
@@ -1116,7 +1117,7 @@ fun ModelProviderDetailScreen(
                             runCatching {
                                 provider = host.client.updateProvider(providerId, ProviderUpdatePatch(name = next))
                                 app.showToast(KettuStrings.t("Renamed"))
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -1174,7 +1175,7 @@ fun ModelProviderDetailScreen(
                                 runCatching {
                                     provider = host.client.setProviderApiKey(providerId, trimmed)
                                     app.showToast(KettuStrings.t("API key saved"))
-                                }.onFailure { error = it.message }
+                                }.onFailure { error = it.words() }
                                 busy = false
                             }
                         },
@@ -1218,7 +1219,7 @@ fun ModelProviderDetailScreen(
                                     ProviderSyncApplyInput(providerId = providerId, add = toAdd),
                                 )
                                 app.showToast(KettuStrings.t("Models updated"))
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -1278,7 +1279,7 @@ fun ModelProviderDetailScreen(
                             runCatching {
                                 provider = host.client.updateProvider(current.id, ProviderUpdatePatch(models = nextModels))
                                 app.showToast(KettuStrings.t("Model added"))
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -1332,7 +1333,7 @@ fun ModelProviderDetailScreen(
                                         scope.launch {
                                             runCatching {
                                                 provider = host.client.updateProvider(current.id, ProviderUpdatePatch(models = nextModels))
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     }
@@ -1358,7 +1359,7 @@ fun ModelProviderDetailScreen(
                                 scope.launch {
                                     runCatching {
                                         provider = host.client.updateProvider(current.id, ProviderUpdatePatch(models = nextModels))
-                                    }.onFailure { error = it.message }
+                                    }.onFailure { error = it.words() }
                                     busy = false
                                 }
                             },
@@ -1385,7 +1386,7 @@ fun ModelProviderDetailScreen(
                             runCatching {
                                 provider = host.client.clearProviderApiKey(providerId)
                                 app.showToast(KettuStrings.t("API key cleared"))
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -1413,7 +1414,7 @@ fun ModelProviderDetailScreen(
                                 host.client.removeProvider(providerId)
                                 app.showToast(KettuStrings.t("Provider removed"))
                                 onBack()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -1688,7 +1689,7 @@ private fun AddModelProviderSheet(
                                                             draftModels.add(disc.toSyncedModel(enabled = draftModels.size < 8))
                                                         }
                                                     }
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 testing = false
                                             }
                                         },
@@ -1830,7 +1831,7 @@ private fun AddModelProviderSheet(
                                             onCreated(created)
                                         }.onFailure { err ->
                                             creating = false
-                                            error = err.message ?: KettuStrings.t("Could not create provider")
+                                            error = err.words() ?: KettuStrings.t("Could not create provider")
                                         }
                                     }
                                 },

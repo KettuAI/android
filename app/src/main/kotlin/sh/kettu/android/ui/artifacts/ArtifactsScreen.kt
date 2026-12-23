@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.artifacts
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import android.content.Intent
 import android.net.Uri
@@ -449,7 +450,7 @@ fun ArtifactsTabScreen(
             }
         } catch (e: Throwable) {
             val prev = buckets[host.id] ?: HostArtifactsBucket()
-            buckets[host.id] = prev.copy(loaded = true, error = e.message ?: KettuStrings.t("Failed to load"))
+            buckets[host.id] = prev.copy(loaded = true, error = e.words() ?: KettuStrings.t("Failed to load"))
         }
     }
 
@@ -544,7 +545,7 @@ fun ArtifactsTabScreen(
                 kind = item.artifact.kind,
                 format = format,
             ).onFailure { err ->
-                app.showToast(err.message ?: KettuStrings.t("Failed"))
+                app.showToast(err.words() ?: KettuStrings.t("Failed"))
             }
             exportingKey = null
         }
@@ -1466,7 +1467,7 @@ fun ArtifactsTabScreen(
                                         loadHost(item.host)
                                         app.showToast(KettuStrings.t("Restored"))
                                     }
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                             }
                         },
                     )
@@ -1603,14 +1604,14 @@ fun ArtifactsTabScreen(
                                                     .onFailure { err ->
                                                         if (err is kotlinx.coroutines.CancellationException) throw err
                                                         app.showToast(
-                                                            err.message?.takeIf { it.isNotBlank() }
+                                                            err.words()
                                                                 ?: KettuStrings.t("Undo failed"),
                                                         )
                                                     }
                                             },
                                         )
                                     }
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                             }
                         },
                     )
@@ -1694,7 +1695,7 @@ fun ArtifactsTabScreen(
                                         }
                                         firstError?.let { err ->
                                             app.showToast(
-                                                err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Undo failed"),
+                                                err.words() ?: KettuStrings.t("Undo failed"),
                                             )
                                         }
                                     },
@@ -1738,7 +1739,7 @@ fun ArtifactsTabScreen(
                         scope.launch {
                             runCatching { item.host.client.renameArtifact(item.artifact.id, trimmed) }
                                 .onSuccess { loadHost(item.host) }
-                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                                .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                         }
                     },
                 ) {
@@ -1776,7 +1777,7 @@ fun ArtifactsTabScreen(
                                     loadHost(item.host)
                                     app.showToast(KettuStrings.t("Deleted"))
                                 }
-                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                                .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                         }
                     },
                 ) {
@@ -1854,7 +1855,7 @@ fun SessionArtifactsPanelScreen(
             }
             commentCounts = counts
         }.onFailure {
-            error = it.message ?: KettuStrings.t("Failed to load")
+            error = it.words() ?: KettuStrings.t("Failed to load")
         }
         loading = false
     }

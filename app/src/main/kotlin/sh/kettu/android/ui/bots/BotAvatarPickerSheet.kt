@@ -65,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -538,7 +539,7 @@ fun BotAvatarPickerSheet(
                                             onDismiss()
                                         }.onFailure { err ->
                                             uploading = false
-                                            uploadError = err.message ?: KettuStrings.t("Upload failed")
+                                            uploadError = err.words() ?: KettuStrings.t("Upload failed")
                                         }
                                     }
                                 },

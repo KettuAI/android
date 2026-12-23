@@ -85,6 +85,7 @@ import sh.kettu.android.app.HostManagePage
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RelayDisplay
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.agentColorValue
 import sh.kettu.android.theme.KettuIcon
@@ -336,7 +337,7 @@ private fun HostAgentsManagePage(
             agents = fetched
             if (cfg != null) settings = cfg
             host.refreshAll()
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load agents") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load agents") }
         loading = false
     }
 
@@ -700,7 +701,7 @@ private fun AddCustomAgentSheet(
                                 onAdded(id)
                             }.onFailure {
                                 busy = false
-                                error = it.message ?: KettuStrings.t("Could not add agent")
+                                error = it.words() ?: KettuStrings.t("Could not add agent")
                             }
                         }
                     },
@@ -772,7 +773,7 @@ private fun HostHarnessesManagePage(
             agents = list.filter { it.isDefault != false }
             env = runCatching { host.client.agentEnvironment() }.getOrNull()
             settings = runCatching { host.client.hostSettings() }.getOrNull()
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load harnesses") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load harnesses") }
         loading = false
     }
 
@@ -799,7 +800,7 @@ private fun HostHarnessesManagePage(
                     reload()
                     host.refreshAll()
                 }
-                .onFailure { error = it.message ?: KettuStrings.t("Action failed") }
+                .onFailure { error = it.words() ?: KettuStrings.t("Action failed") }
             busyIds = busyIds - agentId
         }
     }
@@ -880,7 +881,7 @@ private fun HostHarnessesManagePage(
                                             agents = host.client.reloadEnvironment().filter { it.isDefault != false }
                                             env = runCatching { host.client.agentEnvironment() }.getOrNull()
                                             app.showToast(KettuStrings.t("Environment reloaded"))
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         loading = false
                                     }
                                 },
@@ -1389,7 +1390,7 @@ fun HarnessDetailScreen(
         runCatching {
             allAgents = host.client.agents()
             settings = runCatching { host.client.hostSettings() }.getOrNull()
-        }.onFailure { error = it.message }
+        }.onFailure { error = it.words() }
         loading = false
     }
 
@@ -1415,7 +1416,7 @@ fun HarnessDetailScreen(
                     reload()
                     host.refreshAll()
                 }
-                .onFailure { error = it.message ?: KettuStrings.t("Action failed") }
+                .onFailure { error = it.words() ?: KettuStrings.t("Action failed") }
             busy = false
         }
     }
@@ -1876,7 +1877,7 @@ fun HarnessLogScreen(
                                     runCatching {
                                         host.client.cancelAgentTask(harnessId)
                                         onBack()
-                                    }.onFailure { error = it.message }
+                                    }.onFailure { error = it.words() }
                                     busy = false
                                 }
                             },
@@ -1899,7 +1900,7 @@ fun HarnessLogScreen(
                                                 host.client.retryAgent(harnessId)
                                             }
                                             harness = host.client.agents().firstOrNull { it.id == harnessId }
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 },
@@ -1979,7 +1980,7 @@ private fun HostRemoteAccessPage(
                 forwards = runCatching { host.client.forwardsStatus() }.getOrNull()
                 inbox = runCatching { host.client.inboxStatus() }.getOrNull()
             }
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load remote access status") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load remote access status") }
         loading = false
     }
 
@@ -2007,7 +2008,7 @@ private fun HostRemoteAccessPage(
             runCatching {
                 settings = host.client.updateHostSettings(patch)
                 status = runCatching { host.client.remoteStatus() }.getOrNull() ?: status
-            }.onFailure { error = it.message ?: KettuStrings.t("Could not save setting") }
+            }.onFailure { error = it.words() ?: KettuStrings.t("Could not save setting") }
             busy = false
         }
     }
@@ -2018,7 +2019,7 @@ private fun HostRemoteAccessPage(
         scope.launch {
             runCatching { host.client.retryRelay() }
                 .onSuccess { app.showToast(KettuStrings.t("Retrying relay…")) }
-                .onFailure { error = it.message }
+                .onFailure { error = it.words() }
             busy = false
         }
     }
@@ -2031,7 +2032,7 @@ private fun HostRemoteAccessPage(
             runCatching {
                 host.client.measureRelays()
                 status = runCatching { host.client.remoteStatus() }.getOrNull() ?: status
-            }.onFailure { error = it.message ?: KettuStrings.t("Could not test relay speeds") }
+            }.onFailure { error = it.words() ?: KettuStrings.t("Could not test relay speeds") }
             measuringRelays = false
         }
     }
@@ -2639,7 +2640,7 @@ private fun HostRemoteAccessPage(
                                             busy = true
                                             scope.launch {
                                                 runCatching { host.client.retryDirect() }
-                                                    .onFailure { error = it.message }
+                                                    .onFailure { error = it.words() }
                                                 reload()
                                                 busy = false
                                             }
@@ -2671,7 +2672,7 @@ private fun HostRemoteAccessPage(
                                         busy = true
                                         scope.launch {
                                             runCatching { host.client.retryDirect() }
-                                                .onFailure { error = it.message }
+                                                .onFailure { error = it.words() }
                                             reload()
                                             busy = false
                                         }
@@ -2900,7 +2901,7 @@ private fun HostRemoteAccessPage(
                                         scope.launch {
                                             busy = true
                                             runCatching { discoveredPorts = host.client.listLoopbackPorts() }
-                                                .onFailure { error = it.message }
+                                                .onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -2918,7 +2919,7 @@ private fun HostRemoteAccessPage(
                                                 runCatching {
                                                     host.client.disconnectAllForwards()
                                                     forwards = host.client.forwardsStatus()
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         },
@@ -3259,7 +3260,7 @@ private fun PairedDeviceSheet(
                                     }
                                     onMutated()
                                 }
-                                .onFailure { error = it.message }
+                                .onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -3352,7 +3353,7 @@ private fun PairedDeviceSheet(
                         scope.launch {
                             runCatching { host.client.removeDevice(device.id) }
                                 .onSuccess { onMutated() }
-                                .onFailure { error = it.message }
+                                .onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -3525,7 +3526,7 @@ private fun HostUpdatesPage(
         error = null
         val refreshResult = host.refreshUpdateStatus()
         refreshResult.onFailure {
-            if (!isRestarting) error = it.message ?: KettuStrings.t("Could not load update status")
+            if (!isRestarting) error = it.words() ?: KettuStrings.t("Could not load update status")
         }
         settings = runCatching { host.client.hostSettings() }.getOrNull() ?: settings
         loading = false
@@ -3557,7 +3558,7 @@ private fun HostUpdatesPage(
         busy = true
         error = null
         scope.launch {
-            block().onFailure { error = it.message ?: KettuStrings.t("Action failed") }
+            block().onFailure { error = it.words() ?: KettuStrings.t("Action failed") }
             busy = false
         }
     }
@@ -3567,7 +3568,7 @@ private fun HostUpdatesPage(
         checking = true
         error = null
         scope.launch {
-            host.checkForUpdate().onFailure { error = it.message ?: KettuStrings.t("Update check failed") }
+            host.checkForUpdate().onFailure { error = it.words() ?: KettuStrings.t("Update check failed") }
             checking = false
         }
     }
@@ -3848,7 +3849,7 @@ private fun HostUpdatesPage(
                                     scope.launch {
                                         runCatching {
                                             settings = host.client.updateHostSettings(HostSettingsPatch().automaticUpdates(mode))
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                     }
                                 },
                                 modifier = Modifier
@@ -6309,7 +6310,7 @@ private fun memoryErrorText(error: Throwable): String = when (MemoryRefusal.from
     MemoryRefusal.CONFLICT -> KettuStrings.t("A memory with this title already exists.")
     MemoryRefusal.INVALID -> KettuStrings.t("Please check the title and body.")
     MemoryRefusal.READ_ONLY -> KettuStrings.t("This memory is read-only and cannot be changed.")
-    null -> error.message ?: KettuStrings.t("Memory operation failed")
+    null -> error.words() ?: KettuStrings.t("Memory operation failed")
 }
 
 // ============================================================================
@@ -6351,7 +6352,7 @@ private fun HostSharingPage(
             host.refreshCloudEnabled()
             status = host.client.sharingStatus()
             artifactMap = runCatching { host.client.artifacts().associateBy { it.id } }.getOrDefault(emptyMap())
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load sharing status") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load sharing status") }
         loading = false
     }
 
@@ -6455,7 +6456,7 @@ private fun HostSharingPage(
                                             busy = true
                                             scope.launch {
                                                 runCatching { status = host.client.setAutoPublish(on) }
-                                                    .onFailure { error = it.message }
+                                                    .onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         },
@@ -6539,7 +6540,7 @@ private fun HostSharingPage(
                                             onSelect = { access ->
                                                 scope.launch {
                                                     runCatching { status = host.client.setShareAccess(item.id, access) }
-                                                        .onFailure { error = it.message }
+                                                        .onFailure { error = it.words() }
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth(),
@@ -6583,7 +6584,7 @@ private fun HostSharingPage(
                                                         onClick = {
                                                             scope.launch {
                                                                 runCatching { status = host.client.newShareCode(item.id) }
-                                                                    .onFailure { error = it.message }
+                                                                    .onFailure { error = it.words() }
                                                             }
                                                         },
                                                     )
@@ -6688,7 +6689,7 @@ private fun HostSharingPage(
                                                     is CloudflareConnection.Choose -> cfChoices = res.accounts
                                                 }
                                             }
-                                            .onFailure { error = it.message }
+                                            .onFailure { error = it.words() }
                                         busy = false
                                     }
                                 },
@@ -6736,7 +6737,7 @@ private fun HostSharingPage(
                                                     app.showToast(KettuStrings.t("Cloudflare connected"))
                                                 }
                                             }
-                                            .onFailure { error = it.message }
+                                            .onFailure { error = it.words() }
                                         busy = false
                                     }
                                 },
@@ -6793,7 +6794,7 @@ private fun HostSharingPage(
                         editingCodeItem = null
                         scope.launch {
                             runCatching { status = host.client.setShareCode(item.id, valid) }
-                                .onFailure { error = it.message }
+                                .onFailure { error = it.words() }
                         }
                     },
                 ) {
@@ -6820,7 +6821,7 @@ private fun HostSharingPage(
                         confirmUnpublish = null
                         scope.launch {
                             runCatching { status = host.client.unpublish(item.id) }
-                                .onFailure { error = it.message }
+                                .onFailure { error = it.words() }
                         }
                     },
                 ) { Text(KettuStrings.t("Unpublish"), color = colors.dangerStrong) }
@@ -6843,7 +6844,7 @@ private fun HostSharingPage(
                         confirmRemoveCf = false
                         scope.launch {
                             runCatching { status = host.client.removeCloudflare() }
-                                .onFailure { error = it.message }
+                                .onFailure { error = it.words() }
                         }
                     },
                 ) { Text(KettuStrings.t("Disconnect"), color = colors.dangerStrong) }
@@ -7425,7 +7426,7 @@ fun AgentDetailScreen(
                     claude = runCatching { host.client.claudeSettings(agentId) }.getOrNull()
                 }
             }
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load agent details") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load agent details") }
         loading = false
     }
 
@@ -7512,7 +7513,7 @@ fun AgentDetailScreen(
                                             settings = host.client.updateHostSettings(HostSettingsPatch().disabledAgents(curDisabled))
                                             host.refreshAll()
                                             reload()
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 },
@@ -7551,7 +7552,7 @@ fun AgentDetailScreen(
                                             app.showToast(KettuStrings.t("Renamed"))
                                             host.refreshAll()
                                             reload()
-                                        }.onFailure { error = it.message ?: KettuStrings.t("Couldn't change it") }
+                                        }.onFailure { error = it.words() ?: KettuStrings.t("Couldn't change it") }
                                         busy = false
                                     }
                                 },
@@ -7594,7 +7595,7 @@ fun AgentDetailScreen(
                                                         runCatching {
                                                             host.client.setAgentColor(a.id, colorName)
                                                             reload()
-                                                        }.onFailure { error = it.message }
+                                                        }.onFailure { error = it.words() }
                                                     }
                                                 },
                                         )
@@ -7638,7 +7639,7 @@ fun AgentDetailScreen(
                                             settings = host.client.setAgentBinary(harnessId, binaryDraft.trim())
                                             app.showToast(KettuStrings.t("Binary path updated"))
                                             reload()
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 },
@@ -7656,7 +7657,7 @@ fun AgentDetailScreen(
                                                 settings = host.client.updateHostSettings(HostSettingsPatch().foundProgram(harnessId))
                                                 binaryDraft = ""
                                                 reload()
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -7699,7 +7700,7 @@ fun AgentDetailScreen(
                                             runCatching {
                                                 host.client.refreshAccount(a.id)
                                                 reload()
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -7905,7 +7906,7 @@ fun AgentDetailScreen(
                                                 apiKeyInput = ""
                                                 app.showToast(KettuStrings.t("API key saved"))
                                                 reload()
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -7922,7 +7923,7 @@ fun AgentDetailScreen(
                                                 runCatching {
                                                     host.client.clearApiKey(a.id)
                                                     reload()
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = it.words() }
                                                 busy = false
                                             }
                                         },
@@ -7991,7 +7992,7 @@ fun AgentDetailScreen(
                                                             runCatching {
                                                                 host.client.activateProvider(a.id, provider.id, cred.id!!)
                                                                 reload()
-                                                            }.onFailure { error = it.message }
+                                                            }.onFailure { error = it.words() }
                                                         }
                                                     },
                                                 )
@@ -8006,7 +8007,7 @@ fun AgentDetailScreen(
                                                             runCatching {
                                                                 host.client.logOutProvider(a.id, provider.id, cred.id!!)
                                                                 reload()
-                                                            }.onFailure { error = it.message }
+                                                            }.onFailure { error = it.words() }
                                                         }
                                                     },
                                                 )
@@ -8089,7 +8090,7 @@ fun AgentDetailScreen(
                                         scope.launch {
                                             runCatching {
                                                 settings = host.client.updateHostSettings(HostSettingsPatch().kettuServerOff(nextOff))
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -8139,7 +8140,7 @@ fun AgentDetailScreen(
                                                 host.client.setAutoCompact(a.id, model = null, value = num)
                                                 app.showToast(KettuStrings.t("Auto-compact saved"))
                                                 reload()
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -8156,7 +8157,7 @@ fun AgentDetailScreen(
                                             runCatching {
                                                 host.client.setAutoCompact(a.id, model = null, value = null)
                                                 reload()
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                         }
                                     },
                                 )
@@ -8188,7 +8189,7 @@ fun AgentDetailScreen(
                                                 ClaudeSettingChange.PromptCacheTtl(ttl.ifBlank { null }),
                                             )
                                             reload()
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -8220,7 +8221,7 @@ fun AgentDetailScreen(
                                                             ClaudeSettingChange.AutoCompactWindow(model = null, tokens = step),
                                                         )
                                                         reload()
-                                                    }.onFailure { error = it.message }
+                                                    }.onFailure { error = it.words() }
                                                 }
                                             }
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -8295,7 +8296,7 @@ fun AgentDetailScreen(
                                     scope.launch {
                                         runCatching {
                                             settings = host.client.updateHostSettings(HostSettingsPatch().startMode(a.id, value))
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 }
@@ -8350,7 +8351,7 @@ fun AgentDetailScreen(
                                 host.client.setProviderKey(agentId, prov.id, key)
                                 app.showToast(KettuStrings.t("Provider key saved"))
                                 reload()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                         }
                     },
                 ) { Text(KettuStrings.t("Save"), color = colors.control) }
@@ -8375,7 +8376,7 @@ fun AgentDetailScreen(
                             runCatching {
                                 host.client.logOut(agentId)
                                 reload()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                         }
                     },
                 ) { Text(KettuStrings.t("Log out"), color = colors.dangerStrong) }
@@ -8436,7 +8437,7 @@ fun AgentDetailScreen(
                                 host.refreshAll()
                                 app.showToast(KettuStrings.t("Removed"))
                                 onBack()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },
@@ -8530,7 +8531,7 @@ fun HostSettingsScreen(
             usageCfg = runCatching { host.client.usageStatus() }.getOrNull()
             gitTools = runCatching { host.client.gitTools() }.getOrNull()
             memoryOvState = memoryOvState.reset(runCatching { host.client.memoryOverview() }.getOrNull())
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load host settings") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load host settings") }
         loading = false
     }
 
@@ -8585,7 +8586,7 @@ fun HostSettingsScreen(
                         if (token != null) {
                             settingsState = settingsState.rollback(key, token)
                         }
-                        error = err.message ?: KettuStrings.t("Could not save setting")
+                        error = err.words() ?: KettuStrings.t("Could not save setting")
                     }
                 }
             } finally {
@@ -8896,7 +8897,7 @@ fun HostSettingsScreen(
                                                     app.showToast(KettuStrings.t("Shell path updated"))
                                                 }.onFailure { err ->
                                                     settingsState = settingsState.rollback("shell", token)
-                                                    error = err.message
+                                                    error = err.words()
                                                 }
                                             }
                                         } finally {
@@ -9039,7 +9040,7 @@ fun HostSettingsScreen(
                                                     memoryOvState = memoryOvState.commit("memoryEnabled", token, updated)
                                                 }.onFailure { err ->
                                                     memoryOvState = memoryOvState.rollback("memoryEnabled", token)
-                                                    error = err.message
+                                                    error = err.words()
                                                 }
                                             }
                                         }
@@ -9097,7 +9098,7 @@ fun HostSettingsScreen(
                                                 host.client.syncUsage()
                                                 app.showToast(KettuStrings.t("Usage sync started"))
                                                 usageCfg = runCatching { host.client.usageStatus() }.getOrNull()
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                         }
                                     },
                                 )
@@ -9137,7 +9138,7 @@ fun HostSettingsScreen(
                                                     runCatching {
                                                         host.client.reimportUsage(log.agentId)
                                                         app.showToast(KettuStrings.t("Reimporting logs…"))
-                                                    }.onFailure { error = it.message }
+                                                    }.onFailure { error = it.words() }
                                                 }
                                             },
                                         )
@@ -9171,7 +9172,7 @@ fun HostSettingsScreen(
                                                 workflowCfgState = workflowCfgState.commit("workflowSuggest", token, updated)
                                             }.onFailure { err ->
                                                 workflowCfgState = workflowCfgState.rollback("workflowSuggest", token)
-                                                error = err.message
+                                                error = err.words()
                                             }
                                         }
                                     }
@@ -9214,7 +9215,7 @@ fun HostSettingsScreen(
                                                             workflowCfgState = workflowCfgState.commit(key, token, updated)
                                                         }.onFailure { err ->
                                                             workflowCfgState = workflowCfgState.rollback(key, token)
-                                                            error = err.message
+                                                            error = err.words()
                                                         }
                                                     }
                                                 }
@@ -9430,7 +9431,7 @@ fun HostSettingsScreen(
                                 host.client.clearUsageRecord()
                                 app.showToast(KettuStrings.t("Usage cleared"))
                                 usageCfg = runCatching { host.client.usageStatus() }.getOrNull()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                         }
                     },
                 ) { Text(KettuStrings.t("Clear"), color = colors.dangerStrong) }
@@ -9458,7 +9459,7 @@ fun HostSettingsScreen(
                                     host.client.removeAllSessions()
                                     host.refreshAll()
                                     app.showToast(KettuStrings.t("All sessions deleted"))
-                                }.onFailure { error = it.message }
+                                }.onFailure { error = it.words() }
                             } finally {
                                 deletingAllSessions = false
                             }
@@ -9515,7 +9516,7 @@ fun HostNotificationsScreen(
             state = loaded
             choicesState = choicesState.reset(loaded.choices)
             host.rememberNotificationChoices(loaded.choices)
-        }.onFailure { error = it.message ?: KettuStrings.t("Notifications are not supported by this host") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Notifications are not supported by this host") }
         loading = false
     }
 
@@ -9546,7 +9547,7 @@ fun HostNotificationsScreen(
                         host.rememberNotificationChoices(updated.choices)
                     }.onFailure { err ->
                         choicesState = choicesState.rollback(key, token)
-                        error = err.message ?: KettuStrings.t("Could not save notification preferences")
+                        error = err.words() ?: KettuStrings.t("Could not save notification preferences")
                     }
                 }
             } finally {

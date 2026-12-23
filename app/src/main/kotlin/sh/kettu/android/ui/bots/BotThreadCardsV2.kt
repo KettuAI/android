@@ -48,6 +48,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -367,7 +368,7 @@ fun BotDeliveryDetailBlock(
                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                 }
                 .onFailure { err ->
-                    actionError = err.message ?: KettuStrings.t("Action failed")
+                    actionError = err.words() ?: KettuStrings.t("Action failed")
                 }
             busyAction = null
         }
@@ -826,7 +827,7 @@ fun BotTargetAccessCard(
             ).onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }.onFailure { err ->
-                error = err.message ?: KettuStrings.t("Action failed")
+                error = err.words() ?: KettuStrings.t("Action failed")
             }
             busy = false
         }
@@ -1083,7 +1084,7 @@ fun BotSshAccessCard(
             }.onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }.onFailure { err ->
-                error = err.message ?: KettuStrings.t("Action failed")
+                error = err.words() ?: KettuStrings.t("Action failed")
             }
             busy = false
         }
@@ -1264,7 +1265,7 @@ fun BotChannelReplyCard(
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                 editingOpen = false
             }.onFailure { err ->
-                error = err.message ?: KettuStrings.t("Action failed")
+                error = err.words() ?: KettuStrings.t("Action failed")
             }
             busy = false
         }
@@ -1551,7 +1552,7 @@ fun BotWorkRequestCard(
             }.onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }.onFailure { err ->
-                error = err.message ?: KettuStrings.t("Action failed")
+                error = err.words() ?: KettuStrings.t("Action failed")
             }
             busy = false
         }
@@ -1972,7 +1973,7 @@ fun BotWorkReadOnlyBar(
                                 .onFailure { err ->
                                     copying = false
                                     showCopyDialog = false
-                                    onToast(err.message ?: KettuStrings.t("Copy failed"))
+                                    onToast(err.words() ?: KettuStrings.t("Copy failed"))
                                 }
                         }
                     },
@@ -2183,7 +2184,7 @@ fun BotWorkEscalatedApprovalBar(
                                 .onFailure { err ->
                                     copying = false
                                     showCopyDialog = false
-                                    onToast(err.message ?: KettuStrings.t("Copy failed"))
+                                    onToast(err.words() ?: KettuStrings.t("Copy failed"))
                                 }
                         }
                     },

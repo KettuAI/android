@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import sh.kettu.android.app.KettuStrings
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostEvent
@@ -133,7 +134,7 @@ class BrowserLiveControlControllerTest {
         assertNull(controller.state.value.localTakeOverTabId)
         assertEquals(SurfaceControlState.AGENT, controller.resolveControl(tab))
         assertEquals(3, errors.size)
-        assertTrue(errors.last().contains("Timed out"))
+        assertEquals(KettuStrings.t("The computer didn't answer in time. Try again in a moment."), errors.last())
 
         // Blank error message falls back to default message.
         api.onTakeOver = { throw IllegalStateException("   ") }

@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.artifacts
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
@@ -464,7 +465,7 @@ fun ArtifactViewerScreen(
             }
             payload = resolved
         } catch (e: Throwable) {
-            errorText = e.message ?: KettuStrings.t("Could not open this artifact")
+            errorText = e.words() ?: KettuStrings.t("Could not open this artifact")
         } finally {
             loading = false
         }
@@ -591,7 +592,7 @@ fun ArtifactViewerScreen(
                     val raw = host.client.frameRuntime(frame, parsed)
                     ArtifactRuntime.stamped(raw, parsed)
                 }.getOrElse { err ->
-                    ArtifactRuntime.error(parsed, "failed", err.message ?: "Host request failed")
+                    ArtifactRuntime.error(parsed, "failed", err.words() ?: "Host request failed")
                 }
                 onResult(answer.toString())
             }
@@ -706,7 +707,7 @@ fun ArtifactViewerScreen(
                             runtimeScript = runtimeScript,
                             fileCache = fileCache,
                         ).onFailure { err ->
-                            app.showToast(err.message ?: KettuStrings.t("Failed"))
+                            app.showToast(err.words() ?: KettuStrings.t("Failed"))
                         }
                         exporting = false
                     }
@@ -730,7 +731,7 @@ fun ArtifactViewerScreen(
                             refreshMeta()
                             app.showToast(KettuStrings.t("Restored"))
                         }
-                        .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                        .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                 }
             },
             onDelete = {
@@ -745,14 +746,14 @@ fun ArtifactViewerScreen(
                                         .onFailure { err ->
                                             if (err is kotlinx.coroutines.CancellationException) throw err
                                             app.showToast(
-                                                err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Undo failed"),
+                                                err.words() ?: KettuStrings.t("Undo failed"),
                                             )
                                         }
                                 },
                             )
                             onBack()
                         }
-                        .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                        .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                 }
             },
             onRestoreEarlier = { head ->
@@ -764,7 +765,7 @@ fun ArtifactViewerScreen(
                         refreshMeta()
                         loadContent(null)
                         app.showToast(KettuStrings.t("Restored as new version"))
-                    }.onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                    }.onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                 }
             },
             onBackToLatest = {
@@ -943,7 +944,7 @@ fun ArtifactViewerScreen(
                         loadContent(null)
                         app.showToast(KettuStrings.t("Restored as new version"))
                     }
-                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
             }
         },
         onRefreshComments = {
@@ -962,7 +963,7 @@ fun ArtifactViewerScreen(
             scope.launch {
                 runCatching { host.client.renameArtifact(artifactId, next) }
                     .onSuccess { refreshMeta() }
-                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
             }
         },
         onDismissCanvasPin = { canvasPinDraft = null },
@@ -983,7 +984,7 @@ fun ArtifactViewerScreen(
                         threads = runCatching { host.client.artifactComments(artifactId) }.getOrDefault(threads)
                         app.showToast(KettuStrings.t("Comment added"))
                     }
-                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
             }
         },
         onAnswerHostConsent = { ask, allow ->
@@ -4063,7 +4064,7 @@ private fun CommentsBottomSheet(
                                 scope.launch {
                                     runCatching { host.client.reply(artifactId, thread.id, body) }
                                         .onSuccess { onRefreshComments() }
-                                        .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                                        .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                                 }
                             }
                         },
@@ -4071,7 +4072,7 @@ private fun CommentsBottomSheet(
                             scope.launch {
                                 runCatching { host.client.resolve(artifactId, thread.id, !thread.isResolved) }
                                     .onSuccess { onRefreshComments() }
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                             }
                         },
                     )
@@ -4092,7 +4093,7 @@ private fun CommentsBottomSheet(
                                 scope.launch {
                                     runCatching { host.client.resolve(artifactId, thread.id, false) }
                                         .onSuccess { onRefreshComments() }
-                                        .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                                        .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                                 }
                             },
                         )
@@ -4146,7 +4147,7 @@ private fun CommentsBottomSheet(
                                         body,
                                     )
                                 }.onSuccess { onRefreshComments() }
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed")) }
                             }
                         },
                     contentAlignment = Alignment.Center,
@@ -4251,7 +4252,7 @@ private fun CommentsBottomSheet(
                                         onAction = { onOpenSession(selectedSession.id) },
                                     )
                                 }.onFailure {
-                                    app.showToast(it.message ?: KettuStrings.t("Failed"))
+                                    app.showToast(it.words() ?: KettuStrings.t("Failed"))
                                 }
                                 sending = false
                             }
@@ -4500,7 +4501,7 @@ private fun ShareBottomSheet(
                             err.detailMessage ?: err.reason
                         }
                     } else {
-                        err.message
+                        err.words()
                     }
                     app.showToast(msg ?: KettuStrings.t("Something went wrong. Try again."))
                 }

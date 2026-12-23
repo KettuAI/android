@@ -2,6 +2,7 @@ package sh.kettu.android.ui.marketplace
 
 import java.net.URI
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.marketOpenConnect
 import sh.kettu.kit.core.HostRpcException
@@ -177,8 +178,8 @@ internal suspend fun executeMarketOpenConnect(
     when (e.code) {
         "unknown_method" -> ReopenBrowserOutcome.FallbackToCopyLink
         "not_found" -> ReopenBrowserOutcome.LoginNotFound
-        else -> ReopenBrowserOutcome.Failed(e.message)
+        else -> ReopenBrowserOutcome.Failed(e.words() ?: e.message)
     }
 } catch (e: Throwable) {
-    ReopenBrowserOutcome.Failed(e.message ?: KettuStrings.t("Could not sign in"))
+    ReopenBrowserOutcome.Failed(e.words() ?: KettuStrings.t("Could not sign in"))
 }

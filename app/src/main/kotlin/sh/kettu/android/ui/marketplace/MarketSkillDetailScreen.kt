@@ -50,6 +50,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -119,7 +120,7 @@ fun MarketSkillDetailScreen(
                 host.client.skillFiles(id = skillId, kind = "installed")
             }.getOrNull()
             terminalRows = runCatching { host.client.skillTerminal() }.getOrDefault(emptyList())
-        }.onFailure { error = it.message ?: KettuStrings.t("Could not load skill") }
+        }.onFailure { error = it.words() ?: KettuStrings.t("Could not load skill") }
         loading = false
     }
 
@@ -133,7 +134,7 @@ fun MarketSkillDetailScreen(
                 val next = settings.skills.map { if (it.id == updated.id) updated else it }
                 settings = host.client.setMarketSkills(next)
                 host.marketplaceState.markInstalledDirty()
-            }.onFailure { error = it.message }
+            }.onFailure { error = it.words() }
             busy = false
         }
     }
@@ -199,7 +200,7 @@ fun MarketSkillDetailScreen(
                                                 else -> KettuStrings.t("Up to date")
                                             },
                                         )
-                                    }.onFailure { error = it.message }
+                                    }.onFailure { error = it.words() }
                                     busy = false
                                 }
                             },
@@ -216,7 +217,7 @@ fun MarketSkillDetailScreen(
                                             host.client.reloadSkill(skillId)
                                             reload()
                                             app.showToast(KettuStrings.t("Skill reloaded"))
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 },
@@ -376,7 +377,7 @@ fun MarketSkillDetailScreen(
                                         updateInfo = null
                                         reload()
                                         app.showToast(KettuStrings.t("Skill updated"))
-                                    }.onFailure { error = it.message }
+                                    }.onFailure { error = it.words() }
                                     busy = false
                                 }
                             },
@@ -504,7 +505,7 @@ fun MarketSkillDetailScreen(
                                                     }
                                                 }
                                                 terminalRows = latest
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = it.words() }
                                             busy = false
                                         }
                                     },
@@ -644,7 +645,7 @@ fun MarketSkillDetailScreen(
                                             host.client.reloadSkill(skill.id)
                                             reload()
                                             app.showToast(KettuStrings.t("Skill reloaded"))
-                                        }.onFailure { error = it.message }
+                                        }.onFailure { error = it.words() }
                                         busy = false
                                     }
                                 }
@@ -714,7 +715,7 @@ fun MarketSkillDetailScreen(
                                 host.marketplaceState.markInstalledDirty()
                                 app.showToast(KettuStrings.t("Skill uninstalled"))
                                 onBack()
-                            }.onFailure { error = it.message }
+                            }.onFailure { error = it.words() }
                             busy = false
                         }
                     },

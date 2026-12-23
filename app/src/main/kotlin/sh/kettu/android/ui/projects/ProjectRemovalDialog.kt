@@ -118,7 +118,7 @@ fun ProjectRemovalDialog(
                     scope.launch {
                         host.removeProject(project.path)
                             .onSuccess { onRemoved() }
-                            .onFailure { host.reportActionError(it.message) }
+                            .onFailure { host.reportActionError(it) }
                     }
                 },
             ) {

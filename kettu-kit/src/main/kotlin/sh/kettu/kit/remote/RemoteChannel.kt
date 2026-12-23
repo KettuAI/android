@@ -5162,7 +5162,7 @@ class RemoteChannel private constructor(
 
         private fun offlineError(): HostRpcException = HostRpcException("offline", "主机当前离线")
         private fun droppedError(): HostRpcException = HostRpcException("host_restarted", "与主机的连接已断开")
-        private fun brokenStreamError(): HostRpcException = HostRpcException("internal", "主机返回的二进制流长度不匹配")
+        private fun brokenStreamError(): HostRpcException = HostRpcException.unreadable("主机返回的二进制流长度不匹配")
 
         internal fun parseHostError(error: JsonElement?): HostRpcException =
             HostRpcException.fromHostError(error, fallbackMessage = "主机返回了格式无效的错误")

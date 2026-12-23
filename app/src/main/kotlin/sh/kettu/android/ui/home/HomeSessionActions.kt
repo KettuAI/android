@@ -44,6 +44,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -130,7 +131,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
                 onDismiss()
                 scope.launch {
                     runCatching { host.client.cancel(session.id) }
-                        .onFailure { host.reportActionError(it.message) }
+                        .onFailure { host.reportActionError(it) }
                 }
             },
         )
@@ -218,7 +219,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
                             if (mutedNow) KettuStrings.t("Notifications muted") else KettuStrings.t("Notifications unmuted"),
                         )
                     }
-                    .onFailure { host.reportActionError(it.message) }
+                    .onFailure { host.reportActionError(it) }
             }
         },
     )
@@ -237,7 +238,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
                         host.refreshAll()
                         onNavigate(AppRoute.Session(SessionRef(host.id, forked.id)))
                     }
-                    .onFailure { host.reportActionError(it.message) }
+                    .onFailure { host.reportActionError(it) }
             }
         },
     )
@@ -524,14 +525,14 @@ internal fun ArchiveProjectConfirmDialog(
                                         ProjectRpcActions.unarchiveProject(host, project.path)
                                             .onFailure { err ->
                                                 app.showToast(
-                                                    err.message?.takeIf { it.isNotBlank() }
+                                                    host.words(err)
                                                         ?: KettuStrings.t("Undo failed"),
                                                 )
                                             }
                                     },
                                 )
                             }
-                            .onFailure { err -> host.reportActionError(err.message) }
+                            .onFailure { err -> host.reportActionError(err) }
                     }
                 },
             ) {

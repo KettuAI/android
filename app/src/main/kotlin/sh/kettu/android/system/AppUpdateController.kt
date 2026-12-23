@@ -29,6 +29,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import sh.kettu.android.BuildConfig
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.kit.update.AndroidReleaseInfo
 import sh.kettu.kit.update.AppUpdateHelper
 import java.io.File
@@ -517,7 +518,7 @@ class AppUpdateController internal constructor(
             }
             if (manual) {
                 _state.value = AppUpdateState.Failed(
-                    message = err.message ?: defaultCheckFailureMessage(),
+                    message = err.words() ?: defaultCheckFailureMessage(),
                     release = _availableRelease.value,
                 )
             } else {
@@ -846,7 +847,7 @@ class AppUpdateController internal constructor(
                         return@onFailure
                     }
                     foregroundHost.stopDownload(generation)
-                    val message = err.message ?: defaultDownloadFailureMessage()
+                    val message = err.words() ?: defaultDownloadFailureMessage()
                     persistRecord(
                         PersistedUpdateRecord(
                             release = release,
@@ -1236,7 +1237,7 @@ class AppUpdateController internal constructor(
             }
             .onFailure { err ->
                 val failed = AppUpdateState.Failed(
-                    message = err.message ?: if (KettuStrings.isChinese()) "无法拉起系统安装器。" else "Unable to launch package installer.",
+                    message = err.words() ?: if (KettuStrings.isChinese()) "无法拉起系统安装器。" else "Unable to launch package installer.",
                     release = release,
                 )
                 if (generation != null) {

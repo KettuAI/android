@@ -63,6 +63,7 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.failureWords
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -184,7 +185,7 @@ internal fun formatProblemReportFailure(error: Throwable, hostName: String): Str
             KettuStrings.t("The report wasn't sent. Try again, or share the file.")
     }
     is HostRpcException -> failureWords(error, hostName)
-    else -> error.message?.takeIf { it.isNotBlank() }
+    else -> error.words()
         ?: KettuStrings.t("The report wasn't sent. Try again, or share the file.")
 }
 
@@ -382,7 +383,7 @@ internal fun rememberProblemReportCardController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                val message = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Couldn't save it")
+                val message = e.words() ?: KettuStrings.t("Couldn't save it")
                 problemReportFailures[reportRequest.entry.id] = message
                 app.showToast(message)
             } finally {
@@ -413,7 +414,7 @@ internal fun rememberProblemReportCardController(
             onError = { err ->
                 pendingReportSave = null
                 problemReportBusy = null
-                val message = err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Couldn't save it")
+                val message = err.words() ?: KettuStrings.t("Couldn't save it")
                 problemReportFailures[reportRequest.entry.id] = message
                 app.showToast(message)
             },

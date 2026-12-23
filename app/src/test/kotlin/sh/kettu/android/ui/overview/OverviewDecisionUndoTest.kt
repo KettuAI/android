@@ -263,7 +263,7 @@ class OverviewDecisionUndoTest {
             }
             .handle("agentInbox.answer") {
                 answerGate.await()
-                throw HostRpcException("offline", "Computer offline")
+                throw HostRpcException("internal", "Disk full")
             }
 
         val host = testHost(channel, keyByte = 3)
@@ -305,7 +305,7 @@ class OverviewDecisionUndoTest {
 
             assertNull(inlineError)
             assertEquals(AgentInboxStatus.OPEN, store.state.value.itemFor(host.id, "inb-1")?.status)
-            assertEquals("Computer offline", snackbarHostState.currentSnackbarData?.visuals?.message)
+            assertEquals("Disk full", snackbarHostState.currentSnackbarData?.visuals?.message)
             assertNull(snackbarHostState.currentSnackbarData?.visuals?.actionLabel)
         } finally {
             overviewUiScope.cancel()
@@ -373,12 +373,12 @@ class OverviewDecisionUndoTest {
         val feedback = mutableListOf<String>()
 
         val holdOffFailed = sendOverviewUndoHoldOff(
-            sendPrompt = { _, _ -> throw HostRpcException("offline", "Host unreachable") },
+            sendPrompt = { _, _ -> throw HostRpcException("internal", "Disk full") },
             sessionId = "s-1",
             onShowFeedback = { feedback += it },
         )
         assertTrue(holdOffFailed.isFailure)
-        assertEquals(listOf("Host unreachable"), feedback)
+        assertEquals(listOf("Disk full"), feedback)
 
         feedback.clear()
         val holdOffBlank = sendOverviewUndoHoldOff(
@@ -607,7 +607,7 @@ class OverviewDecisionUndoTest {
                 }
             }
             .handle("agentInbox.answer") {
-                if (failAnswer) throw HostRpcException("offline", "Host busy")
+                if (failAnswer) throw HostRpcException("busy", "Host busy")
                 buildJsonObject { put("item", inboxItemJson("inb-1", "done", updatedAt = 2000.0)) }
             }
             .handle("agentInbox.reopen") {

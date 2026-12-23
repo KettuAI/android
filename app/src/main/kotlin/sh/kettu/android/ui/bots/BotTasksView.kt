@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
@@ -177,13 +178,13 @@ fun BotTasksView(
                             host.unarchiveBotRequests(ids)
                                 .onFailure { err ->
                                     app.showToast(
-                                        err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Undo failed"),
+                                        err.words() ?: KettuStrings.t("Undo failed"),
                                     )
                                 }
                         },
                     )
                 }
-                .onFailure { app.showToast(it.message ?: KettuStrings.t("Action failed")) }
+                .onFailure { app.showToast(it.words() ?: KettuStrings.t("Action failed")) }
         }
     }
 
@@ -337,7 +338,7 @@ fun BotTasksView(
                                         onClick = {
                                             scope.launch {
                                                 host.moveBotRequestToFront(req.id)
-                                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Action failed")) }
+                                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Action failed")) }
                                             }
                                         },
                                     )
@@ -1148,7 +1149,7 @@ fun BotMoveRequestSheet(
                                             }
                                             .onFailure { err ->
                                                 moving = false
-                                                onError(err.message ?: KettuStrings.t("Move failed"))
+                                                onError(err.words() ?: KettuStrings.t("Move failed"))
                                             }
                                     }
                                 }

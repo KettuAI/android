@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.SessionBrowserTab
@@ -317,9 +318,9 @@ internal class BrowserLiveControlController(
         if (error.code == "unknown_method") {
             unknownMethodMessage()
         } else {
-            error.message.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
+            error.words() ?: fallbackErrorMessage()
         }
 
     private fun formatThrowableError(error: Throwable): String =
-        error.message?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
+        error.words() ?: fallbackErrorMessage()
 }

@@ -46,6 +46,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -119,7 +120,7 @@ fun ImportSessionsSheet(
                         .onFailure { err ->
                             lists[agent.id] = ImportAgentListState(
                                 loading = false,
-                                error = err.message ?: KettuStrings.t("Could not read sessions"),
+                                error = host.words(err) ?: KettuStrings.t("Could not read sessions"),
                             )
                         }
                 }
@@ -540,7 +541,7 @@ fun ImportSessionsSheet(
                                     importedCount++
                                     selectedKeys = selectedKeys - key
                                 }.onFailure { err ->
-                                    errors[key] = err.message ?: KettuStrings.t("Import failed")
+                                    errors[key] = host.words(err) ?: KettuStrings.t("Import failed")
                                 }
                             }
                             failedByKey = errors

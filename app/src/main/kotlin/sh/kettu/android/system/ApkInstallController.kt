@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.hosts.shareOrOpenExportedFile
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -307,7 +308,7 @@ class ApkInstallController internal constructor(
                 val latest = _state.value
                 if (latest is ApkInstallState.NeedsInstallPermission) {
                     _state.value = latest.copy(
-                        settingsLaunchError = err.message
+                        settingsLaunchError = err.words()
                             ?: KettuStrings.t("Unable to open install permission settings on this device."),
                     )
                 }
@@ -332,7 +333,7 @@ class ApkInstallController internal constructor(
             _state.value = ApkInstallState.Failed(
                 displayName = target.second,
                 reason = ApkInstallFailureReason.LAUNCH_REJECTED,
-                message = err.message ?: KettuStrings.t("Unable to share file"),
+                message = err.words() ?: KettuStrings.t("Unable to share file"),
             )
         }
     }

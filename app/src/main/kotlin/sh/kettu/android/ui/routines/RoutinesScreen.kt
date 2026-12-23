@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.routines
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -288,7 +289,7 @@ internal fun <H> rememberRoutinesHostLoadState(
                 snapshots[id] = (snapshots[id] ?: HostRoutinesSnapshot()).copy(
                     loading = false,
                     loaded = true,
-                    error = err.message ?: fallbackErrorMessage(),
+                    error = err.words() ?: fallbackErrorMessage(),
                 )
             }
         }
@@ -535,7 +536,7 @@ fun RoutinesTabScreen(
             }.onFailure { err ->
                 // 失败回滚快照并弹窗提示
                 if (prevSnap != null) snapshots[host.id] = prevSnap
-                app.showToast(err.message ?: tr(isZh, "Could not update routine", "更新定时任务失败"))
+                app.showToast(err.words() ?: tr(isZh, "Could not update routine", "更新定时任务失败"))
             }
             togglingIds.remove(key)
         }
@@ -549,7 +550,7 @@ fun RoutinesTabScreen(
                     loadHost(host)
                 }
                 .onFailure { err ->
-                    app.showToast(err.message ?: tr(isZh, "Failed to start routine", "立即运行失败"))
+                    app.showToast(err.words() ?: tr(isZh, "Failed to start routine", "立即运行失败"))
                 }
         }
     }
@@ -567,7 +568,7 @@ fun RoutinesTabScreen(
                     app.showToast(tr(isZh, "Routine deleted", "已删除定时任务"))
                 }
                 .onFailure { err ->
-                    app.showToast(err.message ?: tr(isZh, "Could not delete routine", "删除定时任务失败"))
+                    app.showToast(err.words() ?: tr(isZh, "Could not delete routine", "删除定时任务失败"))
                 }
         }
     }
@@ -1745,7 +1746,7 @@ fun RoutineDetailScreen(
             }
             .onFailure { err ->
                 if (autoSave.state.value.routine == null) {
-                    loadError = err.message ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
+                    loadError = err.words() ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
                 }
             }
         loadRunsPreservingOlder()
@@ -1777,7 +1778,7 @@ fun RoutineDetailScreen(
                 loadError = tr(isZh, "Routine no longer exists", "该定时任务已不存在")
             }
         }.onFailure { err ->
-            loadError = err.message ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
+            loadError = err.words() ?: tr(isZh, "Failed to load routine", "加载定时任务失败")
         }
         loading = false
 
@@ -1920,7 +1921,7 @@ fun RoutineDetailScreen(
                                     app.showToast(tr(isZh, "Run started", "已触发运行"))
                                 }
                                 .onFailure { err ->
-                                    app.showToast(err.message ?: tr(isZh, "Could not start run", "启动运行失败"))
+                                    app.showToast(err.words() ?: tr(isZh, "Could not start run", "启动运行失败"))
                                 }
                             runningNow = false
                         }
@@ -2043,7 +2044,7 @@ fun RoutineDetailScreen(
                                                         app.showToast(tr(isZh, "Stopping run…", "已发送停止指令"))
                                                     }
                                                     .onFailure { err ->
-                                                        app.showToast(err.message ?: tr(isZh, "Failed to stop run", "停止运行失败"))
+                                                        app.showToast(err.words() ?: tr(isZh, "Failed to stop run", "停止运行失败"))
                                                     }
                                                 cancellingRunId = null
                                             }
@@ -2381,7 +2382,7 @@ fun RoutineDetailScreen(
                                                 app.showToast(tr(isZh, "Stop requested", "已请求停止运行"))
                                             }
                                             .onFailure { err ->
-                                                app.showToast(err.message ?: tr(isZh, "Failed to stop run", "停止运行失败"))
+                                                app.showToast(err.words() ?: tr(isZh, "Failed to stop run", "停止运行失败"))
                                             }
                                         cancellingRunId = null
                                     }
@@ -2439,7 +2440,7 @@ fun RoutineDetailScreen(
                                                         olderCursor = if (more.isEmpty()) null else page.older
                                                     }
                                                     .onFailure { err ->
-                                                        app.showToast(err.message ?: KettuStrings.t("Failed to load"))
+                                                        app.showToast(err.words() ?: KettuStrings.t("Failed to load"))
                                                     }
                                                 loadingMoreRuns = false
                                             }
@@ -2514,7 +2515,7 @@ fun RoutineDetailScreen(
                                     onBack()
                                 }
                                 .onFailure { err ->
-                                    app.showToast(err.message ?: tr(isZh, "Failed to delete routine", "删除失败"))
+                                    app.showToast(err.words() ?: tr(isZh, "Failed to delete routine", "删除失败"))
                                 }
                         }
                     },
@@ -2802,7 +2803,7 @@ fun NewRoutineScreen(
                     onNavigate(AppRoute.RoutineDetail(host.id, created.id))
                 }
                 .onFailure { err ->
-                    submitError = err.message ?: tr(isZh, "Failed to create routine", "创建定时任务失败")
+                    submitError = err.words() ?: tr(isZh, "Failed to create routine", "创建定时任务失败")
                 }
             creating = false
         }

@@ -168,7 +168,7 @@ class HostModelDeleteSessionDraftsTest {
                 setOf("parent", "child", "grandchild", "other"),
                 host.state.value.sessions.map { it.id }.toSet(),
             )
-            assertEquals("Computer is offline", host.state.value.actionError)
+            assertEquals("WorkPC isn't connected. Try again once it's back.", host.state.value.actionError)
 
             val afterRollbackStore = DraftStore(tempDir, delayMillis = 0L)
             assertEquals("unsent parent draft", afterRollbackStore.read(host.id, "parent")?.text)

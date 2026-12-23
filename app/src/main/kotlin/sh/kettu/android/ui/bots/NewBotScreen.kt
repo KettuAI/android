@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.PlainTextField
 import sh.kettu.android.ui.common.rememberKeptState
 import sh.kettu.android.ui.common.topSafeInsetPadding
@@ -687,7 +688,7 @@ fun NewBotScreen(
                                 }
                                 .onFailure { err ->
                                     creating = false
-                                    error = err.message ?: KettuStrings.t("Failed to create Bot")
+                                    error = host.words(err) ?: KettuStrings.t("Failed to create Bot")
                                 }
                         }
                     },

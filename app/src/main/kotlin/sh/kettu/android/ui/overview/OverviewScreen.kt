@@ -61,6 +61,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
 import sh.kettu.android.app.executeBatchPermissionAnswers
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -705,7 +706,7 @@ fun OverviewScreen(
                                     res.onSuccess {
                                         showOverviewSnackbar(KettuStrings.t("Reopened in Needs review"))
                                     }.onFailure { err ->
-                                        err.message?.let { showOverviewSnackbar(it) }
+                                        err.words()?.let { showOverviewSnackbar(it) }
                                     }
                                 }
                             },

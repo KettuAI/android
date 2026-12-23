@@ -1363,4 +1363,11 @@ private suspend fun runFakeRemoteDesktopDataHost(
     } finally {
         mux.close()
     }
+
+    @Test
+    fun `an answer without what it has to hold is told apart from the host's own errors`() {
+        assertTrue(HostRpcException.fromHostError(null, "No error").isUnreadableAnswer)
+        assertTrue(HostRpcException.unreadable("Empty").isUnreadableAnswer)
+        assertFalse(HostRpcException("internal", "The disk is full").isUnreadableAnswer)
+    }
 }

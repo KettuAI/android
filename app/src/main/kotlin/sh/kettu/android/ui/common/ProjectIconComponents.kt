@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -1194,7 +1195,7 @@ fun ProjectIconPickerSheet(
                                 }
                                 .onFailure { err ->
                                     saving = false
-                                    saveError = err.message ?: KettuStrings.t("Could not update project icon")
+                                    saveError = err.words() ?: KettuStrings.t("Could not update project icon")
                                 }
                         }
                     },

@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.app.words
 import sh.kettu.android.ui.common.KeptPart
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
@@ -624,7 +625,7 @@ fun BotChatScreen(
                             shareOrOpenExportedFile(context, file, mime, preferOpen = true)
                         }
                     }.onFailure { err ->
-                        app.showToast(err.message ?: KettuStrings.t("Media file is not accessible"))
+                        app.showToast(err.words() ?: KettuStrings.t("Media file is not accessible"))
                     }
                 }
             }
@@ -1601,7 +1602,7 @@ fun BotChatScreen(
                                     onUndoMemory = { memId ->
                                         scope.launch {
                                             runCatching { host.client.undoMemory(activeSid, memId) }
-                                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Undo failed")) }
+                                                .onFailure { app.showToast(it.words() ?: KettuStrings.t("Undo failed")) }
                                         }
                                     },
                                     onOpenBotMemory = {
@@ -2044,7 +2045,7 @@ fun BotChatScreen(
                                                     runCatching {
                                                         host.client.dismissFileAccessFallback(activeSid, entry.entry.id)
                                                     }.onFailure { err ->
-                                                        app.showToast(err.message ?: KettuStrings.t("Dismiss failed"))
+                                                        app.showToast(err.words() ?: KettuStrings.t("Dismiss failed"))
                                                     }
                                                 }
                                             },
@@ -2719,7 +2720,7 @@ fun BotChatScreen(
                         if (clean.isNotEmpty()) {
                             scope.launch {
                                 host.renameBotChat(bot.id, currentChat.id, clean)
-                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Rename failed")) }
+                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Rename failed")) }
                             }
                         }
                     },
@@ -2759,7 +2760,7 @@ fun BotChatScreen(
                                     app.showToast(KettuStrings.t("Chat deleted"))
                                     onBack()
                                 }
-                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Delete failed")) }
+                                .onFailure { app.showToast(it.words() ?: KettuStrings.t("Delete failed")) }
                         }
                     },
                 ) {
@@ -2824,7 +2825,7 @@ fun BotChatScreen(
                         }
                         .onFailure { err ->
                             creatingChat = false
-                            app.showToast(err.message ?: KettuStrings.t("Failed to start chat"))
+                            app.showToast(err.words() ?: KettuStrings.t("Failed to start chat"))
                         }
                 }
             },
@@ -2838,7 +2839,7 @@ fun BotChatScreen(
                 scope.launch {
                     host.setBotDefaultChat(bot.id, cid)
                         .onSuccess { app.showToast(KettuStrings.t("Set as default chat")) }
-                        .onFailure { app.showToast(it.message ?: KettuStrings.t("Action failed")) }
+                        .onFailure { app.showToast(it.words() ?: KettuStrings.t("Action failed")) }
                 }
             },
             onArchiveCurrent = {
@@ -2857,14 +2858,14 @@ fun BotChatScreen(
                                     host.restoreBotChat(bot.id, cid)
                                         .onFailure { err ->
                                             app.showToast(
-                                                err.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Undo failed"),
+                                                err.words() ?: KettuStrings.t("Undo failed"),
                                             )
                                         }
                                 },
                             )
                             onBack()
                         }
-                        .onFailure { app.showToast(it.message ?: KettuStrings.t("Action failed")) }
+                        .onFailure { app.showToast(it.words() ?: KettuStrings.t("Action failed")) }
                 }
             },
             onRestoreCurrent = {

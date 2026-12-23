@@ -47,6 +47,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -265,9 +266,9 @@ fun ComputerLiveScreen(
                                             val updated = host.client.setComputerUseEnabled(next)
                                             computerUseEnabled = updated.computerUse?.enabled ?: next
                                         } catch (e: HostRpcException) {
-                                            app.showToast(e.message ?: KettuStrings.t("Couldn't change Computer use"))
+                                            app.showToast(e.words() ?: KettuStrings.t("Couldn't change Computer use"))
                                         } catch (e: Throwable) {
-                                            app.showToast(e.message ?: KettuStrings.t("Couldn't change Computer use"))
+                                            app.showToast(e.words() ?: KettuStrings.t("Couldn't change Computer use"))
                                         } finally {
                                             togglingSetting = false
                                         }
@@ -513,7 +514,7 @@ fun ComputerLiveScreen(
                     busy = true
                     scope.launch {
                         runCatching { host.client.stopComputer(sessionRef.sessionId) }
-                            .onFailure { err -> app.showToast(err.message ?: KettuStrings.t("Couldn't stop computer use")) }
+                            .onFailure { err -> app.showToast(err.words() ?: KettuStrings.t("Couldn't stop computer use")) }
                         busy = false
                     }
                 },
@@ -524,7 +525,7 @@ fun ComputerLiveScreen(
                             host.client.takeOverComputer(sessionRef.sessionId)
                             localTakenOver = true
                         }.onFailure { err ->
-                            app.showToast(err.message ?: KettuStrings.t("Couldn't take over"))
+                            app.showToast(err.words() ?: KettuStrings.t("Couldn't take over"))
                         }
                         busy = false
                     }
@@ -536,7 +537,7 @@ fun ComputerLiveScreen(
                             host.client.handBackComputer(sessionRef.sessionId)
                             localTakenOver = false
                         }.onFailure { err ->
-                            app.showToast(err.message ?: KettuStrings.t("Couldn't hand back"))
+                            app.showToast(err.words() ?: KettuStrings.t("Couldn't hand back"))
                         }
                         busy = false
                     }

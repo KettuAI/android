@@ -57,6 +57,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostManagePage
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -211,7 +212,7 @@ fun BotMemoryView(
             val fetchedOverview = runCatching { host.client.memoryOverview() }.getOrNull()
             if (fetchedOverview != null) overview = fetchedOverview
             runCatching { fetchEntries(fetchedOverview ?: overview, searchQuery) }
-                .onFailure { loadError = it.message ?: KettuStrings.t("Failed to load memory") }
+                .onFailure { loadError = it.words() ?: KettuStrings.t("Failed to load memory") }
             loading = false
         }
     }
@@ -235,7 +236,7 @@ fun BotMemoryView(
                 hasMore = page.hasMore && appended.isNotEmpty()
                 if (page.total != null) totalCount = page.total
                 if (page.mode != null) queryMode = page.mode
-            }.onFailure { loadError = it.message ?: KettuStrings.t("Failed to load memory") }
+            }.onFailure { loadError = it.words() ?: KettuStrings.t("Failed to load memory") }
             loadingMore = false
         }
     }
@@ -253,7 +254,7 @@ fun BotMemoryView(
         loading = true
         loadError = null
         runCatching { fetchEntries(overview, searchQuery) }
-            .onFailure { loadError = it.message ?: KettuStrings.t("Failed to load memory") }
+            .onFailure { loadError = it.words() ?: KettuStrings.t("Failed to load memory") }
         loading = false
     }
 
@@ -346,7 +347,7 @@ fun BotMemoryView(
                                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                                 reload()
                             }.onFailure {
-                                app.showToast(it.message ?: KettuStrings.t("Action failed"))
+                                app.showToast(it.words() ?: KettuStrings.t("Action failed"))
                             }
                             answeringProposalId = null
                         }
@@ -794,7 +795,7 @@ fun BotMemoryView(
                         scope.launch {
                             runCatching { host.client.removeMemory(memoryScope, id) }
                                 .onSuccess { reload() }
-                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Delete failed")) }
+                                .onFailure { app.showToast(it.words() ?: KettuStrings.t("Delete failed")) }
                         }
                     },
                 ) {

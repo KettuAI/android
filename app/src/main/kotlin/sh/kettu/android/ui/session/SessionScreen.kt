@@ -122,6 +122,7 @@ import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.words
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
@@ -541,7 +542,7 @@ fun SessionScreen(
             }.onSuccess { full ->
                 if (full != null) expandedTools[entryId] = full
             }.onFailure { err ->
-                app.showToast(err.message ?: KettuStrings.t("Failed to load full content"))
+                app.showToast(err.words() ?: KettuStrings.t("Failed to load full content"))
             }
             loadingToolIds = loadingToolIds - entryId
         }
@@ -983,7 +984,7 @@ fun SessionScreen(
                             shareOrOpenExportedFile(context, file, mime, preferOpen = true)
                         }
                     }.onFailure { err ->
-                        app.showToast(err.message ?: KettuStrings.t("Media file is not accessible"))
+                        app.showToast(err.words() ?: KettuStrings.t("Media file is not accessible"))
                     }
                 }
             }
@@ -1262,7 +1263,7 @@ fun SessionScreen(
                     worktreeBusy = true
                     scope.launch {
                         runCatching { host.client.retryWorktreeSetup(sessionRef.sessionId) }
-                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Retry failed")) }
+                            .onFailure { app.showToast(it.words() ?: KettuStrings.t("Retry failed")) }
                         worktreeBusy = false
                     }
                 },
@@ -1270,7 +1271,7 @@ fun SessionScreen(
                     worktreeBusy = true
                     scope.launch {
                         runCatching { host.client.skipWorktreeSetup(sessionRef.sessionId) }
-                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Skip failed")) }
+                            .onFailure { app.showToast(it.words() ?: KettuStrings.t("Skip failed")) }
                         worktreeBusy = false
                     }
                 },
@@ -1279,7 +1280,7 @@ fun SessionScreen(
                     scope.launch {
                         runCatching { host.client.worktreeSetupLog(sessionRef.sessionId) }
                             .onSuccess { log -> worktreeLogText = log.ifBlank { KettuStrings.t("No setup log available.") } }
-                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Failed to load log")) }
+                            .onFailure { app.showToast(it.words() ?: KettuStrings.t("Failed to load log")) }
                         worktreeBusy = false
                     }
                 },
@@ -1404,7 +1405,7 @@ fun SessionScreen(
                                     onUndoMemory = { memId ->
                                         scope.launch {
                                             runCatching { host.client.undoMemory(sessionRef.sessionId, memId) }
-                                                .onFailure { app.showToast(it.message ?: KettuStrings.t("Undo failed")) }
+                                                .onFailure { app.showToast(it.words() ?: KettuStrings.t("Undo failed")) }
                                         }
                                     },
                                     onOpenBotMemory = botSessionRef?.let { ref ->
@@ -1642,7 +1643,7 @@ fun SessionScreen(
                                                 runCatching {
                                                     host.client.dismissFileAccessFallback(sessionRef.sessionId, entry.entry.id)
                                                 }.onFailure { err ->
-                                                    app.showToast(err.message ?: KettuStrings.t("Dismiss failed"))
+                                                    app.showToast(err.words() ?: KettuStrings.t("Dismiss failed"))
                                                 }
                                             }
                                         },
@@ -1966,13 +1967,13 @@ fun SessionScreen(
                                                 onUndoMemory = { memId ->
                                                     scope.launch {
                                                         runCatching { host.client.undoMemory(sessionRef.sessionId, memId) }
-                                                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Undo failed")) }
+                                                            .onFailure { app.showToast(it.words() ?: KettuStrings.t("Undo failed")) }
                                                     }
                                                 },
                                                 onUndoSettings = { entryId ->
                                                     scope.launch {
                                                         runCatching { host.client.undoSettingsChange(sessionRef.sessionId, entryId) }
-                                                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Undo failed")) }
+                                                            .onFailure { app.showToast(it.words() ?: KettuStrings.t("Undo failed")) }
                                                     }
                                                 },
                                             )
@@ -2002,13 +2003,13 @@ fun SessionScreen(
                                         onUndoMemory = { memId ->
                                             scope.launch {
                                                 runCatching { host.client.undoMemory(sessionRef.sessionId, memId) }
-                                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Undo failed")) }
+                                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Undo failed")) }
                                             }
                                         },
                                         onUndoSettings = { entryId ->
                                             scope.launch {
                                                 runCatching { host.client.undoSettingsChange(sessionRef.sessionId, entryId) }
-                                                    .onFailure { app.showToast(it.message ?: KettuStrings.t("Undo failed")) }
+                                                    .onFailure { app.showToast(it.words() ?: KettuStrings.t("Undo failed")) }
                                             }
                                         },
                                     )
@@ -2211,7 +2212,7 @@ fun SessionScreen(
                                                 app.showToast(KettuStrings.t("Auto-continue cancelled"))
                                             }
                                             .onFailure { err ->
-                                                app.showToast(err.message ?: KettuStrings.t("Failed to cancel"))
+                                                app.showToast(err.words() ?: KettuStrings.t("Failed to cancel"))
                                             }
                                     }
                                 }
@@ -3620,7 +3621,7 @@ private fun WorktreeInspectRemoveSheet(
                 inspection = res
                 deleteBranch = res.choice == WorktreeInspection.Choice.BRANCH
             }
-            .onFailure { err -> onError(err.message ?: KettuStrings.t("Failed to inspect worktree")) }
+            .onFailure { err -> onError(err.words() ?: KettuStrings.t("Failed to inspect worktree")) }
         loading = false
     }
 
@@ -3725,7 +3726,7 @@ private fun WorktreeInspectRemoveSheet(
                                     }.onSuccess {
                                         onRemoved()
                                     }.onFailure { err ->
-                                        onError(err.message ?: KettuStrings.t("Failed to remove worktree"))
+                                        onError(err.words() ?: KettuStrings.t("Failed to remove worktree"))
                                     }
                                     removing = false
                                 }

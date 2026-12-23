@@ -48,6 +48,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -167,7 +168,7 @@ fun ThemeHomeScreen(
                     app.showToast(KettuStrings.t("Up to date"))
                 }
             }.onFailure { err ->
-                error = err.message ?: KettuStrings.t("Couldn't check for updates")
+                error = err.words() ?: KettuStrings.t("Couldn't check for updates")
             }
             checkingUpdate = false
         }
@@ -199,7 +200,7 @@ fun ThemeHomeScreen(
                         ?: KettuStrings.t("Couldn't update theme")
                 }
             }.onFailure { err ->
-                error = err.message ?: KettuStrings.t("Couldn't update theme")
+                error = err.words() ?: KettuStrings.t("Couldn't update theme")
             }
             updating = false
         }
@@ -529,7 +530,7 @@ fun ThemeHomeScreen(
                         app.showToast(KettuStrings.tf("Removed \"%@\"", installed.theme.name))
                         onBack()
                     }.onFailure { err ->
-                        error = err.message ?: KettuStrings.t("Couldn't remove theme")
+                        error = err.words() ?: KettuStrings.t("Couldn't remove theme")
                     }
                 }
             },

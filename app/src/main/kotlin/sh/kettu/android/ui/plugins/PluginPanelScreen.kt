@@ -57,6 +57,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -171,7 +172,7 @@ fun PluginPanelScreen(
                 projectPath = resolvedProjectPath,
             )
         }.onFailure { err ->
-            transportError = err.message ?: KettuStrings.t("Couldn't load plugin panel")
+            transportError = err.words() ?: KettuStrings.t("Couldn't load plugin panel")
         }
         loading = false
     }
@@ -234,7 +235,7 @@ fun PluginPanelScreen(
                     }
                 }
             } catch (e: Throwable) {
-                app.showToast(e.message ?: KettuStrings.t("Action failed"))
+                app.showToast(e.words() ?: KettuStrings.t("Action failed"))
             } finally {
                 runningActionId = null
             }

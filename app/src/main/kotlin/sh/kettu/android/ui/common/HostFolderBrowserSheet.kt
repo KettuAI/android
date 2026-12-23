@@ -55,6 +55,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.words
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -198,7 +199,7 @@ private fun HostFolderBrowserContent(
                     if ((err as? HostRpcException)?.code == "unknown_method") {
                         supportsDrives = false
                     }
-                    loadError = err.message ?: KettuStrings.t("Could not read this folder")
+                    loadError = host.words(err) ?: KettuStrings.t("Could not read this folder")
                 }
             loading = false
             return@LaunchedEffect
@@ -246,7 +247,7 @@ private fun HostFolderBrowserContent(
                 if (editingPath) pickedPath = null
             }
             .onFailure { err ->
-                loadError = err.message ?: KettuStrings.t("Could not read this folder")
+                loadError = host.words(err) ?: KettuStrings.t("Could not read this folder")
             }
         loading = false
     }
@@ -1013,7 +1014,7 @@ private fun HostFolderBrowserContent(
                                 onDismiss()
                             }
                             .onFailure { err ->
-                                actionError = err.message ?: KettuStrings.t("Could not open this folder")
+                                actionError = host.words(err) ?: KettuStrings.t("Could not open this folder")
                                 onOpeningChange(false)
                             }
                     }
