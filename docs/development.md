@@ -22,7 +22,7 @@ Launch with the built-in offline demo host (Debug builds only):
 adb shell am start -n sh.kettu.android/.launcher.DefaultIcon --ez kettu_demo true
 ```
 
-Add `--es kettu_demo_home <mode>` to open Home in one state: `full`, `one`, `bots`, `long`, `empty`, `none`, `away`, `allaway`, `connecting`, `error`, `old`, `outdated`, `live`, `quiet` or `reconnecting` (`app/src/debug/…/HomeDemo.kt`). In `live`, archiving, pinning, renaming and deleting take a moment and then hold; in `quiet`, archiving fails.
+Add `--es kettu_demo_home <mode>` to open Home in one state: `full`, `one`, `bots`, `long`, `empty`, `none`, `away`, `allaway`, `connecting`, `error`, `old`, `outdated`, `live`, `quiet` or `reconnecting` (`app/src/debug/…/HomeDemo.kt`). In `live`, archiving, pinning, renaming and deleting take a moment and then hold; in `quiet`, archiving fails, renaming finds the computer not connected and pinning gets no answer in time.
 
 ## Regenerating Shared Assets
 
