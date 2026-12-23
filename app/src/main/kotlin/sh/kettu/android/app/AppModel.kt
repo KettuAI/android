@@ -987,8 +987,9 @@ class AppModel(val context: Context) {
     }
 
     /** Loads offline demo host(s) in debug/benchmark builds without touching real paired hosts. */
-    fun loadDemoHostIfEmpty(bench: Boolean = false) {
+    internal fun loadDemoHostIfEmpty(bench: Boolean = false, home: HomeDemo? = null) {
         if (hostModels.isNotEmpty()) return
+        if (home != null) return loadHomeDemo(home)
         val nowMs = System.currentTimeMillis().toDouble()
         val demoChannel = FixtureChannel.demo(
             nowMs = nowMs,
@@ -1030,6 +1031,22 @@ class AppModel(val context: Context) {
                 hosts = orderedVisibleHosts(it.hostOrder),
             )
         }
+    }
+
+    private fun loadHomeDemo(home: HomeDemo) {
+        for (computer in home.computers(System.currentTimeMillis().toDouble())) {
+            val model = HostModel(computer.known, computer.channel, null, this, drafts = drafts)
+            demoHostIds += model.id
+            hostModels[model.id] = model
+            val link = computer.link ?: continue
+            scope.launch {
+                // What the computer listed before it went away stays on the page.
+                if (link != HostLinkVisual.Connecting) delay(1_500)
+                model.stageLink(link)
+            }
+        }
+        visibleHostsInitialized = true
+        _state.update { it.copy(phase = AppPhase.Main, hosts = orderedVisibleHosts(it.hostOrder)) }
     }
 
     /** Plays the rest of the bench session's running turn on the demo computer, at an agent's pace. */

@@ -1063,6 +1063,18 @@ class HostModel(
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
 
+    /** Shows a demo computer as if its connection were at [link]; a real one follows its channel. */
+    internal fun stageLink(link: HostLinkVisual) {
+        if (remote != null) return
+        _state.update {
+            it.copy(
+                linkVisual = link,
+                lastOnlineMs = if (link == HostLinkVisual.Offline) nowMs() - 7_200_000L else it.lastOnlineMs,
+                closingReason = if (link == HostLinkVisual.Failed) ClosingReason.UPDATE_HOST else it.closingReason,
+            )
+        }
+    }
+
     private val _terminalsRestarted = MutableSharedFlow<List<String>>(
         replay = 0,
         extraBufferCapacity = 64,
