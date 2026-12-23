@@ -38,6 +38,7 @@ import sh.kettu.kit.model.RemoteDesktopHostToViewerControl
 import sh.kettu.kit.model.RemoteDesktopInputCoalescer
 import sh.kettu.kit.model.RemoteDesktopInputEvent
 import sh.kettu.kit.model.RemoteDesktopMode
+import sh.kettu.kit.model.RemoteDesktopNoticeEffect
 import sh.kettu.kit.model.RemoteDesktopOpenEventBuffer
 import sh.kettu.kit.model.RemoteDesktopQuality
 import sh.kettu.kit.model.RemoteDesktopReceiveAckScheduler
@@ -45,6 +46,7 @@ import sh.kettu.kit.model.RemoteDesktopRouteKind
 import sh.kettu.kit.model.RemoteDesktopSessionStats
 import sh.kettu.kit.model.RemoteDesktopVideoPacket
 import sh.kettu.kit.model.RemoteDesktopViewerToHostControl
+import sh.kettu.kit.model.remoteDesktopNoticeEffect
 import sh.kettu.kit.remote.ClientDataLane
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.P2pFailureReason
@@ -116,6 +118,15 @@ internal data class RemoteDesktopSessionUiState(
             -> false
         }
     }
+
+    /** With what the computer says now, or without what it says is over. */
+    fun withNotice(code: String, message: String, hostName: String): RemoteDesktopSessionUiState =
+        when (remoteDesktopNoticeEffect(shown = noticeCode, code = code, message = message)) {
+            RemoteDesktopNoticeEffect.SHOW ->
+                copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, message, hostName))
+            RemoteDesktopNoticeEffect.CLEAR -> copy(noticeCode = null, noticeMessage = null)
+            RemoteDesktopNoticeEffect.KEEP -> this
+        }
 
     val displayRttMs: Double?
         get() = e2eRttMs ?: sessionStats?.rttMs?.takeIf { it.isFinite() && it > 0.0 }
@@ -877,10 +888,7 @@ internal class RemoteDesktopSessionController(
 
             is RemoteDesktopHostToViewerControl.Notice -> {
                 _uiState.update { cur ->
-                    cur.copy(
-                        noticeCode = message.code,
-                        noticeMessage = localizedNoticeMessage(message.code, message.message),
-                    )
+                    cur.withNotice(message.code, message.message, host.state.value.name)
                 }
             }
 
@@ -1077,10 +1085,7 @@ internal class RemoteDesktopSessionController(
                     is RemoteDesktopEvent.Notice -> {
                         if (ev.viewerId != currentId) return
                         _uiState.update {
-                            it.copy(
-                                noticeCode = ev.code,
-                                noticeMessage = localizedNoticeMessage(ev.code, ev.message),
-                            )
+                            it.withNotice(ev.code, ev.message, host.state.value.name)
                         }
                     }
 
