@@ -727,6 +727,10 @@ data class HostUiState(
         main = main,
     )
 
+    /** [connectionEpoch] while online, else null: changes each time the computer comes online. */
+    val onlineEpoch: Long?
+        get() = connectionEpoch.takeIf { linkVisual == HostLinkVisual.Online }
+
     /** Whether tapping Retry can attempt a reconnection (false while online or permanently forgotten). */
     val canRetry: Boolean
         get() = linkVisual != HostLinkVisual.Online && closingReason?.forgetsDevice != true
