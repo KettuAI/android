@@ -113,7 +113,13 @@ private fun needs(count: Int) = KettuStrings.tf("%d need you", count)
  * and holding it a short menu of their names.
  */
 @Composable
-internal fun ComputerScope(app: AppModel, onNavigate: (AppRoute) -> Unit, modifier: Modifier = Modifier) {
+internal fun ComputerScope(
+    app: AppModel,
+    onNavigate: (AppRoute) -> Unit,
+    modifier: Modifier = Modifier,
+    /** Off where the bar has no room for a name: the mark alone. */
+    named: Boolean = true,
+) {
     val colors = Palette.colors
     val (hosts, filter) = app.state.collectSliceAsState { it.hosts to it.hostFilter }.value
     val host = hosts.firstOrNull { it.id == filter } ?: hosts.singleOrNull()
@@ -136,7 +142,7 @@ internal fun ComputerScope(app: AppModel, onNavigate: (AppRoute) -> Unit, modifi
             val name = listText(16f, FontWeight.Medium)
             if (host == null) {
                 KettuIconView(KettuIcon.Layers, size = 18.dp, tint = colors.ink)
-                Text(KettuStrings.t("All"), style = name, color = colors.ink, maxLines = 1)
+                if (named) Text(KettuStrings.t("All"), style = name, color = colors.ink, maxLines = 1)
             } else {
                 val state by host.state.collectAsState()
                 HostSystemIcon(
@@ -145,7 +151,7 @@ internal fun ComputerScope(app: AppModel, onNavigate: (AppRoute) -> Unit, modifi
                     size = 16.dp,
                     tint = colors.ink,
                 )
-                LineText(state.name, name, colors.ink, Modifier.weight(1f, fill = false))
+                if (named) LineText(state.name, name, colors.ink, Modifier.weight(1f, fill = false))
                 ComputerDot(state, size = 7.dp)
             }
             KettuIconView(KettuIcon.UnfoldMore, size = 14.dp, tint = colors.ink3)

@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -83,8 +85,8 @@ internal fun TabTopBar(
     ) {
         leading()
         YouButton(app) { onNavigate(AppRoute.You) }
-        Box(Modifier.weight(1f), Alignment.CenterStart) {
-            if (home) ComputerScope(app, onNavigate)
+        BoxWithConstraints(Modifier.weight(1f), Alignment.CenterStart) {
+            if (home) ComputerScope(app, onNavigate, named = maxWidth >= BarSpec.NamedComputer * LocalDensity.current.fontScale)
         }
         if (home) {
             UsageAndSearch(app, onNavigate)
