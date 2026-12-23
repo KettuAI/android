@@ -89,6 +89,7 @@ import sh.kettu.kit.client.moveBotHome
 import sh.kettu.kit.client.moveBotRequest
 import sh.kettu.kit.client.moveBotRequestToFront
 import sh.kettu.kit.client.newBotChat
+import sh.kettu.kit.client.prepareProtocolConverter
 import sh.kettu.kit.client.removeBotChannelGroup
 import sh.kettu.kit.client.removeBotWebhook
 import sh.kettu.kit.client.renameBotChat
@@ -422,7 +423,12 @@ data class HostUiState(
         for (binding in config.bindings) {
             val provider = byId[binding.providerId] ?: continue
             val proto = AgentProviderRouting.resolveRoute(agentId, provider, binding).upstreamProtocolOrNull ?: continue
-            out.add(HostModel.BoundProvider(provider = provider, protocol = proto, mainModel = binding.mainModel))
+            val models = provider.models.filter { AgentProviderRouting.takesModel(it.id, agentId) }
+            out.add(
+                HostModel.BoundProvider(
+                    provider = provider.copy(models = models), protocol = proto, mainModel = binding.mainModel,
+                ),
+            )
         }
         return out
     }
@@ -2525,6 +2531,11 @@ class HostModel(
                 _state.update { it.copy(providers = loaded) }
             }
         }
+    }
+
+    /** Fetches the host's protocol converter in the background, for a provider that needs it. */
+    fun prepareProtocolConverter() {
+        scope.launch { client.prepareProtocolConverter() }
     }
 
     /** Refreshes cached agent-provider bindings from `agentProviders.listAll`. */
