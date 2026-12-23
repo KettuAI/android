@@ -64,6 +64,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import sh.kettu.android.ui.home.UnreadComputersNotice
+import sh.kettu.android.ui.home.unreadComputersNote
 import sh.kettu.android.ui.main.TitlePill
 import sh.kettu.android.ui.main.TabTitle
 import sh.kettu.android.ui.main.rememberBottomBarRoom
@@ -639,6 +641,7 @@ fun HostsListScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val knownHosts by app.knownHostStore.hostsFlow.collectAsState()
+    val unread by app.knownHostStore.unread.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val fleetState by app.fleetUpdates.state.collectAsState()
     val localUpdateState by app.updater.state.collectAsState()
@@ -849,7 +852,17 @@ fun HostsListScreen(
                     )
                 }
             }
-            if (ui.hosts.isEmpty()) {
+            unreadComputersNote(unread, others = ui.hosts.isNotEmpty())?.let { note ->
+                item(key = "unread_computers") {
+                    UnreadComputersNotice(
+                        note = note,
+                        onPair = { onNavigate(AppRoute.AddComputer) },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        onRetry = if (ui.hosts.isEmpty()) { -> app.readComputersAgain() } else null,
+                    )
+                }
+            }
+            if (ui.hosts.isEmpty() && !unread.any) {
                 item {
                     KettuCard(
                         modifier = Modifier

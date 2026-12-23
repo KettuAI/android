@@ -163,7 +163,14 @@ fun HomeScreen(
 
     val topPad = LocalTopBarOverlayPadding.current
     Box(Modifier.fillMaxSize().then(if (transparentBackground) Modifier else Modifier.background(colors.app))) {
-        if (all.isEmpty()) {
+        val unread by app.knownHostStore.unread.collectAsState()
+        if (all.isEmpty() && unread.any) {
+            HomeUnreadComputers(
+                onRetry = { app.readComputersAgain() },
+                onPair = { onNavigate(AppRoute.AddComputer) },
+                onSettings = { onNavigate(AppRoute.You) },
+            )
+        } else if (all.isEmpty()) {
             HomeNoComputer(
                 onScan = { onNavigate(AppRoute.Pairing()) },
                 onOther = { onNavigate(AppRoute.AddComputer) },

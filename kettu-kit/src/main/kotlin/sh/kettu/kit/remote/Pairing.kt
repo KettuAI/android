@@ -1453,7 +1453,7 @@ class AccountPairing(
             incoming
         }
         try {
-            store?.save(known)
+            store?.savePaired(known)
         } catch (_: Throwable) {
             fail(AccountPairingFailure.VOID)
             return

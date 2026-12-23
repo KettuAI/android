@@ -494,6 +494,8 @@ class AppModel(val context: Context) {
     private fun loadInitialState(): AppUiState {
         val welcomeDone = prefs.getBoolean("welcomeFinished", false) ||
             knownHostStore.hosts.isNotEmpty() ||
+            // Computers are paired, though their records can't be read.
+            knownHostStore.unread.value.any ||
             // An onboarding left midway after signing in comes back to its step.
             (account.status.value is AccountStatus.SignedIn && !prefs.contains(ONBOARDING_STEPS))
         val savedComputerFilter = prefs.getString(KEY_COMPUTER_FILTER, null)
@@ -785,6 +787,16 @@ class AppModel(val context: Context) {
             applyRegionsActive()
             if (notifyChannels) {
                 hostModels.values.toList().forEach { it.remote?.relayChanged() }
+            }
+        }
+    }
+
+    /** Reads the paired computers again after they couldn't be read; [asked] says so when that fails again. */
+    fun readComputersAgain(asked: Boolean = true) {
+        scope.launch {
+            withContext(Dispatchers.IO) { knownHostStore.reload() }
+            if (asked && knownHostStore.hosts.isEmpty() && knownHostStore.unread.value.any) {
+                showToast(KettuStrings.t("Still could not read your computers"))
             }
         }
     }
@@ -2201,7 +2213,7 @@ class AppModel(val context: Context) {
                 hostModels.remove(finalPaired.id)?.stop()
                 hostModels[finalPaired.id] = HostModel(finalPaired, ch, deviceCache, this, drafts = drafts)
             }
-            knownHostStore.save(finalPaired)
+            knownHostStore.savePaired(finalPaired)
             rebuildVisibleHosts()
             Result.success(finalPaired)
         } catch (e: Throwable) {
@@ -2420,6 +2432,7 @@ class AppModel(val context: Context) {
         foregroundState.onEnterForeground()
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
+        if (knownHostStore.hosts.isEmpty() && knownHostStore.unread.value.any) readComputersAgain(asked = false)
         pairingRequests.expire()
         refreshOwnRelayDiscoveries()
         syncOwnRelays()
