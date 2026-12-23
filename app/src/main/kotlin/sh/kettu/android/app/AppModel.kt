@@ -2552,7 +2552,9 @@ class AppModel(val context: Context) {
                 nowMs = nowMs,
             )
 
-        val liveEligibleWaitingSessions = waitingSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
+        val liveEligibleWaitingSessions = waitingSessions.filter { (h, s) ->
+            isHostEligibleForLiveBackground(h) && countsAsWaiting(s.id, h.cachedNotificationChoices)
+        }
         val liveEligibleKeepAliveRunningSessions = keepAliveRunningSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
         val liveEligibleTotalWaiting = liveEligibleWaitingSessions.sumOf { it.second.permissionCount }
 
@@ -2699,7 +2701,6 @@ class AppModel(val context: Context) {
             val eligibleWaiting = liveEligibleWaitingSessions.filter { (h, s) ->
                 val choices = h.cachedNotificationChoices
                 choices.permission &&
-                    s.id !in choices.muted &&
                     !s.missing &&
                     s.origin != SessionOrigin.SUBAGENT &&
                     !(appInForeground && h.isShowing(s.id))

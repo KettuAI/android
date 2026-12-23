@@ -1,8 +1,6 @@
 package sh.kettu.android.ui.hosts
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -68,9 +66,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import java.text.SimpleDateFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -86,6 +83,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.words
+import sh.kettu.android.system.rememberNotificationAccess
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.agentColorValue
 import sh.kettu.android.theme.KettuIcon
@@ -163,6 +161,7 @@ import sh.kettu.kit.client.removeDevice
 import sh.kettu.kit.client.removeMemory
 import sh.kettu.kit.client.renameAgent
 import sh.kettu.kit.client.renameDevice
+import sh.kettu.kit.model.RelayRegionStatus
 import sh.kettu.kit.remote.isAgentNameTooLong
 import sh.kettu.kit.remote.normalizedAgentName
 import sh.kettu.kit.client.retryAgent
@@ -240,7 +239,6 @@ import sh.kettu.kit.model.PublishedArtifact
 import sh.kettu.kit.model.RecordedSpan
 import sh.kettu.kit.model.RelayDisableWarning
 import sh.kettu.kit.model.RelayLink
-import sh.kettu.kit.model.RelayRegionStatus
 import sh.kettu.kit.model.RelayReport
 import sh.kettu.kit.model.RemoteAccessPolicy
 import sh.kettu.kit.model.RemoteAccessStatus
@@ -265,7 +263,6 @@ import sh.kettu.kit.remote.Relay
 import sh.kettu.kit.remote.RelayRegionService
 import java.io.File
 import java.text.DateFormat
-import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -9488,20 +9485,15 @@ fun HostNotificationsScreen(
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     var state by remember(host.id) { mutableStateOf<NotificationsState?>(null) }
-    var choicesState by remember(host.id) { mutableStateOf(OptimisticOverlayState(NotificationChoices())) }
+    var choicesState by remember(host.id) { mutableStateOf(OptimisticOverlayState(host.cachedNotificationChoices)) }
     val choices = choicesState.effective
     var loading by remember(host.id) { mutableStateOf(true) }
     var unmutingSessionIds by remember(host.id) { mutableStateOf<Set<String>>(emptySet()) }
     val notificationsMutex = remember(host.id) { Mutex() }
     var error by remember(host.id) { mutableStateOf<String?>(null) }
-    var systemEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
-
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        systemEnabled = granted || NotificationManagerCompat.from(context).areNotificationsEnabled()
-    }
+    val access = rememberNotificationAccess(app)
 
     suspend fun reload() {
         loading = true
@@ -9531,6 +9523,7 @@ fun HostNotificationsScreen(
         val remote = host.remote
         if (remote == null) {
             choicesState = choicesState.reset(applyOptimistic(choicesState.effective))
+            host.rememberNotificationChoices(choicesState.effective)
             return
         }
         val (nextState, token) = choicesState.begin(key, applyOptimistic)
@@ -9556,6 +9549,8 @@ fun HostNotificationsScreen(
         }
     }
 
+    // Nothing can be changed before the computer has said what is on.
+    val known = state != null || host.remote == null
     val masterOn = choices.permission || choices.turnEnded || choices.errors || choices.routines
 
     Column(
@@ -9583,28 +9578,14 @@ fun HostNotificationsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (!systemEnabled) {
+            if (!access.granted) {
                 item {
                     HostBanner(
                         text = KettuStrings.t("Notifications are turned off for Kettu in Android system settings."),
                         icon = KettuIcon.BellOff,
                         tone = "warn",
                         actionLabel = KettuStrings.t("Enable"),
-                        onAction = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                runCatching {
-                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                }
-                            }
-                        },
+                        onAction = access::ask,
                     )
                 }
             }
@@ -9637,6 +9618,7 @@ fun HostNotificationsScreen(
                                 KettuStrings.t("Deliver real-time alerts to this phone")
                             },
                             checked = masterOn,
+                            enabled = known,
                             onCheckedChange = { on ->
                                 applyUpdate(
                                     key = "master",
@@ -9669,6 +9651,7 @@ fun HostNotificationsScreen(
                             title = KettuStrings.t("Permissions & questions"),
                             subtitle = KettuStrings.t("When an agent pauses and needs your approval or answer"),
                             checked = choices.permission,
+                            enabled = known,
                             onCheckedChange = { on ->
                                 applyUpdate(
                                     key = "permission",
@@ -9684,6 +9667,7 @@ fun HostNotificationsScreen(
                             title = KettuStrings.t("Turn finished"),
                             subtitle = KettuStrings.t("When an agent finishes replying"),
                             checked = choices.turnEnded,
+                            enabled = known,
                             onCheckedChange = { on ->
                                 applyUpdate(
                                     key = "turnEnded",
@@ -9699,6 +9683,7 @@ fun HostNotificationsScreen(
                             title = KettuStrings.t("Errors & failures"),
                             subtitle = KettuStrings.t("When a turn fails or stops unexpectedly"),
                             checked = choices.errors,
+                            enabled = known,
                             onCheckedChange = { on ->
                                 applyUpdate(
                                     key = "errors",
@@ -9714,6 +9699,7 @@ fun HostNotificationsScreen(
                             title = KettuStrings.t("Routines"),
                             subtitle = KettuStrings.t("Scheduled routine runs and reports"),
                             checked = choices.routines,
+                            enabled = known,
                             onCheckedChange = { on ->
                                 applyUpdate(
                                     key = "routines",
@@ -9731,6 +9717,7 @@ fun HostNotificationsScreen(
                                 title = KettuStrings.t("Workflow tasks"),
                                 subtitle = KettuStrings.t("When a workflow step needs review or completes"),
                                 checked = tasksOn,
+                                enabled = known,
                                 onCheckedChange = { on ->
                                     applyUpdate(
                                         key = "tasks",
@@ -9749,6 +9736,7 @@ fun HostNotificationsScreen(
                                 title = KettuStrings.t("Plan limits"),
                                 subtitle = KettuStrings.t("When usage hits 90%, reaches limit, or resets"),
                                 checked = limitsOn,
+                                enabled = known,
                                 onCheckedChange = { on ->
                                     applyUpdate(
                                         key = "planLimits",
@@ -9767,6 +9755,7 @@ fun HostNotificationsScreen(
                                 title = KettuStrings.t("Host updates"),
                                 subtitle = KettuStrings.t("When a new Kettu version is ready on this computer"),
                                 checked = updatesOn,
+                                enabled = known,
                                 onCheckedChange = { on ->
                                     applyUpdate(
                                         key = "updates",
@@ -9799,6 +9788,7 @@ fun HostNotificationsScreen(
                                 title = KettuStrings.t("Only when away from computer"),
                                 subtitle = KettuStrings.t("Stay quiet on this phone while you are actively using Kettu on the computer"),
                                 checked = choices.onlyAway,
+                                enabled = known,
                                 onCheckedChange = { on ->
                                     applyUpdate(
                                         key = "onlyAway",
@@ -9815,6 +9805,7 @@ fun HostNotificationsScreen(
                             title = KettuStrings.t("Show message previews"),
                             subtitle = KettuStrings.t("Include session title and request summary on the lock screen"),
                             checked = choices.details,
+                            enabled = known,
                             onCheckedChange = { on ->
                                 applyUpdate(
                                     key = "details",

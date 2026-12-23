@@ -158,8 +158,8 @@ internal class HomeActions(
     fun stop(host: HostModel, id: String) = attempt(host) { runCatching { host.client.cancel(id) } }
 
     fun setMuted(host: HostModel, id: String, muted: Boolean) = launch {
-        ProjectRpcActions.setSessionMuted(host, id, muted)
-            .onSuccess { app.showToast(KettuStrings.t(if (it) "Notifications muted" else "Notifications unmuted")) }
+        host.setSessionMuted(id, muted)
+            .onSuccess { app.showToast(KettuStrings.t(if (muted) "Notifications muted" else "Notifications unmuted")) }
             .onFailure { host.reportActionError(it) }
     }
 

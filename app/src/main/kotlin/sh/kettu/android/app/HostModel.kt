@@ -3,7 +3,6 @@ package sh.kettu.android.app
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.EnumMap
 import java.util.EnumSet
@@ -235,6 +234,7 @@ import sh.kettu.kit.model.filterVisibleSessions
 import sh.kettu.kit.model.isSessionArchived
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
+import sh.kettu.kit.push.NotificationsUpdate
 import sh.kettu.kit.remote.ChannelMessage
 import sh.kettu.kit.remote.ClosingReason
 import sh.kettu.kit.remote.ConnectionFailure
@@ -936,8 +936,10 @@ class HostModel(
     private val pendingDeleteLock = Any()
     private var lastDeleteToken = 0.0
     private val pendingSessionDeleteDrafts = HashMap<String, PendingSessionDeleteDrafts>()
-    /** Read while drawing too, so a session muted shows it at once. */
-    private var notificationChoices by mutableStateOf<NotificationChoices?>(null)
+    private val notificationChoices = HostNotificationChoices(
+        read = { remote?.notifications()?.choices ?: NotificationChoices() },
+        write = { update -> remote?.setNotifications(update)?.choices ?: cachedNotificationChoices.with(update) },
+    ).also { if (remote == null) it.remember(NotificationChoices()) }
     private var notificationChoicesPreloadJob: Job? = null
     /** Target key (`hostId\nagentId\nprojectPath`) associated with the held prepared session. */
     private var preparedKey: String? = null
@@ -2695,17 +2697,18 @@ class HostModel(
 
     /** Cached per-host notification choices for synchronous checks such as Live Updates reduction. */
     val cachedNotificationChoices: NotificationChoices
-        get() = notificationChoices ?: NotificationChoices()
+        get() = notificationChoices.known ?: NotificationChoices()
+
+    /** This device's notification choices on this computer; null while they are not read. */
+    val knownNotificationChoices: NotificationChoices?
+        get() = notificationChoices.known
 
     /**
      * This device's notification choices on this computer, read once and kept as Settings changes
      * them; the computer's defaults stand in while they cannot be read.
      */
     suspend fun notificationChoices(): NotificationChoices {
-        notificationChoices?.let { return it }
-        val link = remote ?: return NotificationChoices()
-        return runCatching { link.notifications().choices }
-            .onSuccess { notificationChoices = it }
+        return runCatching { notificationChoices.get() }
             .onFailure {
                 app?.crashReports?.log("notifications", "Could not read the notification choices: ${it.message}")
             }
@@ -2713,20 +2716,38 @@ class HostModel(
     }
 
     private fun preloadNotificationChoicesIfNeeded() {
-        if (notificationChoices != null || remote == null) return
+        if (notificationChoices.known != null) return
         if (notificationChoicesPreloadJob?.isActive == true) return
         notificationChoicesPreloadJob = scope.launch {
             notificationChoices()
-            if (notificationChoices != null) {
+            if (notificationChoices.known != null) {
                 runCatching { app?.syncWidgetsAndLiveNotifications() }
             }
         }
     }
 
     fun rememberNotificationChoices(choices: NotificationChoices) {
-        notificationChoices = choices
+        notificationChoices.remember(choices)
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
+
+    /** Changes the choices on the computer, whatever becomes of the page that asked, and says when it can't. */
+    internal fun changeNotificationChoices(update: NotificationsUpdate) {
+        scope.launch {
+            runCatching { notificationChoices.change(update) }
+                .onSuccess { runCatching { app?.syncWidgetsAndLiveNotifications() } }
+                .onFailure {
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    app?.showToast(failureWords(it, _state.value.name.ifBlank { null }))
+                }
+        }
+    }
+
+    /** Mutes a session on the computer, or unmutes it; goes on when the page that asked is left. */
+    suspend fun setSessionMuted(sessionId: String, muted: Boolean): Result<Unit> = scope.async {
+        runCatching { notificationChoices.setMuted(sessionId, muted) }
+            .onSuccess { runCatching { app?.syncWidgetsAndLiveNotifications() } }
+    }.await()
 
     /**
      * Answers a request from its notification. Allow once takes the option the computer offered

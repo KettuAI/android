@@ -1,15 +1,14 @@
 package sh.kettu.android.ui.settings
 import sh.kettu.android.app.words
+import sh.kettu.android.system.openAppNotificationSettings
+import sh.kettu.android.system.rememberNotificationAccess
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
-import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -275,21 +274,6 @@ internal fun openExternalUrl(context: Context, url: String) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-    }
-}
-
-/** Opens Android's per-app notification settings screen. */
-internal fun openAppNotificationSettings(context: Context) {
-    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    runCatching { context.startActivity(intent) }.onFailure {
-        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(fallback) }
     }
 }
 
@@ -3705,7 +3689,8 @@ private fun NotificationsSettingsSubScreen(
     val colors = Palette.colors
     val hostPairs = ui.hosts.map { it to it.state.collectAsState().value }
 
-    var systemGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
+    val access = rememberNotificationAccess(app)
+    val systemGranted = access.granted
     var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
     val supportsPromoted = remember { app.notifications.supportsPromotedLiveUpdates() }
     val oemEnv = remember { app.notifications.oemLiveEnvironment() }
@@ -3716,29 +3701,14 @@ private fun NotificationsSettingsSubScreen(
     // 锁屏隐私开关：开启表示隐藏敏感会话与命令内容（对应 showLockScreenDetails == false）
     var hideLockScreenContent by remember { mutableStateOf(!app.notifications.showLockScreenDetails) }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        systemGranted = granted || app.notifications.hasPermission()
-        promotedGranted = app.notifications.canPostPromotedNotifications()
-        if (systemGranted) {
-            app.notifications.ensureChannels()
-            app.syncWidgetsAndLiveNotifications()
-        }
-    }
-
-    // Re-sync system notification & API 36+ promoted live update permissions when returning from Android settings.
+    // Re-sync API 36+ promoted live update permission when returning from Android settings.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val nextSystem = app.notifications.hasPermission()
                 val nextPromoted = app.notifications.canPostPromotedNotifications()
-                val changed = nextSystem != systemGranted || nextPromoted != promotedGranted
-                systemGranted = nextSystem
-                promotedGranted = nextPromoted
-                if (changed) {
-                    if (nextSystem) app.notifications.ensureChannels()
+                if (nextPromoted != promotedGranted) {
+                    promotedGranted = nextPromoted
                     app.syncWidgetsAndLiveNotifications()
                 }
             }
@@ -3801,7 +3771,7 @@ private fun NotificationsSettingsSubScreen(
                                         KettuButton(
                                             text = if (KettuStrings.isChinese()) "请求通知权限" else "Allow notifications",
                                             compact = true,
-                                            onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                            onClick = access::ask,
                                         )
                                     }
                                     KettuButton(
@@ -3859,13 +3829,7 @@ private fun NotificationsSettingsSubScreen(
                         icon = KettuIcon.Bell,
                         checked = masterEnabled && systemGranted,
                         onCheckedChange = { wantOn ->
-                            if (wantOn && !systemGranted) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    openAppNotificationSettings(activity)
-                                }
-                            }
+                            if (wantOn && !systemGranted) access.ask()
                             masterEnabled = wantOn
                             app.notifications.enabled = wantOn
                             if (wantOn) {

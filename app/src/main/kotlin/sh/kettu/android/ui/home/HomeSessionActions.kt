@@ -122,9 +122,8 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
     val colors = Palette.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isMuted = remember(host.cachedNotificationChoices.muted, session.id) {
-        session.id in host.cachedNotificationChoices.muted
-    }
+    // Null until the computer has said what is muted, when muting is not offered.
+    val isMuted = host.knownNotificationChoices?.let { session.id in it.muted }
     val copyActions = remember(session) { SessionIdCopyActions.contextActionsFor(session) }
 
     if (session.isWorking) {
@@ -199,35 +198,37 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
         },
     )
 
-    DropdownMenuItem(
-        text = {
-            Text(
-                text = if (isMuted) KettuStrings.t("Unmute notifications") else KettuStrings.t("Mute notifications"),
-                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                color = colors.ink,
-            )
-        },
-        leadingIcon = {
-            KettuIconView(
-                icon = if (isMuted) KettuIcon.Bell else KettuIcon.BellOff,
-                size = 16.dp,
-                tint = colors.ink,
-            )
-        },
-        enabled = online,
-        onClick = {
-            onDismiss()
-            scope.launch {
-                ProjectRpcActions.setSessionMuted(host, session.id, !isMuted)
-                    .onSuccess { mutedNow ->
-                        app.showToast(
-                            if (mutedNow) KettuStrings.t("Notifications muted") else KettuStrings.t("Notifications unmuted"),
-                        )
-                    }
-                    .onFailure { host.reportActionError(it) }
-            }
-        },
-    )
+    if (isMuted != null) {
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = if (isMuted) KettuStrings.t("Unmute notifications") else KettuStrings.t("Mute notifications"),
+                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                    color = colors.ink,
+                )
+            },
+            leadingIcon = {
+                KettuIconView(
+                    icon = if (isMuted) KettuIcon.Bell else KettuIcon.BellOff,
+                    size = 16.dp,
+                    tint = colors.ink,
+                )
+            },
+            enabled = online,
+            onClick = {
+                onDismiss()
+                scope.launch {
+                    host.setSessionMuted(session.id, !isMuted)
+                        .onSuccess {
+                            app.showToast(
+                                if (isMuted) KettuStrings.t("Notifications unmuted") else KettuStrings.t("Notifications muted"),
+                            )
+                        }
+                        .onFailure { host.reportActionError(it) }
+                }
+            },
+        )
+    }
 
     HorizontalDivider(thickness = 0.5.dp, color = colors.line)
 

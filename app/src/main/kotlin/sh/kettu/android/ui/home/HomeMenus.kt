@@ -48,7 +48,7 @@ internal fun HomeActions.sessionMenu(node: HomeNode): List<PopItem> {
     val top = summary.parentId == null
     val botWork = summary.origin == SessionOrigin.BOT_WORK
     val bot = summary.bot?.takeIf { botWork }?.let { bot(it, host) }
-    val muted = summary.id in host.cachedNotificationChoices.muted
+    val muted = host.knownNotificationChoices?.let { summary.id in it.muted }
     val copies = SessionIdCopyActions.contextActionsFor(summary)
     return menu(
         listOf(bot?.let { (home, view) -> row(KettuStrings.t("Open Bot chat"), KettuIcon.Bot) { openBot(home, view) } }),
@@ -73,11 +73,14 @@ internal fun HomeActions.sessionMenu(node: HomeNode): List<PopItem> {
             } else {
                 row(KettuStrings.t("Rename…"), KettuIcon.Edit, live) { asks.renamingSession = host to summary }
             },
-            row(
-                KettuStrings.t(if (muted) "Unmute notifications" else "Mute notifications"),
-                if (muted) KettuIcon.Bell else KettuIcon.BellOff,
-                live,
-            ) { setMuted(host, summary.id, !muted) },
+            // Not offered until the computer has said what is muted.
+            muted?.let {
+                row(
+                    KettuStrings.t(if (it) "Unmute notifications" else "Mute notifications"),
+                    if (it) KettuIcon.Bell else KettuIcon.BellOff,
+                    live,
+                ) { setMuted(host, summary.id, !it) }
+            },
         ),
         listOf(
             row(KettuStrings.t("Fork"), KettuIcon.GitFork, live) { fork(host, summary.id) },
