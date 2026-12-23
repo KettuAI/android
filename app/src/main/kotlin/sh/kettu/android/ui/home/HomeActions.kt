@@ -135,15 +135,10 @@ internal class HomeActions(
         handleArchiveSessionRequest(app, host, summary) { asks.archivingSession = it }
 
     fun archiveOnly(host: HostModel, summary: SessionSummary) =
-        archiveSessionWithUndo(app, host, summary, cascadeChildren = false)
+        app.archive(host, summary, subSessions = false)
 
     /** Archives several sessions of a computer at once, with one Undo for all. */
-    fun archive(host: HostModel, summaries: List<SessionSummary>) {
-        summaries.forEach { host.archiveSession(it.id) }
-        app.showToast(KettuStrings.tf("Archived %lld sessions", summaries.size), KettuStrings.t("Undo")) {
-            summaries.forEach { host.unarchiveSession(it.id) }
-        }
-    }
+    fun archive(host: HostModel, summaries: List<SessionSummary>) = app.archive(summaries.map { host to it })
 
     fun markRead(host: HostModel, summaries: List<SessionSummary>) =
         summaries.filter { it.attention == SessionAttention.UNREAD }.forEach { host.markSessionUnread(it.id, false) }

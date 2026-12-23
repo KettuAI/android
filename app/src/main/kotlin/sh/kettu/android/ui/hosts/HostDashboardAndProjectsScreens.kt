@@ -2781,7 +2781,7 @@ fun HostSessionsScreen(
                             projectIcon = matchedProject?.icon,
                             onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, session.id))) },
                             onTogglePin = { host.togglePinSession(session.id, !session.isPinned) },
-                            onArchive = { host.archiveSession(session.id) },
+                            onArchive = { app.archive(host, session) },
                         )
                     }
                 }

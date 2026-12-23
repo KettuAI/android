@@ -155,12 +155,17 @@ internal data class HomeProjectsSnapshot(
             } else {
                 allRawItems
             }
-            val sortedFlatAll = HomeProjectSorter.sortProjects(
-                items = baseFlatAll,
-                sort = sort,
-                keepNoProjectFirstInCustom = true,
-                descriptor = { it.sortable },
-            )
+            val sortedFlatAll = if (sort == HomeProjectSort.CUSTOM) {
+                // Only here do the pinned projects come before the others.
+                baseFlatAll.sortedBy { if (it.project == null) 0 else if (it.isPinned) 1 else 2 }
+            } else {
+                HomeProjectSorter.sortProjects(
+                    items = baseFlatAll,
+                    sort = sort,
+                    keepNoProjectFirstInCustom = true,
+                    descriptor = { it.sortable },
+                )
+            }
             val flatVisible = if (showEmpty) sortedFlatAll else sortedFlatAll.filterNot { it.isEmptyProject }
             val hiddenEmpty = sortedFlatAll.size - flatVisible.size
 
@@ -289,7 +294,7 @@ internal class VerticalDragReorderState internal constructor(
     var workingOrder by mutableStateOf<List<String>?>(null)
         private set
 
-    /** Current vertical translation offset (px) of the dragged row. */
+    /** Where the dragged row is drawn from its place at [placedTop], which the next layout gives it. */
     var dragOffsetY by mutableFloatStateOf(0f)
         private set
 
@@ -300,6 +305,9 @@ internal class VerticalDragReorderState internal constructor(
     private var initialOrder: List<String> = emptyList()
     private var commitCallback: ((fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit)? = null
     private var awaitingLayoutSync: Boolean = false
+
+    /** The top of the dragged row's place in the list. With [dragOffsetY] it makes where the finger holds the row. */
+    private var placedTop by mutableFloatStateOf(0f)
     private var pendingLayoutOffsetShift: Float = 0f
 
     /** Reorders [items] according to [workingOrder] when [groupKey] is active; returns [items] otherwise. */
@@ -338,6 +346,7 @@ internal class VerticalDragReorderState internal constructor(
         initialOrder = groupItemKeys
         workingOrder = groupItemKeys
         dragOffsetY = 0f
+        placedTop = layoutSnapshot().visibleItems.firstOrNull { it.key == itemKey }?.offset?.toFloat() ?: 0f
         overscrollVelocity = 0f
         awaitingLayoutSync = false
         pendingLayoutOffsetShift = 0f
@@ -356,12 +365,22 @@ internal class VerticalDragReorderState internal constructor(
     fun onAutoScrolled(consumedY: Float, edgeThresholdPx: Float) {
         if (draggingItemKey == null || consumedY == 0f) return
         dragOffsetY += consumedY
+        placedTop -= consumedY
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
-    /** Re-evaluates pending swaps after Compose finishes laying out a prior swap. */
+    /**
+     * How far the dragged row is drawn from where the list has it now. Read while drawing, so the row
+     * stays under the finger in the very frame the rows above it fold and the list moves up.
+     */
+    fun translation(): Float {
+        val top = layoutSnapshot().visibleItems.firstOrNull { it.key == draggingItemKey }?.offset ?: return dragOffsetY
+        return placedTop + dragOffsetY - top
+    }
+
+    /** Looks at the list again after each layout, which a swap or a folded row above changes. */
     fun onFrame(edgeThresholdPx: Float) {
-        if (draggingItemKey == null || !awaitingLayoutSync) return
+        if (draggingItemKey == null) return
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
@@ -424,6 +443,8 @@ internal class VerticalDragReorderState internal constructor(
         } else if (!layoutSynced) {
             return
         }
+        dragOffsetY += placedTop - currentInfo.offset
+        placedTop = currentInfo.offset.toFloat()
 
         val draggedTop = currentInfo.offset + dragOffsetY
         val draggedBottom = draggedTop + currentInfo.size
@@ -527,6 +548,7 @@ internal class VerticalDragReorderState internal constructor(
         next.add(to, moved)
         workingOrder = next
         dragOffsetY -= layoutShift
+        placedTop += layoutShift
         awaitingLayoutSync = true
         pendingLayoutOffsetShift = layoutShift
         // Pin first visible item anchor so swapping row 0 does not jump LazyColumn's scroll position.
@@ -712,7 +734,7 @@ internal fun Modifier.liftedWhileMoved(state: VerticalDragReorderState, itemKey:
     val shape = RoundedCornerShape(14.dp)
     return this
         .zIndex(10f)
-        .graphicsLayer { translationY = state.dragOffsetY }
+        .graphicsLayer { translationY = state.translation() }
         .kettuShadow(
             elevation = 8.dp,
             shape = shape,

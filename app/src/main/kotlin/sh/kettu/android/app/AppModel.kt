@@ -123,6 +123,7 @@ import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SiteIconStore
 import sh.kettu.kit.model.ThreadRequest
@@ -161,17 +162,12 @@ import java.util.Locale
 /** 应用顶层阶段：首次引导或主界面。 */
 enum class AppPhase { Welcome, Main }
 
-/** Home 分组方式（按状态或按项目）。 */
-enum class HomeGroupMode { Status, Project }
-
 /** 跨应用全局状态快照。 */
 @Immutable
 data class AppUiState(
     val phase: AppPhase = AppPhase.Welcome,
     val section: AppSection = AppSection.Home,
     val hostFilter: String? = null,
-    val computerMenuOpen: Boolean = false,
-    val homeGroupMode: HomeGroupMode = HomeGroupMode.Status,
     val showFinishedSubAgents: Boolean = false,
     val foldedParents: Set<String> = emptySet(),
     /** 首页分组等折叠状态映射（主机组键为 `host:$hostId`，展开树项目键为 `project:$hostId/$path`）。 */
@@ -180,8 +176,6 @@ data class AppUiState(
     val hostOrder: List<String> = emptyList(),
     /** 首页项目布局偏好：按电脑分组（默认）或平铺列表。 */
     val homeProjectLayout: HomeProjectLayout = HomeProjectLayout.COMPUTER,
-    /** 首页项目浏览样式偏好：两层项目列表（默认）或桌面同款展开树。 */
-    val homeProjectStyle: HomeProjectStyle = HomeProjectStyle.DRILLDOWN,
     /** 首页项目排序偏好：自定义拖拽（默认）、最近活跃或按名称。 */
     val homeProjectSort: HomeProjectSort = HomeProjectSort.CUSTOM,
     /** 首页是否显示尚无任何会话的空项目（默认开启）。 */
@@ -513,16 +507,12 @@ class AppModel(val context: Context) {
         return AppUiState(
             phase = if (welcomeDone) AppPhase.Main else AppPhase.Welcome,
             hostFilter = savedComputerFilter,
-            homeGroupMode = if (prefs.getString("homeGroupMode", "status") == "project") HomeGroupMode.Project else HomeGroupMode.Status,
             showFinishedSubAgents = prefs.getBoolean("showFinishedSubAgents", false),
             foldedParents = prefs.getStringSet("foldedParents", emptySet())?.toSet() ?: emptySet(),
             homeFolds = readBooleanMapPref(KEY_HOME_FOLDS),
             hostOrder = readStringListPref(HomeDisplayStorageKeys.HOST_ORDER),
             homeProjectLayout = HomeProjectLayout.fromRawValue(
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_LAYOUT, null),
-            ),
-            homeProjectStyle = HomeProjectStyle.fromRawValue(
-                prefs.getString(HomeDisplayStorageKeys.PROJECT_STYLE, null),
             ),
             homeProjectSort = HomeProjectSort.fromRawValue(
                 prefs.getString(HomeDisplayStorageKeys.PROJECT_SORT, null),
@@ -1083,7 +1073,7 @@ class AppModel(val context: Context) {
     fun startAddingProject(hostId: String?) = _state.update { it.copy(addingProjectOn = hostId) }
 
     fun setSection(section: AppSection) {
-        _state.update { it.copy(section = section, computerMenuOpen = false) }
+        _state.update { it.copy(section = section) }
     }
 
     fun setHostFilter(hostId: String?) {
@@ -1091,7 +1081,7 @@ class AppModel(val context: Context) {
         val editor = prefs.edit()
         if (valid == null) editor.remove(KEY_COMPUTER_FILTER) else editor.putString(KEY_COMPUTER_FILTER, valid)
         editor.apply()
-        _state.update { it.copy(hostFilter = valid, computerMenuOpen = false) }
+        _state.update { it.copy(hostFilter = valid) }
     }
 
     /**
@@ -1128,15 +1118,6 @@ class AppModel(val context: Context) {
         setHomeBotOrder(base + tail)
     }
 
-    fun setComputerMenuOpen(open: Boolean) {
-        _state.update { it.copy(computerMenuOpen = open) }
-    }
-
-    fun setHomeGroupMode(mode: HomeGroupMode) {
-        prefs.edit().putString("homeGroupMode", if (mode == HomeGroupMode.Project) "project" else "status").apply()
-        _state.update { it.copy(homeGroupMode = mode) }
-    }
-
     fun toggleFoldParent(parentKey: String) {
         val next = _state.value.foldedParents.toMutableSet()
         if (!next.add(parentKey)) next.remove(parentKey)
@@ -1157,13 +1138,6 @@ class AppModel(val context: Context) {
         if (_state.value.homeProjectLayout == layout) return
         prefs.edit().putString(HomeDisplayStorageKeys.PROJECT_LAYOUT, layout.rawValue).apply()
         _state.update { it.copy(homeProjectLayout = layout) }
-    }
-
-    /** 持久化并更新首页项目浏览样式偏好（两层项目列表 / 展开树）。 */
-    fun setHomeProjectStyle(style: HomeProjectStyle) {
-        if (_state.value.homeProjectStyle == style) return
-        prefs.edit().putString(HomeDisplayStorageKeys.PROJECT_STYLE, style.rawValue).apply()
-        _state.update { it.copy(homeProjectStyle = style) }
     }
 
     /** 持久化并更新首页项目排序偏好（自定义 / 最近活跃 / 按名称）。 */
@@ -1492,6 +1466,15 @@ class AppModel(val context: Context) {
     internal fun setPreferFilePreview(kind: FilePreviewKind, preferPreview: Boolean) {
         filePreviewPrefs.setPreferPreview(kind, preferPreview)
     }
+
+    private val archiver = SessionArchiver({ _state.value.toast }) { toast -> _state.update { it.copy(toast = toast) } }
+
+    /** Archives sessions with one Undo for all; without [subSessions] what hangs under them stays listed. */
+    internal fun archive(sessions: List<Pair<HostModel, SessionSummary>>, subSessions: Boolean = true) =
+        archiver.archive(sessions, subSessions)
+
+    internal fun archive(host: HostModel, summary: SessionSummary, subSessions: Boolean = true) =
+        archive(listOf(host to summary), subSessions)
 
     fun showToast(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
         _state.update { it.copy(toast = KettuToast(message = message, actionLabel = actionLabel, onAction = onAction)) }

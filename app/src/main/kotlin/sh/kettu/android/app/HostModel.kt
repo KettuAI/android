@@ -2,6 +2,9 @@ package sh.kettu.android.app
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.util.EnumMap
 import java.util.EnumSet
 import java.util.concurrent.atomic.AtomicLong
@@ -355,6 +358,8 @@ data class HostUiState(
     /** Other connected windows/devices currently viewing each session (from `session.viewers` events). */
     val sessionViewers: Map<String, List<SessionViewer>> = emptyMap(),
     val loaded: Boolean = false,
+    /** Why the computer, though connected, last sent no sessions; empty when it did not say, null when it did send them. */
+    val listError: String? = null,
     val actionError: String? = null,
 ) {
     /** 当前活跃的托管 SSH 租约 ID 集合，供时间轴已授权条目的「撤销」按钮状态判断。 */
@@ -930,7 +935,8 @@ class HostModel(
     private val pendingDeleteLock = Any()
     private var lastDeleteToken = 0.0
     private val pendingSessionDeleteDrafts = HashMap<String, PendingSessionDeleteDrafts>()
-    private var notificationChoices: NotificationChoices? = null
+    /** Read while drawing too, so a session muted shows it at once. */
+    private var notificationChoices by mutableStateOf<NotificationChoices?>(null)
     private var notificationChoicesPreloadJob: Job? = null
     /** Target key (`hostId\nagentId\nprojectPath`) associated with the held prepared session. */
     private var preparedKey: String? = null
@@ -2021,6 +2027,12 @@ class HostModel(
         }
     }
 
+    /** Asks for the lists again after [HostUiState.listError]. */
+    fun retryLists() {
+        _state.update { it.copy(listError = null) }
+        scope.launch { refreshAll() }
+    }
+
     private suspend fun refreshDomainsLocked(
         domains: Set<ListDomain>,
         includeProviders: Boolean,
@@ -2182,6 +2194,8 @@ class HostModel(
 
         if (ListDomain.SESSIONS in domainsToApply) {
             val sessionsResult = fetched.sessions
+            val failure = sessionsResult?.exceptionOrNull()
+            if (sessionsResult != null) _state.update { it.copy(listError = failure?.let { why -> why.message.orEmpty() }) }
             if (sessionsResult != null && sessionsResult.isSuccess) {
                 val concurrentSessionEvents = if (
                     endRevisions[ListDomain.SESSIONS.ordinal] != startRevisions[ListDomain.SESSIONS.ordinal]
@@ -3032,7 +3046,8 @@ class HostModel(
         return job
     }
 
-    fun archiveSession(sessionId: String, cascadeChildren: Boolean = true) {
+    /** Archives a session at once. When the computer could not, [onFailed] runs and the session comes back. */
+    fun archiveSession(sessionId: String, cascadeChildren: Boolean = true, onFailed: () -> Unit = {}) {
         val at = System.currentTimeMillis().toDouble()
         hostCache.archiveNow(sessionId, subSessions = cascadeChildren, at = at)
         publishCache()
@@ -3043,12 +3058,8 @@ class HostModel(
                 publishCache()
                 persistLists()
                 refreshAll()
-                app?.showToast(
-                    message = KettuStrings.t("Session archived"),
-                    actionLabel = KettuStrings.t("Undo"),
-                    onAction = { unarchiveSession(sessionId) },
-                )
             }.onFailure {
+                onFailed()
                 hostCache.archiveSettled(sessionId, at = at, archived = false)
                 publishCache()
                 reportActionError(it.message)

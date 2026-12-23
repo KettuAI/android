@@ -356,6 +356,29 @@ class VerticalDragReorderStateTest {
     }
 
     @Test
+    fun `rows that fold above the dragged one leave it under the finger`() {
+        val keys = listOf("h1/A", "h1/B", "h1/C")
+        // A is open with 300 of sessions under it, which fold as the drag starts.
+        fun layout(open: Int) = buildLayout(keys).let { plain ->
+            plain.copy(visibleItems = plain.visibleItems.map { if (it.key == "h1/A") it else it.copy(offset = it.offset + open) })
+        }
+        var snapshot = layout(300)
+        val state = VerticalDragReorderState({ snapshot }, {}, {}, {})
+        state.startDrag("list_single_h1:unpin", "h1/C", keys) { _, _, _, _ -> }
+        state.onDragDelta(deltaY = -20f, edgeThresholdPx = 0f)
+        assertEquals(-20f, state.translation(), 0.001f)
+
+        for (open in listOf(200, 60, 0)) {
+            snapshot = layout(open)
+            // Drawn before the state hears of the layout, and after.
+            assertEquals(480f, snapshot.visibleItems.last().offset + state.translation(), 0.001f)
+            state.onFrame(edgeThresholdPx = 0f)
+            assertEquals(480f, snapshot.visibleItems.last().offset + state.translation(), 0.001f)
+        }
+        assertEquals(keys, state.workingOrder)
+    }
+
+    @Test
     fun `cancelled drag clears state without committing`() {
         val initial = listOf("A", "B", "C")
         val snapshot = buildLayout(initial)

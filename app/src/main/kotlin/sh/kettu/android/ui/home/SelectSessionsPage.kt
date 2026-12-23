@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.wrapContentHeight
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.BarSpec
 import androidx.compose.ui.graphics.Brush
@@ -133,6 +134,7 @@ internal fun SelectSessionsPage(
                             choose(if (whole) emptySet() else all.mapTo(HashSet()) { it.stableListKey })
                         }
                         .heightIn(min = 42.dp)
+                        .wrapContentHeight()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     style = listText(16f, FontWeight.Medium),
                     color = colors.ink,
@@ -213,11 +215,8 @@ internal fun SelectSessionsPage(
                 onClose()
             }
             GlassButton(KettuIcon.Archive, KettuStrings.t("Archive"), enabled = picked.isNotEmpty()) {
-                val gone = picked
-                act { host, summary -> host.archiveSession(summary.id) }
-                app.showToast(KettuStrings.tf("Archived %lld sessions", gone.size), KettuStrings.t("Undo")) {
-                    gone.forEach { (host, summary) -> host.unarchiveSession(summary.id) }
-                }
+                app.archive(picked)
+                onClose()
             }
             GlassButton(
                 KettuIcon.Trash,

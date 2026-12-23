@@ -2,23 +2,17 @@ package sh.kettu.android.ui.home
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,11 +22,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
@@ -44,12 +37,12 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.bots.BotV2Labels
+import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DotMatrix
-import sh.kettu.android.ui.common.KettuButton
-import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.DrawerBar
 import sh.kettu.android.ui.common.KettuCard
-import sh.kettu.android.ui.common.LocalDustCoordinator
-import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.KettuDrawer
+import sh.kettu.android.ui.common.LocalPutAway
 import sh.kettu.kit.model.Routine
 
 /** The Bots of these computers nothing has asked for in 30 days, which can be cleaned up. */
@@ -69,198 +62,146 @@ internal fun idleBots(
 }
 
 /** The Bots nobody has used for a month: delete some, or keep them all. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun IdleBotsCleanupSheet(
+internal fun IdleBotsCleanupSheet(items: List<HomeBotItem>, onDismiss: () -> Unit) {
+    var working by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    KettuDrawer(visible = true, onClose = { if (!working) onDismiss() }, title = KettuStrings.t("Clean up idle Bots")) {
+        IdleBots(items, working, onWorking = { working = it }, onFailure = { failure = it })
+    }
+    failure?.let { reason ->
+        val colors = Palette.colors
+        AlertDialog(
+            onDismissRequest = { failure = null },
+            containerColor = colors.card,
+            title = { Text(KettuStrings.t("Couldn't clean up Bots"), style = KettuType.navTitle, color = colors.ink) },
+            text = { Text(reason, style = KettuType.body, color = colors.ink2) },
+            confirmButton = {
+                TextButton(onClick = { failure = null }) { Text(KettuStrings.t("OK"), color = colors.control) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun IdleBots(
     items: List<HomeBotItem>,
-    onToast: (String) -> Unit,
-    onDismiss: () -> Unit,
+    working: Boolean,
+    onWorking: (Boolean) -> Unit,
+    onFailure: (String) -> Unit,
 ) {
     val colors = Palette.colors
-    val context = LocalContext.current
-    val dustCoordinator = LocalDustCoordinator.current
     val scope = rememberCoroutineScope()
-    var selectedKeys by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
-    var working by remember { mutableStateOf(false) }
+    val putAway = LocalPutAway.current
+    var picked by remember { mutableStateOf(items.mapTo(HashSet()) { it.key }.toSet()) }
+    val chosen = items.filter { it.key in picked }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!working) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = KettuStrings.t("Clean up idle Bots"),
-                    style = KettuType.navTitle,
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(enabled = !working, onClick = onDismiss) {
-                    Text(KettuStrings.t("Close"), color = colors.ink2)
-                }
+    /** Runs [work] with the buttons off; what it says went wrong keeps the drawer open. */
+    fun run(work: suspend () -> Throwable?) {
+        onWorking(true)
+        scope.launch {
+            val error = try {
+                work()
+            } finally {
+                onWorking(false)
             }
-
-            Text(
-                text = KettuStrings.t("Idle for 30+ days"),
-                style = KettuType.section,
-                color = colors.ink3,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-
-            KettuCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 16.dp,
-                padding = PaddingValues(0.dp),
-            ) {
-                items.forEachIndexed { idx, item ->
-                    if (idx > 0) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = colors.lineSubtle,
-                            modifier = Modifier.padding(start = 52.dp),
-                        )
-                    }
-                    val picked = item.key in selectedKeys
-                    val lastActive = item.bot.lastWorkTimestamp?.let { ts ->
-                        KettuStrings.tf("Last active %@", BotV2Labels.formatRelativeTime(ts))
-                    } ?: KettuStrings.t("Never active")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !working) {
-                                selectedKeys = if (picked) selectedKeys - item.key else selectedKeys + item.key
-                            }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        KettuIconView(
-                            icon = if (picked) KettuIcon.CheckCircle else KettuIcon.Circle,
-                            size = 19.dp,
-                            tint = if (picked) colors.danger else colors.ink3,
-                        )
-                        BotAvatarView(
-                            avatar = item.bot.avatar,
-                            name = item.bot.name,
-                            size = 36.dp,
-                            botId = item.bot.id,
-                            host = item.host,
-                            isPrivate = item.bot.isPrivate,
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = item.bot.name,
-                                style = KettuType.rowTitle.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${item.hostState.name} · $lastActive",
-                                style = KettuType.facts,
-                                color = colors.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = KettuStrings.t("Deleting removes the Bot and its Space files while keeping historical work sessions."),
-                style = KettuType.facts,
-                color = colors.ink3,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-
-            val deleteCount = selectedKeys.size
-            val deleteLabel = if (deleteCount == 1) {
-                KettuStrings.t("Delete 1 selected Bot")
-            } else {
-                KettuStrings.tf("Delete %d selected Bots", deleteCount)
-            }
-            val deleteInteractive = deleteCount > 0 && !working
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = deleteInteractive) {
-                        val targets = items.filter { it.key in selectedKeys }
-                        if (targets.isEmpty()) return@clickable
-                        working = true
-                        scope.launch {
-                            try {
-                                for (target in targets) {
-                                    val res = target.host.deleteBot(target.bot.id, keepSessions = true)
-                                    if (res.isFailure) {
-                                        onToast(res.exceptionOrNull()?.message ?: KettuStrings.t("Couldn’t clean up Bots"))
-                                        return@launch
-                                    }
-                                }
-                                onDismiss()
-                            } finally {
-                                working = false
-                            }
-                        }
-                    },
-                shape = RoundedCornerShape(12.dp),
-                color = colors.danger.copy(alpha = if (deleteInteractive || working) 1f else 0.42f),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (working) {
-                        DotMatrix(size = 14.dp, color = Color.White, animated = true)
-                    } else {
-                        Text(
-                            text = deleteLabel,
-                            style = KettuType.button.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                        )
-                    }
-                }
-            }
-
-            KettuButton(
-                text = KettuStrings.t("Keep all & dismiss reminder"),
-                style = KettuButtonStyle.Subtle,
-                enabled = !working,
-                onClick = {
-                    working = true
-                    scope.launch {
-                        try {
-                            val grouped = items.groupBy { it.host.id }
-                            grouped.values.forEach { group ->
-                                val host = group.firstOrNull()?.host ?: return@forEach
-                                host.dismissIdleBots(group.map { it.bot.id })
-                            }
-                            onDismiss()
-                        } finally {
-                            working = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(10.dp))
+            if (error != null) onFailure(error.message ?: KettuStrings.t("Couldn't clean up Bots")) else putAway()
         }
     }
+
+    DrawerBar(KettuStrings.t("Clean up idle Bots"))
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+        Text(
+            KettuStrings.t("Idle for 30+ days"),
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp).semantics { heading() },
+            style = KettuType.section,
+            color = colors.ink3,
+        )
+        KettuCard(Modifier.fillMaxWidth(), cornerRadius = 16.dp, padding = PaddingValues(0.dp)) {
+            items.forEachIndexed { index, item ->
+                if (index > 0) HorizontalDivider(Modifier.padding(start = 47.dp), 0.5.dp, colors.lineSubtle)
+                IdleBotRow(item, item.key in picked, enabled = !working) {
+                    picked = if (item.key in picked) picked - item.key else picked + item.key
+                }
+            }
+        }
+        Text(
+            KettuStrings.t("Deleting removes the Bot and its workspace files while keeping historical work sessions."),
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 22.dp),
+            style = KettuType.facts,
+            color = colors.ink3,
+        )
+        KettuCard(Modifier.fillMaxWidth(), cornerRadius = 16.dp, padding = PaddingValues(0.dp)) {
+            AnswerRow(enabled = chosen.isNotEmpty() && !working, onClick = {
+                run { chosen.firstNotNullOfOrNull { it.host.deleteBot(it.bot.id, keepSessions = true).exceptionOrNull() } }
+            }) {
+                if (working) {
+                    DotMatrix(size = 14.dp, color = colors.danger, animated = true)
+                } else {
+                    Text(
+                        KettuStrings.tf("Delete ^[%lld selected Bot](inflect: true)", chosen.size),
+                        style = listText(17f, FontWeight.SemiBold),
+                        color = colors.danger,
+                    )
+                }
+            }
+            HorizontalDivider(Modifier.padding(start = 16.dp), 0.5.dp, colors.lineSubtle)
+            AnswerRow(enabled = !working, onClick = {
+                run {
+                    items.groupBy { it.host }.forEach { (host, bots) -> host.dismissIdleBots(bots.map { it.bot.id }) }
+                    null
+                }
+            }) {
+                Text(KettuStrings.t("Keep all & dismiss reminder"), style = listText(17f), color = colors.control)
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdleBotRow(item: HomeBotItem, picked: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val colors = Palette.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(picked, enabled = enabled, role = Role.Checkbox) { onClick() }
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        KettuIconView(
+            if (picked) KettuIcon.CheckCircle else KettuIcon.Circle,
+            size = 19.dp,
+            tint = if (picked) colors.danger else colors.ink3,
+        )
+        BotAvatarView(
+            avatar = item.bot.avatar,
+            name = item.bot.name,
+            size = 36.dp,
+            botId = item.bot.id,
+            host = item.host,
+            isPrivate = item.bot.isPrivate,
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(item.bot.name, style = listText(15f, FontWeight.Medium), color = colors.ink)
+            val active = item.bot.lastWorkTimestamp?.let { KettuStrings.tf("Last active %@", BotV2Labels.formatRelativeTime(it)) }
+            Text(
+                "${item.hostState.name} · ${active ?: KettuStrings.t("Never active")}",
+                style = KettuType.facts,
+                color = colors.ink3,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnswerRow(enabled: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 50.dp)
+            .alpha(if (enabled) 1f else 0.42f),
+        contentAlignment = Alignment.Center,
+    ) { content() }
 }

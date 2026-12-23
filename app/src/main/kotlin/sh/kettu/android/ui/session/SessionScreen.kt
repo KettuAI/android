@@ -131,6 +131,9 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.LocalThreadRefs
+import sh.kettu.android.ui.home.DeleteSessionDialog
+import sh.kettu.android.ui.home.RenameSessionDialog
+import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.android.ui.bots.BotChangeTimelineCard
 import sh.kettu.android.ui.bots.BotDispatchCard
@@ -153,7 +156,6 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.kettuShadow
 import sh.kettu.android.ui.common.rememberKettuHaptics
-import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSwitch
@@ -2553,7 +2555,7 @@ fun SessionScreen(
                 if (isArchived) {
                     host.unarchiveSession(sessionRef.sessionId)
                 } else {
-                    host.archiveSession(sessionRef.sessionId)
+                    summary?.let { app.archive(host, it) } ?: host.archiveSession(sessionRef.sessionId)
                     onBack()
                 }
             },
@@ -2698,8 +2700,8 @@ fun SessionScreen(
 
     if (showRenameDialog) {
         RenameSessionDialog(
-            currentTitle = summary?.title.orEmpty(),
-            onConfirm = { next ->
+            title = summary?.title,
+            onRename = { next ->
                 host.renameSession(sessionRef.sessionId, next)
                 showRenameDialog = false
             },
@@ -2721,33 +2723,15 @@ fun SessionScreen(
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Delete session?"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                Text(
-                    text = KettuStrings.t("This permanently deletes the session history on this computer."),
-                    style = KettuType.body,
-                    color = colors.ink2,
-                )
+        DeleteSessionDialog(
+            title = summary?.displayTitle ?: KettuStrings.t("New session"),
+            computer = hostState.name,
+            onDelete = {
+                showDeleteConfirm = false
+                host.deleteSession(sessionRef.sessionId)
+                onBack()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        host.deleteSession(sessionRef.sessionId)
-                        onBack()
-                    },
-                ) {
-                    Text(KettuStrings.t("Delete"), color = colors.dangerStrong)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
+            onDismiss = { showDeleteConfirm = false },
         )
     }
 
@@ -3760,39 +3744,6 @@ private fun WorktreeInspectRemoveSheet(
             }
         }
     }
-}
-
-@Composable
-private fun RenameSessionDialog(
-    currentTitle: String,
-    onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = Palette.colors
-    var value by remember { mutableStateOf(currentTitle) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.card,
-        title = { Text(KettuStrings.t("Rename session"), style = KettuType.navTitle, color = colors.ink) },
-        text = {
-            KettuDialogTextField(
-                value = value,
-                onValueChange = { value = it },
-                placeholder = KettuStrings.t("Leave empty for automatic title"),
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(value.trim()) }) {
-                Text(KettuStrings.t("Save"), color = colors.control)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(KettuStrings.t("Cancel"), color = colors.ink2)
-            }
-        },
-    )
 }
 
 // ============================================================================

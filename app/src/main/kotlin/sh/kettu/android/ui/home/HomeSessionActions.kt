@@ -1,28 +1,24 @@
 package sh.kettu.android.ui.home
 
 import android.net.Uri
+import android.text.format.DateUtils
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,10 +28,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,13 +49,16 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.ActionButton
+import sh.kettu.android.ui.common.ActionKind
+import sh.kettu.android.ui.common.ActionSize
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.Bubble
 import sh.kettu.android.ui.common.DotMatrix
-import sh.kettu.android.ui.common.KettuButton
-import sh.kettu.android.ui.common.KettuButtonStyle
-import sh.kettu.android.ui.common.KettuCard
-import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.KettuDrawer
+import sh.kettu.android.ui.common.LocalPutAway
 import sh.kettu.android.ui.common.SessionIdCopyActions
+import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.copyResumeCommandToClipboard
 import sh.kettu.android.ui.common.copySessionIdToClipboard
 import sh.kettu.android.ui.projects.ProjectRpcActions
@@ -87,23 +88,8 @@ internal fun handleArchiveSessionRequest(
     if (kids.any { it.isWorking }) {
         onAsk(ArchiveSessionAsk(host = host, summary = summary, kids = kids))
     } else {
-        archiveSessionWithUndo(app = app, host = host, summary = summary, cascadeChildren = true)
+        app.archive(host, summary)
     }
-}
-
-/** Archives [summary] and shows an Undo toast. */
-internal fun archiveSessionWithUndo(
-    app: AppModel,
-    host: HostModel,
-    summary: SessionSummary,
-    cascadeChildren: Boolean,
-) {
-    host.archiveSession(summary.id, cascadeChildren = cascadeChildren)
-    app.showToast(
-        message = KettuStrings.t("Archived"),
-        actionLabel = KettuStrings.t("Undo"),
-        onAction = { host.unarchiveSession(summary.id) },
-    )
 }
 
 /**
@@ -360,180 +346,130 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
 }
 
 /**
- * Confirmation bottom sheet shown before archiving a session whose sub-sessions are still running
- * (1:1 parity with iOS `ArchiveSheet`).
+ * Asks before archiving a session whose sub-sessions still run: each of them with what it runs, a
+ * warning that archiving all stops it, then what to do.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ArchiveSessionConfirmSheet(
-    ask: ArchiveSessionAsk,
-    app: AppModel,
-    onDismiss: () -> Unit,
-) {
-    val colors = Palette.colors
-    var workById by remember(ask.summary.id) { mutableStateOf<Map<String, RunningWork>>(emptyMap()) }
+internal fun ArchiveSheet(ask: ArchiveSessionAsk?, app: AppModel, onDismiss: () -> Unit) {
+    KettuDrawer(ask, onDismiss) { ArchiveSheetContent(it, app) }
+}
 
-    LaunchedEffect(ask.summary.id, ask.kids) {
-        val ids = ask.kids.map { it.id }
-        if (ids.isEmpty()) return@LaunchedEffect
-        val list = runCatching { ask.host.client.runningWork(ids) }.getOrNull().orEmpty()
-        workById = list.associateBy { it.sessionId }
+@Composable
+private fun ArchiveSheetContent(ask: ArchiveSessionAsk, app: AppModel) {
+    val colors = Palette.colors
+    val putAway = LocalPutAway.current
+    var work by remember(ask) { mutableStateOf<Map<String, RunningWork>>(emptyMap()) }
+    LaunchedEffect(ask) {
+        work = runCatching { ask.host.client.runningWork(ask.kids.map { it.id }) }.getOrNull().orEmpty().associateBy { it.sessionId }
+    }
+    fun answer(act: () -> Unit) {
+        act()
+        putAway()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
+    Text(
+        KettuStrings.tf("Archive “%@”?", ask.summary.displayTitle),
+        Modifier.padding(start = 20.dp, end = 20.dp, top = 28.dp).semantics { heading() },
+        style = listText(20f, FontWeight.SemiBold),
+        color = colors.ink,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+    Text(
+        KettuStrings.tf("It has %lld sub-sessions:", ask.kids.size),
+        Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp),
+        style = listText(15f),
+        color = colors.ink2,
+    )
+    Column(
+        Modifier
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp)
+            .background(colors.subtle, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 2.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(top = 6.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                text = KettuStrings.tf("Archive “%@”?", ask.summary.displayTitle),
-                style = KettuType.navTitle.copy(fontSize = 20.sp),
-                color = colors.ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+        ask.kids.forEachIndexed { index, kid ->
+            if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+            KidRow(kid, work[kid.id])
+        }
+    }
+    Row(
+        Modifier
+            .padding(start = 20.dp, end = 20.dp, top = 12.dp)
+            .fillMaxWidth()
+            .background(colors.warningTint, RoundedCornerShape(14.dp))
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        KettuIconView(KettuIcon.Alert, size = 17.dp, tint = colors.warning)
+        Text(
+            KettuStrings.t("Archiving all stops what the sub-sessions are running, and Undo does not bring it back."),
+            style = listText(14f),
+            color = colors.warning,
+        )
+    }
+    Column(
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ActionButton(
+            KettuStrings.t("Archive only this"),
+            { answer { app.archive(ask.host, ask.summary, subSessions = false) } },
+            size = ActionSize.Large,
+            fill = true,
+        )
+        ActionButton(
+            KettuStrings.t("Stop and archive all"),
+            { answer { app.archive(ask.host, ask.summary) } },
+            kind = ActionKind.Danger,
+            size = ActionSize.Large,
+            fill = true,
+        )
+        ActionButton(KettuStrings.t("Cancel"), putAway, kind = ActionKind.Ghost, size = ActionSize.Large, fill = true)
+    }
+}
 
-            Text(
-                text = KettuStrings.tf("It has %lld sub-sessions:", ask.kids.size),
-                style = KettuType.facts.copy(fontSize = 14.5.sp),
-                color = colors.ink2,
-            )
-
-            KettuCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 14.dp,
-                padding = PaddingValues(0.dp),
-            ) {
-                ask.kids.forEachIndexed { idx, kid ->
-                    if (idx > 0) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                    }
-                    val rw = workById[kid.id]
-                    val hasWork = rw != null && (
-                        rw.turn || rw.waiting > 0 || rw.commands.isNotEmpty() ||
-                            rw.tasks.isNotEmpty() || rw.subagents.isNotEmpty()
-                        )
-                    val live = kid.isWorking || hasWork
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        AgentMark(agentId = kid.agentId, size = 18.dp)
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = kid.displayTitle,
-                                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val detail = buildRunningWorkDetail(rw, kid.isWorking)
-                            if (detail != null) {
-                                Text(
-                                    text = detail,
-                                    style = KettuType.tag,
-                                    color = if (live) colors.att else colors.ink3,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (live) {
-                            DotMatrix(size = 12.dp, color = colors.fox, animated = true)
-                        }
-                    }
-                }
-            }
-
-            // Amber warning banner
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.warningTint)
-                    .border(0.5.dp, colors.warning.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                KettuIconView(icon = KettuIcon.Alert, size = 16.dp, tint = colors.warning)
-                Text(
-                    text = KettuStrings.t("Archiving all stops running sub-sessions."),
-                    style = KettuType.facts,
-                    color = colors.ink,
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                KettuButton(
-                    text = KettuStrings.t("Archive only this"),
-                    style = KettuButtonStyle.Subtle,
-                    onClick = {
-                        archiveSessionWithUndo(app, ask.host, ask.summary, cascadeChildren = false)
-                        onDismiss()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            archiveSessionWithUndo(app, ask.host, ask.summary, cascadeChildren = true)
-                            onDismiss()
-                        },
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.danger,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = KettuStrings.t("Stop and archive all"),
-                            style = KettuType.button.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                        )
-                    }
-                }
-                KettuButton(
-                    text = KettuStrings.t("Cancel"),
-                    style = KettuButtonStyle.Ghost,
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+@Composable
+private fun KidRow(kid: SessionSummary, work: RunningWork?) {
+    val colors = Palette.colors
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            Bubble(24.dp) { AgentMark(kid.agentId, size = 13.dp) }
+            if (kid.isWorking) TypingDotsCapsule(Modifier.align(Alignment.BottomEnd).offset(x = 6.dp, y = 4.dp), compact = true)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            LineText(kid.displayTitle, listText(15f), colors.ink)
+            Text(kidLine(kid, work), style = listText(12.5f), color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
-private fun buildRunningWorkDetail(rw: RunningWork?, working: Boolean): String? {
-    if (rw != null) {
-        val parts = mutableListOf<String>()
-        if (rw.waiting > 0) parts.add(KettuStrings.tf("%lld waiting", rw.waiting))
-        if (rw.turn) parts.add(KettuStrings.t("Running"))
-        if (rw.commands.isNotEmpty()) parts.add(rw.commands.first())
-        if (rw.subagents.isNotEmpty()) parts.add(KettuStrings.tf("%d sub-agents", rw.subagents.size))
-        if (rw.tasks.isNotEmpty()) parts.add(KettuStrings.tf("%d tasks", rw.tasks.size))
-        if (parts.isNotEmpty()) return parts.joinToString(" · ")
+/** "Running pnpm bench", "Running", or "Idle · finished 4 min ago". */
+@Composable
+private fun kidLine(kid: SessionSummary, work: RunningWork?, nowMs: Long = System.currentTimeMillis()): AnnotatedString {
+    val command = work?.commands?.firstOrNull()
+    if (command != null) {
+        val line = KettuStrings.tf("Running %@", command)
+        val from = line.indexOf(command)
+        return buildAnnotatedString {
+            append(line)
+            if (from >= 0) addStyle(SpanStyle(fontFamily = KettuType.mono.fontFamily), from, from + command.length)
+        }
     }
-    return if (working) KettuStrings.t("Running") else null
+    val age = nowMs - kid.updatedAt
+    return AnnotatedString(
+        when {
+            kid.isWorking || work?.turn == true -> KettuStrings.t("Running")
+            age < 60_000 -> KettuStrings.t("Idle")
+            age < 3_600_000 || DateUtils.isToday(kid.updatedAt.toLong()) ->
+                KettuStrings.tf("Idle · finished %@ ago", formatShortAgo(kid.updatedAt, nowMs))
+            // A day names itself, where "ago" would not fit.
+            else -> KettuStrings.tf("Idle · %@", formatShortAgo(kid.updatedAt, nowMs))
+        },
+    )
 }
 
 /** Confirmation dialog for archiving a project on its host (with Undo toast support). */
@@ -561,7 +497,10 @@ internal fun ArchiveProjectConfirmDialog(
         },
         text = {
             Text(
-                text = KettuStrings.t("Hides the project and its sessions from Home. Your files on disk stay untouched."),
+                text = KettuStrings.tf(
+                    "Its sessions are archived and hidden from Home. The folder on %@ stays.",
+                    host.state.value.name,
+                ),
                 style = KettuType.body,
                 color = colors.ink2,
             )
@@ -604,9 +543,9 @@ internal fun ArchiveProjectConfirmDialog(
                 },
             ) {
                 if (working) {
-                    DotMatrix(size = 13.dp, color = colors.control, animated = true)
+                    DotMatrix(size = 13.dp, color = colors.danger, animated = true)
                 } else {
-                    Text(KettuStrings.t("Archive"), color = colors.control)
+                    Text(KettuStrings.t("Archive"), color = colors.danger)
                 }
             }
         },

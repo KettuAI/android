@@ -18,16 +18,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -40,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
@@ -49,6 +59,7 @@ import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
+import sh.kettu.android.theme.LocalIconsGrow
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
@@ -58,6 +69,7 @@ import sh.kettu.android.ui.common.HomeSize
 import sh.kettu.android.ui.common.ActionButton
 import sh.kettu.android.ui.common.ActionKind
 import sh.kettu.android.ui.common.ActionSize
+import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.Motion
 import sh.kettu.android.ui.common.PopAnchor
 import sh.kettu.android.ui.common.liftedForMenu
@@ -77,6 +89,7 @@ import sh.kettu.kit.model.BotAvatar
 import sh.kettu.kit.model.BotChat
 import sh.kettu.kit.model.BotChatKind
 import sh.kettu.kit.model.BotSessionRef
+import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.TaskStatus
@@ -234,7 +247,10 @@ internal fun HomeBotRow(
         modifier = modifier,
     ) {
         val spot = remember { PopAnchor() }
-        Box(Modifier.liftedForMenu(spot)) {
+        // Where the middle of the words that count the chats lies, for the button over them.
+        val chatsMiddle = remember { mutableIntStateOf(-1) }
+        var row by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        Box(Modifier.liftedForMenu(spot).onPlaced { row = it }) {
             HomeRowFrame(
                 Modifier.homeHeld(actions, press, menu = { actions.botMenu(item) }, drag = drag, row = spot) {
                     actions.openBot(item.host.id, bot)
@@ -251,7 +267,14 @@ internal fun HomeBotRow(
                     size = HomeSize.Face,
                     botId = bot.id,
                     host = item.host,
-                    unread = false,
+                    status = when (line.state) {
+                        HomeBotLine.State.Waits -> BotStatus.NEEDS_YOU
+                        HomeBotLine.State.Runs -> BotStatus.RUNNING
+                        HomeBotLine.State.Paused -> BotStatus.PAUSED
+                        HomeBotLine.State.Done, HomeBotLine.State.Quiet -> BotStatus.IDLE
+                    },
+                    unread = bot.unread,
+                    offline = away,
                     isPrivate = bot.isPrivate,
                 )
                 Column(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -293,21 +316,38 @@ internal fun HomeBotRow(
                             }
                             LineText(line.text.lineSequence().first(), listText(15f), colors.ink2, Modifier.weight(1f).alignByBaseline())
                             // The same words again, unseen, keep the room the button over them takes.
-                            if (chats > 1) ChatsLabel(chats, 0f, Modifier.clearAndSetSemantics { }, shown = false)
+                            if (chats > 1) {
+                                ChatsLabel(
+                                    chats,
+                                    0f,
+                                    Modifier.alignByBaseline().clearAndSetSemantics { }.onPlaced { label ->
+                                        row?.takeIf { it.isAttached }?.let {
+                                            chatsMiddle.intValue =
+                                                (it.localPositionOf(label, Offset.Zero).y + label.size.height / 2f).roundToInt()
+                                        }
+                                    },
+                                    shown = false,
+                                )
+                            }
                         }
                     }
                 }
             }
-            if (chats > 1) ChatsButton(chats, open, away, onToggleChats)
+            if (chats > 1) ChatsButton(chats, open, away, chatsMiddle, onToggleChats)
         }
     }
 }
 
 @Composable
-private fun BoxScope.ChatsButton(count: Int, open: Boolean, away: Boolean, onToggle: () -> Unit) {
+private fun BoxScope.ChatsButton(count: Int, open: Boolean, away: Boolean, middle: IntState, onToggle: () -> Unit) {
     Box(
         Modifier
-            .align(Alignment.BottomEnd)
+            .align(Alignment.TopEnd)
+            .layout { measurable, constraints ->
+                val button = measurable.measure(constraints)
+                // Not laid out taller than the row, whose height is the text's to decide.
+                layout(button.width, 0) { button.place(0, middle.intValue - button.height / 2) }
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -407,7 +447,9 @@ internal val BotChat.icon: KettuIcon
 internal fun HomeProjectMark(item: HomeProject) {
     Box(Modifier.size(HomeSize.Mark), Alignment.Center) {
         if (item.project != null) {
-            ProjectIconMark(icon = item.project.icon, size = 23.dp, isRepository = item.project.isRepository)
+            CompositionLocalProvider(LocalIconsGrow provides false) {
+                ProjectIconMark(icon = item.project.icon, size = 23.dp, isRepository = item.project.isRepository)
+            }
         } else {
             KettuIconView(KettuIcon.Folder, size = 20.dp, tint = Palette.colors.ink2)
         }
@@ -776,6 +818,15 @@ internal fun HomePartHeader(title: String, hosts: List<Pair<HostModel, HostUiSta
 /** A plus takes 44 to tap and still ends where the rows' marks end. */
 private val PlusRoom = Modifier.offset(x = 13.dp)
 
+/** The same after a heading's words, which it follows without the gap between a row's parts. */
+private val HeaderPlusRoom = Modifier
+    .layout { measurable, constraints ->
+        val plus = measurable.measure(constraints)
+        val gap = 10.dp.roundToPx()
+        layout(plus.width - gap - 13.dp.roundToPx(), plus.height) { plus.place(-gap, 0) }
+    }
+    .size(44.dp)
+
 @Composable
 private fun PlusButton(label: String, onClick: () -> Unit) {
     Box(
@@ -833,15 +884,20 @@ internal fun HomeComputerHeader(
         Box(Modifier.width(HomeSize.Mark), Alignment.Center) { HostSystemIcon(state.platform, size = 18.dp, tint = ink) }
         LineText(state.name, listText(16f, FontWeight.SemiBold), ink, Modifier.weight(1f))
         if (folded) {
-            HomeCounts(waiting, running, state.isLive)
+            Box(Modifier.padding(end = 6.dp)) { HomeCounts(waiting, running, state.isLive) }
             HomeChevron(0f)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!state.isAway || state.needsKettuUpdate) ComputerDot(state, size = 6.dp)
+                val busy = state.effectiveLinkVisual().let { it == HostLinkVisual.Connecting || it == HostLinkVisual.Reconnecting }
+                if (busy && !state.needsKettuUpdate) {
+                    CircularProgressIndicator(Modifier.size(13.dp), color = colors.ink3, strokeWidth = 1.5.dp)
+                } else if (!state.isAway || state.needsKettuUpdate) {
+                    ComputerDot(state, size = 6.dp)
+                }
                 Text(
                     connection,
-                    style = KettuType.facts,
-                    color = if (state.needsKettuUpdate) colors.limitWarn else colors.ink3,
+                    style = listText(15f),
+                    color = if (state.needsKettuUpdate) colors.warning else colors.ink3,
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -860,7 +916,7 @@ internal fun HomeComputerHeader(
                         )
                     },
                     label = KettuStrings.tf("Add to %@", state.name),
-                    modifier = PlusRoom.size(44.dp),
+                    modifier = HeaderPlusRoom,
                 ) { Plus() }
             }
         }

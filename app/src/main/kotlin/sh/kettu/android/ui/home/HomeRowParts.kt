@@ -5,6 +5,7 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -69,6 +70,9 @@ internal fun listText(size: Float, weight: FontWeight = FontWeight.Normal): Text
     KettuType.body.copy(fontSize = size.sp, lineHeight = TextUnit.Unspecified, fontWeight = weight)
 
 internal val HostUiState.isLive: Boolean get() = linkVisual == HostLinkVisual.Online
+
+/** Connected, but its sessions did not come. */
+internal val HostUiState.listFailed: Boolean get() = isLive && listError != null
 
 /** Not connected and not on its way: what is shown of it is this device's saved copy. */
 internal val HostUiState.isAway: Boolean
@@ -317,13 +321,20 @@ internal fun HomeNotice(
     icon: KettuIcon,
     text: String,
     note: String? = null,
+    /** Why, in the computer's own words, under the line. */
+    reason: String? = null,
     button: String? = null,
     onButton: () -> Unit = {},
 ) {
     val colors = Palette.colors
     HomeRowFrame {
         Box(Modifier.width(HomeSize.Mark), Alignment.Center) { KettuIconView(icon, size = 18.dp, tint = colors.ink2) }
-        LineText(text, listText(15f, FontWeight.Medium), colors.ink2, Modifier.weight(1f))
+        Column(Modifier.weight(1f).padding(vertical = if (reason.isNullOrBlank()) 0.dp else 8.dp)) {
+            LineText(text, listText(15f, FontWeight.Medium), colors.ink2)
+            if (!reason.isNullOrBlank()) {
+                Text(reason, style = KettuType.facts, color = colors.ink3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
         if (note != null) Text(note, style = KettuType.facts, color = colors.ink3, maxLines = 1, softWrap = false)
         if (button != null) ActionButton(button, onButton, size = ActionSize.Small)
     }
@@ -336,11 +347,11 @@ internal fun HomeLoading() {
 
     @Composable
     fun bar(width: Dp) = Box(Modifier.size(width, 11.dp).background(fill, CircleShape))
-    androidx.compose.foundation.layout.Column(Modifier.clearAndSetSemantics { }) {
+    Column(Modifier.clearAndSetSemantics { }) {
         repeat(2) {
             HomeRowFrame(height = HomeSize.Bot, spacing = 12.dp) {
                 Box(Modifier.size(HomeSize.Face).background(fill, RoundedCornerShape(13.dp)))
-                androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     bar(110.dp)
                     bar(210.dp)
                 }

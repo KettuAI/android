@@ -52,6 +52,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.pickerConnection
@@ -157,7 +158,7 @@ fun HomeScreen(
     }
     LaunchedEffect(states) { nowMs = System.currentTimeMillis() }
 
-    ReportDrawnWhen { all.isEmpty() || states.values.any { it.loaded } }
+    ReportDrawnWhen { all.isEmpty() || states.values.any { it.loaded || it.listError != null } }
 
     val scrolled by rememberLazyListScrolledState(listState)
     val reportScrolled by rememberUpdatedState(LocalTopBarScrollReporter.current)
@@ -204,7 +205,7 @@ fun HomeScreen(
                 LazyColumn(
                     state = listState,
                     userScrollEnabled = reorder.draggingItemKey == null,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().keepsClosingTap(),
                     contentPadding = PaddingValues(top = topPad, bottom = rememberBottomBarRoom(app) + 24.dp),
                 ) {
                     items(entries, key = { it.key }, contentType = { it.type }) { entry ->
@@ -229,7 +230,7 @@ fun HomeScreen(
         if (idle.isEmpty()) {
             LaunchedEffect(Unit) { app.setCleaningBots(false) }
         } else {
-            IdleBotsCleanupSheet(items = idle, onToast = { app.showToast(it) }, onDismiss = { app.setCleaningBots(false) })
+            IdleBotsCleanupSheet(items = idle, onDismiss = { app.setCleaningBots(false) })
         }
     }
     settings.addingOn?.let { hostsById[it] }?.let { host ->
@@ -316,13 +317,15 @@ private class HomeEntries(
         if (top != null) row("top", "top", top)
         notices()
         when {
-            pairs.none { it.second.loaded } -> row("loading", "loading") { HomeLoading() }
+            pairs.none { it.second.loaded || it.second.listFailed } -> row("loading", "loading") { HomeLoading() }
+            // What is there is not known, so nothing offers a first Bot or project.
+            content.isEmpty && pairs.any { it.second.listFailed } -> Unit
             content.isEmpty && settings.only == HomeOnly.All -> fresh()
             else -> {
                 if (content.isEmpty) {
                     row("nothing", "note") {
                         HomeRowFrame {
-                            LineText(KettuStrings.t("Nothing here right now"), listText(17f), Palette.colors.ink3)
+                            LineText(KettuStrings.t("Nothing here right now"), listText(16f), Palette.colors.ink3)
                         }
                     }
                 }
@@ -358,6 +361,17 @@ private class HomeEntries(
                     away.pickerConnection(regions, app.regions.main, nowMs),
                     button = KettuStrings.t("Retry"),
                     onButton = { filtered.remote?.retry() },
+                )
+            }
+        }
+        pairs.filter { it.second.listFailed }.forEach { (host, state) ->
+            row("notice:lists:${host.id}", "notice") {
+                HomeNotice(
+                    KettuIcon.Alert,
+                    if (pairs.size > 1) KettuStrings.tf("Couldn't load the sessions on %@", state.name) else KettuStrings.t("Couldn't load the sessions"),
+                    reason = state.listError,
+                    button = KettuStrings.t("Retry"),
+                    onButton = host::retryLists,
                 )
             }
         }
@@ -402,7 +416,7 @@ private class HomeEntries(
         if (!unfolded) return
         bots(group.bots, group.host.id)
         projects(group.projects, across = false, scope = group.host.id)
-        if (group.bots.isEmpty() && group.projects.isEmpty() && group.hostState.isLive) {
+        if (group.bots.isEmpty() && group.projects.isEmpty() && group.hostState.isLive && !group.hostState.listFailed) {
             row("first-project:${group.host.id}", "first") { HomeFirstProjectRow(actions, group.host) }
         }
     }

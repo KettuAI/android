@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.projects
+import sh.kettu.android.ui.common.keepsClosingTap
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -86,7 +87,6 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
-import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.ChildRowMenuKind
 import sh.kettu.android.ui.common.DotMatrix
@@ -97,7 +97,6 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
-import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSwitch
@@ -123,14 +122,16 @@ import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.home.ArchiveProjectConfirmDialog
 import sh.kettu.android.ui.home.ArchiveSessionAsk
-import sh.kettu.android.ui.home.ArchiveSessionConfirmSheet
+import sh.kettu.android.ui.home.ArchiveSheet
+import sh.kettu.android.ui.home.DeleteSessionDialog
+import sh.kettu.android.ui.home.DeleteTaskDialog
+import sh.kettu.android.ui.home.RenameSessionDialog
 import sh.kettu.android.ui.home.HomeChild
 import sh.kettu.android.ui.home.HomeNode
 import sh.kettu.android.ui.home.HomeProject
 import sh.kettu.android.ui.home.HomeSessionContextMenuItems
 import sh.kettu.android.ui.home.SessionAgentBubble
 import sh.kettu.android.ui.home.activeRunPlan
-import sh.kettu.android.ui.home.archiveSessionWithUndo
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.formatLimitResetShort
 import sh.kettu.android.ui.home.formatRelativeClock
@@ -237,7 +238,6 @@ fun ProjectPageScreen(
     var archiveSessionAsk by remember { mutableStateOf<ArchiveSessionAsk?>(null) }
     var activeBotsOpen by remember { mutableStateOf(false) }
     var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
-    var renameText by remember { mutableStateOf("") }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
     var pendingDeleteTask by remember { mutableStateOf<TaskSummary?>(null) }
 
@@ -586,7 +586,8 @@ fun ProjectPageScreen(
                                 LazyColumn(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .fillMaxWidth(),
+                                        .fillMaxWidth()
+                                        .keepsClosingTap(),
                                     contentPadding = PaddingValues(bottom = 104.dp),
                                 ) {
                                     val deduplicatedGroups = LazyListKeyUtils.deduplicateAcrossSections(
@@ -667,7 +668,6 @@ fun ProjectPageScreen(
                                                 onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
                                                 onRenameSession = { s ->
                                                     renamingSession = s
-                                                    renameText = s.title.orEmpty()
                                                 },
                                                 onArchiveSessionAll = { s ->
                                                     handleArchiveSessionRequest(app, host, s) { ask ->
@@ -675,7 +675,7 @@ fun ProjectPageScreen(
                                                     }
                                                 },
                                                 onArchiveSessionOnly = { s ->
-                                                    archiveSessionWithUndo(app, host, s, cascadeChildren = false)
+                                                    app.archive(host, s, subSessions = false)
                                                 },
                                                 onDeleteSession = { s -> pendingDeleteSession = s },
                                                 onPinTask = { t -> host.togglePinTask(t.id, t.pinnedAt == null) },
@@ -775,13 +775,7 @@ fun ProjectPageScreen(
     }
 
     // Archive session with running sub-sessions confirmation sheet
-    archiveSessionAsk?.let { ask ->
-        ArchiveSessionConfirmSheet(
-            ask = ask,
-            app = app,
-            onDismiss = { archiveSessionAsk = null },
-        )
-    }
+    ArchiveSheet(ask = archiveSessionAsk, app = app, onDismiss = { archiveSessionAsk = null })
 
     // Remove project confirmation dialog
     if (removingOpen && project != null) {
@@ -811,107 +805,37 @@ fun ProjectPageScreen(
         )
     }
 
-    // Rename session dialog
     renamingSession?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renamingSession = null },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Rename session"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                KettuDialogTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    placeholder = KettuStrings.t("Session name"),
-                    singleLine = true,
-                )
+        RenameSessionDialog(
+            title = target.title,
+            onRename = {
+                renamingSession = null
+                host.renameSession(target.id, it)
             },
-            dismissButton = {
-                TextButton(onClick = { renamingSession = null }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        host.renameSession(target.id, renameText)
-                        renamingSession = null
-                    },
-                ) {
-                    Text(KettuStrings.t("Save"), color = colors.control)
-                }
-            },
+            onDismiss = { renamingSession = null },
         )
     }
 
-    // Delete session confirmation triggering RowDust dissolve
     pendingDeleteSession?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteSession = null },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Delete session?"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                Text(
-                    text = KettuStrings.tf("This permanently deletes \"%@\".", target.displayTitle),
-                    style = KettuType.body,
-                    color = colors.ink2,
-                )
+        DeleteSessionDialog(
+            title = target.displayTitle,
+            computer = host.state.value.name,
+            onDelete = {
+                pendingDeleteSession = null
+                if (dustCoordinator != null) dustCoordinator.deleteSession(host, target.id, context) else host.deleteSession(target.id)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteSession = null }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val sid = target.id
-                        pendingDeleteSession = null
-                        if (dustCoordinator != null) {
-                            dustCoordinator.deleteSession(host, sid, context)
-                        } else {
-                            host.deleteSession(sid)
-                        }
-                    },
-                ) {
-                    Text(KettuStrings.t("Delete"), color = colors.danger)
-                }
-            },
+            onDismiss = { pendingDeleteSession = null },
         )
     }
 
-    // Delete task confirmation triggering RowDust dissolve
     pendingDeleteTask?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteTask = null },
-            containerColor = colors.card,
-            title = { Text(KettuStrings.t("Delete task?"), style = KettuType.navTitle, color = colors.ink) },
-            text = {
-                Text(
-                    text = KettuStrings.tf("This permanently deletes \"%@\".", target.title),
-                    style = KettuType.body,
-                    color = colors.ink2,
-                )
+        DeleteTaskDialog(
+            task = target,
+            onDelete = {
+                pendingDeleteTask = null
+                if (dustCoordinator != null) dustCoordinator.deleteTask(host, target.id, context) else host.deleteTask(target.id)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteTask = null }) {
-                    Text(KettuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val tid = target.id
-                        pendingDeleteTask = null
-                        if (dustCoordinator != null) {
-                            dustCoordinator.deleteTask(host, tid, context)
-                        } else {
-                            host.deleteTask(tid)
-                        }
-                    },
-                ) {
-                    Text(KettuStrings.t("Delete"), color = colors.danger)
-                }
-            },
+            onDismiss = { pendingDeleteTask = null },
         )
     }
 }
