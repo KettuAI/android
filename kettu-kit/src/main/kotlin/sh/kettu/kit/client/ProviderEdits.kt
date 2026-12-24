@@ -42,7 +42,7 @@ enum class ProviderSaveProblem {
 data class ProviderSaveOutcome(
     val provider: HostModelProvider? = null,
     val problem: ProviderSaveProblem? = null,
-    val error: String? = null,
+    val error: Throwable? = null,
 )
 
 /** What a change writes, given what the computer has; no patch when there is nothing to write. */
@@ -137,7 +137,7 @@ class ProviderSaves(private val client: HostClient) {
         val plan = try {
             edit.plan(latest)
         } catch (e: HostRpcException) {
-            return@change ProviderSaveOutcome(problem = ProviderSaveProblem.UNREAD, error = e.message)
+            return@change ProviderSaveOutcome(problem = ProviderSaveProblem.UNREAD, error = e)
         }
         val patch = plan.patch ?: return@change ProviderSaveOutcome(decode(latest), plan.problem)
         ProviderSaveOutcome(
@@ -177,12 +177,12 @@ class ProviderSaves(private val client: HostClient) {
             val latest = try {
                 readNow(providerId)
             } catch (e: Exception) {
-                return@inTurn ProviderSaveOutcome(problem = ProviderSaveProblem.UNREAD, error = e.message)
+                return@inTurn ProviderSaveOutcome(problem = ProviderSaveProblem.UNREAD, error = e)
             } ?: return@inTurn ProviderSaveOutcome(problem = ProviderSaveProblem.PROVIDER_GONE)
             val outcome = try {
                 write(latest)
             } catch (e: Exception) {
-                ProviderSaveOutcome(problem = ProviderSaveProblem.FAILED, error = e.message)
+                ProviderSaveOutcome(problem = ProviderSaveProblem.FAILED, error = e)
             }
             if (outcome.provider != null || outcome.problem == ProviderSaveProblem.UNREAD) return@inTurn outcome
             // It may have been removed meanwhile, or have taken a change whose answer was lost.

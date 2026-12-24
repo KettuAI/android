@@ -51,6 +51,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.failureWords
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -164,7 +165,7 @@ fun ModelProvidersScreen(
                 presets = runCatching { host.client.providerPresets(refresh = false) }.getOrNull()
             }
         }.onFailure { err ->
-            error = err.message ?: KettuStrings.t("Model providers are not supported by this computer.")
+            error = failureWords(err, host.name)
         }
         loading = false
     }
@@ -315,7 +316,7 @@ fun ModelProvidersScreen(
                                                         app.showToast(KettuStrings.tf("Imported %@", res.provider.name))
                                                         reload()
                                                     }.onFailure { err ->
-                                                        error = err.message
+                                                        error = failureWords(err, host.name)
                                                     }
                                                     importingId = null
                                                 }
@@ -512,20 +513,22 @@ private fun ProviderListRow(
 }
 
 /** Why a change to a provider was not saved, in words; null when it was. */
-private fun providerSaveFailure(outcome: ProviderSaveOutcome, model: String, provider: String): String? =
-    when (outcome.problem) {
+private fun providerSaveFailure(outcome: ProviderSaveOutcome, model: String, provider: String, computer: String): String? {
+    val reason = outcome.error?.let { failureWords(it, computer) }.orEmpty()
+    return when (outcome.problem) {
         null -> null
         ProviderSaveProblem.UNREAD -> KettuStrings.tf(
             "Nothing was saved, because the provider couldn't be read from the computer: %@",
-            outcome.error.orEmpty(),
+            reason,
         )
-        ProviderSaveProblem.FAILED -> KettuStrings.tf("Couldn't save the change: %@", outcome.error.orEmpty())
+        ProviderSaveProblem.FAILED -> KettuStrings.tf("Couldn't save the change: %@", reason)
         ProviderSaveProblem.MODEL_GONE ->
             KettuStrings.tf("Nothing was saved. %@ is no longer on this provider.", model)
         ProviderSaveProblem.MODEL_EXISTS -> KettuStrings.tf("Nothing was added. %@ is already on this provider.", model)
         ProviderSaveProblem.PROVIDER_GONE ->
             KettuStrings.tf("Nothing was saved. %@ is no longer on this computer.", provider)
     }
+}
 
 /**
  * Detail & configuration screen for a single model provider, with the agents it is on for.
@@ -599,7 +602,7 @@ fun ModelProviderDetailScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message
+            error = failureWords(e, host.name)
         }
         loading = false
     }
@@ -620,7 +623,7 @@ fun ModelProviderDetailScreen(
                 val outcome = host.providerSaves.change()
                 val gone = outcome.problem == ProviderSaveProblem.PROVIDER_GONE
                 if (gone) show(null) else outcome.provider?.let { show(it, addresses.takeIf { outcome.problem == null }) }
-                saveFailure = providerSaveFailure(outcome, model = model, provider = name)
+                saveFailure = providerSaveFailure(outcome, model = model, provider = name, computer = host.name)
                 if (outcome.problem == null && done != null) app.showToast(done)
             } finally {
                 saves -= 1
@@ -740,7 +743,7 @@ fun ModelProviderDetailScreen(
                                             testResult = res
                                             reload()
                                         }.onFailure { err ->
-                                            error = err.message
+                                            error = failureWords(err, host.name)
                                         }
                                         testing = false
                                     }
@@ -866,7 +869,7 @@ fun ModelProviderDetailScreen(
                                                 runCatching {
                                                     val updatedBal = host.client.refreshProviderBalance(p.id)
                                                     provider = provider?.copy(balance = updatedBal)
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = failureWords(it, host.name) }
                                                 refreshingBalance = false
                                             }
                                         },
@@ -989,7 +992,7 @@ fun ModelProviderDetailScreen(
                                         scope.launch {
                                             runCatching {
                                                 syncPreview = host.client.syncProviderModels(p.id)
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = failureWords(it, host.name) }
                                             syncingModels = false
                                         }
                                     },
@@ -1651,7 +1654,7 @@ private fun AddModelProviderSheet(
                                                             draftModels.add(disc.toSyncedModel(enabled = draftModels.size < 8))
                                                         }
                                                     }
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = failureWords(it, host.name) }
                                                 testing = false
                                             }
                                         },
@@ -1797,13 +1800,13 @@ private fun AddModelProviderSheet(
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Exception) {
-                                                e.message
+                                                failureWords(e, host.name)
                                             }
                                             creating = false
                                             onCreated(created, failure)
                                         }.onFailure { err ->
                                             creating = false
-                                            error = err.message ?: KettuStrings.t("Could not create provider")
+                                            error = failureWords(err, host.name)
                                         }
                                     }
                                 },

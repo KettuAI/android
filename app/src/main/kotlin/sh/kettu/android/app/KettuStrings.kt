@@ -6833,7 +6833,7 @@ object KettuStrings {
         m["Nothing waits to be accepted any more."] = "已经没有要接受的变化了。"
         m["Nothing was added. %@ is already on this provider."] = "没有添加：这个供应商里已经有 %@。"
         m["Nothing was recorded: the screen sent no picture."] = "什么也没录到：屏幕没有发来画面。"
-        m["Nothing was saved, because the provider couldn't be read from the computer: %@"] = "没有保存：没能从电脑上读到这个供应商（%@）"
+        m["Nothing was saved, because the provider couldn't be read from the computer: %@"] = "没有保存：没能从电脑上读到这个供应商。%@"
         m["Nothing was saved. %@ is no longer on this computer."] = "没有保存：这台电脑上已经没有「%@」。"
         m["Nothing was saved. %@ is no longer on this provider."] = "没有保存：这个供应商里已经没有 %@。"
         m["Nothing was written to %@'s settings; the download is deleted."] = "%@ 的设置里什么都没写，下载的文件已删掉。"

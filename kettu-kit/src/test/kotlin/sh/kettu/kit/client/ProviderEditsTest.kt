@@ -120,7 +120,7 @@ class ProviderEditsTest {
         )
         outcomes.forEach {
             assertEquals(ProviderSaveProblem.UNREAD, it.problem)
-            assertEquals("No answer", it.error)
+            assertEquals("No answer", it.error?.message)
         }
         assertTrue(computer.writes.isEmpty())
     }
