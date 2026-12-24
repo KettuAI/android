@@ -3155,5 +3155,16 @@
   "Nothing was saved. %@ is no longer on this provider.": "没有保存：这个供应商里已经没有 %@。",
   "Nothing was added. %@ is already on this provider.": "没有添加：这个供应商里已经有 %@。",
   "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。",
+  "Agent’s words": "智能体的说明",
+  "The computer didn’t send the command": "电脑没有发来命令内容",
+  "The computer didn’t send the command itself.": "电脑没有发来命令内容。",
+  "The computer didn’t send the command itself, only its size: %lld lines, %@.": "电脑没有发来命令内容，只发了大小：%lld 行，%@。",
+  "The computer didn’t send what this request would do.": "电脑没有发来这条请求的内容。",
+  "The computer didn’t send what this request would do, only its size: %lld lines, %@.": "电脑没有发来这条请求的内容，只发了大小：%lld 行，%@。",
+  "Allow anyway": "仍然允许",
+  "Allow without seeing it?": "看不到内容，仍要允许？",
+  "The computer didn’t send the command, so you can’t see what will run.": "电脑没有发来命令内容，你看不到会执行什么。",
+  "The computer didn’t send what this request would do, so you can’t see it here.": "电脑没有发来这条请求的内容，你看不到它会做什么。",
+  "content not sent": "没有发来内容",
   "This request is no longer waiting, so your answer wasn't used.": "这个请求已经不在等待了，你的回答没有生效。"
 }
