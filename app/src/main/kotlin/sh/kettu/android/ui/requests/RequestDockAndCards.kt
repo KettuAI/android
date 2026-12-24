@@ -87,6 +87,7 @@ import sh.kettu.android.ui.bots.resolveBotWorkApprovalSubRequest
 import sh.kettu.android.ui.common.AnnounceItemByItself
 import sh.kettu.android.ui.common.AnswerPause
 import sh.kettu.android.ui.common.AnswerPauseScope
+import sh.kettu.android.ui.common.AnswerRow
 import sh.kettu.android.ui.common.AnswerableItem
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.KettuButton
@@ -1555,10 +1556,7 @@ private fun ElicitationRequestBody(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = KettuStrings.t("Decline"),
                         onClick = { onAnswer("reject_once", emptyMap()) },
@@ -1619,10 +1617,7 @@ private fun ElicitationRequestBody(
                         color = colors.warning,
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = KettuStrings.t("Decline"),
                         onClick = { onAnswer("reject_once", emptyMap()) },
@@ -1651,10 +1646,7 @@ private fun ElicitationRequestBody(
             }
         }
         PendingElicitation.Other -> {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Decline"),
                     onClick = { onAnswer("reject_once", emptyMap()) },
@@ -1898,10 +1890,7 @@ private fun MemoryProposalRequestBody(
                 KettuMarkdown(markdown = body)
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Skip"),
                 onClick = { onAnswer("skip", emptyMap()) },
@@ -1947,10 +1936,7 @@ private fun ControlStepRequestBody(
         if (entry.reason.isNotBlank()) {
             RequestReasonQuote(entry.reason)
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Skip"),
                 onClick = { onAnswer("skipped", emptyMap()) },
@@ -2064,10 +2050,7 @@ private fun ProblemReportRequestBody(
                 compact = compact,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Don't send"),
                     onClick = onDecline,
@@ -2163,10 +2146,7 @@ private fun MarketPublishRequestBody(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Not now"),
                 onClick = { onAnswer("later", emptyMap()) },
@@ -2263,10 +2243,7 @@ private fun SettingsChangeRequestBody(
                 }
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Keep current"),
                 onClick = { onAnswer("keep", emptyMap()) },
@@ -2336,10 +2313,7 @@ private fun SurfaceAccessRequestBody(
                 maxVisible = if (compact) 3 else 6,
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = when {
                     isRename -> KettuStrings.t("Keep the name")
@@ -2445,10 +2419,7 @@ private fun WorkflowProposalRequestBody(
             }
         }
         if (isSave) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Don't save"),
                     onClick = { onAnswer(WorkflowSuggestion.Reply.NOT_SAVE.rawValue, emptyMap()) },
@@ -2910,10 +2881,7 @@ private fun AdaptiveRequestActionBar(
             )
         }
     } else {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = secondaryText,
                 onClick = onSecondaryClick,
@@ -3006,16 +2974,14 @@ private fun ThreeChoiceActionBar(
                         .heightIn(min = 44.dp),
                 )
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = secondaryLabel,
                         onClick = { onAnswer(secondaryDecision, emptyMap()) },
                         style = KettuButtonStyle.Subtle,
                         maxLines = Int.MAX_VALUE,
                         modifier = Modifier
+                            .mainAnswer()
                             .weight(1f)
                             .heightIn(min = 44.dp),
                     )
@@ -3877,7 +3843,7 @@ private fun BotTargetAccessRequestBody(
         }
         val promotePayload = payload + ("registerProject" to true)
         if (registerOnly) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Decline"),
                     onClick = { onAnswer("decline", emptyMap()) },
@@ -3895,7 +3861,7 @@ private fun BotTargetAccessRequestBody(
                 )
             }
         } else {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Decline"),
                     onClick = { onAnswer("decline", emptyMap()) },
@@ -3907,7 +3873,7 @@ private fun BotTargetAccessRequestBody(
                     text = KettuStrings.t("Allow once"),
                     onClick = { onAnswer("allow_once", payload) },
                     style = KettuButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.mainAnswer().weight(1f),
                     compact = compact,
                 )
                 KettuButton(
@@ -3924,6 +3890,7 @@ private fun BotTargetAccessRequestBody(
                     icon = KettuIcon.FolderAdd,
                     onClick = { onAnswer("allow_permanent", promotePayload) },
                     style = KettuButtonStyle.Subtle,
+                    maxLines = Int.MAX_VALUE,
                     modifier = Modifier.fillMaxWidth(),
                     compact = compact,
                 )
@@ -3947,7 +3914,7 @@ private fun BotSshAccessRequestBody(
         )
         if (entry.reason.isNotBlank()) RequestReasonQuote(entry.reason)
         val payload = mapOf<String, Any?>("level" to entry.level)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Decline"),
                 onClick = { onAnswer("decline", emptyMap()) },
@@ -3959,7 +3926,7 @@ private fun BotSshAccessRequestBody(
                 text = KettuStrings.t("Allow once"),
                 onClick = { onAnswer("allow_once", payload) },
                 style = KettuButtonStyle.Primary,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.mainAnswer().weight(1f),
                 compact = compact,
             )
             KettuButton(
@@ -4000,7 +3967,7 @@ private fun BotChannelReplyRequestBody(
                 Text(text = entry.body, style = KettuType.facts, color = colors.ink)
             }
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Keep in Kettu"),
                 onClick = { onAnswer("keep", emptyMap()) },
@@ -4069,7 +4036,7 @@ private fun BotDeliveryRequestBody(
             subtitle = entry.branch,
         )
         if (delivery.summary.isNotBlank()) RequestReasonQuote(delivery.summary)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Discard"),
                 onClick = { onAnswer("discard", emptyMap()) },
@@ -4090,7 +4057,7 @@ private fun BotDeliveryRequestBody(
                     text = KettuStrings.t("Push PR"),
                     onClick = { onAnswer("push_pr", emptyMap()) },
                     style = KettuButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.mainAnswer().weight(1f),
                     compact = compact,
                 )
                 KettuButton(
@@ -4255,10 +4222,7 @@ private fun BotChangeRequestBody(
             BotChangeEntry.Action.DELETE -> KettuStrings.t("Delete")
             BotChangeEntry.Action.ROLE_EDIT -> KettuStrings.t("Apply")
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Cancel"),
                 onClick = { onAnswer("decline", emptyMap()) },
@@ -4330,10 +4294,7 @@ private fun GenUiRequestBody(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("Dismiss"),
                 style = KettuButtonStyle.Ghost,

@@ -1100,7 +1100,7 @@ private fun SwarmApprovalPopoverDialog(
                             Box(
                                 modifier = Modifier
                                     .alpha(answerPauseAlpha())
-                                    .height(34.dp)
+                                    .heightIn(min = 34.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(colors.subtle)
                                     .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
@@ -1118,7 +1118,7 @@ private fun SwarmApprovalPopoverDialog(
                         Box(
                             modifier = Modifier
                                 .alpha(answerPauseAlpha())
-                                .height(34.dp)
+                                .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(colors.control)
                                 .clickable(enabled = !answersPaused(), onClick = onApprove)
