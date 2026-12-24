@@ -694,7 +694,8 @@ fun RemoteDesktopScreen(
                         text = session.noticeMessage.orEmpty(),
                         style = KettuType.facts,
                         color = HudInk,
-                        maxLines = 3,
+                        // Enough for the longest notice in English at the largest text size.
+                        maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
