@@ -125,8 +125,23 @@ class AnswerPauseTest {
         assertFalse(pause.active)
         show(a, a, b)
         assertFalse(pause.active)
+        pause.show(null, listOf(a.answerKey, b.answerKey))
+        show(b, a, b)
+        assertFalse(pause.active)
+    }
+
+    @Test
+    fun `one that comes after the last was handled elsewhere came by itself, unless it was answered here`() {
+        show(a, a)
         pause.show(null, emptyList())
+        assertFalse(pause.active)
         show(b, b)
+        assertTrue(pause.active)
+        time += ANSWER_PAUSE_MS
+
+        tap(b)
+        pause.show(null, emptyList())
+        show(c, c)
         assertFalse(pause.active)
     }
 

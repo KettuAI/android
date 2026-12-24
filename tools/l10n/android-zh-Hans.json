@@ -3154,5 +3154,6 @@
   "Couldn't save the change: %@": "没能保存这次修改：%@",
   "Nothing was saved. %@ is no longer on this provider.": "没有保存：这个供应商里已经没有 %@。",
   "Nothing was added. %@ is already on this provider.": "没有添加：这个供应商里已经有 %@。",
-  "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。"
+  "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。",
+  "This request is no longer waiting, so your answer wasn't used.": "这个请求已经不在等待了，你的回答没有生效。"
 }

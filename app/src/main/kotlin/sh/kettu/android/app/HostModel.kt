@@ -1118,6 +1118,7 @@ class HostModel(
         computerName = { _state.value.name },
         answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
+        gone = { sessionId -> app?.onRequestGone(this, sessionId) },
     )
 
     val isOnline: Boolean
@@ -1800,6 +1801,7 @@ class HostModel(
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
                     app?.notifications?.sessionChanged(id, parsed.summary)
+                    app?.requests?.onSessionSummary(this@HostModel, parsed.summary)
                 }
                 if (parsed is HostEventMessage.SessionRemoved) {
                     val eventRev = parsed.rev
@@ -2823,6 +2825,7 @@ class HostModel(
             }
             if (request == null) {
                 onAccepted()
+                app?.onRequestGone(this@HostModel, sessionId)
                 return@launch
             }
             val decision = if (allow) "allow_once" else "reject_once"

@@ -374,7 +374,7 @@ class AppModel(val context: Context) {
         scope = scope,
     )
     val fleetUpdates = FleetUpdateController(this)
-    val requests = RequestStore(scope)
+    val requests = RequestStore(scope, onAsksRead = ::dropGoneApproval)
     val agentInbox = AgentInboxStore(scope)
     val pairingRequests: PairingRequestsController = PairingRequestsController(
         scope = scope,
@@ -634,6 +634,7 @@ class AppModel(val context: Context) {
      * finished turn only when no one saw it end.
      */
     fun onAttention(host: HostModel, attention: HostAttention) {
+        if (attention.kind == HostAttention.Kind.PERMISSION) requests.rereadSession(host, attention.sessionId)
         if (!notifications.enabled || !notifications.hasPermission()) return
         scope.launch {
             val choices = host.notificationChoices()
@@ -714,6 +715,52 @@ class AppModel(val context: Context) {
             }
             if (summary != null) notifications.sessionChanged(host.id, summary)
         }
+    }
+
+    /** An answer went to a request that no longer waits: says so, and reads what waits now. */
+    internal fun onRequestGone(host: HostModel, sessionId: String) {
+        requests.rereadSession(host, sessionId)
+        val words = KettuStrings.t("This request is no longer waiting, so your answer wasn't used.")
+        if (foregroundState.isInForeground()) {
+            showToast(words)
+        } else {
+            notifications.showAnswerNotSent(host.id, sessionId, words)
+        }
+    }
+
+    /**
+     * Once a session's requests were read, takes a request that is not among them off the widgets
+     * and notifications, which then show one that waits.
+     */
+    private fun dropGoneApproval(hostId: String, sessionId: String) {
+        val host = hostModels[hostId] ?: return
+        val waiting = requests.state.value.waitingRequestsFor(hostId, sessionId, host.answers.of(sessionId))
+        val key = "$hostId:$sessionId"
+        livePendingApprovalsByKey[key]?.let {
+            if (isRequestGone(it.denyRequestId ?: it.allowOnce?.requestId, waiting)) livePendingApprovalsByKey.remove(key, it)
+        }
+        PendingWidgetApprovalCache.get(hostId, sessionId)?.let {
+            if (isRequestGone(it.requestId, waiting)) PendingWidgetApprovalCache.remove(hostId, sessionId)
+        }
+        if (isRequestGone(notifications.shownRequestId(hostId, sessionId), waiting)) {
+            val summary = host.sessionSummary(sessionId)
+            val next = waiting.last()
+            notifications.showApprovalNotification(
+                hostId = hostId,
+                hostName = host.state.value.name,
+                sessionId = sessionId,
+                sessionTitle = summary?.title.orEmpty(),
+                summary = requestHeadline(next),
+                // Allow is offered by the computer's own notice, or once the request is open.
+                allowOnce = null,
+                details = host.cachedNotificationChoices.details,
+                denyRequestId = (next as? ThreadRequest.Permission)?.permission?.requestId,
+                agentName = summary?.let { host.state.value.agentName(it.agentId) },
+                silent = true,
+            )
+            if (summary != null) notifications.sessionChanged(hostId, summary)
+        }
+        syncWidgetsAndLiveNotifications()
     }
 
     private fun observeRegions() {
@@ -2443,6 +2490,8 @@ class AppModel(val context: Context) {
                 h.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks }
             }
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
+        val hosts = hostModels.values.toList()
+        requests.rereadSessionAsks(requests.collectAskTargets(hosts, hosts.associate { it.id to it.state.value }))
         syncWidgetsAndLiveNotifications()
         if (account.status.value is AccountStatus.SignedIn) {
             scope.launch {
