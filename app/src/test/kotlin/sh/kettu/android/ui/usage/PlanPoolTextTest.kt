@@ -14,7 +14,6 @@ import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.HostPlanSnapshot
 import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PlanLimitDisplayMode
-import java.util.Locale
 
 /** The preview and the widgets say which pool of a plan is used up. */
 class PlanPoolTextTest {
@@ -22,7 +21,7 @@ class PlanPoolTextTest {
 
     @BeforeEach
     fun setUp() {
-        KettuStrings.currentLocale = Locale.ENGLISH
+        KettuStrings.currentLocale = "en"
     }
 
     @AfterEach
