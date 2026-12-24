@@ -1189,6 +1189,21 @@ data class BotChannelConnectionSpec(
         val map = help?.takeIf { it.isNotEmpty() } ?: return null
         return PluginText.pick(map, "", locale).takeIf { it.isNotEmpty() }
     }
+
+    /**
+     * What each field of the form starts at: the value the connection keeps, else the plugin's own
+     * default. A secret starts empty, and a kept choice the
+     * plugin no longer offers falls back to the default.
+     */
+    fun startingValues(existing: BotChannelConnectionView?): Map<String, String> = fields.associate { field ->
+        val start = if (field.isSecret) {
+            null
+        } else {
+            existing?.fields?.get(field.key)?.takeIf(field::offers)
+                ?: (field.defaultValue as? PluginSettingValue.TextVal)?.value
+        }
+        field.key to start.orEmpty()
+    }
 }
 
 /** Live snapshot of one Bot's dedicated 1:1 connection on an external channel (never contains secrets). */

@@ -43,6 +43,7 @@ import sh.kettu.kit.model.AgentDefaultProviderChoice
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.BotDeliveryAction
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderProtocol
 import sh.kettu.kit.model.ProviderSelectionDecision
@@ -95,6 +96,7 @@ import sh.kettu.kit.model.WorkflowSuggestion
 import sh.kettu.kit.model.applyConfigOptionPick
 import sh.kettu.kit.model.formatBotHandoffResources
 import sh.kettu.kit.model.matchLeadingBotHandoff
+import sh.kettu.kit.model.served
 import sh.kettu.kit.model.showing
 
 /** Selection emitted when the user picks a custom provider model or official model in the picker. */
@@ -129,9 +131,13 @@ internal fun seedPendingSwitchOptions(
     agentOptions: List<AgentOptions>,
 ): Map<String, ConfigValue> {
     val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return emptyMap()
-    val resolved = entry.startConfig()
+    return entry.startConfig().handoffValues()
+}
+
+/** The values a handoff passes on, since the host carries none over: model, effort, model_config, and speed. */
+private fun List<ConfigOption>.handoffValues(): Map<String, ConfigValue> {
     val seeded = LinkedHashMap<String, ConfigValue>()
-    for (opt in resolved) {
+    for (opt in this) {
         val shouldSeed = opt.category == ConfigOption.Category.MODEL ||
             opt.category == ConfigOption.Category.THOUGHT_LEVEL ||
             opt.category == ConfigOption.Category.MODEL_CONFIG ||
@@ -156,6 +162,31 @@ internal fun resolvePendingSwitchOptions(
 ): List<ConfigOption> {
     val entry = agentOptions.firstOrNull { it.agentId == targetAgentId } ?: return emptyList()
     return entry.startConfig(pendingPicks)
+}
+
+/**
+ * What a handoff to another account of the same agent, a model provider or its own sign-in, starts with.
+ * It keeps what is already [staged], so another model picked before sending does not undo the level.
+ */
+internal fun providerHandoffOptions(
+    agentId: String,
+    provider: SessionProviderView?,
+    officialModel: Pair<String, String>?,
+    staged: Map<String, ConfigValue>,
+    agentOptions: List<AgentOptions>,
+    providers: List<HostModelProvider>,
+): Map<String, ConfigValue> {
+    val model = officialModel?.takeIf { provider == null }?.let { (id, value) -> mapOf(id to ConfigValue.Text(value)) }.orEmpty()
+    val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return staged + model
+    val options = entry.startConfig(staged + model).served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = entry.levels,
+        picks = staged,
+    )
+    // The provider names the model itself.
+    return options.filterNot { provider != null && it.category == ConfigOption.Category.MODEL }.handoffValues() + model
 }
 
 /**
@@ -389,46 +420,25 @@ data class SessionUiState(
             )
         }
 
-    /** Session config options overlaid with optimistic picks and dynamic custom-provider effort. */
+    /**
+     * Session config options overlaid with optimistic picks. The levels are the ones the session reported;
+     * they are worked out here only while another provider or model was picked and the host has not answered.
+     */
     fun resolvedConfigOptions(
         providers: List<HostModelProvider>,
         agentOptions: List<AgentOptions>,
     ): List<ConfigOption> {
         val shown = configOptions
-        val activeProv = effectiveProvider ?: return shown
+        val provider = effectiveProvider ?: return shown
         val currentAgentId = sessionView?.agentId ?: summary?.agentId ?: return shown
-        val providerRecord = providers.firstOrNull { it.id == activeProv.providerId }
-        val knownLevels = agentOptions.firstOrNull { it.agentId == currentAgentId }?.levels
-        val currentEffort = shown.firstOrNull {
-            it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean
-        }
-        val effortId = AgentProviderRouting.effortOptionId(currentAgentId)
-        val pickedEffort = effortId?.let { (pendingConfigPicks[it] as? ConfigValue.Text)?.value }
-        val resolvedEffort = AgentProviderRouting.resolveEffortOption(
+        return shown.served(
+            by = provider,
             agentId = currentAgentId,
-            providerView = activeProv,
-            providerRecord = providerRecord,
-            knownLevels = knownLevels,
-            fallbackOption = currentEffort,
-            pickedValue = pickedEffort,
+            record = providers.firstOrNull { it.id == provider.providerId },
+            levels = agentOptions.firstOrNull { it.agentId == currentAgentId }?.levels,
+            picks = pendingConfigPicks,
+            reportedOn = baseProvider.takeIf { pendingSwitchAgentId == null },
         )
-        return if (resolvedEffort != null) {
-            val idx = shown.indexOfFirst { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
-            if (idx >= 0) {
-                shown.mapIndexed { i, opt -> if (i == idx) resolvedEffort else opt }
-            } else {
-                val modelIdx = shown.indexOfFirst { it.category == ConfigOption.Category.MODEL }
-                val insertAt = if (modelIdx >= 0) modelIdx + 1 else shown.size
-                shown.toMutableList().apply { add(insertAt, resolvedEffort) }
-            }
-        } else {
-            val modelMeta = providerRecord?.models?.firstOrNull { it.id == activeProv.model }
-            if (modelMeta?.reasoning == false) {
-                shown.filterNot { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
-            } else {
-                shown
-            }
-        }
     }
 
     /** Session config options overlaid with any in-flight optimistic selections. */
@@ -2678,11 +2688,15 @@ class SessionModel(
             }
             is ProviderSelectionDecision.StageHandoff -> {
                 val nextArg = if (nextView != null) SessionProviderArg.Provider(nextView) else SessionProviderArg.Official
-                val handoffOpts = if (nextView == null && modelOptionId != null) {
-                    mapOf(modelOptionId to ConfigValue.Text(selection.modelId))
-                } else {
-                    emptyMap()
-                }
+                val hostState = host.state.value
+                val handoffOpts = providerHandoffOptions(
+                    agentId = currentAgentId,
+                    provider = nextView,
+                    officialModel = modelOptionId?.let { it to selection.modelId },
+                    staged = if (cur.pendingSwitchAgentId == currentAgentId) cur.pendingSwitchOptions else emptyMap(),
+                    agentOptions = hostState.agentOptions,
+                    providers = hostState.providers,
+                )
                 val notice = SessionProviderNotice(
                     target = nextTarget,
                     targetProviderName = selection.provider?.name ?: KettuStrings.t("Official"),
@@ -2964,6 +2978,26 @@ class SessionModel(
         fallbackOnRestricted: (suspend () -> Any?)? = null,
         onRestrictedFailure: (() -> Unit)? = null,
         onAnswered: () -> Unit = {},
+    ) {
+        val questions = host.app?.worktreeQuestions
+        if (questions != null && request is ThreadRequest.BotDelivery && decision == BotDeliveryAction.DISCARD.rawValue) {
+            scope.launch {
+                if (!questions.asksAboutDiscard(request.entry.work(host), done = onAnswered)) {
+                    sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onAnswered)
+                }
+            }
+            return
+        }
+        sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onAnswered)
+    }
+
+    private fun sendAnswer(
+        request: ThreadRequest,
+        decision: String,
+        payload: Map<String, Any?>,
+        fallbackOnRestricted: (suspend () -> Any?)?,
+        onRestrictedFailure: (() -> Unit)?,
+        onAnswered: () -> Unit,
     ) {
         host.answers.answer(
             sessionId = ref.sessionId,

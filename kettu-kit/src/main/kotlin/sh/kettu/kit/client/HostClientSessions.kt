@@ -610,26 +610,28 @@ suspend fun HostClient.stopTask(sessionId: String, taskId: String) {
     })
 }
 
+/** One session as the lists show it; null when the host does not have it. */
+suspend fun HostClient.sessionSummary(sessionId: String): SessionSummary? {
+    val answer = channel.request("sessions.summary", buildJsonObject { put("sessionId", sessionId) }) as? JsonObject
+    return (answer?.get("summary") as? JsonObject)?.let { ModelJson.decodeFromJsonElement<SessionSummary>(it) }
+}
+
 suspend fun HostClient.inspectWorktree(sessionId: String): WorktreeInspection =
     call("worktrees.inspect", buildJsonObject { put("sessionId", sessionId) })
 
+/**
+ * Removes the session's worktree, and its branch when [deleteBranch] and safe; refused with
+ * `conflict` when it changed since [inspected] was read, or holds what that did not say.
+ */
 suspend fun HostClient.removeWorktree(
     sessionId: String,
     deleteBranch: Boolean,
     inspected: WorktreeInspection,
 ): SessionSummary {
-    val expected = buildJsonObject {
-        put("exists", inspected.exists)
-        put("branchExists", inspected.branchExists)
-        put("head", inspected.head?.let { JsonPrimitive(it) } ?: JsonNull)
-        put("uncommitted", inspected.uncommitted)
-        put("unpushed", inspected.unpushed)
-        put("merged", inspected.merged)
-    }
     return call("worktrees.remove", buildJsonObject {
         put("sessionId", sessionId)
         put("branch", if (deleteBranch) "delete" else "keep")
-        put("expected", expected)
+        put("expected", inspected.expectedJson())
     })
 }
 

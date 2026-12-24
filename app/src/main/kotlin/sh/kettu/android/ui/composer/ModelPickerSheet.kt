@@ -165,6 +165,7 @@ import sh.kettu.kit.model.dialStops
 import sh.kettu.kit.model.isStale
 import sh.kettu.kit.model.menuAgents
 import sh.kettu.kit.model.modelConfigSelects
+import sh.kettu.kit.model.officialModels
 import sh.kettu.kit.model.planTier
 import sh.kettu.kit.model.switches
 import sh.kettu.kit.model.tightest
@@ -384,7 +385,8 @@ fun ModelPickerSheet(
     val modelOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     }
-    val rawEffortOption = remember(options) {
+    // Callers resolve the level for the provider in use, so the chip and what is sent agree with it.
+    val effortOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
     }
     val providerCapable = remember(agentId, onPickProvider) {
@@ -405,20 +407,6 @@ fun ModelPickerSheet(
     val activeProviderName = remember(activeProvider, activeProviderRecord) {
         activeProvider?.let { activeProviderRecord?.name ?: it.providerId }
     }
-    val effortOption = remember(activeProvider, activeProviderRecord, agentId, hostState.agentOptions, rawEffortOption) {
-        if (activeProvider == null) {
-            rawEffortOption
-        } else {
-            val knownLevels = hostState.agentOptions.firstOrNull { it.agentId == agentId }?.levels
-            AgentProviderRouting.resolveEffortOption(
-                agentId = agentId,
-                providerView = activeProvider,
-                providerRecord = activeProviderRecord,
-                knownLevels = knownLevels,
-                fallbackOption = rawEffortOption,
-            )
-        }
-    }
     val modelConfigSelects = remember(options) { options.modelConfigSelects() }
     val switchOptions = remember(options) { options.switches() }
     val ultracodeOn = remember(switchOptions) {
@@ -427,7 +415,13 @@ fun ModelPickerSheet(
         }
     }
 
-    val allChoices = modelOption?.choices.orEmpty()
+    val onProvider = activeProvider != null || effectiveBaseProvider != null
+    val allChoices = remember(options, hostState.agentOptions, agentId, onProvider) {
+        options.officialModels(
+            agent = hostState.agentOptions.firstOrNull { it.agentId == agentId },
+            onProvider = onProvider,
+        )
+    }
     val currentModelValue = (modelOption?.value as? ConfigValue.Text)?.value
     val shownModels = remember(allChoices, currentModelValue) {
         val firstFour = allChoices.take(4)
