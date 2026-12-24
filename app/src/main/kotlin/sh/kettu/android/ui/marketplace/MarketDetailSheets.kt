@@ -59,6 +59,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.hosts.formatMemoryLayersList
+import sh.kettu.android.ui.requests.CompactDiffPreview
 import sh.kettu.kit.client.addCommunityWorkflow
 import sh.kettu.kit.client.addMcp
 import sh.kettu.kit.client.addSkill
@@ -94,6 +95,7 @@ import sh.kettu.kit.model.CommunityItem
 import sh.kettu.kit.model.CommunityListing
 import sh.kettu.kit.model.CommunityWorkflow
 import sh.kettu.kit.model.InstalledKettuPlugin
+import sh.kettu.kit.model.LineDiff
 import sh.kettu.kit.model.MarketServer
 import sh.kettu.kit.model.MarketSettings
 import sh.kettu.kit.model.McpDiscoveryRow
@@ -137,6 +139,10 @@ internal sealed interface TerminalSheetAction {
     data class ResolveDrift(val row: McpTerminalRow) : TerminalSheetAction
     data class Backups(val row: McpTerminalRow) : TerminalSheetAction
 }
+
+/** What the switch of a terminal asks for: the sheet with the plan, in both directions. */
+internal fun terminalSwitchAction(row: McpTerminalRow, on: Boolean): TerminalSheetAction =
+    if (on) TerminalSheetAction.TurnOn(row) else TerminalSheetAction.TurnOff(row)
 
 /** 市场条目详情 BottomSheet（接通 communityListing / communityWorkflow / reportCommunity）。 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1657,6 +1663,14 @@ internal fun McpTerminalActionSheet(
                                     Text(text = plan.entries.joinToString(", ") { it.name }, style = KettuType.facts, color = colors.ink2)
                                 }
                             }
+                            plan.files.forEach { file ->
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(text = file.path, style = KettuType.code, color = colors.ink3)
+                                    CompactDiffPreview(
+                                        remember(file) { LineDiff.compute(file.before, file.after, context = 2) },
+                                    )
+                                }
+                            }
                             KettuButton(
                                 text = if (busy) KettuStrings.t("Applying…") else KettuStrings.t("Turn on"),
                                 enabled = !busy,
@@ -1688,6 +1702,21 @@ internal fun McpTerminalActionSheet(
                                 style = KettuType.facts,
                                 color = colors.ink2,
                             )
+                            KettuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
+                                Text(text = targetRow.file, style = KettuType.code, color = colors.ink3)
+                                plan.removed.forEach { name ->
+                                    Text(text = "− $name", style = KettuType.code, color = colors.removed)
+                                }
+                                plan.back.forEach { entry ->
+                                    // A key is never shown; the line then says only that the entry comes back.
+                                    val command = entry.command.takeIf { !entry.keys && it.isNotBlank() }
+                                    Text(
+                                        text = listOfNotNull("+ ${entry.name}", command).joinToString(": "),
+                                        style = KettuType.code,
+                                        color = colors.added,
+                                    )
+                                }
+                            }
                             KettuButton(
                                 text = if (busy) KettuStrings.t("Restoring…") else KettuStrings.t("Turn off & restore"),
                                 style = KettuButtonStyle.Danger,
