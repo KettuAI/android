@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import sh.kettu.android.R
 import sh.kettu.android.app.KettuApplication
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.TypedAnswer
 import sh.kettu.android.app.MainActivity
 import sh.kettu.android.theme.ThemeSoundManager
 import sh.kettu.kit.model.KettuNotificationSoundScenario
@@ -60,6 +61,7 @@ class KettuNotificationManager(
         const val EXTRA_OPTION_ID = "option_id"
         const val EXTRA_CHOICE_INDEX = "choice_index"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
+        const val EXTRA_TYPED_ANSWER = "typed_answer"
         const val EXTRA_DISCOVERY_HOST_ID = "discovery_host_id"
         const val EXTRA_DISCOVERY_REQUEST_ID = "discovery_request_id"
 
@@ -68,6 +70,13 @@ class KettuNotificationManager(
         /** 计算指定会话独立通知的稳定 ID，便于快捷操作后精准撤回。 */
         fun sessionNotificationId(hostId: String, sessionId: String): Int =
             "$hostId:$sessionId".hashCode()
+
+        /**
+         * The id of the notification that keeps an answer typed for a request. It is not the
+         * session's own, so nothing that shows or withdraws that one takes the text away.
+         */
+        fun typedAnswerNotificationId(hostId: String, sessionId: String, requestId: String): Int =
+            "typed:$hostId:$sessionId:$requestId".hashCode()
 
         /** 构造通知栏 / 流体云展开卡上的「允许一次 / 拒绝」广播 PendingIntent。 */
         fun quickActionPendingIntent(
@@ -520,6 +529,46 @@ class KettuNotificationManager(
             .build()
         post(hostId, sessionId, HostAttention.Kind.PERMISSION, notification)
     }
+
+    /**
+     * An answer typed under a notification that was not used. It keeps the text, which is nowhere
+     * else, until the text is in the session's composer or the user puts the notification away.
+     */
+    fun showTypedAnswerUnused(hostId: String, sessionId: String, requestId: String, answer: TypedAnswer) {
+        if (!enabled || !hasPermission()) return
+        ensureChannels()
+        val notifId = typedAnswerNotificationId(hostId, sessionId, requestId)
+        val contentPi = openAppPendingIntent(
+            context,
+            notifId,
+            sessionIntent(context, hostId, sessionId)
+                .putExtra(EXTRA_REQUEST_ID, requestId)
+                .putExtra(EXTRA_TYPED_ANSWER, answer.text),
+        )
+        val body = answer.body
+        val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(answer.title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            // Opening it withdraws it only once the text is in the composer.
+            .setAutoCancel(false)
+            .setContentIntent(contentPi)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                lockScreenVersion(CHANNEL_ATTENTION, answer.title, KettuStrings.t("Activity on your computer"), contentPi),
+            )
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(notifId, notification) }
+    }
+
+    /** Whether the notification that keeps this typed answer is still shown. */
+    fun keepsTypedAnswer(hostId: String, sessionId: String, requestId: String): Boolean =
+        isPosted(typedAnswerNotificationId(hostId, sessionId, requestId))
+
+    fun cancelTypedAnswer(hostId: String, sessionId: String, requestId: String) =
+        NotificationManagerCompat.from(context).cancel(typedAnswerNotificationId(hostId, sessionId, requestId))
 
     /** A session's turn that finished or failed. */
     fun showSessionNotification(

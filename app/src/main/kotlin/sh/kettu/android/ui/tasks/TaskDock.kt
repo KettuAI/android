@@ -1460,16 +1460,34 @@ internal fun TaskCommentsModalSheet(
                                         version = document.version,
                                         threads = pendingThreads,
                                     )
-                                    host.client.queue(targetSession.id, listOf(UserContent.Text(prompt)))
-                                    host.client.markSent(
-                                        document.artifactId,
-                                        pendingThreads.map { it.id },
-                                        targetSession.id,
-                                    )
-                                    refreshComments()
+                                    val sentThreadIds = pendingThreads.map { it.id }
+                                    suspend fun arrived() {
+                                        host.client.markSent(document.artifactId, sentThreadIds, targetSession.id)
+                                        refreshComments()
+                                    }
+                                    host.sendOnce.send(
+                                        place = "comments",
+                                        to = targetSession.id,
+                                        sent = listOf(
+                                            ArtifactComments.sent(
+                                                document.artifactId,
+                                                document.title,
+                                                document.version,
+                                                pendingThreads,
+                                            ),
+                                        ),
+                                        arrived = { runCatching { arrived() } },
+                                    ) { requestId ->
+                                        host.client.queue(
+                                            targetSession.id,
+                                            listOf(UserContent.Text(prompt)),
+                                            requestId = requestId,
+                                        )
+                                    }
+                                    arrived()
                                     onToast(KettuStrings.t("Sent to the agent"))
                                 }.onFailure { err ->
-                                    onToast(err.message ?: KettuStrings.t("Something went wrong"))
+                                    onToast(host.sendFailureWords(err) ?: KettuStrings.t("Something went wrong"))
                                 }
                                 busy = false
                             }
