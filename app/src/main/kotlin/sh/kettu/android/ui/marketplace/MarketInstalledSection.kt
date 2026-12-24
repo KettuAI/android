@@ -625,11 +625,7 @@ private fun UpdatesSummaryRow(
     onUpdateAll: () -> Unit,
 ) {
     val colors = Palette.colors
-    val title = if (updates.size == 1) {
-        KettuStrings.t("1 update")
-    } else {
-        KettuStrings.tf("%lld updates", updates.size)
-    }
+    val title = KettuStrings.tf("%lld updates", updates.size)
     val names = updates.map { it.name }.take(4).joinToString(", ")
     Row(
         modifier = Modifier
@@ -889,11 +885,7 @@ private fun InstalledMcpCardRow(
         } else {
             KettuStrings.t("Needs sign-in")
         }
-        changeCount > 0 -> if (changeCount == 1) {
-            KettuStrings.t("1 tool changed")
-        } else {
-            KettuStrings.tf("%lld tools changed", changeCount)
-        }
+        changeCount > 0 -> KettuStrings.tf("%lld tools changed", changeCount)
         else -> null
     }
     val subText = when {

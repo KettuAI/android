@@ -358,7 +358,7 @@ fun BoardPanelScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = formatElapsedSince(ag.turnStartedAt ?: ag.createdAt),
+                                            text = formatElapsedSince(hostUi.phoneTime(ag.turnStartedAt ?: ag.createdAt)),
                                             style = KettuType.facts,
                                             color = colors.ink3,
                                         )
@@ -370,6 +370,7 @@ fun BoardPanelScreen(
                                 if (rowIndex++ > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 BackgroundTaskBoardItem(
                                     task = task,
+                                    startedAtMs = hostUi.phoneTime(task.startedAt),
                                     expanded = expandedTaskId == task.id,
                                     output = taskOutputs[task.id],
                                     loadingOutput = loadingOutputs[task.id] == true,
@@ -423,6 +424,7 @@ fun BoardPanelScreen(
                                     if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     BackgroundTaskBoardItem(
                                         task = task,
+                                        startedAtMs = hostUi.phoneTime(task.startedAt),
                                         expanded = expandedTaskId == task.id,
                                         output = taskOutputs[task.id],
                                         loadingOutput = loadingOutputs[task.id] == true,
@@ -537,6 +539,7 @@ fun BoardPanelScreen(
 @Composable
 private fun BackgroundTaskBoardItem(
     task: BackgroundTask,
+    startedAtMs: Double,
     expanded: Boolean,
     output: BackgroundTaskOutput?,
     loadingOutput: Boolean,
@@ -577,7 +580,7 @@ private fun BackgroundTaskBoardItem(
                 val meta = buildList {
                     add(
                         when (task.status) {
-                            BackgroundTask.Status.RUNNING -> KettuStrings.tf("Running %@", formatElapsedSince(task.startedAt))
+                            BackgroundTask.Status.RUNNING -> KettuStrings.tf("Running %@", formatElapsedSince(startedAtMs))
                             BackgroundTask.Status.COMPLETED -> KettuStrings.t("Completed")
                             BackgroundTask.Status.FAILED -> KettuStrings.t("Failed")
                             BackgroundTask.Status.STOPPED -> KettuStrings.t("Stopped")
@@ -823,6 +826,7 @@ fun SubSessionsPanelScreen(
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 SubSessionListRow(
                                     summary = s,
+                                    startedAtMs = hostUi.phoneTime(s.turnStartedAt ?: s.createdAt),
                                     isSubAgent = false,
                                     onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) },
                                 )
@@ -846,6 +850,7 @@ fun SubSessionsPanelScreen(
                                 val swarmMember = swarmMemberBySessionId[s.id]
                                 SubSessionListRow(
                                     summary = s,
+                                    startedAtMs = hostUi.phoneTime(s.turnStartedAt ?: s.createdAt),
                                     isSubAgent = true,
                                     swarmMemberName = swarmMember?.name,
                                     swarmMemberColor = swarmMember?.colorKey,
@@ -863,6 +868,7 @@ fun SubSessionsPanelScreen(
 @Composable
 private fun SubSessionListRow(
     summary: SessionSummary,
+    startedAtMs: Double,
     isSubAgent: Boolean,
     swarmMemberName: String? = null,
     swarmMemberColor: SwarmMemberColorKey? = null,
@@ -914,7 +920,7 @@ private fun SubSessionListRow(
                 if (waiting) {
                     add(KettuStrings.t("Waiting for you (board)"))
                 } else if (running) {
-                    add(formatElapsedSince(summary.turnStartedAt ?: summary.createdAt))
+                    add(formatElapsedSince(startedAtMs))
                 } else if (background != null) {
                     add(background)
                 } else {

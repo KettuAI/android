@@ -60,6 +60,7 @@ class RequestAnswererTest {
         mayAllow: suspend () -> Boolean = { true },
         answered: MutableList<String> = mutableListOf(),
         changed: MutableList<SessionAnswers> = mutableListOf(),
+        gone: MutableList<String> = mutableListOf(),
     ) = RequestAnswerer(
         client = HostClient(channel),
         scope = scope,
@@ -67,6 +68,7 @@ class RequestAnswererTest {
         computerName = { "Studio" },
         answered = { answered += it },
         changed = { _, answers -> changed += answers },
+        gone = { gone += it },
     )
 
     @Test
@@ -149,14 +151,16 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `an answer another device gave first stays hidden without a word`() = runBlocking {
+    fun `a request another device answered first stays hidden, and is said to be gone`() = runBlocking {
         val channel = FixtureChannel().fail("permissions.respond", "not_found", "This request was answered already.")
         val failed = mutableListOf<String>()
         val answered = mutableListOf<String>()
-        val answers = answerer(channel, answered = answered)
+        val gone = mutableListOf<String>()
+        val answers = answerer(channel, answered = answered, gone = gone)
 
         answers.answer("s1", request, "allow_once", onFailed = { failed += it })
 
+        assertEquals(listOf("s1"), gone)
         assertTrue(answers.of("s1").hides(request))
         assertNull(answers.of("s1").failure(request))
         assertEquals(emptyList<String>(), failed)

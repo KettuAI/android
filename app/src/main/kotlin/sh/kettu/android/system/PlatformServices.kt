@@ -78,7 +78,7 @@ class AndroidSecureStore(private val context: Context) {
             if (recreateIfPermanentlyBroken) {
                 resetBrokenMasterKey(ks)
             } else {
-                throw IllegalStateException("AndroidKeyStore alias $alias exists but returned null key")
+                throw IllegalStateException("AndroidKeyStore alias $alias exists but returned null key") // not a count: a name
             }
         }
         return generateMasterKey()
@@ -665,7 +665,7 @@ internal fun packDiagnosticBundle(
         .take(MAX_REPORT_SCREENSHOTS)
     for (shot in validScreenshots) {
         require(shot.bytes.size <= MAX_REPORT_SCREENSHOT_BYTES) {
-            "Screenshot attachment exceeds $MAX_REPORT_SCREENSHOT_BYTES bytes (${shot.bytes.size})"
+            "Screenshot attachment exceeds $MAX_REPORT_SCREENSHOT_BYTES bytes (${shot.bytes.size})" // not a count: a limit
         }
     }
 

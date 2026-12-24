@@ -281,13 +281,9 @@ class WorktreeQuestions(private val hostById: (String) -> HostModel?) {
                 val count = hold.count ?: 1
                 val why = when (hold.why) {
                     WorktreeHold.Why.UNCOMMITTED ->
-                        if (count == 1) KettuStrings.t("1 uncommitted file") else KettuStrings.tf("%lld uncommitted files", count)
+                        KettuStrings.tf("%lld uncommitted files", count)
                     WorktreeHold.Why.UNPUSHED ->
-                        if (count == 1) {
-                            KettuStrings.t("1 commit not pushed or merged")
-                        } else {
-                            KettuStrings.tf("%lld commits not pushed or merged", count)
-                        }
+                        KettuStrings.tf("%lld commits not pushed or merged", count)
                     WorktreeHold.Why.UNKNOWN -> KettuStrings.t("Could not be checked. Its drive may not be connected.")
                     WorktreeHold.Why.FAILED -> KettuStrings.tf("Could not be removed: %@", hold.message.orEmpty())
                 }

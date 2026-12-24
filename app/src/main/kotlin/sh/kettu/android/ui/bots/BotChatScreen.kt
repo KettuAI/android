@@ -127,6 +127,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.RequestAnswerer
 import sh.kettu.android.app.SessionAnswers
+import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.answerKey
 import sh.kettu.android.app.botEffortPicks
@@ -169,6 +170,7 @@ import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.BotPermissionMode
 import sh.kettu.kit.model.BotTargetMode
 import sh.kettu.kit.model.ComposerTrayFoldPolicy
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import java.util.UUID
 import sh.kettu.android.theme.KettuIcon
@@ -218,6 +220,7 @@ import sh.kettu.android.ui.composer.ModelPickerSheet
 import sh.kettu.android.ui.composer.PlusSheetActionRow
 import sh.kettu.android.ui.composer.QueuedPromptsStrip
 import sh.kettu.android.ui.composer.UnsentMessagesStrip
+import sh.kettu.android.ui.composer.UnsureSendNotice
 import sh.kettu.android.ui.composer.readUriAttachment
 import sh.kettu.android.ui.composer.rememberMultiAttachmentPickers
 import sh.kettu.android.ui.genui.GenUiTimelineCard
@@ -439,6 +442,15 @@ fun BotChatScreen(
     val cardsPause = remember(host.id, mainSessionId) { AnswerPause() }
     cardsPause.watch(answerableCards(mainPendingRequests, host.answers, mainSessionId.orEmpty()))
     val cardsPauseView = cardsPause.view()
+    val dockPause = remember(host.id, mainSessionId) { AnswerPause() }
+    val showsRequestDock = dockMainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode == false
+    if (!showsRequestDock && sessionState?.sessionView != null) {
+        dockPause.composer(
+            waiting = dockMainPendingRequests.map { it.answerKey },
+            draft = sessionState.draft,
+            opening = sessionsById[mainSessionId]?.status == SessionStatus.AWAITING_PERMISSION,
+        )
+    }
     val decisionSelections = remember(host.id, botId, mainSessionId) { mutableStateMapOf<String, String>() }
     var comparingDecision by remember(host.id, botId, mainSessionId) { mutableStateOf<DecisionEntry?>(null) }
     val hostOnline = hostState.effectiveLinkVisual() == HostLinkVisual.Online
@@ -524,6 +536,15 @@ fun BotChatScreen(
             replyInsteadMode = sessionState?.replyInsteadMode == true,
             escalatedMainRequests = escalatedWorkRequests,
             botMainAnswers = botMainAnswers,
+        )
+    }
+
+    val workPause = remember(host.id, bot.id, activeChatId) { AnswerPause() }
+    if (dockWorkApprovals.isEmpty()) {
+        workPause.composer(
+            // Those the chat's own dock shows too: "Reply instead" there brings them up here.
+            waiting = waitingWorkApprovals.map { it.key },
+            draft = sessionState?.draft.orEmpty(),
         )
     }
 
@@ -652,7 +673,10 @@ fun BotChatScreen(
     // Pre-session composer controller (used before the chat has a backing sessionId).
     // It belongs to the computer's model, so what it holds is still there on the next visit.
     val botComposer = remember(host, bot.id, activeChatId) { host.botComposer(bot.id, activeChatId) }
-    LaunchedEffect(botComposer, host.isOnline) { botComposer.checkRestoredAttachments() }
+    LaunchedEffect(botComposer, host.isOnline) {
+        botComposer.checkRestoredAttachments()
+        botComposer.checkPendingSends()
+    }
     val preSessionState by botComposer.state.collectAsState()
 
     // Put the incoming draftQuote (from "Tell <Bot>" on a read-only work session) in the chat it was
@@ -697,6 +721,7 @@ fun BotChatScreen(
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
     val activeUploading = if (hasMainSession) sessionState!!.uploading + preSessionState.uploading else preSessionState.uploading
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
+    val activePendingSend = if (hasMainSession) sessionState!!.pendingSend else preSessionState.pendingSend
     val activeUnsent = if (hasMainSession) sessionState!!.unsent else preSessionState.unsent
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
 
@@ -2315,6 +2340,8 @@ fun BotChatScreen(
                         )
                         BotWorkApprovalDock(
                             items = dockWorkApprovals,
+                            pause = workPause,
+                            opening = transition.isRunning,
                             waitingIds = dockWorkApprovals.zip(matchedByItem) { item, request ->
                                 "${item.key}/${request?.answerKey.orEmpty()}"
                             },
@@ -2366,7 +2393,7 @@ fun BotChatScreen(
                 }
 
                 // 4. Main-thread pending RequestDock or Liquid Glass BotComposerBar
-                if (dockMainPendingRequests.isNotEmpty() && sessionModel != null && sessionState != null && !sessionState.replyInsteadMode) {
+                if (showsRequestDock && sessionModel != null && sessionState != null) {
                     ComposerBottomBackdrop(
                         fadeHeight = 14.dp,
                         surfaceColor = colors.app,
@@ -2374,6 +2401,7 @@ fun BotChatScreen(
                     ) {
                         RequestDock(
                             requests = dockMainPendingRequests,
+                            pause = dockPause,
                             activeIndex = sessionState.activeRequestIndex.coerceIn(0, dockMainPendingRequests.lastIndex),
                             onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
                             replyInstead = sessionState.replyInsteadMode,
@@ -2489,6 +2517,7 @@ fun BotChatScreen(
                         },
                         uploadingCount = activeUploading,
                         attachmentErrors = activeAttachmentErrors,
+                        unsureSendWords = if (activePendingSend != null) host.unsureWords else null,
                         onRemoveAttachment = { attId ->
                             if (sessionModel != null) {
                                 sessionModel.removeAttachment(attId)
@@ -2940,6 +2969,10 @@ fun BotChatScreen(
             activeCount = activeCapsuleCount,
             onOpenSettings = { onNavigate(AppRoute.BotSettings(host.id, bot.id, BotSettingsTab.Brain)) },
             onOpenPanel = { sec -> onNavigate(AppRoute.BotPanel(host.id, bot.id, sec)) },
+            // Not shown when the computer keeps its terminals from this device, or is too old to say.
+            onOpenTerminal = mainSessionId?.takeIf { hostState.terminalAllowed }?.let { sid ->
+                { onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), SessionPanelKind.Terminal)) }
+            },
             onOpenWorkRecord = { onNavigate(AppRoute.BotWorkRecord(host.id, bot.id)) },
             onOpenTask = { reqId -> onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, reqId)) },
             onOpenChat = { cid -> selectedChatId = cid },
@@ -3296,6 +3329,9 @@ private fun BotEmptyChatView(
 @Composable
 private fun BotWorkApprovalDock(
     items: List<BotWorkApprovalItem>,
+    pause: AnswerPause,
+    /** Whether the dock is still opening above the composer. */
+    opening: Boolean,
     /** Tells each of [items] apart by the request it waits on as well. */
     waitingIds: List<String>,
     answers: RequestAnswerer,
@@ -3313,20 +3349,22 @@ private fun BotWorkApprovalDock(
     val item = items[activeIndex.coerceIn(0, items.lastIndex)]
 
     val direct = mode as? BotWorkDockMode.DirectAnswer
-    val pause = remember { AnswerPause() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
         item = AnswerableItem(id = waitingIds[activeIndex], group = item.key, loading = direct == null) {
             direct != null && answers.answeredHere(direct.mainSessionId, direct.request)
         },
         waiting = waitingIds,
+        keyboardUp = imeBottomPx > 0,
     )
+    pause.settle(moving = opening, place = imeBottomPx)
     val pauseView = pause.view()
     AnnounceItemByItself(pauseView, item.title)
 
     val dockShape = RoundedCornerShape(30.dp)
-    val density = androidx.compose.ui.platform.LocalDensity.current
     val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
-    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val imeBottomDp = with(density) { imeBottomPx.toDp().value }
     val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(200f)
     val preferredMaxHeight = minOf(
         sh.kettu.android.ui.requests.resolveRequestDockMaxHeightDp(screenHeightDp),
@@ -3537,7 +3575,7 @@ internal fun botProjectsChipText(bot: BotView): String {
             return KettuStrings.t("This computer")
         }
         if (auth.any { it.projectMode == BotHostProjectMode.ALL_PROJECTS }) {
-            return if (auth.size == 1) KettuStrings.t("1 computer") else KettuStrings.tf("%lld computers", auth.size)
+            return KettuStrings.tf("%lld computers", auth.size)
         }
         val totalProjects = auth.sumOf { it.projects.size }
         return when (totalProjects) {
@@ -3604,6 +3642,7 @@ private fun BotComposerBar(
     contextChips: (@Composable () -> Unit)?,
     uploadingCount: Int,
     attachmentErrors: List<String>,
+    unsureSendWords: String?,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
     hasMainSession: Boolean,
@@ -3845,6 +3884,9 @@ private fun BotComposerBar(
                 onDismissErrors = onDismissAttachmentErrors,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+            if (unsureSendWords != null) {
+                UnsureSendNotice(words = unsureSendWords, modifier = Modifier.padding(horizontal = 4.dp))
+            }
 
             // 4.1b Notes on replies, long pastes, files, mentions and pages the draft holds
             contextChips?.invoke()

@@ -4,8 +4,8 @@ import sh.kettu.android.app.KettuStrings
 
 /** "1 turn", "2 turns". */
 internal fun turnsText(count: Int): String =
-    if (count == 1) KettuStrings.t("1 turn") else KettuStrings.tf("%lld turns", count)
+    KettuStrings.tf("%lld turns", count)
 
 /** "1 file", "2 files". */
 internal fun filesText(count: Int): String =
-    if (count == 1) KettuStrings.t("1 file") else KettuStrings.tf("%lld files", count)
+    KettuStrings.tf("%lld files", count)

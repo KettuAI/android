@@ -795,7 +795,7 @@ internal fun buildOverviewLiveJobs(
                     title = req.title.ifBlank { bot?.name ?: KettuStrings.t("Bot") },
                     stepBadge = bot?.name ?: KettuStrings.t("Bot"),
                     statusLine = KettuStrings.t("Working"),
-                    startedAtMs = (req.startedAt ?: req.updatedAt).toLong(),
+                    startedAtMs = state.phoneTime(req.startedAt ?: req.updatedAt).toLong(),
                     state = OverviewLiveJobState.Running,
                     canStop = sid != null,
                     canResume = false,
@@ -845,7 +845,7 @@ internal fun buildOverviewLiveJobs(
                         OverviewLiveJobState.Paused -> KettuStrings.t("Paused")
                         OverviewLiveJobState.Running, OverviewLiveJobState.Background -> KettuStrings.t("Working")
                     },
-                    startedAtMs = task.createdAt.toLong().takeIf { it > 0L } ?: task.updatedAt.toLong(),
+                    startedAtMs = state.phoneTime(task.createdAt.takeIf { it > 0.0 } ?: task.updatedAt).toLong(),
                     state = jobState,
                     canStop = jobState == OverviewLiveJobState.Running,
                     canResume = false,
@@ -900,7 +900,7 @@ internal fun buildOverviewLiveJobs(
                         OverviewLiveJobState.Running -> summary.plan?.current?.text?.takeIf { it.isNotBlank() }
                             ?: KettuStrings.t("Working")
                     },
-                    startedAtMs = (summary.turnStartedAt ?: summary.updatedAt).toLong(),
+                    startedAtMs = state.phoneTime(summary.turnStartedAt ?: summary.updatedAt).toLong(),
                     state = jobState,
                     canStop = summary.status.isRunning,
                     canResume = paused,
@@ -932,7 +932,7 @@ internal fun buildOverviewLiveJobs(
                     title = routine.name.ifBlank { KettuStrings.t("Routine") },
                     stepBadge = KettuStrings.t("Routine"),
                     statusLine = KettuStrings.t("Working"),
-                    startedAtMs = (run.startedAt ?: routine.updatedAt).toLong(),
+                    startedAtMs = state.phoneTime(run.startedAt ?: routine.updatedAt).toLong(),
                     state = OverviewLiveJobState.Running,
                     canStop = true,
                     canResume = false,

@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
+import sh.kettu.android.app.AskTarget
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionAnswers
@@ -122,6 +123,8 @@ data class SwarmContextState(
     val loading: Boolean,
     val approvals: List<SwarmPendingApproval>,
     val memberTurnStartedAt: Map<String, Long>,
+    /** How far this phone's clock is ahead of the computer's, whose times the lanes hold. */
+    val clockOffsetMs: Long,
 ) {
     val swarmId: String
         get() = snapshot?.id?.takeIf { it.isNotBlank() } ?: coordinatorSessionId ?: sessionId
@@ -666,7 +669,7 @@ fun rememberSwarmContext(
         if (waitingBindings.isNotEmpty()) {
             app.requests.refreshSessionAsks(
                 waitingBindings.map { binding ->
-                    Triple(host, binding.sessionId, binding.summary.updatedAt)
+                    AskTarget(host, binding.sessionId, binding.summary.updatedAt, binding.summary.permissionCount)
                 },
             )
         }
@@ -724,6 +727,7 @@ fun rememberSwarmContext(
         loading = loading,
         approvals = approvals,
         memberTurnStartedAt = memberTurnStartedAt,
+        clockOffsetMs = hostUi.clockOffsetMs,
     )
 }
 

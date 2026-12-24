@@ -85,6 +85,8 @@ import sh.kettu.kit.client.downloadUpdate
 import sh.kettu.kit.client.exportBot
 import sh.kettu.kit.client.gitStatus as rpcGitStatus
 import sh.kettu.kit.client.gitUnwatch as rpcGitUnwatch
+import sh.kettu.kit.client.PendingSend
+import sh.kettu.kit.client.SendOnce
 import sh.kettu.kit.client.handoffToBot
 import sh.kettu.kit.client.moveBotHome
 import sh.kettu.kit.client.moveBotRequest
@@ -124,6 +126,7 @@ import sh.kettu.kit.client.updateTask as rpcUpdateTask
 import sh.kettu.kit.model.IssueLookup
 import sh.kettu.kit.model.SessionBrowserTab
 import sh.kettu.kit.model.SessionBrowserTabsTracker
+import sh.kettu.kit.model.SessionSnapshot
 import sh.kettu.kit.model.SessionViewer
 import sh.kettu.kit.model.browserTabs
 import sh.kettu.kit.client.readBotAvatar
@@ -230,6 +233,7 @@ import sh.kettu.kit.model.ThreadState
 import sh.kettu.kit.model.UpdateConfirmationAction
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.WorktreeInspection
+import sh.kettu.kit.model.clockOffsetAfter
 import sh.kettu.kit.model.filterActiveUserSessions
 import sh.kettu.kit.model.filterArchivedSessions
 import sh.kettu.kit.model.filterVisibleSessions
@@ -306,6 +310,8 @@ data class HostUiState(
     val lastOnlineMs: Long? = null,
     /** Timestamp (epoch ms) when this host last lost its connection, used for live reconnect elapsed minutes. */
     val disconnectedAtMs: Long? = null,
+    /** How far this phone's clock is ahead of this computer's, or 0 when not known. */
+    val clockOffsetMs: Long = 0L,
     val retryAttempt: Int = 0,
     val retryUntilMs: Long = 0L,
     val terminalAllowed: Boolean = false,
@@ -364,6 +370,10 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
 ) {
+    /** One of this computer's times by this phone's clock, for counting how long ago it was. */
+    fun phoneTime(hostTimeMs: Double): Double =
+        if (hostTimeMs > 0.0) hostTimeMs + clockOffsetMs else hostTimeMs
+
     /** 当前活跃的托管 SSH 租约 ID 集合，供时间轴已授权条目的「撤销」按钮状态判断。 */
     val activeSshLeaseIds: Set<String>
         get() = sshLeases.mapTo(HashSet()) { it.id }
@@ -871,7 +881,10 @@ class HostModel(
     internal val sessionOutputsCache = SessionOutputsCache(nowMs = nowMs)
     val sessionOutputs: StateFlow<Map<String, SessionOutputs>> get() = sessionOutputsCache.outputs
     val remote: RemoteChannel? = channel as? RemoteChannel
-    val client = HostClient(channel)
+    val client = HostClient(channel, nowMs, ::learnClock)
+
+    /** The connection the computer's clock was last read, or asked for, in. */
+    private val clockEpoch = AtomicLong(-1L)
 
     /** Every change to a model provider goes through here, from whichever page. */
     val providerSaves = ProviderSaves(client)
@@ -884,6 +897,8 @@ class HostModel(
     internal val scopeJob: Job?
         get() = scope.coroutineContext[Job]
     val botScreens = BotScreens(client, scope)
+    /** Sends from places that keep no draft, each message once. */
+    val sendOnce = SendOnce(client, scope)
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
     private val hostCache = HostCache()
@@ -1119,6 +1134,7 @@ class HostModel(
         computerName = { _state.value.name },
         answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
+        gone = { sessionId -> app?.onRequestGone(this, sessionId) },
     )
 
     val isOnline: Boolean
@@ -1801,6 +1817,7 @@ class HostModel(
                         sessionsRevision = maxOf(currentRev, eventRev)
                     }
                     app?.notifications?.sessionChanged(id, parsed.summary)
+                    app?.requests?.onSessionSummary(this@HostModel, parsed.summary)
                 }
                 if (parsed is HostEventMessage.SessionRemoved) {
                     val eventRev = parsed.rev
@@ -2646,6 +2663,29 @@ class HostModel(
                 loaded = hostCache.loaded,
             )
         }
+        readClockIfNeeded()
+    }
+
+    private fun learnClock(snapshot: SessionSnapshot, sentAtMs: Long) {
+        val before = _state.value
+        if (snapshot.hostNow != null) clockEpoch.set(before.connectionEpoch)
+        val offset = clockOffsetAfter(before.clockOffsetMs, snapshot, sentAtMs, nowMs())
+        if (offset == before.clockOffsetMs) return
+        _state.update { it.copy(clockOffsetMs = offset) }
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
+    }
+
+    /**
+     * Reads the computer's clock once a connection when a turn runs, so the lists count it right
+     * before any session is opened. Asks for a session's tail past its end, which holds no entries.
+     */
+    private fun readClockIfNeeded() {
+        val cur = _state.value
+        val asked = clockEpoch.get()
+        if (asked == cur.connectionEpoch || !isOnline) return
+        val running = cur.sessions.firstOrNull { it.prepared == null && it.status.isRunning } ?: return
+        if (!clockEpoch.compareAndSet(asked, cur.connectionEpoch)) return
+        scope.launch { runCatching { client.snapshot(running.id, from = Int.MAX_VALUE) } }
     }
 
     /** Records a freshly prepared session summary immediately, before its push event arrives. */
@@ -2828,6 +2868,7 @@ class HostModel(
             }
             if (request == null) {
                 onAccepted()
+                app?.onRequestGone(this@HostModel, sessionId)
                 return@launch
             }
             val decision = if (allow) "allow_once" else "reject_once"
@@ -3842,6 +3883,7 @@ class HostModel(
         sessionId: String,
         text: String,
         contextSummary: String? = null,
+        requestId: String? = null,
     ): Result<BotHandoffResult> =
         runCatching {
             client.handoffToBot(
@@ -3849,6 +3891,7 @@ class HostModel(
                 sessionId = sessionId,
                 text = text,
                 contextSummary = contextSummary,
+                requestId = requestId,
             )
         }.onFailure { err ->
             if (err is CancellationException) throw err
@@ -4144,8 +4187,9 @@ class HostModel(
         text: String,
         content: List<UserContent>? = null,
         start: BotChatStart? = null,
+        requestId: String? = null,
     ): Result<BotSendMainResult> = runCatching {
-        val result = client.sendBotChat(botId, chatId, text, content, start)
+        val result = client.sendBotChat(botId, chatId, text, content, start, requestId)
         hostCache.apply(HostEventMessage.BotChanged(result.bot))
         publishCache()
         persistLists()
@@ -4654,6 +4698,18 @@ class HostModel(
                 // Best-effort host cleanup; ignore offline or already-finished login errors.
             }
         }
+    }
+
+    /** What to say of a message that went out and got no answer: neither done nor failed. */
+    val unsureWords: String
+        get() = KettuStrings.tf("%@ didn't answer, so this message may have arrived. It stays here for now.", state.value.name)
+
+    /** What to say of a failed send that keeps no draft; nothing of one the app gave up itself. */
+    fun sendFailureWords(error: Throwable): String? = when {
+        error is CancellationException -> null
+        PendingSend.mayHaveArrived(error) ->
+            KettuStrings.tf("%@ didn't answer, so the message may have arrived.", state.value.name)
+        else -> error.message
     }
 
     fun reportActionError(message: String?) {

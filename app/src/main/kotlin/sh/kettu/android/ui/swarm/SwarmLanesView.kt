@@ -65,6 +65,14 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.AnnounceItemByItself
+import sh.kettu.android.ui.common.AnswerPause
+import sh.kettu.android.ui.common.AnswerPauseScope
+import sh.kettu.android.ui.common.AnswerableItem
+import sh.kettu.android.ui.common.answerPauseAlpha
+import sh.kettu.android.ui.common.answersPaused
+import sh.kettu.android.ui.common.dropsPausedTaps
+import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.requests.PermissionRequestDetails
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.kit.model.SwarmLaneAgent
@@ -970,6 +978,13 @@ private fun SwarmTaskTooltipDialog(
     }
 }
 
+/**
+ * What the dialog of [task] shows, by the request it waits on: a block keeps its id while the entry
+ * behind it moves on to another request, and the dialog then stays open.
+ */
+internal fun swarmAnswerable(task: SwarmLaneTask, approval: SwarmPendingApproval): AnswerableItem =
+    AnswerableItem(id = approval.requestId ?: approval.entryId, group = task.id)
+
 @Composable
 private fun SwarmApprovalPopoverDialog(
     agent: SwarmLaneAgent,
@@ -984,11 +999,18 @@ private fun SwarmApprovalPopoverDialog(
     val presentation = remember(approval.permission) {
         approval.permission?.let(::buildPermissionRequestPresentation)
     }
+    val title = presentation?.let { KettuStrings.t(it.actionTagKey) } ?: approval.title.ifBlank { task.title }
+
+    val pause = remember(task.id) { AnswerPause() }
+    val shown = swarmAnswerable(task, approval)
+    pause.show(item = shown, waiting = listOf(shown.id))
+    val pauseView = pause.view()
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        AnnounceItemByItself(pauseView, title)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1040,7 +1062,7 @@ private fun SwarmApprovalPopoverDialog(
                 }
 
                 Text(
-                    text = presentation?.let { KettuStrings.t(it.actionTagKey) } ?: approval.title.ifBlank { task.title },
+                    text = title,
                     style = KettuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                 )
@@ -1066,45 +1088,50 @@ private fun SwarmApprovalPopoverDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                ) {
-                    if (approval.rejectOptionId != null) {
+                AnswerPauseScope(pauseView) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .dropsPausedTaps(pause),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        if (approval.rejectOptionId != null) {
+                            Box(
+                                modifier = Modifier
+                                    .alpha(answerPauseAlpha())
+                                    .heightIn(min = 34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.subtle)
+                                    .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !answersPaused(), onClick = onReject)
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Reject"),
+                                    style = KettuType.buttonSmall,
+                                    color = colors.ink,
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
-                                .height(34.dp)
+                                .alpha(answerPauseAlpha())
+                                .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(colors.subtle)
-                                .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
-                                .clickable(onClick = onReject)
+                                .background(colors.control)
+                                .clickable(enabled = !answersPaused(), onClick = onApprove)
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = KettuStrings.t("Reject"),
+                                // Without the request itself there is nothing to approve here: the session has it.
+                                text = KettuStrings.t(if (approval.approveOptionId != null) "Approve" else "Open session"),
                                 style = KettuType.buttonSmall,
-                                color = colors.ink,
+                                color = Color.White,
                             )
                         }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.control)
-                            .clickable(onClick = onApprove)
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            // Without the request itself there is nothing to approve here: the session has it.
-                            text = KettuStrings.t(if (approval.approveOptionId != null) "Approve" else "Open session"),
-                            style = KettuType.buttonSmall,
-                            color = Color.White,
-                        )
                     }
                 }
             }

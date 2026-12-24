@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -69,6 +71,7 @@ import sh.kettu.android.ui.bots.findBotWorkRequest
 import sh.kettu.android.ui.bots.resolveBotWorkApprovalRoute
 import sh.kettu.android.ui.bots.resolveBotWorkMainAnswerSession
 import sh.kettu.android.ui.common.AnnounceItemByItself
+import sh.kettu.android.ui.common.AnswerRow
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -598,12 +601,10 @@ internal fun OverviewDecisionStage(
                                 .navigationBarsPadding(),
                         ) {
                             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-                            Row(
+                            AnswerRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 KettuButton(
                                     text = KettuStrings.t("Later (overview)"),
@@ -615,7 +616,6 @@ internal fun OverviewDecisionStage(
                                         if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
                                     },
                                 )
-                                Spacer(Modifier.weight(1f))
                                 KettuButton(
                                     text = openSourceLabelAndAction.first,
                                     icon = KettuIcon.External,
@@ -903,6 +903,7 @@ private fun StepIconChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StageItemHeader(
     item: OverviewReviewItem,
@@ -923,36 +924,50 @@ private fun StageItemHeader(
         modifier = Modifier.entersByItself(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // The computer goes on to a row of its own where large text leaves it no room.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ReviewItemLeadMark(item = item, allHostStates = allHostStates)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(tagBg)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            Row(
+                modifier = Modifier.align(Alignment.CenterVertically),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                ReviewItemLeadMark(item = item, allHostStates = allHostStates)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tagBg)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = row.kindLabel,
+                        style = KettuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = tagFg,
+                    )
+                }
                 Text(
-                    text = row.kindLabel,
-                    style = KettuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = tagFg,
+                    text = formatCompactRelativeMs(row.timestampMs, nowMs),
+                    style = KettuType.tag.tabular,
+                    color = colors.ink3,
                 )
             }
-            Text(
-                text = formatCompactRelativeMs(row.timestampMs, nowMs),
-                style = KettuType.tag.tabular,
-                color = colors.ink3,
-            )
-            Spacer(Modifier.weight(1f))
             if (row.showHost) {
                 Row(
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     HostSystemIcon(system = row.hostPlatform, size = 11.dp, tint = colors.faint)
-                    Text(row.hostName, style = KettuType.tag, color = colors.ink3)
+                    Text(
+                        row.hostName,
+                        style = KettuType.tag,
+                        color = colors.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -1205,7 +1220,7 @@ private fun BlockingStageBody(
                         )
                         when (need) {
                             is TaskNeed.Review -> {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AnswerRow {
                                     KettuButton(
                                         text = KettuStrings.t("Approve"),
                                         style = KettuButtonStyle.Primary,
@@ -1227,7 +1242,7 @@ private fun BlockingStageBody(
                                                 onBusyChange(false)
                                             }
                                         },
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.mainAnswer().weight(1f),
                                     )
                                     KettuButton(
                                         text = KettuStrings.t("Open task"),
@@ -1693,11 +1708,7 @@ private fun PermissionStickyDock(
                 onValueChange = onNoteChange,
                 placeholder = KettuStrings.t("Optional note or revision feedback…"),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Later (overview)"),
                     style = KettuButtonStyle.Subtle,
@@ -1731,7 +1742,6 @@ private fun PermissionStickyDock(
                         },
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 KettuButton(
                     text = KettuStrings.t(if (opens) "Open session" else "Allow once"),
                     style = KettuButtonStyle.Primary,
@@ -1782,11 +1792,7 @@ private fun PlanApprovalStickyDock(
                 onValueChange = onNoteChange,
                 placeholder = KettuStrings.t("Optional note or revision feedback…"),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Later (overview)"),
                     style = KettuButtonStyle.Subtle,
@@ -1800,7 +1806,6 @@ private fun PlanApprovalStickyDock(
                     enabled = connected && !busy,
                     onClick = onRequestChanges,
                 )
-                Spacer(Modifier.weight(1f))
                 KettuButton(
                     text = KettuStrings.t("Approve plan"),
                     style = KettuButtonStyle.Primary,
@@ -1835,12 +1840,10 @@ private fun BotWorktreeDeliveryStickyDock(
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-        Row(
+        AnswerRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
             KettuButton(
                 text = KettuStrings.t("Discard worktree"),
@@ -1856,7 +1859,6 @@ private fun BotWorktreeDeliveryStickyDock(
                 enabled = connected && !busy,
                 onClick = { onAction(BotDeliveryAction.PUSH_PR, KettuStrings.t("Push & open PR")) },
             )
-            Spacer(Modifier.weight(1f))
             if (isHeld) {
                 KettuButton(
                     text = KettuStrings.t("Continue merge"),
@@ -1930,11 +1932,7 @@ private fun AgentInboxStickyDock(
                 onValueChange = onDraftTextChange,
                 placeholder = placeholder,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Later (overview)"),
                     style = KettuButtonStyle.Subtle,
@@ -1959,7 +1957,6 @@ private fun AgentInboxStickyDock(
                         onClick = onArchive,
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 KettuButton(
                     text = primaryLabel,
                     style = KettuButtonStyle.Primary,
