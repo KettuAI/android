@@ -256,6 +256,7 @@ fun KettuAppRoot(
         app = app,
         isMainPhase = ui.phase == AppPhase.Main,
         readingRequests = routeReadsRequests,
+        overviewShown = activeRoute is AppRoute.Overview,
     )
 
     // 使用 remember 稳定顶层导航回调，避免每次 AppUiState 刷新都生成新 lambda 引发子树重组

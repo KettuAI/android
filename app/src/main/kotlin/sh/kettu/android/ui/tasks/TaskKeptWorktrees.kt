@@ -32,7 +32,7 @@ import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.kit.model.TaskKeptWorktree
 
 private fun keptWords(count: Int): String =
-    if (count == 1) KettuStrings.t("1 worktree was kept") else KettuStrings.tf("%lld worktrees were kept", count)
+    KettuStrings.tf("%lld worktrees were kept", count)
 
 /**
  * The worktrees of parallel branches an ended task left on disk, a row each: its branch, what

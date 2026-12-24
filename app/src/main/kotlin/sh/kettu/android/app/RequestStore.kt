@@ -345,12 +345,22 @@ internal fun expandWaitingRequestEntries(
 }
 
 /**
+ * Whether [requestId], shown outside the app's own pages, is not among the requests read as
+ * [waiting]. False while none were made out, as then the number of requests decides.
+ */
+internal fun isRequestGone(requestId: String?, waiting: List<ThreadRequest>): Boolean =
+    !requestId.isNullOrBlank() && waiting.isNotEmpty() &&
+        waiting.none { it.answerKey == requestId || it.id == requestId }
+
+/**
  * App-wide store of pending requests across ALL paired computers (regardless of active computer
  * filter), backing the floating [RequestBar], swipeable [RequestSheet], Overview Inbox, and Project
  * page waiting-row previews.
  */
 class RequestStore(
     private val scope: CoroutineScope,
+    /** Once what a session waits for was read, for what is shown outside the app's own pages. */
+    private val onAsksRead: (hostId: String, sessionId: String) -> Unit = { _, _ -> },
 ) {
     data class Snapshot(
         val asksByKey: Map<String, OpenRequests> = emptyMap(),
@@ -420,6 +430,9 @@ class RequestStore(
     val state: StateFlow<Snapshot> = _state.asStateFlow()
 
     private val askReads = WaitingReads()
+
+    /** How many requests each session was last said to wait on, by a `session.summary` event. */
+    private val waitingCounts = ConcurrentHashMap<String, Int>()
     private val taskReads = WaitingReads()
     private val fetchedLastAgentStamp = ConcurrentHashMap<String, Double>()
     private val inFlightLastAgent = ConcurrentHashMap.newKeySet<String>()
@@ -546,34 +559,81 @@ class RequestStore(
     }
 
     /**
-     * Fetches `sessions.requests` for waiting sessions not yet read at their `updatedAt` over the
-     * computer's current connection. Computers that are not online are skipped and keep what they show.
+     * Fetches `sessions.requests` for waiting sessions not yet read at their `updatedAt` and number
+     * of requests over the computer's current connection. Computers that are not online are skipped
+     * and keep what they show.
      */
-    fun refreshSessionAsks(targets: List<Triple<HostModel, String, Double>>) {
-        readWaiting(targets, askReads, hasValue = { it in _state.value.asksByKey }) { host, sessionId, key ->
-            val open = host.client.requests(sessionId)
-            _state.update { cur -> cur.copy(asksByKey = cur.asksByKey + (key to open)) }
+    internal fun refreshSessionAsks(targets: List<AskTarget>) {
+        readWaiting(
+            targets = targets,
+            reads = askReads,
+            hasValue = { it in _state.value.asksByKey },
+            read = { host, sessionId -> host.client.requests(sessionId) },
+            store = { host, sessionId, open ->
+                _state.update { cur -> cur.copy(asksByKey = cur.asksByKey + ("${host.id}/$sessionId" to open)) }
+                onAsksRead(host.id, sessionId)
+            },
+        )
+    }
+
+    /** Reads [targets] again even if nothing says they changed; what is shown stays until then. */
+    internal fun rereadSessionAsks(targets: List<AskTarget>) {
+        targets.forEach { askReads.redo("${it.host.id}/${it.sessionId}") }
+        refreshSessionAsks(targets)
+    }
+
+    /** [rereadSessionAsks] for one session, as after the computer said a request of it is gone. */
+    fun rereadSession(host: HostModel, sessionId: String) {
+        val summary = host.sessionSummary(sessionId)
+        rereadSessionAsks(
+            listOf(AskTarget(host, sessionId, summary?.updatedAt ?: 0.0, summary?.permissionCount ?: 0)),
+        )
+    }
+
+    /**
+     * Follows each `session.summary` event, before events that come together become one state: a
+     * request replaced by another takes the count to none and back, and leaves `updatedAt` alone.
+     */
+    fun onSessionSummary(host: HostModel, summary: SessionSummary) {
+        val key = "${host.id}/${summary.id}"
+        val count = if (summary.archivedAt == null) summary.permissionCount else 0
+        val before = waitingCounts.put(key, count)
+        if (before == count) return
+        // A Bot's main chat can wait on what its own count leaves out.
+        if (count == 0 && summary.origin != SessionOrigin.BOT_MAIN) {
+            askReads.redo(key)
+            _state.update { cur -> if (key in cur.asksByKey) cur.copy(asksByKey = cur.asksByKey - key) else cur }
+            return
         }
+        if (count == 0 && key !in _state.value.asksByKey) return
+        if (before != null) askReads.redo(key)
+        refreshSessionAsks(listOf(AskTarget(host, summary.id, summary.updatedAt, count)))
     }
 
     /** Fetches `tasks.get` for workflow tasks waiting on human review/input, by the rules of [refreshSessionAsks]. */
     fun refreshTaskViews(targets: List<Triple<HostModel, String, Double>>) {
-        readWaiting(targets, taskReads, hasValue = { it in _state.value.taskViewsByKey }) { host, taskId, key ->
-            val view = host.client.task(taskId)
-            _state.update { cur -> cur.copy(taskViewsByKey = cur.taskViewsByKey + (key to view)) }
-        }
+        readWaiting(
+            targets = targets.map { (host, taskId, stamp) -> AskTarget(host, taskId, stamp) },
+            reads = taskReads,
+            hasValue = { it in _state.value.taskViewsByKey },
+            read = { host, taskId -> host.client.task(taskId) },
+            store = { host, taskId, view ->
+                _state.update { cur -> cur.copy(taskViewsByKey = cur.taskViewsByKey + ("${host.id}/$taskId" to view)) }
+            },
+        )
     }
 
-    private fun readWaiting(
-        targets: List<Triple<HostModel, String, Double>>,
+    private fun <T> readWaiting(
+        targets: List<AskTarget>,
         reads: WaitingReads,
         hasValue: (key: String) -> Boolean,
-        read: suspend (host: HostModel, id: String, key: String) -> Unit,
+        read: suspend (host: HostModel, id: String) -> T,
+        store: (host: HostModel, id: String, value: T) -> Unit,
     ) {
-        for ((host, id, stamp) in targets) {
+        for ((host, id, stamp, count) in targets) {
             if (!host.isOnline) continue
             val key = "${host.id}/$id"
-            val mark = WaitingReads.Mark(stamp, host.state.value.connectionEpoch)
+            val mark = WaitingReads.Mark(stamp, host.state.value.connectionEpoch, count)
             if (!reads.begin(key, mark, hasValue(key))) continue
             scope.launch {
                 var next: WaitingReads.Mark? = mark
@@ -581,7 +641,9 @@ class RequestStore(
                     while (next != null) {
                         val current: WaitingReads.Mark = next
                         val ok = try {
-                            read(host, id, key)
+                            val value = read(host, id)
+                            // What came may be from before the change that asked for another read.
+                            if (!reads.isOutdated(key)) store(host, id, value)
                             true
                         } catch (e: CancellationException) {
                             throw e
@@ -664,6 +726,7 @@ class RequestStore(
         routineFollowJobs.remove(hostId)?.cancel()
         val prefix = "$hostId/"
         askReads.forgetIf { it.startsWith(prefix) }
+        waitingCounts.keys.removeAll { it.startsWith(prefix) }
         taskReads.forgetIf { it.startsWith(prefix) }
         fetchedLastAgentStamp.keys.removeAll { it.startsWith(prefix) }
         _state.update { cur ->
@@ -703,19 +766,24 @@ class RequestStore(
         snapshot = snapshot,
     )
 
-    /** Returns every `(host, sessionId, updatedAt)` source whose open requests should be fetched. */
+    /** Returns every session whose open requests should be fetched. */
     internal fun collectAskTargets(
         hosts: List<HostModel>,
         hostStates: Map<String, HostUiState>,
         snapshot: Snapshot = _state.value,
-    ): List<Triple<HostModel, String, Double>> =
+    ): List<AskTarget> =
         collectAllRawItems(hosts, hostStates, snapshot).mapNotNull { item ->
             when (val kind = item.kind) {
-                is NeedItem.Kind.Session -> Triple(item.host, kind.summary.id, kind.summary.updatedAt)
+                is NeedItem.Kind.Session -> AskTarget(
+                    item.host,
+                    kind.summary.id,
+                    kind.summary.updatedAt,
+                    kind.summary.permissionCount,
+                )
                 is NeedItem.Kind.BotMain -> kind.sessionId?.let { sid ->
-                    Triple(item.host, sid, kind.bot.sortTimestamp)
+                    AskTarget(item.host, sid, kind.bot.sortTimestamp, kind.bot.needsYouCount)
                 }
-                is NeedItem.Kind.Run -> Triple(
+                is NeedItem.Kind.Run -> AskTarget(
                     item.host,
                     kind.sessionId,
                     kind.run.startedAt?.let { it + kind.run.workingMs } ?: kind.run.startedAt ?: 0.0,
@@ -884,6 +952,15 @@ class RequestStore(
     }
 }
 
+/** A session to read the requests of, as it was when that was asked for. */
+internal data class AskTarget(
+    val host: HostModel,
+    val sessionId: String,
+    val updatedAt: Double,
+    /** How many requests it says it waits on. */
+    val waiting: Int = 0,
+)
+
 /**
  * Which waiting items were read, so each is read once per change and once per connection.
  *
@@ -892,11 +969,17 @@ class RequestStore(
  * swallow the one the new connection asked for.
  */
 internal class WaitingReads {
-    /** What a read answers for: the item's `updatedAt` and the connection it went over. */
-    data class Mark(val stamp: Double, val connectionEpoch: Long)
+    /**
+     * What a read answers for: the item's `updatedAt`, the connection it went over, and how many
+     * requests waited, which can change while `updatedAt` does not.
+     */
+    data class Mark(val stamp: Double, val connectionEpoch: Long, val waiting: Int = 0)
 
     private val done = HashMap<String, Mark>()
     private val running = HashMap<String, Mark>()
+
+    /** Being read, but from before something that asks for another read. */
+    private val outdated = HashSet<String>()
 
     /** True when the caller has to read [key] now; false when it was read or is being read. */
     @Synchronized
@@ -913,6 +996,7 @@ internal class WaitingReads {
     /** Ends a read of [mark]. Returns what was asked for meanwhile and must be read next, if anything. */
     @Synchronized
     fun finish(key: String, mark: Mark, ok: Boolean): Mark? {
+        if (outdated.remove(key)) return running[key]
         if (ok) done[key] = mark
         val wanted = running[key]?.takeIf { it != mark }
         if (wanted == null) running.remove(key)
@@ -922,7 +1006,18 @@ internal class WaitingReads {
     @Synchronized
     fun abandon(key: String) {
         running.remove(key)
+        outdated.remove(key)
     }
+
+    /** Has the next [begin] read [key] whatever its mark, and a read on its way go again. */
+    @Synchronized
+    fun redo(key: String) {
+        done.remove(key)
+        if (key in running) outdated.add(key)
+    }
+
+    @Synchronized
+    fun isOutdated(key: String): Boolean = key in outdated
 
     @Synchronized
     fun forget(key: String) {

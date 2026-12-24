@@ -125,8 +125,23 @@ class AnswerPauseTest {
         assertFalse(pause.active)
         show(a, a, b)
         assertFalse(pause.active)
+        pause.show(null, listOf(a.answerKey, b.answerKey))
+        show(b, a, b)
+        assertFalse(pause.active)
+    }
+
+    @Test
+    fun `one that comes after the last was handled elsewhere came by itself, unless it was answered here`() {
+        show(a, a)
         pause.show(null, emptyList())
+        assertFalse(pause.active)
         show(b, b)
+        assertTrue(pause.active)
+        time += ANSWER_PAUSE_MS
+
+        tap(b)
+        pause.show(null, emptyList())
+        show(c, c)
         assertFalse(pause.active)
     }
 
@@ -169,5 +184,96 @@ class AnswerPauseTest {
         time += ANSWER_PAUSE_MS
         tap(c)
         assertEquals(2, sent)
+    }
+
+    private fun comesUp(request: ThreadRequest, keyboardUp: Boolean = false) = pause.show(
+        AnswerableItem(request.answerKey) { answerer.answeredHere("s", request) },
+        listOf(request.answerKey),
+        keyboardUp,
+    )
+
+    @Test
+    fun `a request that comes up over the composer takes no tap for a moment`() {
+        pause.composer(emptyList(), draft = "")
+        val meantForTheComposer = pause.press()
+        comesUp(a)
+        lift(meantForTheComposer, a)
+        time += ANSWER_PAUSE_MS - 1
+        tap(a)
+        assertEquals(0, sent)
+        time += 1
+        tap(a)
+        assertEquals(1, sent)
+    }
+
+    @Test
+    fun `the pause of a request that comes up while writing counts from when the keyboard has gone`() {
+        pause.composer(emptyList(), draft = "Hel")
+        comesUp(a, keyboardUp = true)
+        pause.settle(moving = true, place = 900)
+        time += ANSWER_PAUSE_WHILE_WRITING_MS + 200
+        pause.settle(moving = true, place = 400)
+        tap(a)
+        pause.settle(moving = false, place = 0)
+        time += ANSWER_PAUSE_WHILE_WRITING_MS - 1
+        tap(a)
+        assertEquals(0, sent)
+        time += 1
+        tap(a)
+        assertEquals(1, sent)
+    }
+
+    @Test
+    fun `a keyboard that stays does not hold answers back for ever`() {
+        pause.composer(emptyList(), draft = "")
+        comesUp(a, keyboardUp = true)
+        repeat(100) {
+            pause.settle(moving = true, place = 900)
+            time += 100
+        }
+        assertFalse(pause.active)
+    }
+
+    @Test
+    fun `typing on an outside keyboard counts as writing for a while`() {
+        pause.composer(emptyList(), draft = "")
+        pause.composer(emptyList(), draft = "H")
+        comesUp(a)
+        assertEquals(ANSWER_PAUSE_WHILE_WRITING_MS, pause.remainingMs)
+        pause.composer(emptyList(), draft = "H")
+        time += 10_000
+        comesUp(b)
+        assertEquals(ANSWER_PAUSE_MS, pause.remainingMs)
+    }
+
+    @Test
+    fun `a session that already waits and the way back from replying hold nothing up`() {
+        pause.composer(emptyList(), draft = "", opening = true)
+        comesUp(a)
+        assertFalse(pause.active)
+        pause.composer(listOf(a.answerKey), draft = "Hello", opening = true)
+        comesUp(a, keyboardUp = true)
+        assertFalse(pause.active)
+        tap(a)
+        assertEquals(1, sent)
+        pause.composer(emptyList(), draft = "", opening = true)
+        comesUp(b)
+        assertTrue(pause.active)
+    }
+
+    @Test
+    fun `a key that went down before the answers or during the pause presses nothing`() {
+        pause.composer(emptyList(), draft = "")
+        comesUp(a)
+        assertTrue(pause.dropsKey(down = false, repeated = false))
+        assertTrue(pause.dropsKey(down = true, repeated = false))
+        time += ANSWER_PAUSE_MS
+        assertTrue(pause.dropsKey(down = true, repeated = true))
+        assertTrue(pause.dropsKey(down = false, repeated = false))
+        assertTrue(pause.dropsKey(down = true, repeated = true))
+        assertTrue(pause.dropsKey(down = false, repeated = false))
+
+        assertFalse(pause.dropsKey(down = true, repeated = false))
+        assertFalse(pause.dropsKey(down = false, repeated = false))
     }
 }

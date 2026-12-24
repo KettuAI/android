@@ -143,11 +143,7 @@ internal fun NewSessionComputerSheet(
         ) {
             SheetHeaderRow(
                 title = KettuStrings.t("Computer"),
-                note = if (pairedHosts.size == 1) {
-                    KettuStrings.t("1 computer")
-                } else {
-                    KettuStrings.tf("%lld computers", pairedHosts.size)
-                },
+                note = KettuStrings.tf("%lld computers", pairedHosts.size),
                 onClose = onDismiss,
             )
 
@@ -612,11 +608,7 @@ internal fun NewSessionAgentSheet(
         ) {
             SheetHeaderRow(
                 title = KettuStrings.t("Agent"),
-                note = if (allListed.size == 1) {
-                    KettuStrings.tf("1 agent on %@", hostState.name)
-                } else {
-                    KettuStrings.tf("%lld agents on %@", allListed.size, hostState.name)
-                },
+                note = KettuStrings.tf("%lld agents on %@", allListed.size, hostState.name),
                 onClose = onDismiss,
             )
 

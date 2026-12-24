@@ -57,6 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
+import sh.kettu.android.app.CountForms
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
@@ -2804,10 +2805,8 @@ internal fun MarketMcpInstallFlowSheet(
                                 text = if (remainingMin > 0) {
                                     if (KettuStrings.isChinese()) {
                                         "验证码将在 $remainingMin 分钟后过期"
-                                    } else if (remainingMin == 1) {
-                                        "Code expires in 1 minute"
                                     } else {
-                                        "Code expires in $remainingMin minutes"
+                                        CountForms.english("Code expires in %lld {minute|minutes}", remainingMin)
                                     }
                                 } else {
                                     KettuStrings.t("Code expired")
