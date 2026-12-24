@@ -331,6 +331,10 @@ internal fun KettuAppIcon.localizedLabel(): String = if (KettuStrings.isChinese(
         KettuAppIcon.OrigamiSage -> "折纸松青"
         KettuAppIcon.OrigamiIndigo -> "折纸靛蓝"
         KettuAppIcon.OrigamiRose -> "折纸玫红"
+        KettuAppIcon.CurledWarm -> "卷尾暖橙"
+        KettuAppIcon.CurledNight -> "卷尾夜橙"
+        KettuAppIcon.CurledSnow -> "卷尾白狐"
+        KettuAppIcon.CurledInk -> "卷尾墨狐"
     }
 } else {
     label
@@ -4715,19 +4719,19 @@ private fun TextSizePreviewBubble(step: TextSizeStep) {
 }
 
 // ============================================================================
-// Sub-screen 5: AppIcon (Classic & Origami brand icon grids — all 15 icons)
+// Sub-screen 5: AppIcon (Classic, Origami & Curled Fox icon grids)
 // ============================================================================
 
-/** Exported metadata descriptor for all 15 selectable Classic + Origami launcher icons. */
+/** Exported metadata descriptor for every selectable launcher icon. */
 data class AppIconCatalogEntry(
     val icon: KettuAppIcon,
     val group: Group,
     val aliasClassName: String,
 ) {
-    enum class Group { Classic, Origami }
+    enum class Group { Classic, Origami, Curled }
 }
 
-/** Exported catalog exposing all 15 app icons (6 Classic + 9 Origami) matching hi-fi & iOS PR #222. */
+/** Exported catalog exposing every app icon by its set. */
 object KettuAppIconCatalog {
     val classic: List<AppIconCatalogEntry> = KettuAppIcon.classicEntries.map {
         AppIconCatalogEntry(icon = it, group = AppIconCatalogEntry.Group.Classic, aliasClassName = it.aliasName)
@@ -4735,7 +4739,10 @@ object KettuAppIconCatalog {
     val origami: List<AppIconCatalogEntry> = KettuAppIcon.origamiEntries.map {
         AppIconCatalogEntry(icon = it, group = AppIconCatalogEntry.Group.Origami, aliasClassName = it.aliasName)
     }
-    val all: List<AppIconCatalogEntry> = classic + origami
+    val curled: List<AppIconCatalogEntry> = KettuAppIcon.curledEntries.map {
+        AppIconCatalogEntry(icon = it, group = AppIconCatalogEntry.Group.Curled, aliasClassName = it.aliasName)
+    }
+    val all: List<AppIconCatalogEntry> = classic + origami + curled
 }
 
 @Composable
@@ -4766,6 +4773,18 @@ private fun AppIconSettingsSubScreen(
             item(key = "icon_grid_origami") {
                 SettingsGroupSection(
                     header = if (KettuStrings.isChinese()) "折纸" else "Origami",
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 18.dp),
+                ) {
+                    AppIconGrid(
+                        icons = KettuAppIcon.origamiEntries,
+                        selectedIcon = ui.appIcon,
+                        onSelect = { app.setAppIcon(it) },
+                    )
+                }
+            }
+            item(key = "icon_grid_curled") {
+                SettingsGroupSection(
+                    header = if (KettuStrings.isChinese()) "卷尾狐" else "Curled Fox",
                     footer = if (KettuStrings.isChinese()) {
                         "选中后会立即切换主屏幕与应用切换器中的 Kettu 图标。部分启动器可能需要几秒刷新桌面缓存。"
                     } else {
@@ -4774,9 +4793,10 @@ private fun AppIconSettingsSubScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 18.dp),
                 ) {
                     AppIconGrid(
-                        icons = KettuAppIcon.origamiEntries,
+                        icons = KettuAppIcon.curledEntries,
                         selectedIcon = ui.appIcon,
                         onSelect = { app.setAppIcon(it) },
+                        columns = 2,
                     )
                 }
             }
@@ -4788,8 +4808,9 @@ private fun AppIconGrid(
     icons: List<KettuAppIcon>,
     selectedIcon: KettuAppIcon,
     onSelect: (KettuAppIcon) -> Unit,
+    columns: Int = 3,
 ) {
-    val rows = icons.chunked(3)
+    val rows = icons.chunked(columns)
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         rows.forEach { rowIcons ->
             Row(
@@ -4807,7 +4828,7 @@ private fun AppIconGrid(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                repeat(3 - rowIcons.size) {
+                repeat(columns - rowIcons.size) {
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }

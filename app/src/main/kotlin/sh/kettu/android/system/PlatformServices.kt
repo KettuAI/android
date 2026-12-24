@@ -271,12 +271,13 @@ object BiometricHelper {
     }
 }
 
-/** Selectable launcher app icon variants across the Classic and Origami sets. */
+/** Selectable launcher app icon variants across the Classic, Origami and Curled Fox sets. */
 enum class KettuAppIcon(
     val key: String,
     val label: String,
     val aliasName: String,
     val isOrigami: Boolean = false,
+    val isCurled: Boolean = false,
 ) {
     Default("kettu", "Kettu", "sh.kettu.android.launcher.DefaultIcon"),
     Ink("ink", "Ink", "sh.kettu.android.launcher.InkIcon"),
@@ -292,11 +293,16 @@ enum class KettuAppIcon(
     OrigamiNight("origami-night", "Origami Night", "sh.kettu.android.launcher.OrigamiNightIcon", true),
     OrigamiSage("origami-sage", "Origami Sage", "sh.kettu.android.launcher.OrigamiSageIcon", true),
     OrigamiIndigo("origami-indigo", "Origami Indigo", "sh.kettu.android.launcher.OrigamiIndigoIcon", true),
-    OrigamiRose("origami-rose", "Origami Rose", "sh.kettu.android.launcher.OrigamiRoseIcon", true);
+    OrigamiRose("origami-rose", "Origami Rose", "sh.kettu.android.launcher.OrigamiRoseIcon", true),
+    CurledWarm("curled-warm", "Curled Warm", "sh.kettu.android.launcher.CurledWarmIcon", isCurled = true),
+    CurledNight("curled-night", "Curled Night", "sh.kettu.android.launcher.CurledNightIcon", isCurled = true),
+    CurledSnow("curled-snow", "Curled Snow", "sh.kettu.android.launcher.CurledSnowIcon", isCurled = true),
+    CurledInk("curled-ink", "Curled Ink", "sh.kettu.android.launcher.CurledInkIcon", isCurled = true);
 
     companion object {
-        val classicEntries: List<KettuAppIcon> = entries.filterNot { it.isOrigami }
+        val classicEntries: List<KettuAppIcon> = entries.filterNot { it.isOrigami || it.isCurled }
         val origamiEntries: List<KettuAppIcon> = entries.filter { it.isOrigami }
+        val curledEntries: List<KettuAppIcon> = entries.filter { it.isCurled }
 
         fun fromKey(key: String?): KettuAppIcon = entries.firstOrNull { it.key == key } ?: Default
     }
@@ -348,6 +354,10 @@ internal fun KettuAppIcon.splashThemeRes(): Int = when (this) {
     KettuAppIcon.OrigamiSage -> R.style.Theme_Kettu_Splash_OrigamiSage
     KettuAppIcon.OrigamiIndigo -> R.style.Theme_Kettu_Splash_OrigamiIndigo
     KettuAppIcon.OrigamiRose -> R.style.Theme_Kettu_Splash_OrigamiRose
+    KettuAppIcon.CurledWarm -> R.style.Theme_Kettu_Splash_CurledWarm
+    KettuAppIcon.CurledNight -> R.style.Theme_Kettu_Splash_CurledNight
+    KettuAppIcon.CurledSnow -> R.style.Theme_Kettu_Splash_CurledSnow
+    KettuAppIcon.CurledInk -> R.style.Theme_Kettu_Splash_CurledInk
 }
 
 /**
