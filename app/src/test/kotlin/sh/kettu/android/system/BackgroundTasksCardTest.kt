@@ -8,7 +8,10 @@ import org.junit.jupiter.api.Test
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWork
+import sh.kettu.kit.model.StillRunning
+import sh.kettu.kit.push.HostAttention
 
 class BackgroundTasksCardTest {
     private val reducer = LiveUpdateReducer()
@@ -156,5 +159,25 @@ class BackgroundTasksCardTest {
         assertEquals("Built it.", BackgroundWords.notification(0, "Built it."))
         assertEquals("${BackgroundWords.replied(2)} · Built it.", BackgroundWords.notification(2, "Built it."))
         assertEquals(BackgroundWords.replied(1), BackgroundWords.notification(1, ""))
+    }
+
+    /** As sent over a live connection, where computers leave the number out. */
+    @Test
+    fun `a finished turn told without its tasks takes them from the session`() {
+        val told = HostAttention(HostAttention.Kind.TURN_ENDED, sessionId = "s", title = "Build", body = "Built it.")
+        val session = SessionSummary(
+            id = "s",
+            agentId = "claude-code",
+            projectPath = "/work",
+            title = "Build",
+            status = SessionStatus.READY,
+            attention = SessionAttention.UNREAD,
+            stillRunning = StillRunning(commands = 2),
+        )
+        assertEquals(2, BackgroundWords.left(told, session))
+        assertEquals(1, BackgroundWords.left(told.copy(backgroundTasks = 1), session))
+        assertEquals(0, BackgroundWords.left(told, session.copy(stillRunning = StillRunning(scheduled = 1))))
+        assertEquals(0, BackgroundWords.left(told, null))
+        assertEquals(0, BackgroundWords.left(told.copy(kind = HostAttention.Kind.ERROR), session))
     }
 }

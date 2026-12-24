@@ -41,6 +41,7 @@ import sh.kettu.android.system.AppIconSwitcher
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.BackgroundTaskHold
+import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.system.CachedPendingApproval
 import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KeepAlivePolicy
@@ -708,7 +709,7 @@ class AppModel(val context: Context) {
                     details = choices.details,
                     agentName = agentName,
                     soundScenario = soundScenario,
-                    backgroundTasks = attention.backgroundTasks,
+                    backgroundTasks = BackgroundWords.left(attention, summary),
                 )
             }
             if (summary != null) notifications.sessionChanged(host.id, summary)

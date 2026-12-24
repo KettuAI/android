@@ -4,6 +4,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.work
+import sh.kettu.kit.push.HostAttention
 
 /** What stands where "Done" would while tasks that a reply left still run, as on the other apps. */
 internal object BackgroundWords {
@@ -28,6 +29,16 @@ internal object BackgroundWords {
     /** The line of a session that waits on background tasks; null for any other. */
     fun of(session: SessionSummary): String? =
         (session.work as? SessionWork.Background)?.let { replied(it.tasks) }
+
+    /**
+     * How many background tasks a finished turn left. Computers leave the number out of what they send
+     * over a live connection, so the session's own summary fills it in.
+     */
+    fun left(attention: HostAttention, session: SessionSummary?): Int = when {
+        attention.kind != HostAttention.Kind.TURN_ENDED -> 0
+        attention.backgroundTasks > 0 -> attention.backgroundTasks
+        else -> (session?.work as? SessionWork.Background)?.tasks ?: 0
+    }
 
     /** A finished turn's notification, which first says that background tasks go on. */
     fun notification(tasks: Int, body: String): String = when {
