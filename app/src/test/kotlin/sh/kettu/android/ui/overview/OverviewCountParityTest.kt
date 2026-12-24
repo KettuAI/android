@@ -158,10 +158,9 @@ class OverviewCountParityTest {
         assertTrue(node.waitsOnBackground)
         assertEquals(0, state.runningCount)
         assertEquals(OverviewBucket.Background, classifyOverviewBucket(node, null, BASE_NOW_MS))
-        assertEquals(
-            listOf(OverviewLiveJobState.Background),
-            buildOverviewLiveJobs(listOf(host to state), emptyMap()).map { it.state },
-        )
+        val jobs = buildOverviewLiveJobs(listOf(host to state), emptyMap())
+        assertEquals(listOf(OverviewLiveJobState.Background), jobs.map { it.state })
+        assertEquals(0, runningLiveJobs(jobs).size)
 
         val done = HomeNode(host = host, hostState = state, session = replied.copy(stillRunning = StillRunning()))
         assertFalse(done.waitsOnBackground)

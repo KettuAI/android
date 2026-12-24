@@ -769,6 +769,10 @@ internal data class OverviewLiveJob(
     val taskBranch: String? = null,
 )
 
+/** The jobs at work now, without the ones that wait for an answer, wait on background tasks or are paused. */
+internal fun runningLiveJobs(jobs: List<OverviewLiveJob>): List<OverviewLiveJob> =
+    jobs.filter { it.state == OverviewLiveJobState.Running }
+
 /** Projects all currently running / waiting / paused jobs across scoped hosts for Panorama & queue footer. */
 internal fun buildOverviewLiveJobs(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
