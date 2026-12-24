@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.failureWords
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -67,21 +69,25 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
-import sh.kettu.kit.client.applyProviderModelSync
-import sh.kettu.kit.client.clearProviderApiKey
+import sh.kettu.kit.client.ProviderSaveOutcome
+import sh.kettu.kit.client.ProviderSaveProblem
+import sh.kettu.kit.client.ProviderSaves
+import sh.kettu.kit.client.addModelEdit
+import sh.kettu.kit.client.addressEdit
 import sh.kettu.kit.client.createProvider
 import sh.kettu.kit.client.discoverConfigProviders
-import sh.kettu.kit.client.getProvider
 import sh.kettu.kit.client.importConfigProvider
 import sh.kettu.kit.client.listAllAgentProviders
 import sh.kettu.kit.client.listProviders
+import sh.kettu.kit.client.modelContextEdit
+import sh.kettu.kit.client.modelEnabledEdit
 import sh.kettu.kit.client.providerPresets
+import sh.kettu.kit.client.providerSettingEdit
+import sh.kettu.kit.client.rebasedAddress
 import sh.kettu.kit.client.refreshProviderBalance
-import sh.kettu.kit.client.removeProvider
-import sh.kettu.kit.client.setProviderApiKey
+import sh.kettu.kit.client.removeModelEdit
 import sh.kettu.kit.client.syncProviderModels
 import sh.kettu.kit.client.testProvider
-import sh.kettu.kit.client.updateProvider
 import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.DiscoveredConfigProvider
@@ -159,7 +165,7 @@ fun ModelProvidersScreen(
                 presets = runCatching { host.client.providerPresets(refresh = false) }.getOrNull()
             }
         }.onFailure { err ->
-            error = err.message ?: KettuStrings.t("Model providers are not supported by this computer.")
+            error = failureWords(err, host.state.value.name)
         }
         loading = false
     }
@@ -310,7 +316,7 @@ fun ModelProvidersScreen(
                                                         app.showToast(KettuStrings.tf("Imported %@", res.provider.name))
                                                         reload()
                                                     }.onFailure { err ->
-                                                        error = err.message
+                                                        error = failureWords(err, host.state.value.name)
                                                     }
                                                     importingId = null
                                                 }
@@ -506,6 +512,24 @@ private fun ProviderListRow(
     }
 }
 
+/** Why a change to a provider was not saved, in words; null when it was. */
+private fun providerSaveFailure(outcome: ProviderSaveOutcome, model: String, provider: String, computer: String): String? {
+    val reason = outcome.error?.let { failureWords(it, computer) }.orEmpty()
+    return when (outcome.problem) {
+        null -> null
+        ProviderSaveProblem.UNREAD -> KettuStrings.tf(
+            "Nothing was saved, because the provider couldn't be read from the computer: %@",
+            reason,
+        )
+        ProviderSaveProblem.FAILED -> KettuStrings.tf("Couldn't save the change: %@", reason)
+        ProviderSaveProblem.MODEL_GONE ->
+            KettuStrings.tf("Nothing was saved. %@ is no longer on this provider.", model)
+        ProviderSaveProblem.MODEL_EXISTS -> KettuStrings.tf("Nothing was added. %@ is already on this provider.", model)
+        ProviderSaveProblem.PROVIDER_GONE ->
+            KettuStrings.tf("Nothing was saved. %@ is no longer on this computer.", provider)
+    }
+}
+
 /**
  * Detail & configuration screen for a single model provider, with the agents it is on for.
  */
@@ -528,7 +552,11 @@ fun ModelProviderDetailScreen(
     var provider by remember(providerId) { mutableStateOf(initialProvider) }
     var bindingsMap by remember(providerId) { mutableStateOf(agentConfigs) }
     var loading by remember(providerId) { mutableStateOf(initialProvider == null) }
-    var busy by remember(providerId) { mutableStateOf(false) }
+    var saves by remember(providerId) { mutableIntStateOf(0) }
+    val busy = saves > 0
+    var saveFailure by remember(providerId) { mutableStateOf<String?>(null) }
+    // Switches turned here that the computer has not answered yet.
+    var switched by remember(providerId) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var testing by remember(providerId) { mutableStateOf(false) }
     var refreshingBalance by remember(providerId) { mutableStateOf(false) }
     var syncingModels by remember(providerId) { mutableStateOf(false) }
@@ -555,27 +583,57 @@ fun ModelProviderDetailScreen(
     var chatDraft by remember(providerId) { mutableStateOf(initialProvider?.endpoints?.chat.orEmpty()) }
     var responsesDraft by remember(providerId) { mutableStateOf(initialProvider?.endpoints?.responses.orEmpty()) }
 
-    fun syncDrafts(p: HostModelProvider) {
-        anthropicDraft = p.endpoints.anthropic.orEmpty()
-        chatDraft = p.endpoints.chat.orEmpty()
-        responsesDraft = p.endpoints.responses.orEmpty()
+    /** Shows what the computer has now. An address being typed stays, unless it is what [saved] was sent for. */
+    fun show(next: HostModelProvider?, saved: ProviderEndpoints? = null) {
+        val shown = saved ?: provider?.endpoints
+        provider = next
+        if (next == null) return
+        anthropicDraft = rebasedAddress(anthropicDraft, shown?.anthropic, next.endpoints.anthropic)
+        chatDraft = rebasedAddress(chatDraft, shown?.chat, next.endpoints.chat)
+        responsesDraft = rebasedAddress(responsesDraft, shown?.responses, next.endpoints.responses)
     }
 
     suspend fun reload() {
         loading = provider == null
-        error = null
-        runCatching {
-            val fresh = host.client.getProvider(providerId)
-            provider = fresh
-            if (fresh != null) syncDrafts(fresh)
+        try {
+            show(host.providerSaves.read(providerId))
             bindingsMap = runCatching { host.client.listAllAgentProviders() }.getOrDefault(bindingsMap)
-        }.onFailure { err ->
-            error = err.message
+            error = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = failureWords(e, host.state.value.name)
         }
         loading = false
     }
 
-    LaunchedEffect(host.id, providerId) { reload() }
+    /** Makes one change and shows how it went; [model] is the model it is about. */
+    fun save(
+        done: String? = null,
+        model: String = "",
+        addresses: ProviderEndpoints? = null,
+        after: () -> Unit = {},
+        change: suspend ProviderSaves.() -> ProviderSaveOutcome,
+    ) {
+        val name = provider?.name ?: providerId
+        saves += 1
+        saveFailure = null
+        scope.launch {
+            try {
+                val outcome = host.providerSaves.change()
+                val gone = outcome.problem == ProviderSaveProblem.PROVIDER_GONE
+                if (gone) show(null) else outcome.provider?.let { show(it, addresses.takeIf { outcome.problem == null }) }
+                saveFailure = providerSaveFailure(outcome, model = model, provider = name, computer = host.state.value.name)
+                if (outcome.problem == null && done != null) app.showToast(done)
+            } finally {
+                saves -= 1
+                after()
+            }
+        }
+    }
+
+    // The host's list is read again whenever the computer says its providers changed.
+    LaunchedEffect(host.id, providerId, hostUi.providers, hostUi.agentProviders, hostUi.connectionEpoch) { reload() }
 
     Column(
         modifier = Modifier
@@ -600,6 +658,16 @@ fun ModelProviderDetailScreen(
                 )
             },
         )
+
+        // Above the list, so that it is seen wherever the list is scrolled to.
+        saveFailure?.let {
+            HostBanner(
+                text = it,
+                tone = "danger",
+                onDismiss = { saveFailure = null },
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+            )
+        }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -675,7 +743,7 @@ fun ModelProviderDetailScreen(
                                             testResult = res
                                             reload()
                                         }.onFailure { err ->
-                                            error = err.message
+                                            error = failureWords(err, host.state.value.name)
                                         }
                                         testing = false
                                     }
@@ -759,13 +827,7 @@ fun ModelProviderDetailScreen(
                             selected = p.authKind,
                             onSelect = { nextAuth ->
                                 if (nextAuth != p.authKind) {
-                                    busy = true
-                                    scope.launch {
-                                        runCatching {
-                                            provider = host.client.updateProvider(p.id, ProviderUpdatePatch(authKind = nextAuth))
-                                        }.onFailure { error = it.message }
-                                        busy = false
-                                    }
+                                    save { save(p.id, providerSettingEdit(ProviderUpdatePatch(authKind = nextAuth))) }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -807,7 +869,7 @@ fun ModelProviderDetailScreen(
                                                 runCatching {
                                                     val updatedBal = host.client.refreshProviderBalance(p.id)
                                                     provider = provider?.copy(balance = updatedBal)
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = failureWords(it, host.state.value.name) }
                                                 refreshingBalance = false
                                             }
                                         },
@@ -855,20 +917,13 @@ fun ModelProviderDetailScreen(
                                 compact = true,
                                 enabled = dirty && !busy,
                                 onClick = {
-                                    busy = true
-                                    scope.launch {
-                                        runCatching {
-                                            val next = ProviderEndpoints(
-                                                anthropic = anthropicDraft.trim().ifEmpty { null },
-                                                chat = chatDraft.trim().ifEmpty { null },
-                                                responses = responsesDraft.trim().ifEmpty { null },
-                                            )
-                                            val updated = host.client.updateProvider(p.id, ProviderUpdatePatch(endpoints = next))
-                                            provider = updated
-                                            syncDrafts(updated)
-                                            app.showToast(KettuStrings.t("Endpoints saved"))
-                                        }.onFailure { error = it.message }
-                                        busy = false
+                                    val typed = ProviderEndpoints(
+                                        anthropic = anthropicDraft,
+                                        chat = chatDraft,
+                                        responses = responsesDraft,
+                                    )
+                                    save(done = KettuStrings.t("Endpoints saved"), addresses = typed) {
+                                        save(p.id, addressEdit(typed = typed, shown = p.endpoints))
                                     }
                                 },
                             )
@@ -881,16 +936,7 @@ fun ModelProviderDetailScreen(
                                     checked = p.followPresetUpdates,
                                     enabled = !busy,
                                     onCheckedChange = { on ->
-                                        busy = true
-                                        scope.launch {
-                                            runCatching {
-                                                provider = host.client.updateProvider(
-                                                    p.id,
-                                                    ProviderUpdatePatch(followPresetUpdates = on),
-                                                )
-                                            }.onFailure { error = it.message }
-                                            busy = false
-                                        }
+                                        save { save(p.id, providerSettingEdit(ProviderUpdatePatch(followPresetUpdates = on))) }
                                     },
                                 )
                             }
@@ -946,7 +992,7 @@ fun ModelProviderDetailScreen(
                                         scope.launch {
                                             runCatching {
                                                 syncPreview = host.client.syncProviderModels(p.id)
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { error = failureWords(it, host.state.value.name) }
                                             syncingModels = false
                                         }
                                     },
@@ -1024,19 +1070,13 @@ fun ModelProviderDetailScreen(
                                         }
                                     }
                                     KettuSwitch(
-                                        checked = model.enabled,
-                                        enabled = !busy,
+                                        checked = switched[model.id] ?: model.enabled,
                                         onCheckedChange = { on ->
-                                            val updatedModels = p.models.map { m ->
-                                                if (m.id == model.id) m.copy(enabled = on, userModified = true) else m
-                                            }
-                                            busy = true
-                                            scope.launch {
-                                                runCatching {
-                                                    provider = host.client.updateProvider(p.id, ProviderUpdatePatch(models = updatedModels))
-                                                }.onFailure { error = it.message }
-                                                busy = false
-                                            }
+                                            switched = switched + (model.id to on)
+                                            save(
+                                                model = model.displayName,
+                                                after = { if (switched[model.id] == on) switched = switched - model.id },
+                                            ) { save(p.id, modelEnabledEdit(model.id, on)) }
                                         },
                                     )
                                 }
@@ -1081,13 +1121,8 @@ fun ModelProviderDetailScreen(
                     onClick = {
                         val next = renameDraft.trim()
                         showRenameDialog = false
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                provider = host.client.updateProvider(providerId, ProviderUpdatePatch(name = next))
-                                app.showToast(KettuStrings.t("Renamed"))
-                            }.onFailure { error = it.message }
-                            busy = false
+                        save(done = KettuStrings.t("Renamed")) {
+                            save(providerId, providerSettingEdit(ProviderUpdatePatch(name = next)))
                         }
                     },
                 ) { Text(KettuStrings.t("Save"), color = colors.control) }
@@ -1139,14 +1174,7 @@ fun ModelProviderDetailScreen(
                         onClick = {
                             val trimmed = keyDraft.trim()
                             showKeySheet = false
-                            busy = true
-                            scope.launch {
-                                runCatching {
-                                    provider = host.client.setProviderApiKey(providerId, trimmed)
-                                    app.showToast(KettuStrings.t("API key saved"))
-                                }.onFailure { error = it.message }
-                                busy = false
-                            }
+                            save(done = KettuStrings.t("API key saved")) { saveKey(providerId, trimmed) }
                         },
                     )
                 }
@@ -1181,15 +1209,8 @@ fun ModelProviderDetailScreen(
                     onClick = {
                         val toAdd = diff.added.map { it.toSyncedModel(enabled = true) }
                         syncPreview = null
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                provider = host.client.applyProviderModelSync(
-                                    ProviderSyncApplyInput(providerId = providerId, add = toAdd),
-                                )
-                                app.showToast(KettuStrings.t("Models updated"))
-                            }.onFailure { error = it.message }
-                            busy = false
+                        save(done = KettuStrings.t("Models updated")) {
+                            applySync(ProviderSyncApplyInput(providerId = providerId, add = toAdd))
                         }
                     },
                 ) { Text(KettuStrings.t("Add new"), color = colors.control) }
@@ -1202,7 +1223,6 @@ fun ModelProviderDetailScreen(
 
     // Add custom model dialog
     if (showAddModelDialog && provider != null) {
-        val current = provider!!
         AlertDialog(
             onDismissRequest = { showAddModelDialog = false },
             containerColor = colors.card,
@@ -1241,16 +1261,8 @@ fun ModelProviderDetailScreen(
                             source = ProviderModelSource.CUSTOM,
                             userModified = true,
                         )
-                        val nextModels = current.models.filterNot { it.id == id } + added
                         showAddModelDialog = false
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                provider = host.client.updateProvider(current.id, ProviderUpdatePatch(models = nextModels))
-                                app.showToast(KettuStrings.t("Model added"))
-                            }.onFailure { error = it.message }
-                            busy = false
-                        }
+                        save(done = KettuStrings.t("Model added"), model = id) { save(providerId, addModelEdit(added)) }
                     },
                 ) { Text(KettuStrings.t("Add"), color = colors.control) }
             },
@@ -1261,8 +1273,9 @@ fun ModelProviderDetailScreen(
     }
 
     // Model context window editor sheet
-    editingModelContext?.let { targetModel ->
+    editingModelContext?.let { opened ->
         val current = provider
+        val targetModel = current?.models?.firstOrNull { it.id == opened.id } ?: opened
         if (current != null) {
             ModalBottomSheet(
                 onDismissRequest = { editingModelContext = null },
@@ -1294,16 +1307,9 @@ fun ModelProviderDetailScreen(
                                     .background(if (selected) colors.primaryBg else colors.subtle)
                                     .border(0.5.dp, if (selected) colors.control else colors.line, RoundedCornerShape(9.dp))
                                     .clickable {
-                                        val nextModels = current.models.map { m ->
-                                            if (m.id == targetModel.id) m.copy(contextWindow = preset, userModified = true) else m
-                                        }
                                         editingModelContext = null
-                                        busy = true
-                                        scope.launch {
-                                            runCatching {
-                                                provider = host.client.updateProvider(current.id, ProviderUpdatePatch(models = nextModels))
-                                            }.onFailure { error = it.message }
-                                            busy = false
+                                        save(model = targetModel.displayName) {
+                                            save(providerId, modelContextEdit(targetModel.id, preset))
                                         }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -1322,15 +1328,8 @@ fun ModelProviderDetailScreen(
                             style = KettuButtonStyle.Danger,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
-                                val nextModels = current.models.filterNot { it.id == targetModel.id }
                                 editingModelContext = null
-                                busy = true
-                                scope.launch {
-                                    runCatching {
-                                        provider = host.client.updateProvider(current.id, ProviderUpdatePatch(models = nextModels))
-                                    }.onFailure { error = it.message }
-                                    busy = false
-                                }
+                                save { save(providerId, removeModelEdit(targetModel.id)) }
                             },
                         )
                     }
@@ -1350,14 +1349,7 @@ fun ModelProviderDetailScreen(
                 TextButton(
                     onClick = {
                         confirmClearKey = false
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                provider = host.client.clearProviderApiKey(providerId)
-                                app.showToast(KettuStrings.t("API key cleared"))
-                            }.onFailure { error = it.message }
-                            busy = false
-                        }
+                        save(done = KettuStrings.t("API key cleared")) { saveKey(providerId, null) }
                     },
                 ) { Text(KettuStrings.t("Clear"), color = colors.dangerStrong) }
             },
@@ -1377,14 +1369,12 @@ fun ModelProviderDetailScreen(
                 TextButton(
                     onClick = {
                         confirmRemove = false
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                host.client.removeProvider(providerId)
-                                app.showToast(KettuStrings.t("Provider removed"))
-                                onBack()
-                            }.onFailure { error = it.message }
-                            busy = false
+                        save {
+                            val outcome = remove(providerId)
+                            if (outcome.problem != ProviderSaveProblem.PROVIDER_GONE) return@save outcome
+                            app.showToast(KettuStrings.t("Provider removed"))
+                            onBack()
+                            ProviderSaveOutcome()
                         }
                     },
                 ) { Text(KettuStrings.t("Remove"), color = colors.dangerStrong) }
@@ -1664,7 +1654,7 @@ private fun AddModelProviderSheet(
                                                             draftModels.add(disc.toSyncedModel(enabled = draftModels.size < 8))
                                                         }
                                                     }
-                                                }.onFailure { error = it.message }
+                                                }.onFailure { error = failureWords(it, host.state.value.name) }
                                                 testing = false
                                             }
                                         },
@@ -1810,13 +1800,13 @@ private fun AddModelProviderSheet(
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Exception) {
-                                                e.message
+                                                failureWords(e, host.state.value.name)
                                             }
                                             creating = false
                                             onCreated(created, failure)
                                         }.onFailure { err ->
                                             creating = false
-                                            error = err.message ?: KettuStrings.t("Could not create provider")
+                                            error = failureWords(err, host.state.value.name)
                                         }
                                     }
                                 },

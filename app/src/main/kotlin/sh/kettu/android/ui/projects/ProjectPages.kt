@@ -331,7 +331,7 @@ fun ProjectPageScreen(
         }
     }
     val waitingKey = waitingAskTargets.joinToString("|") { "${it.second}@${it.third}" }
-    LaunchedEffect(waitingKey) {
+    LaunchedEffect(waitingKey, hostState.onlineEpoch) {
         if (waitingAskTargets.isNotEmpty()) {
             app.requests.refreshSessionAsks(waitingAskTargets)
         }

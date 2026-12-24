@@ -70,7 +70,7 @@ internal suspend fun HostModel.switchProvider(
     on: Boolean,
     agentIds: List<String>,
 ): ProviderSwitchResult {
-    val change = client.setProviderForAgents(provider.id, on, agentIds)
+    val change = providerSaves.inTurn { client.setProviderForAgents(provider.id, on, agentIds) }
     val converts = change.configs.any { (agentId, config) ->
         val binding = config.bindings.firstOrNull { it.providerId == provider.id }
         binding != null && AgentProviderRouting.resolveRoute(agentId, provider, binding) is ProviderRoute.Convert
