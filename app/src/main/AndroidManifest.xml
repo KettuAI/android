@@ -83,7 +83,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_ink"
+            android:icon="@drawable/splash_icon_ink"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -96,7 +96,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_paper"
+            android:icon="@drawable/splash_icon_paper"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -109,7 +109,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_orange_flat"
+            android:icon="@drawable/splash_icon_orange_flat"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -122,7 +122,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_ink_sheets"
+            android:icon="@drawable/splash_icon_ink_sheets"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -135,7 +135,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_paper_sheets"
+            android:icon="@drawable/splash_icon_paper_sheets"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -148,7 +148,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_kettu"
+            android:icon="@drawable/splash_icon_origami_kettu"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -161,7 +161,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_warm"
+            android:icon="@drawable/splash_icon_origami_warm"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -174,7 +174,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_orange"
+            android:icon="@drawable/splash_icon_origami_orange"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -187,7 +187,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_ink"
+            android:icon="@drawable/splash_icon_origami_ink"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -200,7 +200,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_paper"
+            android:icon="@drawable/splash_icon_origami_paper"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -213,7 +213,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_night"
+            android:icon="@drawable/splash_icon_origami_night"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -226,7 +226,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_sage"
+            android:icon="@drawable/splash_icon_origami_sage"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -239,7 +239,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_indigo"
+            android:icon="@drawable/splash_icon_origami_indigo"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -252,7 +252,7 @@
             android:targetActivity=".app.MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:icon="@drawable/ic_launcher_origami_rose"
+            android:icon="@drawable/splash_icon_origami_rose"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

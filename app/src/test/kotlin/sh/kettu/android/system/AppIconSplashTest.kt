@@ -37,16 +37,15 @@ class AppIconSplashTest {
                 theme == "Theme.Kettu.Splash" || theme.startsWith("Theme.Kettu.Splash."),
                 "$icon must inherit Theme.Kettu.Splash",
             )
-            val launcherIcon = aliasIcons.getValue(icon.aliasName)
+            // The system draws the alias's icon itself when it brings a task back, so both name one drawable.
             val splashIcon = requireNotNull(themeIcons[theme]) { "$theme names no splash icon" }
-            if (splashIcon != launcherIcon) {
+            assertEquals(splashIcon, aliasIcons.getValue(icon.aliasName), "$icon")
+            if (splashIcon.startsWith("@drawable/")) {
+                // A plain picture would be shrunk onto a white plate.
                 val file = "src/main/res/drawable-anydpi-v26/${splashIcon.removePrefix("@drawable/")}.xml"
-                val art = elements(file, "background") + elements(file, "inset")
-                assertEquals(
-                    listOf(launcherIcon, launcherIcon),
-                    art.map { it.getAttribute("android:drawable") },
-                    "$splashIcon must draw $launcherIcon",
-                )
+                val art = (elements(file, "background") + elements(file, "inset")).map { it.getAttribute("android:drawable") }
+                assertEquals(2, art.size)
+                assertEquals(1, art.toSet().size, "$splashIcon must draw one picture")
             }
         }
     }
