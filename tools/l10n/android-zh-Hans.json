@@ -1,9 +1,17 @@
 {
   "%@ is locked. Unlock it at the computer itself.": "%@ 已锁屏，请到那台电脑前解锁。",
+  "1 commit is only on this computer.": "1 个提交只在这台电脑上。",
+  "1 more local commit": "还有 1 个本地提交",
+  "1 more pushed commit": "还有 1 个已推送的提交",
+  "1 new commit on %@": "%@ 上有 1 个新提交",
   "Allow at the computer": "需在电脑上授权",
   "Always deny": "始终拒绝",
+  "It is only on this computer.": "它们只在这台电脑上。",
   "Its system has to allow this first": "需要先在电脑的系统设置里允许",
   "None (value)": "无",
+  "Pull 1 new commit": "拉取 1 个新提交",
+  "Push 1 commit": "推送 1 个提交",
+  "Push 1 commit to %@": "推送 1 个提交到 %@",
   "The screen saver on %@ is on. This phone only watches, so Kettu leaves it on. The picture appears by itself when it ends.": "%@ 正在运行屏幕保护程序。这部手机只是观看，所以 Kettu 不会关掉它。它结束后，画面会自动出现。",
   "“%@” and all of its versions will be permanently deleted. This can't be undone.": "“%@”及其所有版本将被永久删除，且无法撤销。",
   "“%@” has %lld sub-sessions. You can archive only this session or archive all of them together.": "“%1$@”包含 %2$lld 个子会话。你可以仅归档此会话，或将其全部一并归档。",
@@ -2716,6 +2724,7 @@
   "The chosen agent could not start": "所选智能体无法启动",
   "The command exited with an error.": "命令执行出错并退出。",
   "The computer no longer has %@. Add it again to send it.": "电脑上已经没有 %@ 了，重新添加后再发送。",
+  "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.": "电脑发来一条提示，这个版本的 App 还不认识，更新后可以看到。",
   "The connection drops briefly while %@ installs the update. This device reconnects automatically.": "%@ 安装更新期间连接会短暂断开，这台设备会自动重新连接。",
   "The connection will pause for a few seconds while the computer installs the update and restarts.": "电脑安装更新并重启期间，连接会短暂中断几秒钟。",
   "The conversation stays. While the branch remains, the next message recreates the worktree.": "对话会一直保留。只要分支还在，下一条消息会重新建出工作树。",
@@ -3048,6 +3057,7 @@
   "Waiting for pairing link…": "正在等待配对链接…",
   "Waiting for the other device to confirm the code…": "正在等待另一台设备确认验证码…",
   "Waiting for the previous step to pick an agent.": "正在等待上一步选择智能体。",
+  "Waiting for this display's picture…": "正在等这块屏幕的画面…",
   "Waiting for video stream…": "正在等待视频流…",
   "Waiting for your review": "等待你的审阅",
   "Wants to change Kettu's settings": "请求修改 Kettu 设置",
@@ -3168,5 +3178,8 @@
   "Allow without seeing it?": "看不到内容，仍要允许？",
   "The computer didn’t send the command, so you can’t see what will run.": "电脑没有发来命令内容，你看不到会执行什么。",
   "The computer didn’t send what this request would do, so you can’t see it here.": "电脑没有发来这条请求的内容，你看不到它会做什么。",
-  "content not sent": "没有发来内容"
+  "content not sent": "没有发来内容",
+  "%@ stopped on 1 conflicting file": "%@停在 1 个冲突的文件上",
+  "1 file has conflicts": "1 个文件有冲突",
+  "Commit 1 changed file": "提交 1 个文件的更改"
 }
