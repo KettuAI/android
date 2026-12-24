@@ -11797,10 +11797,12 @@ object KettuStrings {
         m["4–16 letters or numbers"] = "4–16 位字母或数字"
         m["4–16 letters or numbers, case-insensitive."] = "支持 4–16 位字母或数字，不区分大小写。"
         m["Edit access code"] = "修改访问码"
+        m["In %@, entries Kettu wrote were changed outside Kettu. Kettu won’t change them back on its own."] = "%@ 里有 Kettu 写的条目在 Kettu 之外被改过。Kettu 不会自己改回去。"
         m["Leave blank for a random 4-character code, or enter 4–16 letters or numbers."] = "留空将随机生成 4 位访问码，或输入 4–16 位字母或数字。"
         m["Leave blank for random"] = "留空则随机生成"
         m["Random"] = "随机生成"
         m["Regenerate"] = "随机生成"
         m["Use 4–16 letters (A–Z) and numbers (0–9)."] = "请输入 4–16 位英文字母或数字。"
+        m["What the file has now can’t be read. Look at it on the computer before you choose."] = "读不出文件里现在的内容。先在电脑上看一下再选。"
     }
 }

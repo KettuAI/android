@@ -3181,5 +3181,7 @@
   "content not sent": "没有发来内容",
   "%@ stopped on 1 conflicting file": "%@停在 1 个冲突的文件上",
   "1 file has conflicts": "1 个文件有冲突",
-  "Commit 1 changed file": "提交 1 个文件的更改"
+  "Commit 1 changed file": "提交 1 个文件的更改",
+  "In %@, entries Kettu wrote were changed outside Kettu. Kettu won’t change them back on its own.": "%@ 里有 Kettu 写的条目在 Kettu 之外被改过。Kettu 不会自己改回去。",
+  "What the file has now can’t be read. Look at it on the computer before you choose.": "读不出文件里现在的内容。先在电脑上看一下再选。"
 }
