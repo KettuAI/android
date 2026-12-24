@@ -84,6 +84,7 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "%lld commits" to "%lld {commit|commits}",
     "%lld commits are only on this computer." to "%lld {commit is|commits are} only on this computer.",
     "%lld commits not pushed or merged" to "%lld {commit|commits} not pushed or merged",
+    "%lld computers have to be paired again" to "%lld {computer has|computers have} to be paired again",
     "%lld computers" to "%lld {computer|computers}",
     "%lld computers under other accounts" to "%lld {computer|computers} under other accounts",
     "%lld days" to "%lld {day|days}",

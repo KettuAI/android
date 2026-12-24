@@ -41,6 +41,10 @@ Pass the count to `KettuStrings.tf`, and give a text that reads differently for 
 node tools/l10n/check-counts.mjs
 ```
 
+## Terminals
+
+[terminals.md](./terminals.md) has the rule for joining a terminal's replay with the output that follows it.
+
 ## Release & Signing
 
 Raise `versionCode` and `versionName` in `app/build.gradle.kts` and merge. Pushing a `v<versionName>` tag runs the Release workflow (`.github/workflows/release.yml`), building and signing `Kettu.apk` and `Kettu.aab` via `tools/sign.sh`.

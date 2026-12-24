@@ -85,6 +85,8 @@ import sh.kettu.kit.client.downloadUpdate
 import sh.kettu.kit.client.exportBot
 import sh.kettu.kit.client.gitStatus as rpcGitStatus
 import sh.kettu.kit.client.gitUnwatch as rpcGitUnwatch
+import sh.kettu.kit.client.PendingSend
+import sh.kettu.kit.client.SendOnce
 import sh.kettu.kit.client.handoffToBot
 import sh.kettu.kit.client.moveBotHome
 import sh.kettu.kit.client.moveBotRequest
@@ -895,6 +897,8 @@ class HostModel(
     internal val scopeJob: Job?
         get() = scope.coroutineContext[Job]
     val botScreens = BotScreens(client, scope)
+    /** Sends from places that keep no draft, each message once. */
+    val sendOnce = SendOnce(client, scope)
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
     private val hostCache = HostCache()
@@ -3879,6 +3883,7 @@ class HostModel(
         sessionId: String,
         text: String,
         contextSummary: String? = null,
+        requestId: String? = null,
     ): Result<BotHandoffResult> =
         runCatching {
             client.handoffToBot(
@@ -3886,6 +3891,7 @@ class HostModel(
                 sessionId = sessionId,
                 text = text,
                 contextSummary = contextSummary,
+                requestId = requestId,
             )
         }.onFailure { err ->
             if (err is CancellationException) throw err
@@ -4181,8 +4187,9 @@ class HostModel(
         text: String,
         content: List<UserContent>? = null,
         start: BotChatStart? = null,
+        requestId: String? = null,
     ): Result<BotSendMainResult> = runCatching {
-        val result = client.sendBotChat(botId, chatId, text, content, start)
+        val result = client.sendBotChat(botId, chatId, text, content, start, requestId)
         hostCache.apply(HostEventMessage.BotChanged(result.bot))
         publishCache()
         persistLists()
@@ -4691,6 +4698,18 @@ class HostModel(
                 // Best-effort host cleanup; ignore offline or already-finished login errors.
             }
         }
+    }
+
+    /** What to say of a message that went out and got no answer: neither done nor failed. */
+    val unsureWords: String
+        get() = KettuStrings.tf("%@ didn't answer, so this message may have arrived. It stays here for now.", state.value.name)
+
+    /** What to say of a failed send that keeps no draft; nothing of one the app gave up itself. */
+    fun sendFailureWords(error: Throwable): String? = when {
+        error is CancellationException -> null
+        PendingSend.mayHaveArrived(error) ->
+            KettuStrings.tf("%@ didn't answer, so the message may have arrived.", state.value.name)
+        else -> error.message
     }
 
     fun reportActionError(message: String?) {
