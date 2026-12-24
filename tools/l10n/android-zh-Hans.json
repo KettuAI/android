@@ -3162,5 +3162,8 @@
   "Couldn't save the change: %@": "没能保存这次修改：%@",
   "Nothing was saved. %@ is no longer on this provider.": "没有保存：这个供应商里已经没有 %@。",
   "Nothing was added. %@ is already on this provider.": "没有添加：这个供应商里已经有 %@。",
-  "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。"
+  "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。",
+  "%@ stopped on 1 conflicting file": "%@停在 1 个冲突的文件上",
+  "1 file has conflicts": "1 个文件有冲突",
+  "Commit 1 changed file": "提交 1 个文件的更改"
 }
