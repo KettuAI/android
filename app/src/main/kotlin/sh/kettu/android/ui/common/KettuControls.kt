@@ -813,8 +813,8 @@ fun KettuButton(
         if (compact) 8.dp else 12.dp
     }
     val shape = RoundedCornerShape(buttonRadius)
-    val interactive = enabled && !loading
-    val effectiveAlpha = if (enabled) 1f else 0.45f
+    val interactive = enabled && !loading && !answersPaused()
+    val effectiveAlpha = if (enabled) answerPauseAlpha() else 0.45f
     val allowMultiLine = maxLines > 1
 
     Surface(
@@ -1479,7 +1479,8 @@ fun KettuToastBar(
                     text = toast.message,
                     style = KettuType.buttonSmall,
                     color = colors.toastInk,
-                    maxLines = 2,
+                    // Two at the usual text size; the largest needs the others.
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

@@ -56,6 +56,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.ContextPie
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.turnsText
 import sh.kettu.android.ui.live.TurnDots
 import sh.kettu.android.ui.plugins.AddPanelSheetContent
 import sh.kettu.android.ui.plugins.OpenedPluginPanels
@@ -555,7 +556,7 @@ fun SessionWorkbenchContent(
                     icon = KettuIcon.Outline,
                     label = KettuStrings.t("Outline"),
                     value = if (effectiveSummary.turnCount > 0) {
-                        KettuStrings.tf("%lld turns", effectiveSummary.turnCount)
+                        turnsText(effectiveSummary.turnCount)
                     } else {
                         null
                     },

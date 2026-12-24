@@ -636,4 +636,31 @@ class RequestAnswererTest {
             racingHost.stop()
         }
     }
+
+    @Test
+    fun `only an answer that went from here counts as given here`() = runBlocking {
+        var time = 0L
+        val answerer = RequestAnswerer(
+            client = HostClient(FixtureChannel().handle("permissions.respond") { JsonNull }),
+            scope = scope,
+            mayAllow = { true },
+            computerName = { "Studio" },
+            now = { time },
+        )
+        assertFalse(answerer.answeredHere("s", request))
+        answerer.answer("s", request, "allow_once", mapOf("optionId" to "allow-once"))
+        assertTrue(answerer.answeredHere("s", request))
+        assertFalse(answerer.answeredHere("other", request))
+
+        assertFalse(answerer.wasGivenHere("delivery"))
+        answerer.givenHere("delivery") {
+            assertTrue(answerer.wasGivenHere("delivery"))
+            Result.failure<Unit>(IllegalStateException("refused"))
+        }
+        assertFalse(answerer.wasGivenHere("delivery"))
+        answerer.givenHere("delivery") { Result.success(Unit) }
+        assertTrue(answerer.wasGivenHere("delivery"))
+        time += 60_000
+        assertFalse(answerer.wasGivenHere("delivery"))
+    }
 }

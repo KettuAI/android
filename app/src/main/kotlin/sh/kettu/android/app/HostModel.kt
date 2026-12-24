@@ -901,6 +901,7 @@ class HostModel(
     private val browserTabsTracker = SessionBrowserTabsTracker()
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
+    private val botComposers = HashMap<String, BotComposerController>()
     private val shownSessionIds = LinkedHashSet<String>()
     private var lastReportedShownIds: List<String>? = null
     private var isAppForeground = true
@@ -2474,6 +2475,10 @@ class HostModel(
                 sessionsRevision = null
             }
         }
+        app?.notifications?.sessionsArchived(
+            id,
+            hostCache.summaries.values.filter { it.archivedAt != null }.map { it.id },
+        )
         synchronized(listRevisionLock) {
             sessionSummaryChangeSeq += 1L
             sessionsBaselineChangeSeq = sessionSummaryChangeSeq
@@ -2907,6 +2912,19 @@ class HostModel(
         return created
     }
 
+    /** What a Bot chat's composer holds before the chat has a session, the same for every visit. */
+    fun botComposer(botId: String, chatId: String): BotComposerController {
+        val key = botDraftKey(botId, chatId)
+        return botComposers.getOrPut(key) { BotComposerController(botId, this, nowMs = nowMs, draftKey = key) }
+    }
+
+    private fun botDraftKey(botId: String, chatId: String): String = "bot-chat:$botId:$chatId"
+
+    private fun forgetBotComposer(botId: String, chatId: String) {
+        val key = botDraftKey(botId, chatId)
+        botComposers.remove(key)?.dispose() ?: saveDraft(key, SessionDraft())
+    }
+
     /** 已缓存的会话模型数量（仅供测试断言淘汰上限）。 */
     internal fun cachedSessionModelCount(): Int = sessionModels.size
 
@@ -3108,6 +3126,7 @@ class HostModel(
             runCatching {
                 client.archive(sessionId, subSessions = cascadeChildren)
                 hostCache.archiveSettled(sessionId, at = at, archived = true)
+                app?.notifications?.cancelForSession(id, sessionId)
                 publishCache()
                 persistLists()
                 refreshAll()
@@ -3818,6 +3837,7 @@ class HostModel(
     suspend fun deleteBot(botId: String, keepSessions: Boolean = true): Result<Unit> =
         runCatching {
             client.deleteBot(botId, keepSessions = keepSessions)
+            _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
             botAvatarCache.keys.removeAll { it.startsWith("$botId:") }
             hostCache.apply(HostEventMessage.BotRemoved(botId))
             publishCache()
@@ -4187,6 +4207,7 @@ class HostModel(
     /** Permanently deletes a Bot conversation (`bots.deleteChat`). */
     suspend fun deleteBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
         val updated = client.deleteBotChat(botId, chatId)
+        forgetBotComposer(botId, chatId)
         hostCache.apply(HostEventMessage.BotChanged(updated))
         publishCache()
         persistLists()
@@ -4241,12 +4262,14 @@ class HostModel(
         requestId: String,
         action: BotDeliveryAction,
         inspected: WorktreeInspection? = null,
-    ): Result<BotRequest> = runCatching {
-        val updated = client.botDeliveryAction(requestId, action, inspected)
-        hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
-        publishCache()
-        persistLists()
-        updated
+    ): Result<BotRequest> = answers.givenHere(requestId) {
+        runCatching {
+            val updated = client.botDeliveryAction(requestId, action, inspected)
+            hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
+            publishCache()
+            persistLists()
+            updated
+        }
     }
 
     /**
@@ -4453,12 +4476,14 @@ class HostModel(
         replyId: String,
         sendToChannel: Boolean,
         text: String? = null,
-    ): Result<BotView> = runCatching {
-        val updated = client.answerBotChannelReply(botId, replyId, sendToChannel, text)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
-        publishCache()
-        persistLists()
-        updated
+    ): Result<BotView> = answers.givenHere(replyId) {
+        runCatching {
+            val updated = client.answerBotChannelReply(botId, replyId, sendToChannel, text)
+            hostCache.apply(HostEventMessage.BotChanged(updated))
+            publishCache()
+            persistLists()
+            updated
+        }
     }
 
     /** Answers an in-session Bot target access card (`sessions.answerBotTargetAccess`). */
@@ -4470,16 +4495,18 @@ class HostModel(
         projectPaths: List<String>? = null,
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
-    ): Result<Unit> = runCatching {
-        client.answerBotTargetAccess(
-            sessionId = sessionId,
-            entryId = entryId,
-            decision = decision,
-            projectMode = projectMode,
-            projectPaths = projectPaths,
-            level = level,
-            registerProject = registerProject,
-        )
+    ): Result<Unit> = answers.givenHere(entryId) {
+        runCatching {
+            client.answerBotTargetAccess(
+                sessionId = sessionId,
+                entryId = entryId,
+                decision = decision,
+                projectMode = projectMode,
+                projectPaths = projectPaths,
+                level = level,
+                registerProject = registerProject,
+            )
+        }
     }
 
     /** Creates a Bot webhook and returns its one-time signing secret (`bots.webhookCreate`). */

@@ -54,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -83,7 +84,10 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.bots.botWorkPermission
 import sh.kettu.android.ui.bots.resolveBotWorkApprovalSubRequest
-import sh.kettu.android.ui.settings.formatByteSize
+import sh.kettu.android.ui.common.AnnounceItemByItself
+import sh.kettu.android.ui.common.AnswerPause
+import sh.kettu.android.ui.common.AnswerPauseScope
+import sh.kettu.android.ui.common.AnswerableItem
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -93,9 +97,14 @@ import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.LocalAnswerPause
+import sh.kettu.android.ui.common.answerPauseAlpha
+import sh.kettu.android.ui.common.answersPaused
+import sh.kettu.android.ui.common.dropsPausedTaps
 import sh.kettu.android.ui.common.isRejectRequestDecision
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.rememberKettuHaptics
+import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.routines.RoutineChangeRequestBody
 import sh.kettu.android.ui.routines.routineChangeActionTitle
@@ -193,6 +202,16 @@ fun RequestDock(
     val haptics = rememberKettuHaptics()
     val safeIndex = activeIndex.coerceIn(0, requests.lastIndex)
     val current = requests[safeIndex]
+
+    val pause = remember { AnswerPause() }
+    pause.show(
+        item = AnswerableItem(current.answerKey) {
+            host != null && sessionId != null && host.answers.answeredHere(sessionId, current)
+        },
+        waiting = requests.map { it.answerKey },
+    )
+    val pauseView = pause.view()
+    AnnounceItemByItself(pauseView, formatRequestHeaderHeadline(requestHeadline(current, hostState?.name)))
 
     val dockShape = RoundedCornerShape(30.dp)
     val density = LocalDensity.current
@@ -361,6 +380,7 @@ fun RequestDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
+                        .dropsPausedTaps(pause)
                         .verticalScroll(bodyScrollState),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -370,31 +390,33 @@ fun RequestDock(
                         contentKey = { it.answerKey },
                         label = "requestDockBody",
                     ) { req ->
-                        RequestInteractiveContent(
-                            request = req,
-                            compact = false,
-                            onAnswer = { decision, payload -> onAnswer(req, decision, payload) },
-                            onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
-                                ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
-                                ?.let { work ->
-                                    onOpenWorkSession?.let { open -> { open(work.workHostId, work.workSessionId) } }
-                                },
-                            inOwnSession = true,
-                            problemReportSaveOnly = problemReportSaveOnly,
-                            problemReportBusy = problemReportBusy,
-                            onProblemReportSend = onProblemReportSend,
-                            onProblemReportSave = onProblemReportSave,
-                            onProblemReportEdit = onProblemReportEdit,
-                            onJumpToEntry = onJumpToEntry,
-                            hostState = hostState,
-                            onOpenRoutine = onOpenRoutine,
-                            onEditBotChange = onEditBotChange,
-                            sessionId = sessionId,
-                            host = host,
-                            selectedDecisionOptionId = selectedDecisionOptionId,
-                            onSelectDecisionOption = onSelectDecisionOption,
-                            onOpenDecisionCompare = onOpenDecisionCompare,
-                        )
+                        AnswerPauseScope(pauseView) {
+                            RequestInteractiveContent(
+                                request = req,
+                                compact = false,
+                                onAnswer = { decision, payload -> onAnswer(req, decision, payload) },
+                                onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
+                                    ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
+                                    ?.let { work ->
+                                        onOpenWorkSession?.let { open -> { open(work.workHostId, work.workSessionId) } }
+                                    },
+                                inOwnSession = true,
+                                problemReportSaveOnly = problemReportSaveOnly,
+                                problemReportBusy = problemReportBusy,
+                                onProblemReportSend = onProblemReportSend,
+                                onProblemReportSave = onProblemReportSave,
+                                onProblemReportEdit = onProblemReportEdit,
+                                onJumpToEntry = onJumpToEntry,
+                                hostState = hostState,
+                                onOpenRoutine = onOpenRoutine,
+                                onEditBotChange = onEditBotChange,
+                                sessionId = sessionId,
+                                host = host,
+                                selectedDecisionOptionId = selectedDecisionOptionId,
+                                onSelectDecisionOption = onSelectDecisionOption,
+                                onOpenDecisionCompare = onOpenDecisionCompare,
+                            )
+                        }
                     }
 
                     failure(current)?.let { HostBanner(text = it) }
@@ -512,7 +534,10 @@ internal fun RequestInteractiveContent(
     inOwnSession: Boolean = false,
 ) {
     val haptics = rememberKettuHaptics()
-    val hapticOnAnswer: (String, Map<String, Any?>) -> Unit = { decision, payload ->
+    val pause = LocalAnswerPause.current?.pause
+    val hapticOnAnswer: (String, Map<String, Any?>) -> Unit = answer@{ decision, payload ->
+        // Also for what is not a tap, such as a screen reader's or a keyboard's click.
+        if (pause?.active == true) return@answer
         if (isRejectRequestDecision(decision)) {
             haptics.reject()
         } else {
@@ -2778,8 +2803,10 @@ private fun PermissionActionCardButton(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
+            .alpha(answerPauseAlpha())
             .clip(shape)
             .clickable(
+                enabled = !answersPaused(),
                 interactionSource = interactionSource,
                 indication = if (role == PermissionActionRole.DestructiveAllow) null else LocalIndication.current,
                 onClick = onClick,

@@ -106,6 +106,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
             loading = if (refreshRemote) false else !cur.hasLoadedOnce,
             refreshing = refreshRemote,
             error = null,
+            communityError = null,
         )
     }
     try {
@@ -145,13 +146,14 @@ internal suspend fun MarketplaceStateHolder.loadAll(
             } else {
                 null
             }
-            val comm = runCatchingActive {
+            val commResult = runCatchingActive {
                 host.client.marketCommunity(
                     query = trimmedQuery.ifBlank { null },
                     kind = desiredQuery.kind,
                     refresh = refreshRemote,
                 )
-            }.getOrNull()
+            }
+            val comm = commResult.getOrNull()
             // Fetch published summary in background so the top-right avatar badge dot stays accurate.
             val nextPublished = runCatchingActive { host.client.marketPublished() }.getOrNull()
             val nextCommunityItems = comm?.items ?: prev.communityItems
@@ -185,7 +187,14 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                     installedDirty = false,
                     catalogDirty = false,
                     lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
-                    lastFetchedCommunityQuery = desiredQuery,
+                    // Without the page, the list is still the one an earlier category returned.
+                    lastFetchedCommunityQuery = if (comm != null) desiredQuery else cur.lastFetchedCommunityQuery,
+                    communityError = if (comm != null) {
+                        null
+                    } else {
+                        commResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                            ?: KettuStrings.t("Could not load Marketplace")
+                    },
                     lastFetchedSearchQuery = trimmedQuery.ifEmpty { null },
                 )
             }

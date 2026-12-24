@@ -94,6 +94,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
 import sh.kettu.android.ui.common.deliverableFileDisplayName
+import sh.kettu.android.ui.common.filesText
 import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -120,6 +121,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.ShellCommandAction
 import sh.kettu.android.ui.common.SiteIconBadge
 import sh.kettu.android.ui.common.SiteIconRegistry
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -2029,7 +2031,7 @@ internal fun UserMessageBubble(
                             handoff.status.takeIf { it.isNotBlank() }?.let(::add)
                             handoff.tookMs.takeIf { it > 0.0 }?.let { add(formatShortDuration(it)) }
                             if (handoffFiles.isNotEmpty()) {
-                                add(KettuStrings.tf("%lld files", handoffFiles.size))
+                                add(filesText(handoffFiles.size))
                             }
                         }.joinToString(" · ")
                         if (handoffMeta.isNotEmpty()) {
@@ -2210,7 +2212,7 @@ internal fun AgentReplyBlock(
     host: HostModel,
     highlightQuery: String,
     onLinkClick: (String) -> Unit,
-    onRunShellCommand: (command: String, notifyAgent: Boolean) -> Unit,
+    onShellCommand: (command: String, action: ShellCommandAction) -> Unit,
     onOpenFile: (String) -> Unit,
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     onAnnotated: () -> Unit,
@@ -2260,9 +2262,7 @@ internal fun AgentReplyBlock(
                     modifier = Modifier.fillMaxWidth(),
                     highlightQuery = highlightQuery,
                     onLinkClick = onLinkClick,
-                    onRunShellCommand = { command, mode ->
-                        onRunShellCommand(command, mode == "agent" || mode == "notify")
-                    },
+                    onShellCommand = onShellCommand,
                     streaming = entry.streaming,
                 )
             }
