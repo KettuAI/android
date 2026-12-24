@@ -1,4 +1,10 @@
 package sh.kettu.android.ui.marketplace
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import sh.kettu.android.ui.common.KettuRaise
+import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
@@ -965,6 +971,60 @@ internal fun MarketGroupedCard(
         content = content,
     )
 }
+
+/**
+ * One row's part of a [MarketGroupedCard] that is spread over the entries of a lazy list. Each part
+ * draws the card as if it went on past the edges it shares with its neighbours, and cuts it there, so
+ * the parts together look like the one card.
+ */
+@Composable
+internal fun MarketCardSlice(
+    first: Boolean,
+    last: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                val beyond = CardSliceOverlap.toPx()
+                clipRect(
+                    left = -beyond,
+                    top = if (first) -beyond else 0f,
+                    right = size.width + beyond,
+                    bottom = if (last) size.height + beyond else size.height,
+                ) { this@drawWithContent.drawContent() }
+            },
+    ) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .layout { measurable, constraints ->
+                    val above = if (first) 0 else CardSliceOverlap.roundToPx()
+                    val below = if (last) 0 else CardSliceOverlap.roundToPx()
+                    val card = measurable.measure(
+                        Constraints.fixed(constraints.maxWidth, constraints.maxHeight + above + below),
+                    )
+                    layout(constraints.maxWidth, constraints.maxHeight) { card.place(0, -above) }
+                }
+                .kettuRaised(raise = KettuRaise.Card, shape = shape, fill = Palette.colors.card),
+        )
+        // The first and last row's pressed look keeps to the card's corners.
+        val top = if (first) 16.dp else 0.dp
+        val bottom = if (last) 16.dp else 0.dp
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)),
+            content = content,
+        )
+    }
+}
+
+/** More than the card's corners and its shadow, so neither shows where two parts meet. */
+private val CardSliceOverlap = 24.dp
 
 /** Discover section header with optional count, subtitle, and right-aligned "See all >" link. */
 @Composable

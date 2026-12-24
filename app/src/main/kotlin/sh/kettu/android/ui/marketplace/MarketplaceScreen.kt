@@ -753,6 +753,14 @@ fun MarketplaceScreen(
         )
     }
 
+    // A section's own list starts at its top, not as far down as Discover was.
+    var shownSection by remember(activeHost.id) { mutableStateOf(expandedDiscoverSection) }
+    LaunchedEffect(activeHost.id, expandedDiscoverSection) {
+        if (shownSection == expandedDiscoverSection) return@LaunchedEffect
+        shownSection = expandedDiscoverSection
+        if (expandedDiscoverSection != null) listState.scrollToItem(0)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -855,14 +863,25 @@ fun MarketplaceScreen(
                         }
                     },
             ) {
+                // Discover's blocks bring their own space, so the rows of one card can touch.
+                val inDiscover = selectedTab == MarketTabKind.Discover
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 14.dp,
+                        bottom = if (inDiscover) 84.dp - DiscoverBlockGap else 84.dp,
+                    ),
+                    verticalArrangement = if (inDiscover) Arrangement.Top else Arrangement.spacedBy(18.dp),
                 ) {
                     if (!error.isNullOrBlank()) {
-                        item(key = "market_error_banner") { MarketBanner(text = error!!, tone = "danger") }
+                        item(key = "market_error_banner") {
+                            Box(Modifier.padding(bottom = if (inDiscover) DiscoverBlockGap else 0.dp)) {
+                                MarketBanner(text = error!!, tone = "danger")
+                            }
+                        }
                     }
 
                     when (selectedTab) {
