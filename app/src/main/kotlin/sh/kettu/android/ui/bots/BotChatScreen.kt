@@ -116,7 +116,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
-import sh.kettu.android.app.BotComposerController
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
@@ -639,22 +638,20 @@ fun BotChatScreen(
     }
 
     // Pre-session composer controller (used before the chat has a backing sessionId).
-    val botComposer = remember(host.id, bot.id, activeChatId) { BotComposerController(botId = bot.id, host = host) }
-    DisposableEffect(botComposer) {
-        onDispose { botComposer.dispose() }
-    }
+    // It belongs to the computer's model, so what it holds is still there on the next visit.
+    val botComposer = remember(host, bot.id, activeChatId) { host.botComposer(bot.id, activeChatId) }
+    LaunchedEffect(botComposer, host.isOnline) { botComposer.checkRestoredAttachments() }
     val preSessionState by botComposer.state.collectAsState()
 
     // Put the incoming draftQuote (from "Tell <Bot>" on a read-only work session) in the chat it was
-    // brought to, once. Before that chat's first message the composer is made anew on each visit, so
-    // the quote goes in again.
+    // brought to, once.
     val quoteChatId = (bot.chat(chatId) ?: bot.defaultChat ?: bot.allChats.firstOrNull())?.id ?: chatId
     LaunchedEffect(draftQuote, sessionModel, botComposer) {
         val quote = draftQuote?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        if (activeChatId != quoteChatId) return@LaunchedEffect
+        if (activeChatId != quoteChatId || appliedQuote) return@LaunchedEffect
         if (sessionModel == null) {
             botComposer.updateDraft(draftWithQuote(botComposer.state.value.draft, quote))
-        } else if (!appliedQuote) {
+        } else {
             sessionModel.updateDraft(draftWithQuote(sessionModel.state.value.draft, quote))
         }
         appliedQuote = true
@@ -669,8 +666,10 @@ fun BotChatScreen(
         preSessionState.attachments,
         preSessionState.uploading,
         preSessionState.unsent,
+        preSessionState.sending,
     ) {
         val model = sessionModel ?: return@LaunchedEffect
+        if (preSessionState.hasPicks) botComposer.clearPicks()
         if (
             preSessionState.draft.isNotEmpty() ||
             preSessionState.attachments.isNotEmpty() ||

@@ -557,26 +557,34 @@ class KettuNotificationManager(
 
     /**
      * Withdraws a session's notification once the session leaves the state it was shown for: its
-     * requests answered, or its turn seen, elsewhere.
+     * requests answered, or its turn seen, elsewhere. Archiving the session withdraws any.
      */
     fun sessionChanged(hostId: String, summary: SessionSummary) {
-        val notice = shown[key(hostId, summary.id)] ?: return
-        val applies = when (notice.kind) {
-            HostAttention.Kind.PERMISSION -> summary.permissionCount > 0
-            HostAttention.Kind.TURN_ENDED, HostAttention.Kind.ROUTINE_ENDED -> summary.attention == SessionAttention.UNREAD
-            HostAttention.Kind.ERROR -> summary.attention == SessionAttention.ERROR
-        }
-        if (applies) {
-            notice.applied = true
-            val settle = notice.settle
-            if (settle != null && summary.work == SessionWork.Ended) {
-                notice.settle = null
-                // One the user put away does not come back.
-                if (isPosted(notificationId(hostId, summary.id))) settle()
+        val notice = shown[key(hostId, summary.id)]
+        when (noticeStep(notice?.kind, notice?.applied == true, summary)) {
+            NoticeStep.WITHDRAW -> cancelForSession(hostId, summary.id)
+            NoticeStep.WAIT -> Unit
+            NoticeStep.KEEP -> {
+                notice ?: return
+                notice.applied = true
+                val settle = notice.settle
+                if (settle != null && summary.work == SessionWork.Ended) {
+                    notice.settle = null
+                    // One the user put away does not come back.
+                    if (isPosted(notificationId(hostId, summary.id))) settle()
+                }
             }
-        } else if (notice.applied) {
-            cancelForSession(hostId, summary.id)
         }
+    }
+
+    /** Withdraws what is still shown for sessions archived while the app was not connected. */
+    fun sessionsArchived(hostId: String, sessionIds: Collection<String>) {
+        if (sessionIds.isEmpty()) return
+        val posted = runCatching {
+            NotificationManagerCompat.from(context).activeNotifications.mapTo(HashSet()) { it.id }
+        }.getOrDefault(emptySet())
+        if (posted.isEmpty()) return
+        sessionIds.filter { notificationId(hostId, it) in posted }.forEach { cancelForSession(hostId, it) }
     }
 
     private fun isPosted(id: Int): Boolean = runCatching {
@@ -1037,5 +1045,27 @@ class NotificationActionReceiver : BroadcastReceiver() {
             answer = answer,
             onAccepted = onAccepted,
         )
+    }
+}
+
+internal enum class NoticeStep { KEEP, WITHDRAW, WAIT }
+
+/**
+ * What a change of its session means for a notification of [kind], null when this run of the app
+ * showed none. One whose session has not reached its state yet ([applied]) waits for it.
+ */
+internal fun noticeStep(kind: HostAttention.Kind?, applied: Boolean, summary: SessionSummary): NoticeStep {
+    // An archived session keeps its attention. One shown before the app was last started goes too.
+    if (summary.archivedAt != null) return NoticeStep.WITHDRAW
+    val applies = when (kind) {
+        null -> return NoticeStep.WAIT
+        HostAttention.Kind.PERMISSION -> summary.permissionCount > 0
+        HostAttention.Kind.TURN_ENDED, HostAttention.Kind.ROUTINE_ENDED -> summary.attention == SessionAttention.UNREAD
+        HostAttention.Kind.ERROR -> summary.attention == SessionAttention.ERROR
+    }
+    return when {
+        applies -> NoticeStep.KEEP
+        applied -> NoticeStep.WITHDRAW
+        else -> NoticeStep.WAIT
     }
 }

@@ -516,7 +516,7 @@ fun BotChannelEntryScreen(
             item(key = "ch_behavior") {
                 BotFormSectionCard(
                     title = KettuStrings.t("Behavior & safety"),
-                    footer = KettuStrings.t("External channels are capped at Commands and never grant Full access."),
+                    footer = KettuStrings.t("Full access lets the owner’s messages act right away, without asking first."),
                 ) {
                     Row(
                         modifier = Modifier

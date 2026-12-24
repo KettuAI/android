@@ -94,6 +94,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
 import sh.kettu.android.ui.common.deliverableFileDisplayName
+import sh.kettu.android.ui.common.filesText
 import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -2027,7 +2028,7 @@ internal fun UserMessageBubble(
                             handoff.status.takeIf { it.isNotBlank() }?.let(::add)
                             handoff.tookMs.takeIf { it > 0.0 }?.let { add(formatShortDuration(it)) }
                             if (handoffFiles.isNotEmpty()) {
-                                add(KettuStrings.tf("%lld files", handoffFiles.size))
+                                add(filesText(handoffFiles.size))
                             }
                         }.joinToString(" · ")
                         if (handoffMeta.isNotEmpty()) {

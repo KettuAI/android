@@ -67,6 +67,7 @@ import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
+import sh.kettu.android.ui.common.filesText
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.requests.localizedPermissionOptionLabel
 import sh.kettu.kit.client.answerBotSshAccess
@@ -407,7 +408,7 @@ fun BotDeliveryDetailBlock(
                 }
                 delivery.files?.takeIf { it > 0 }?.let { f ->
                     BotMiniTag(
-                        text = KettuStrings.tf("%lld files", f.toLong()),
+                        text = filesText(f),
                         fg = colors.ink2,
                         bg = colors.subtle,
                     )

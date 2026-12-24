@@ -89,6 +89,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.filesText
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.files.GitStatusBadge
 import sh.kettu.android.ui.files.highlightSingleLine
@@ -510,7 +511,7 @@ fun ChangesPanelScreen(
                                         },
                                     )
                                     Text(
-                                        text = KettuStrings.tf("%lld files", files.size),
+                                        text = filesText(files.size),
                                         style = KettuType.rowTitle.copy(fontWeight = FontWeight.Medium),
                                         color = colors.ink,
                                     )
@@ -2831,7 +2832,7 @@ private fun journeyStepLabel(label: GitJourneyStep.Label): String = when (label)
 
 private fun journeyStepNote(note: GitJourneyStep.Note?): String = when (note) {
     null -> ""
-    is GitJourneyStep.Note.Files -> KettuStrings.tf("%lld files", note.count)
+    is GitJourneyStep.Note.Files -> filesText(note.count)
     is GitJourneyStep.Note.Commits -> KettuStrings.tf("%lld commits", note.count)
     GitJourneyStep.Note.Published -> KettuStrings.t("Published")
     GitJourneyStep.Note.NotPublished -> KettuStrings.t("Not published")
