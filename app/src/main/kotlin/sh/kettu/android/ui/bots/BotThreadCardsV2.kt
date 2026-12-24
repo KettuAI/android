@@ -104,6 +104,8 @@ import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.PermissionResult
 import sh.kettu.kit.model.ThreadRequest
 import java.util.Locale
+import sh.kettu.android.ui.requests.AllowStep
+import sh.kettu.android.ui.requests.allowStep
 
 // ============================================================================
 // 1. BotReceiptCard (`bot_receipt`)
@@ -1673,11 +1675,14 @@ fun BotWorkRequestCard(
                 val options = perm.options
                 val rejectOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
                     ?: options.firstOrNull { !it.kind.allows }
-                val allowOnce = options.firstOrNull {
+                // With no text to decide on, the work session's own card is where it can be allowed.
+                val opens = presentation != null && allowStep(presentation, inOwnSession = false) == AllowStep.OPEN
+                val allowable = if (opens) emptyList() else options
+                val allowOnce = allowable.firstOrNull {
                     it.kind == PermissionKind.ALLOW_ONCE
-                } ?: options.firstOrNull { it != rejectOpt }
-                val botMcpOpt = options.firstOrNull { it.id == KETTU_ALLOW_BOT_MCP_OPTION_ID }
-                val otherAllowAlways = options.firstOrNull {
+                } ?: allowable.firstOrNull { it != rejectOpt }
+                val botMcpOpt = allowable.firstOrNull { it.id == KETTU_ALLOW_BOT_MCP_OPTION_ID }
+                val otherAllowAlways = allowable.firstOrNull {
                     it != rejectOpt && it != allowOnce && it != botMcpOpt && it.kind == PermissionKind.ALLOW_ALWAYS
                 }
                 val inlineAlways = otherAllowAlways ?: botMcpOpt
@@ -1706,6 +1711,15 @@ fun BotWorkRequestCard(
                                 enabled = host.isOnline && !busy,
                                 modifier = Modifier.weight(1f),
                                 onClick = { answerOption(inlineAlways.kind, inlineAlways.id) },
+                            )
+                        }
+                        if (opens && entry.workSessionId.isNotBlank()) {
+                            KettuButton(
+                                text = KettuStrings.t("Open session"),
+                                style = KettuButtonStyle.Primary,
+                                compact = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onOpenWorkSession(entry.workHostId, entry.workSessionId) },
                             )
                         }
                         if (allowOnce != null) {

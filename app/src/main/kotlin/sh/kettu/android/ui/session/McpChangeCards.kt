@@ -50,6 +50,7 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.requests.ExpandableRequestText
+import sh.kettu.android.ui.requests.SelectableAsSent
 import sh.kettu.android.ui.requests.visibleRequestLine
 import sh.kettu.android.ui.requests.visibleRequestText
 import sh.kettu.kit.model.McpChangeEntry
@@ -552,7 +553,7 @@ private fun McpChangeFactsContent(
                         .padding(horizontal = 12.dp, vertical = 3.dp),
                 ) {
                     McpDockFactRow(label = KettuStrings.t("Name"), first = true) {
-                        SelectionContainer {
+                        SelectableAsSent(server.name) {
                             Text(
                                 text = visibleRequestText(server.name),
                                 style = KettuType.code.copy(fontSize = 13.sp),

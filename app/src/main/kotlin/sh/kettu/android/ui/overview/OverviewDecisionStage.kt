@@ -108,6 +108,8 @@ import sh.kettu.kit.model.resolveAgentInboxSentFeedback
 import sh.kettu.kit.model.resolvePermissionRisk
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import sh.kettu.android.ui.requests.AllowStep
+import sh.kettu.android.ui.requests.allowStep
 
 /**
  * Single-layer Decision Desk detail stage covering all review item types:
@@ -456,6 +458,7 @@ internal fun OverviewDecisionStage(
                 when (req) {
                     is ThreadRequest.Permission -> PermissionStickyDock(
                         request = req,
+                        onOpenSession = openSourceLabelAndAction.second,
                         connected = connected,
                         busy = busy,
                         note = draftNote,
@@ -1631,6 +1634,7 @@ private fun StageNoteInput(
 @Composable
 private fun PermissionStickyDock(
     request: ThreadRequest.Permission,
+    onOpenSession: () -> Unit,
     connected: Boolean,
     busy: Boolean,
     note: String,
@@ -1641,7 +1645,10 @@ private fun PermissionStickyDock(
     val colors = Palette.colors
     val options = request.permission.options
     val allowOnceOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE } ?: options.firstOrNull { it.kind.allows }
-    val allowAlwaysOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS }
+    val opens = remember(request) {
+        allowStep(buildPermissionRequestPresentation(request), inOwnSession = false) == AllowStep.OPEN
+    }
+    val allowAlwaysOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS }.takeIf { !opens }
     val denyOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE } ?: options.firstOrNull { !it.kind.allows }
 
     Column(
@@ -1702,11 +1709,15 @@ private fun PermissionStickyDock(
                 }
                 Spacer(Modifier.weight(1f))
                 KettuButton(
-                    text = KettuStrings.t("Allow once"),
+                    text = KettuStrings.t(if (opens) "Open session" else "Allow once"),
                     style = KettuButtonStyle.Primary,
                     compact = true,
-                    enabled = connected && !busy,
+                    enabled = opens || (connected && !busy),
                     onClick = {
+                        if (opens) {
+                            onOpenSession()
+                            return@KettuButton
+                        }
                         val decision = allowOnceOpt?.kind?.rawValue ?: "allow_once"
                         val payload = if (allowOnceOpt != null) mapOf<String, Any?>("optionId" to allowOnceOpt.id) else emptyMap()
                         onAnswerPermission(decision, payload, KettuStrings.t("Allow once"), false)

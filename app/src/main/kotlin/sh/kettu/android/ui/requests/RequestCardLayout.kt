@@ -48,10 +48,22 @@ internal data class PermissionRequestPresentation(
     /** What the agent says about the request. Never what the request would do. */
     val agentWords: List<String>,
 ) {
-    /** Whether [targetText] is one short step, as a row of a list or a notification can show it. */
+    /**
+     * Whether the computer sent no command, file or address for a request that has one. A tool
+     * called without input is not this: its name says it all.
+     */
+    val textMissing: Boolean
+        get() = targetText == null && toolKind in TEXT_KINDS
+
+    /** [targetText] as a row's detail: with hidden characters marked, or that it was not sent. */
+    val detail: String
+        get() = targetText?.let { visibleRequestText(it) } ?: if (textMissing) permissionTextNotSent(this) else ""
+
+    /** Whether [line] is the whole request, as a row of a list or a notification can show it. */
     val fitsOneLine: Boolean
         get() {
-            val text = targetText?.trim() ?: return false
+            val text = targetText?.trim()
+                ?: return !textMissing && line.length <= ONE_LINE_PATH_MAX && saysRequestWhole(line)
             if (toolName != null || !saysRequestWhole(text)) return false
             return when (toolKind) {
                 ToolEntry.Kind.EXECUTE -> !previewsCommand(text)
@@ -68,10 +80,11 @@ internal data class PermissionRequestPresentation(
 
     /**
      * Whether Allow once may stand beside [line] outside the app, by the computer's own rule for
-     * its notifications: a short command of one step, or a change to files.
+     * its notifications: a short command of one step, or a change to files. A tool called without
+     * input is whole too.
      */
     val offersAllowOnce: Boolean
-        get() = fitsOneLine && toolKind in ALLOW_ONCE_LINE_KINDS
+        get() = fitsOneLine && (targetText == null || toolKind in ALLOW_ONCE_LINE_KINDS)
 
     /**
      * The request on one line, with marks where a line ends or something would not be seen. A
@@ -84,6 +97,7 @@ internal data class PermissionRequestPresentation(
             return when {
                 text == null && toolKind == ToolEntry.Kind.EXECUTE ->
                     KettuStrings.t("The computer didn’t send the command")
+                text == null && !textMissing -> name ?: KettuStrings.t(actionTagKey)
                 text == null -> "${name ?: KettuStrings.t(actionTagKey)} · ${KettuStrings.t("content not sent")}"
                 name != null -> "$name · $text"
                 else -> text
@@ -102,12 +116,39 @@ internal data class PermissionRequestPresentation(
 private const val ONE_LINE_COMMAND_MAX = 60
 private const val ONE_LINE_PATH_MAX = 100
 private val MULTI_STEP_REGEX = Regex("""&&|\|\||[;|\n\r]""")
+private val TEXT_KINDS = setOf(
+    ToolEntry.Kind.EXECUTE,
+    ToolEntry.Kind.READ,
+    ToolEntry.Kind.EDIT,
+    ToolEntry.Kind.DELETE,
+    ToolEntry.Kind.MOVE,
+    ToolEntry.Kind.FETCH,
+)
 private val ALLOW_ONCE_LINE_KINDS = setOf(
     ToolEntry.Kind.EXECUTE,
     ToolEntry.Kind.EDIT,
     ToolEntry.Kind.DELETE,
     ToolEntry.Kind.MOVE,
 )
+
+/** What a tap on Allow does. */
+internal enum class AllowStep {
+    ANSWER,
+    /** Asks once more, since the text to decide on never came. */
+    CONFIRM,
+    /** Allow is not offered: the request opens in its own session. */
+    OPEN,
+}
+
+/**
+ * A request whose text never came can be allowed only in its own session, the last place it can be
+ * answered, and only after a second question. Some agents never send the text.
+ */
+internal fun allowStep(presentation: PermissionRequestPresentation, inOwnSession: Boolean): AllowStep = when {
+    !presentation.textMissing -> AllowStep.ANSWER
+    inOwnSession -> AllowStep.CONFIRM
+    else -> AllowStep.OPEN
+}
 
 /** A command of more than one step, or too long for one line, by the same rule as the computer. */
 internal fun previewsCommand(command: String): Boolean =

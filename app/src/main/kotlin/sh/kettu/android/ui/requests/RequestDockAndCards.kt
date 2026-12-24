@@ -42,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,9 +57,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -145,6 +148,7 @@ import sh.kettu.kit.model.describeFileAccessPath
 import sh.kettu.kit.model.inferFileAccessHomeDir
 import sh.kettu.kit.model.resolvePermissionRisk
 import kotlin.math.ceil
+import sh.kettu.android.ui.common.AlertDialog
 
 // ============================================================================
 // 全部 15 种 ThreadRequest 底部回答停靠区（RequestDock）与 Home 卡片（InlinePendingRequestCard）
@@ -182,6 +186,7 @@ fun RequestDock(
     selectedDecisionOptionId: ((String) -> String?)? = null,
     onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
     onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
+    onOpenWorkSession: ((hostId: String?, sessionId: String) -> Unit)? = null,
 ) {
     if (requests.isEmpty()) return
     val colors = Palette.colors
@@ -369,7 +374,12 @@ fun RequestDock(
                             request = req,
                             compact = false,
                             onAnswer = { decision, payload -> onAnswer(req, decision, payload) },
-                            onOpenSession = null,
+                            onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
+                                ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
+                                ?.let { work ->
+                                    onOpenWorkSession?.let { open -> { open(work.workHostId, work.workSessionId) } }
+                                },
+                            inOwnSession = true,
                             problemReportSaveOnly = problemReportSaveOnly,
                             problemReportBusy = problemReportBusy,
                             onProblemReportSend = onProblemReportSend,
@@ -499,6 +509,7 @@ internal fun RequestInteractiveContent(
     selectedDecisionOptionId: ((String) -> String?)? = null,
     onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
     onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
+    inOwnSession: Boolean = false,
 ) {
     val haptics = rememberKettuHaptics()
     val hapticOnAnswer: (String, Map<String, Any?>) -> Unit = { decision, payload ->
@@ -510,7 +521,8 @@ internal fun RequestInteractiveContent(
         onAnswer(decision, payload)
     }
     when (request) {
-        is ThreadRequest.Permission -> PermissionRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.Permission ->
+            PermissionRequestBody(request, compact, hapticOnAnswer, inOwnSession, onOpenSession)
         is ThreadRequest.Questions -> QuestionsRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(request, compact, hapticOnAnswer, onOpenSession)
         is ThreadRequest.Elicitation -> ElicitationRequestBody(request, compact, hapticOnAnswer)
@@ -609,6 +621,8 @@ private fun PermissionRequestBody(
     request: ThreadRequest.Permission,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    inOwnSession: Boolean,
+    onOpenSession: (() -> Unit)?,
 ) {
     val colors = Palette.colors
     val tool = request.tool
@@ -623,7 +637,24 @@ private fun PermissionRequestBody(
         resolvePermissionRisk(request.permission, tool.toolKind)
     }
     val presentation = remember(request) { buildPermissionRequestPresentation(request) }
-    val orderedOptions = remember(options, risk) { orderPermissionOptions(options, risk) }
+    val allowStep = allowStep(presentation, inOwnSession)
+    val orderedOptions = remember(options, risk, allowStep) {
+        orderPermissionOptions(options, risk).filter { allowStep != AllowStep.OPEN || !it.option.kind.allows }
+    }
+    var unseenAllow by remember(request.id) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
+    val onAllow: (String, Map<String, Any?>) -> Unit = { decision, payload ->
+        if (allowStep == AllowStep.CONFIRM) unseenAllow = decision to payload else onAnswer(decision, payload)
+    }
+    unseenAllow?.let { (decision, payload) ->
+        AllowUnseenDialog(
+            presentation = presentation,
+            onConfirm = {
+                unseenAllow = null
+                onAnswer(decision, payload)
+            },
+            onDismiss = { unseenAllow = null },
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Clarify what kind of permission is being requested above the target preview.
@@ -655,7 +686,7 @@ private fun PermissionRequestBody(
         // File diff preview or full wrapped command/path preview box (selectable and expandable).
         if (firstDiff != null) {
             val diff = remember(firstDiff) { firstDiff.computeLineDiff() }
-            SelectionContainer {
+            SelectableAsSent(firstDiff.path) {
                 Text(
                     text = visibleRequestText(firstDiff.path),
                     style = KettuType.code.copy(fontWeight = FontWeight.Medium),
@@ -701,8 +732,25 @@ private fun PermissionRequestBody(
                 },
             )
         } else {
+            if (allowStep == AllowStep.OPEN && onOpenSession != null) {
+                KettuButton(
+                    text = KettuStrings.t("Open session"),
+                    icon = KettuIcon.External,
+                    style = KettuButtonStyle.Primary,
+                    compact = compact,
+                    onClick = onOpenSession,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (orderedOptions.isEmpty()) {
-                if (risk == PermissionRisk.DESTRUCTIVE) {
+                if (allowStep == AllowStep.OPEN) {
+                    PermissionActionCardButton(
+                        label = KettuStrings.t("Deny"),
+                        description = null,
+                        role = PermissionActionRole.Destructive,
+                        onClick = { onAnswer("reject_once", emptyMap()) },
+                    )
+                } else if (risk == PermissionRisk.DESTRUCTIVE) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -711,7 +759,7 @@ private fun PermissionRequestBody(
                             label = KettuStrings.t("Allow once"),
                             description = null,
                             role = PermissionActionRole.DestructiveAllow,
-                            onClick = { onAnswer("allow_once", emptyMap()) },
+                            onClick = { onAllow("allow_once", emptyMap()) },
                         )
                         PermissionActionCardButton(
                             label = KettuStrings.t("Deny"),
@@ -730,7 +778,7 @@ private fun PermissionRequestBody(
                         primaryText = KettuStrings.t("Allow"),
                         primaryStyle = KettuButtonStyle.Primary,
                         primaryIcon = KettuIcon.Check,
-                        onPrimaryClick = { onAnswer("allow_once", emptyMap()) },
+                        onPrimaryClick = { onAllow("allow_once", emptyMap()) },
                     )
                 }
             } else {
@@ -762,7 +810,8 @@ private fun PermissionRequestBody(
                             role = ordered.role,
                             iconOverride = optIcon,
                             onClick = {
-                                onAnswer(opt.kind.rawValue, mapOf("optionId" to opt.id))
+                                val answer = if (opt.kind.allows) onAllow else onAnswer
+                                answer(opt.kind.rawValue, mapOf("optionId" to opt.id))
                             },
                         )
                     }
@@ -2982,7 +3031,7 @@ private fun RequestResourceRow(
             tint = colors.ink2,
             modifier = Modifier.padding(top = 2.dp),
         )
-        SelectionContainer(modifier = Modifier.weight(1f)) {
+        SelectableAsSent(title, modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = visibleRequestText(title),
@@ -3016,7 +3065,7 @@ internal fun PermissionRequestDetails(
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         presentation.toolName?.let { name ->
-            SelectionContainer {
+            SelectableAsSent(name) {
                 Text(
                     text = visibleRequestText(name),
                     style = KettuType.code.copy(fontWeight = FontWeight.Medium),
@@ -3027,13 +3076,13 @@ internal fun PermissionRequestDetails(
             }
         }
         val target = presentation.targetText
-        if (target == null) {
+        if (target == null && presentation.textMissing) {
             Text(
                 text = permissionTextNotSent(presentation),
                 style = KettuType.facts,
                 color = colors.ink2,
             )
-        } else if (target != diffPath) {
+        } else if (target != null && target != diffPath) {
             RequestCodePreviewBox(text = target, maxLines = maxLines)
         }
         if (diffPath == null) {
@@ -3049,6 +3098,38 @@ internal fun PermissionRequestDetails(
         }
     }
 }
+
+/** The second question before a request is allowed whose text the computer never sent. */
+@Composable
+private fun AllowUnseenDialog(
+    presentation: PermissionRequestPresentation,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Palette.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(KettuStrings.t("Allow without seeing it?"), style = KettuType.navTitle, color = colors.ink) },
+        text = { Text(allowUnseenMessage(presentation), style = KettuType.body, color = colors.ink2) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(KettuStrings.t("Allow anyway"), color = colors.dangerStrong)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(KettuStrings.t("Cancel"), color = colors.ink2)
+            }
+        },
+    )
+}
+
+internal fun allowUnseenMessage(presentation: PermissionRequestPresentation): String =
+    if (presentation.toolKind == ToolEntry.Kind.EXECUTE) {
+        KettuStrings.t("The computer didn’t send the command, so you can’t see what will run.")
+    } else {
+        KettuStrings.t("The computer didn’t send what this request would do, so you can’t see it here.")
+    }
 
 /** Says that the computer did not send what the request would do, and its size when it sent that. */
 internal fun permissionTextNotSent(presentation: PermissionRequestPresentation): String {
@@ -3085,6 +3166,18 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
     }
 }
 
+/** Lets [content] be selected, unless it draws [texts] with marks that a copy would take along. */
+@Composable
+internal fun SelectableAsSent(
+    vararg texts: String,
+    modifier: Modifier = Modifier,
+    markBlanks: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val marked = remember(texts.toList(), markBlanks) { texts.any { visibleRequestText(it, markBlanks) != it } }
+    if (marked) Box(modifier) { content() } else SelectionContainer(modifier) { content() }
+}
+
 /** Request text with its hidden characters marked. One cut at [maxLines] says so and opens whole. */
 @Composable
 internal fun ExpandableRequestText(
@@ -3093,9 +3186,11 @@ internal fun ExpandableRequestText(
     style: TextStyle,
     color: Color,
     charsPerLine: Int = 34,
+    offersCopy: Boolean = true,
 ) {
     val colors = Palette.colors
     val shown = remember(text) { visibleRequestText(text.trim()) }
+    val marked = shown != text.trim()
     var expanded by remember(shown) { mutableStateOf(false) }
     // The estimate can miss a cut with large text or a narrow box, so the layout has the last word.
     var cut by remember(shown, maxLines) { mutableStateOf(false) }
@@ -3109,7 +3204,7 @@ internal fun ExpandableRequestText(
     ) {
         // Avoid nested verticalScroll inside RequestDock / RequestSheetPage so scrolling down to
         // approval actions is never intercepted by the expanded text.
-        SelectionContainer {
+        val body: @Composable () -> Unit = {
             Text(
                 text = shown,
                 style = style,
@@ -3119,6 +3214,20 @@ internal fun ExpandableRequestText(
                 maxLines = if (expanded) Int.MAX_VALUE else maxLines,
                 overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        // A selection would take the marks along, so marked text is copied whole and as sent.
+        if (marked) body() else SelectionContainer { body() }
+        if (marked && offersCopy) {
+            val clipboard = LocalClipboardManager.current
+            Text(
+                text = KettuStrings.t("Copy"),
+                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.control,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { clipboard.setText(AnnotatedString(text)) }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
             )
         }
         if (expandable) {
@@ -3186,7 +3295,7 @@ private fun RequestKeyValueList(
     ) {
         rows.take(if (showAll) rows.size else maxVisible).forEachIndexed { idx, (name, target) ->
             if (idx > 0) HorizontalDivider(color = colors.line, thickness = 0.5.dp)
-            SelectionContainer {
+            SelectableAsSent(name, target) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3260,6 +3369,9 @@ internal fun CompactDiffPreview(
     val visibleRows = remember(allRows, maxLines, expanded) {
         if (expanded) allRows else allRows.take(maxLines)
     }
+    val lineTexts = remember(visibleRows) {
+        visibleRows.mapNotNull { (it as? CompactDiffDisplayRow.Line)?.line?.text }.toTypedArray()
+    }
 
     Column(
         modifier = modifier
@@ -3278,7 +3390,7 @@ internal fun CompactDiffPreview(
             Modifier.fillMaxWidth()
         }
         Box(modifier = linesModifier) {
-            SelectionContainer {
+            SelectableAsSent(*lineTexts, markBlanks = false) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     visibleRows.forEach { row ->
                         when (row) {
@@ -3904,7 +4016,7 @@ private fun BotWorkRequestBody(
             )
         }
         when (subRequest) {
-            is ThreadRequest.Permission -> PermissionRequestBody(subRequest, compact, onAnswer)
+            is ThreadRequest.Permission -> PermissionRequestBody(subRequest, compact, onAnswer, false, onOpenSession)
             is ThreadRequest.Questions -> QuestionsRequestBody(subRequest, compact, onAnswer)
             is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(subRequest, compact, onAnswer, onOpenSession)
             is ThreadRequest.Elicitation -> ElicitationRequestBody(subRequest, compact, onAnswer)

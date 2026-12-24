@@ -3161,5 +3161,9 @@
   "The computer didn’t send the command itself, only its size: %lld lines, %@.": "电脑没有发来命令内容，只发了大小：%lld 行，%@。",
   "The computer didn’t send what this request would do.": "电脑没有发来这条请求的内容。",
   "The computer didn’t send what this request would do, only its size: %lld lines, %@.": "电脑没有发来这条请求的内容，只发了大小：%lld 行，%@。",
+  "Allow anyway": "仍然允许",
+  "Allow without seeing it?": "看不到内容，仍要允许？",
+  "The computer didn’t send the command, so you can’t see what will run.": "电脑没有发来命令内容，你看不到会执行什么。",
+  "The computer didn’t send what this request would do, so you can’t see it here.": "电脑没有发来这条请求的内容，你看不到它会做什么。",
   "content not sent": "没有发来内容"
 }

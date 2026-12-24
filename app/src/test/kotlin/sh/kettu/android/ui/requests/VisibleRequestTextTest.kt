@@ -61,11 +61,39 @@ class VisibleRequestTextTest {
 
     @Test
     fun `a long run of blanks is marked with its length`() {
-        assertMarked("ls" + " ".repeat(40) + "end", "ls[U+0020 \u00D740]end")
-        assertMarked("ls" + "\t".repeat(20) + "end", "ls[U+0009 \u00D720]end")
-        assertMarked("ls" + "\u3000".repeat(20) + "end", "ls[U+3000 \u00D720]end")
+        assertMarked("ls" + " ".repeat(40) + "end", "ls[U+0020 \u00D740]\u2026")
+        assertMarked("ls" + "\t".repeat(20) + "end", "ls[U+0009 \u00D720]\u2026")
+        assertMarked("ls" + "\u3000".repeat(20) + "end", "ls[U+3000 \u00D720]\u2026")
         assertEquals("a:\n    b", visibleRequestText("a:\n    b"))
         assertEquals("+" + " ".repeat(20) + "x", visibleRequestText("+" + " ".repeat(20) + "x", markBlanks = false))
+    }
+
+    @Test
+    fun `a short command that goes on after many spaces ends in an ellipsis and shows the rest in its card`() {
+        val input = "ls" + " ".repeat(48) + "&& echo end"
+        val shown = command(input)
+        assertTrue(shown.line.startsWith("ls") && shown.line.endsWith("\u2026"), shown.line)
+        assertTrue(shown.detail.endsWith("&& echo end"), shown.detail)
+        assertEquals(input, shown.targetText)
+        assertFalse(shown.offersAllowOnce)
+    }
+
+    @Test
+    fun `joined emoji are not broken`() {
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67"
+        val coder = "\uD83D\uDC69\uD83C\uDFFD\u200D\uD83D\uDCBB"
+        val flag = "\uD83C\uDFF3\uFE0F\u200D\uD83C\uDF08"
+        val keycap = "1\uFE0F\u20E3"
+        val text = "echo $family $coder $flag $keycap"
+        assertEquals(text, visibleRequestText(text))
+        assertTrue(command(text).offersAllowOnce)
+    }
+
+    @Test
+    fun `Arabic and Hebrew text is not broken`() {
+        val text = "echo \u0645\u064E\u0631\u0652\u062D\u0628\u0627 \u05E9\u05C1\u05DC\u05D5\u05DD"
+        assertEquals(text, visibleRequestText(text))
+        assertTrue(command(text).offersAllowOnce)
     }
 
     @Test
@@ -159,5 +187,7 @@ class VisibleRequestTextTest {
         KettuStrings.currentLocale = "zh-CN"
         assertEquals("电脑没有发来命令内容", none.line)
         assertEquals("电脑没有发来命令内容。", permissionTextNotSent(none))
+        assertEquals("电脑没有发来命令内容，你看不到会执行什么。", allowUnseenMessage(none))
+        assertEquals("仍然允许", KettuStrings.t("Allow anyway"))
     }
 }

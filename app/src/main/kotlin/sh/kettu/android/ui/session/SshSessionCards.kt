@@ -1983,6 +1983,7 @@ private fun SshCommandCodeBlock(
                     maxLines = maxLines,
                     style = KettuType.code.copy(fontSize = 12.sp, lineHeight = 17.sp),
                     color = colors.ink,
+                    offersCopy = false,
                 )
             }
             Box(

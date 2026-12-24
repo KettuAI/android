@@ -4,6 +4,7 @@ package sh.kettu.android.ui.requests
 private const val BLANK_RUN_MAX = 15
 private const val BLANK_LINES_MAX = 3
 private const val REQUEST_LINE_MAX = 300
+private val LONG_BLANKS = Regex("""[\t\p{Zs}]{${BLANK_RUN_MAX + 1},}""")
 private const val LINE_END_MARK = " \u21B5 "
 
 /** Characters that draw nothing although Unicode does not class them as controls or formats. */
@@ -54,12 +55,18 @@ internal fun visibleRequestText(text: String, markBlanks: Boolean = true): Strin
     return out.toString()
 }
 
-/** [visibleRequestText] on one line, with a mark at each line end, and an ellipsis when cut. */
+/**
+ * [visibleRequestText] on one line, with a mark at each line end, and an ellipsis when cut. It is
+ * cut at a long run of blanks too: what comes after one is for the card to show.
+ */
 internal fun visibleRequestLine(text: String): String {
-    val line = visibleRequestText(text.trim()).lineSequence()
+    val whole = text.trim()
+    val gap = LONG_BLANKS.find(whole)
+    val line = visibleRequestText(if (gap == null) whole else whole.substring(0, gap.range.last + 1)).lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .joinToString(LINE_END_MARK)
+    if (gap != null && line.length < REQUEST_LINE_MAX) return line + "\u2026"
     if (line.length <= REQUEST_LINE_MAX) return line
     return line.take(REQUEST_LINE_MAX).trimEnd() + "\u2026"
 }
@@ -87,7 +94,8 @@ private fun joinsEmoji(text: String, at: Int): Boolean {
     if (at == 0) return false
     val before = text.codePointBefore(at)
     return when (text[at].code) {
-        0xFE0F -> isPictograph(before)
+        // A keycap is a digit, this selector and U+20E3.
+        0xFE0F -> isPictograph(before) || text.getOrNull(at + 1)?.code == 0x20E3
         0x200D -> (isPictograph(before) || before == 0xFE0F) &&
             at + 1 < text.length && isPictograph(text.codePointAt(at + 1))
         else -> false

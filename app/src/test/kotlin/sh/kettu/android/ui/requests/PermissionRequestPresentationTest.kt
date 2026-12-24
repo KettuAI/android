@@ -195,6 +195,39 @@ class PermissionRequestPresentationTest {
     }
 
     @Test
+    fun `a request with no text is allowed only in its own session, after a second question`() {
+        for (kind in listOf(
+            ToolEntry.Kind.EXECUTE, ToolEntry.Kind.READ, ToolEntry.Kind.EDIT,
+            ToolEntry.Kind.DELETE, ToolEntry.Kind.MOVE, ToolEntry.Kind.FETCH,
+        )) {
+            val none = request(input = null, kind = kind)
+            val shown = buildPermissionRequestPresentation(none)
+            assertEquals(AllowStep.CONFIRM, allowStep(shown, inOwnSession = true), "$kind")
+            assertEquals(AllowStep.OPEN, allowStep(shown, inOwnSession = false), "$kind")
+            assertFalse(isInboxEntryBatchEligible(entry(none)), "$kind")
+            assertNull(widget(null, listOf(none)).allowOptionId, "$kind")
+            val approval = permissionApproval(none, "e1", "tester", "s1", 0L)
+            assertNull(approval.approveOptionId, "$kind")
+            assertEquals("deny-r1", approval.rejectOptionId, "$kind")
+        }
+        assertEquals("allow-r1", permissionApproval(request(), "e1", "tester", "s1", 0L).approveOptionId)
+        assertEquals(AllowStep.ANSWER, allowStep(buildPermissionRequestPresentation(request()), inOwnSession = false))
+    }
+
+    @Test
+    fun `a tool called without input shows its name and is allowed as usual`() {
+        val call = request(input = null, title = "tracker: list", kind = ToolEntry.Kind.OTHER)
+        val shown = buildPermissionRequestPresentation(call)
+        assertFalse(shown.textMissing)
+        assertEquals("tracker: list", requestHeadline(call))
+        assertEquals("", shown.detail)
+        for (own in listOf(true, false)) assertEquals(AllowStep.ANSWER, allowStep(shown, own))
+        assertTrue(isInboxEntryBatchEligible(entry(call)))
+        assertEquals("allow-r1", widget(null, listOf(call)).allowOptionId)
+        assertEquals("allow-r1", permissionApproval(call, "e1", "tester", "s1", 0L).approveOptionId)
+    }
+
+    @Test
     fun `an edit shows its files, a fetch its address and a tool call its name and input`() {
         val edit = buildPermissionRequestPresentation(
             request(input = "{}", title = "Fix a typo", kind = ToolEntry.Kind.EDIT, paths = listOf("a.txt", "b.txt")),

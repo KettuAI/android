@@ -45,6 +45,8 @@ import sh.kettu.kit.model.resolveSwarmMemberSessionId
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import sh.kettu.android.ui.requests.AllowStep
+import sh.kettu.android.ui.requests.allowStep
 
 /** One-shot request from the thread-end approval row to pop open a specific waiting approval block. */
 data class SwarmApprovalOpenRequest(
@@ -178,7 +180,10 @@ internal fun permissionApproval(
     requestId = request.permission.requestId,
     title = buildPermissionRequestPresentation(request).headline,
     requestedAt = requestedAt,
-    approveOptionId = pickAllowOption(request.permission.options)?.id,
+    // With no text to decide on, the dialog opens the member's session instead.
+    approveOptionId = pickAllowOption(request.permission.options)?.id?.takeIf {
+        allowStep(buildPermissionRequestPresentation(request), inOwnSession = false) == AllowStep.ANSWER
+    },
     rejectOptionId = pickRejectOption(request.permission.options)?.id,
     permission = request,
 )
