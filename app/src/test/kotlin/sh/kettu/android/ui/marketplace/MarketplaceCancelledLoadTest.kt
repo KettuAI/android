@@ -82,6 +82,26 @@ class MarketplaceCancelledLoadTest {
     }
 
     @Test
+    fun `a load without the community page does not pass the old list off as the new category`() = runTest {
+        val holder = MarketplaceStateHolder()
+        val all = holder.state.value.desiredCommunityQuery
+        holder.update {
+            it.copy(
+                hasLoadedOnce = true,
+                loading = false,
+                lastFetchedCommunityQuery = all,
+                communityNext = "all-2",
+                discoverFilter = DiscoverKindFilter.Themes,
+            )
+        }
+        holder.loadAll(host, refreshRemote = true) {}
+
+        assertTrue(holder.state.value.communityFirstPageMissing)
+        assertTrue(holder.state.value.communityFooter is CommunityFooter.Failed)
+        assertNull(holder.beginLoadMoreCommunity(host.id))
+    }
+
+    @Test
     fun `leaving during an action is not shown as its failure`() {
         val holder = MarketplaceStateHolder()
         holder.showFailure(CancellationException("left"), "Could not install skill")
