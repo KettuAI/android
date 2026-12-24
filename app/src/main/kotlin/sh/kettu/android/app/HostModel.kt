@@ -149,6 +149,7 @@ import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.ConfigOption
+import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderModel
 import sh.kettu.kit.model.ProviderModelSource
@@ -227,10 +228,12 @@ import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ThreadState
 import sh.kettu.kit.model.UpdateConfirmationAction
 import sh.kettu.kit.model.UserContent
+import sh.kettu.kit.model.WorktreeInspection
 import sh.kettu.kit.model.filterActiveUserSessions
 import sh.kettu.kit.model.filterArchivedSessions
 import sh.kettu.kit.model.filterVisibleSessions
 import sh.kettu.kit.model.isSessionArchived
+import sh.kettu.kit.model.served
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.kit.remote.ChannelMessage
@@ -467,6 +470,20 @@ data class HostUiState(
         }
         return null
     }
+
+    /** An agent's options as they show while [provider] serves its model. */
+    fun served(
+        options: List<ConfigOption>,
+        provider: SessionProviderView?,
+        agentId: String,
+        picks: Map<String, ConfigValue>,
+    ): List<ConfigOption> = options.served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = agentOptions.firstOrNull { it.agentId == agentId }?.levels,
+        picks = picks,
+    )
 
     /**
      * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
@@ -4153,16 +4170,41 @@ class HostModel(
         created
     }
 
-    /** Runs a code delivery action on a Bot request (`bots.deliveryAction`). */
+    /**
+     * Runs a code delivery action on a Bot request (`bots.deliveryAction`). [inspected] is what the
+     * user was shown before a discard, only when that loses work.
+     */
     suspend fun botDeliveryAction(
         requestId: String,
         action: BotDeliveryAction,
+        inspected: WorktreeInspection? = null,
     ): Result<BotRequest> = runCatching {
-        val updated = client.botDeliveryAction(requestId, action)
+        val updated = client.botDeliveryAction(requestId, action, inspected)
         hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
         publishCache()
         persistLists()
         updated
+    }
+
+    /**
+     * Ends the terminals open in a folder and those of the [sessions] working in it, as the desktop
+     * does before it removes the folder.
+     */
+    internal suspend fun endTerminals(path: String, sessions: Set<String> = emptySet()) {
+        if (!_state.value.terminalAllowed || path.isEmpty()) return
+        val open = runCatching { terminals.list() }.getOrDefault(emptyList())
+        for (terminal in open) {
+            if (terminal.exitCode != null) continue
+            if (terminal.projectPath == path || terminal.sessionId in sessions) runCatching { terminals.kill(terminal.id) }
+        }
+    }
+
+    /** These sessions and their sub-sessions at any depth. */
+    internal fun sessionsWorkingFor(ids: List<String>): Set<String> {
+        val users = ids.toMutableSet()
+        val all = _state.value.sessions
+        while (all.any { it.parentId in users && users.add(it.id) }) Unit
+        return users
     }
 
     /** Reassigns an offline-waiting Bot request to another computer (`bots.moveRequest`). */

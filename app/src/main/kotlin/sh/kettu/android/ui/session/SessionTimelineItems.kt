@@ -175,6 +175,7 @@ import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.ProjectHooksEntry
 import sh.kettu.kit.model.ProjectMcpEntry
 import sh.kettu.kit.model.PullRequest
+import sh.kettu.kit.model.QuestionEnd
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
@@ -584,6 +585,7 @@ private fun isCollapsibleWorkStep(entry: ThreadEntry): Boolean = when (entry) {
             t.permissionResult is PermissionResult.Answered ||
             t.elicitation != null ||
             !t.question.isNullOrBlank() ||
+            t.unansweredEnd != null ||
             t.planVersion != null
         !isInteractiveRequest
     }
@@ -4116,6 +4118,18 @@ internal fun ThreadRequestTimelineCard(
     when (entry) {
         is ThreadEntry.Tool -> {
             val t = entry.entry
+            t.unansweredEnd?.let { end ->
+                RequestTimelineCardFrame(
+                    icon = KettuIcon.ChatQuestion,
+                    title = questionEndText(end),
+                    detail = t.questionLine,
+                    statusText = null,
+                    tone = HistoryTone.Neutral,
+                    device = null,
+                    onFocusPending = null,
+                )
+                return
+            }
             val (statusLabel, tone, device, subtitle) = when (val res = t.permissionResult) {
                 is PermissionResult.Answered -> {
                     val allowed = res.kind.allows
@@ -4710,12 +4724,19 @@ internal fun WorkflowSuggestionTimelineCard(
 
 private enum class HistoryTone { Waiting, Positive, Negative, Neutral }
 
+/** Why a question ended with no answer. */
+private fun questionEndText(end: QuestionEnd): String = when (end) {
+    QuestionEnd.CANCELLED -> KettuStrings.t("You cancelled this question")
+    QuestionEnd.INTERRUPTED -> KettuStrings.t("Interrupted: the agent or Kettu stopped before an answer")
+    QuestionEnd.REPLACED -> KettuStrings.t("Replaced by a new message")
+}
+
 @Composable
 private fun RequestTimelineCardFrame(
     icon: KettuIcon,
     title: String,
     detail: String,
-    statusText: String,
+    statusText: String?,
     tone: HistoryTone,
     device: FromDevice?,
     onFocusPending: (() -> Unit)?,
@@ -4776,7 +4797,9 @@ private fun RequestTimelineCardFrame(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            KettuTag(text = statusText, color = badgeColor, background = badgeBg)
+            if (statusText != null) {
+                KettuTag(text = statusText, color = badgeColor, background = badgeBg)
+            }
         }
         if (detail.isNotBlank()) {
             Spacer(Modifier.height(5.dp))
