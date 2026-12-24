@@ -1113,11 +1113,12 @@ private fun UsageHelloHeader(
             val (card, window) = fullest
             val pools = card.limits.planSummary(nowMs)?.pools.orEmpty()
             val shownPct = window.shownPercent(displayMode)
-            val subject = window.limit.scope?.let { "${card.title} · $it" } ?: card.title
-            val prefix = when {
-                pools.size > 1 -> card.title
-                displayMode == PlanLimitDisplayMode.LEFT -> KettuStrings.tf("Plan limit hello left", subject)
-                else -> KettuStrings.tf("%@ is at", subject)
+            val scope = window.limit.scope.takeIf { pools.size <= 1 }
+            val subject = scope?.let { "${card.title} · $it" } ?: card.title
+            val prefix = if (displayMode == PlanLimitDisplayMode.LEFT) {
+                KettuStrings.tf("Plan limit hello left", subject)
+            } else {
+                KettuStrings.tf("%@ is at", subject)
             }
             val periodLabel = shortWindowLabel(window.limit, isZh)
             val suffix = if (displayMode == PlanLimitDisplayMode.LEFT) {
