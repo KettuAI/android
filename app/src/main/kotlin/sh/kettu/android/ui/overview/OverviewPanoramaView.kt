@@ -269,10 +269,10 @@ internal fun OverviewPanoramaView(
 
     // Upcoming routines (auto-hidden when none)
     val upcomingRoutines: List<Pair<HostModel, Routine>> = remember(scopedHosts, routinesByHost, nowMs) {
-        scopedHosts.flatMap { (host, _) ->
+        scopedHosts.flatMap { (host, st) ->
             routinesByHost[host.id].orEmpty()
                 .filter { rt ->
-                    val nextAt = rt.nextRunAt
+                    val nextAt = rt.nextRunAt?.let(st::phoneTime)
                     rt.enabled && rt.state is Routine.State.On &&
                         nextAt != null && nextAt > nowMs.toDouble()
                 }
@@ -1637,7 +1637,7 @@ private fun PanoramaUpcomingRoutinesSection(
         ) {
             routines.forEachIndexed { idx, (host, routine) ->
                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                val nextAt = routine.nextRunAt
+                val nextAt = routine.nextRunAt?.let(host.state.value::phoneTime)
                 val cd = nextAt?.let { formatOverviewCountdown(it - nowMs.toDouble()) }?.takeIf { it.isNotEmpty() }
                 Row(
                     modifier = Modifier

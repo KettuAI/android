@@ -2737,7 +2737,8 @@ fun SessionScreen(
     if (editFacts != null) {
         EditFromHereDialog(
             facts = editFacts,
-            cacheExpiry = knownPromptCacheExpiry(view, currentAgent?.account),
+            cacheExpiry = knownPromptCacheExpiry(view, currentAgent?.account)
+                ?.onPhoneClock(hostState.clockOffsetMs),
             onDismiss = { pendingEditFacts = null },
             onConfirm = {
                 pendingEditFacts = null

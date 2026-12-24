@@ -2,6 +2,7 @@ package sh.kettu.kit.model
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import sh.kettu.kit.client.PendingSend
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -55,6 +56,8 @@ data class UnsentMessage(
     val handoffContextSummary: String? = null,
     /** Why it was not sent; null while it waits for the computer to be back. */
     val failure: String? = null,
+    /** Its send, which the next try carries on unless the computer refused it. */
+    val send: PendingSend? = null,
 ) {
     fun resolveSwitchProviderArg(): SessionProviderArg? = when {
         switchProvider != null -> SessionProviderArg.Provider(switchProvider)
@@ -124,6 +127,8 @@ data class SessionDraft(
     val summarize: Boolean = true,
     /** Only for a Bot chat that has not started. */
     val botStart: BotStartDraft? = null,
+    /** The draft's send that got no answer; it goes with the draft. */
+    val pending: PendingSend? = null,
 ) {
     val isEmpty: Boolean
         get() = text.isEmpty() && pasted.isEmpty() && annotations.isEmpty() &&

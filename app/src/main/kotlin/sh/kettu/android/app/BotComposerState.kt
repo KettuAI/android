@@ -3,6 +3,7 @@ package sh.kettu.android.app
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ import sh.kettu.android.ui.composer.formatAttachmentBatchError
 import sh.kettu.android.ui.composer.planAttachmentBatch
 import sh.kettu.android.ui.composer.splitModelChoice
 import sh.kettu.android.ui.session.createImageThumbnailDataUrl
+import sh.kettu.kit.client.PendingSend
 import sh.kettu.kit.client.addAttachment
 import sh.kettu.kit.client.heldAttachments
 import sh.kettu.kit.client.removeAttachment
@@ -267,6 +269,8 @@ data class BotPreSessionState(
     val sending: Boolean = false,
     /** How each of [unsent] starts the conversation when it is sent again, by its id. */
     val unsentStarts: Map<String, BotUnsentStart> = emptyMap(),
+    /** The draft's send that got no answer, so it may have arrived; the draft emptied drops it. */
+    val pendingSend: PendingSend? = null,
 ) {
     /** True when an agent, a model or an option was picked for this conversation. */
     val hasPicks: Boolean
@@ -280,10 +284,27 @@ data class BotPreSessionState(
     fun effectiveAgentId(bot: BotView): String =
         agentId?.takeIf { it.isNotBlank() } ?: bot.agentId
 
+    /** What the box holds, as a message of it goes. */
+    internal fun content(): List<UserContent> = buildList {
+        val text = draft.trim()
+        if (text.isNotEmpty()) add(UserContent.Text(text))
+        attachments.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
+    }
+
+    /** What the user picked for the conversation, which decides how its first message runs. */
+    internal fun picksFingerprint(): String = if (!hasPicks) {
+        ""
+    } else {
+        PendingSend.fingerprint(
+            listOf(agentId.orEmpty(), provider.toString()) + preSessionPicks.toSortedMap().map { (id, value) -> "$id=$value" },
+        )
+    }
+
     internal fun toDraft(): SessionDraft = SessionDraft(
         text = draft,
         attachments = attachments,
         unsent = unsent,
+        pending = pendingSend.takeIf { hasPayload },
         botStart = if (hasPicks || unsentStarts.isNotEmpty()) {
             BotStartDraft(
                 agentId = agentId,
@@ -298,13 +319,14 @@ data class BotPreSessionState(
     )
 
     internal companion object {
-        fun of(saved: SessionDraft?): BotPreSessionState {
+        fun of(saved: SessionDraft?, unsureWords: String = ""): BotPreSessionState {
             if (saved == null) return BotPreSessionState()
             val start = saved.botStart
             return BotPreSessionState(
                 draft = saved.text,
                 attachments = saved.attachments,
-                unsent = saved.unsent,
+                unsent = saved.unsent.map { if (it.send?.unsure == true) it.copy(failure = unsureWords) else it },
+                pendingSend = saved.pending,
                 agentId = start?.agentId,
                 preSessionPicks = start?.options.orEmpty(),
                 provider = start?.provider?.let { SessionProviderArg.Provider(it) }
@@ -335,10 +357,12 @@ class BotComposerController(
     private val draftKey: String? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob(host.scopeJob) + host.dispatcher)
-    private val _state = MutableStateFlow(BotPreSessionState.of(draftKey?.let(host::readDraft)))
+    private val _state = MutableStateFlow(BotPreSessionState.of(draftKey?.let(host::readDraft), host.unsureWords))
     val state: StateFlow<BotPreSessionState> = _state.asStateFlow()
     private val uploadHandoffLock = Any()
     private var uploadHandoffSessionId: String? = null
+    /** Asking the host whether a first message without an answer arrived, by its request id. */
+    private val sendChecks = HashMap<String, Job>()
     /** Attachments restored with the draft are checked with the host once, as it keeps them. */
     private var attachmentsChecked = _state.value.attachments.isEmpty()
 
@@ -352,6 +376,49 @@ class BotComposerController(
         }
     }
 
+    /**
+     * Asks the computer whether the first messages without an answer arrived, from the start when it
+     * is asked already, as once it is back.
+     */
+    fun checkPendingSends() {
+        if (!host.isOnline) return
+        synchronized(sendChecks) {
+            sendChecks.values.forEach { it.cancel() }
+            sendChecks.clear()
+        }
+        val cur = _state.value
+        (listOfNotNull(cur.pendingSend) + cur.unsent.mapNotNull { it.send }).filter { it.unsure }.forEach { pending ->
+            val check = scope.launch {
+                val arrived = pending.confirm(
+                    client = host.client,
+                    isCurrent = {
+                        val now = _state.value
+                        now.pendingSend?.requestId == pending.requestId ||
+                            now.unsent.any { it.send?.requestId == pending.requestId }
+                    },
+                )
+                if (arrived) sendArrived(pending)
+            }
+            synchronized(sendChecks) { sendChecks[pending.requestId] = check }
+        }
+    }
+
+    /** The message had arrived: it goes from here, unless what the box holds was changed since. */
+    private fun sendArrived(pending: PendingSend) {
+        _state.update { cur ->
+            val gone = cur.unsent.filter { it.send?.requestId == pending.requestId }.map { it.id }.toSet()
+            val left = cur.copy(
+                unsent = cur.unsent.filterNot { it.id in gone },
+                unsentStarts = cur.unsentStarts - gone,
+            )
+            when {
+                cur.pendingSend?.requestId != pending.requestId -> left
+                PendingSend.message(cur.content()) != pending.message -> left.copy(pendingSend = null)
+                else -> left.copy(draft = "", attachments = emptyList(), pendingSend = null)
+            }
+        }
+    }
+
     /** Drops restored attachments whose records the computer no longer holds, which would fail the message. */
     fun checkRestoredAttachments() {
         if (attachmentsChecked || !host.isOnline) return
@@ -359,6 +426,12 @@ class BotComposerController(
         val ids = _state.value.attachments.map { it.id }
         if (ids.isEmpty()) return
         scope.launch {
+            // The computer lets go of the attachments of a message it got.
+            val pending = _state.value.pendingSend
+            if (pending != null && runCatching { host.client.checkSend(pending.scope, pending.requestId) }.getOrDefault(false)) {
+                sendArrived(pending)
+                return@launch
+            }
             val held = try {
                 host.client.heldAttachments(ids).toSet()
             } catch (e: CancellationException) {
@@ -382,7 +455,9 @@ class BotComposerController(
     }
 
     fun updateDraft(text: String) {
-        _state.update { it.copy(draft = text) }
+        _state.update {
+            it.copy(draft = text, pendingSend = it.pendingSend.takeIf { _ -> text.isNotBlank() || it.attachments.isNotEmpty() })
+        }
     }
 
     /**
@@ -404,6 +479,7 @@ class BotComposerController(
                         attachmentErrors = emptyList(),
                         unsent = emptyList(),
                         unsentStarts = emptyMap(),
+                        pendingSend = null,
                     )
                 }
             }
@@ -417,6 +493,7 @@ class BotComposerController(
                 text = pending.draft,
                 attachments = pending.attachments,
                 unsent = pending.unsent,
+                pendingSend = pending.pendingSend,
             )
         }
     }
@@ -640,7 +717,8 @@ class BotComposerController(
             var referencedInUnsent = false
             _state.update { cur ->
                 referencedInUnsent = cur.unsent.any { msg -> id in msg.attachmentIds() }
-                cur.copy(attachments = cur.attachments.filterNot { it.id == id })
+                val left = cur.copy(attachments = cur.attachments.filterNot { it.id == id })
+                if (left.hasPayload) left else left.copy(pendingSend = null)
             }
             !referencedInUnsent
         }
@@ -706,8 +784,12 @@ class BotComposerController(
             if (!host.isOnline) {
                 offline = true
             } else {
-                target = found
+                val send = found.send ?: PendingSend(scope = botId, message = PendingSend.message(found.content))
+                target = found.copy(send = send)
                 pending = request
+                saveOnItsWay(
+                    cur.copy(unsent = cur.unsent.map { if (it.id == id) it.copy(send = send.copy(unsure = true)) else it }),
+                )
                 _state.update { latest ->
                     latest.copy(
                         unsent = latest.unsent.filterNot { it.id == id },
@@ -761,7 +843,7 @@ class BotComposerController(
                     cur
                 } else {
                     val records = message.attachmentRefs()
-                    cur.copy(
+                    val next = cur.copy(
                         unsent = cur.unsent.filterNot { it.id == id },
                         unsentStarts = cur.unsentStarts - id,
                         draft = when {
@@ -771,9 +853,13 @@ class BotComposerController(
                         },
                         attachments = (records + cur.attachments).distinctBy { it.id },
                     )
+                    val send = message.send?.takeIf { it.unsure && !cur.hasPayload }
+                    // The picks it went with stay with it, so this is the same send only without others.
+                    if (send == null) next else next.copy(pendingSend = send.copy(options = next.picksFingerprint()))
                 }
             }
         }
+        checkPendingSends()
     }
 
     /** Discards a failed pre-session message and deletes any host attachments it uniquely owns. */
@@ -814,6 +900,8 @@ class BotComposerController(
     ) {
         var captured: BotPreSessionState? = null
         var offline = false
+        fun sendOf(state: BotPreSessionState): PendingSend =
+            PendingSend.next(state.pendingSend, botId, PendingSend.message(state.content()), state.picksFingerprint())
         synchronized(uploadHandoffLock) {
             _state.update { cur ->
                 if (!cur.hasPayload || cur.sending || cur.uploading > 0) {
@@ -825,16 +913,18 @@ class BotComposerController(
                     offline = true
                     cur
                 } else {
-                    captured = cur
+                    captured = cur.copy(pendingSend = sendOf(cur))
                     offline = false
                     cur.copy(
                         draft = "",
                         attachments = emptyList(),
                         attachmentErrors = emptyList(),
+                        pendingSend = null,
                         sending = true,
                     )
                 }
             }
+            captured?.let { saveOnItsWay(it.copy(pendingSend = it.pendingSend?.copy(unsure = true))) }
         }
         if (offline) {
             onFailure(KettuStrings.t("Computer is offline"))
@@ -845,14 +935,12 @@ class BotComposerController(
         val savedDraft = sent.draft
         val savedAttachments = sent.attachments
         val startPlan = resolveStartPlan(sent, bot, agentOptions)
-        val content = buildList {
-            if (trimmed.isNotEmpty()) add(UserContent.Text(trimmed))
-            savedAttachments.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
-        }
+        val content = sent.content()
         val unsentMessage = UnsentMessage(
             text = trimmed,
             content = content,
             createdAt = nowMs(),
+            send = sent.pendingSend,
         )
         executeFirstSend(
             chatId = chatId,
@@ -870,6 +958,11 @@ class BotComposerController(
             onSuccess = onSuccess,
             onFailure = onFailure,
         )
+    }
+
+    /** Saves the message with its send before it goes, in case the app ends before the answer. */
+    private fun saveOnItsWay(state: BotPreSessionState) {
+        if (draftKey != null) host.saveDraft(draftKey, state.toDraft())
     }
 
     private fun resolveStartPlan(
@@ -919,6 +1012,7 @@ class BotComposerController(
                     text = text,
                     content = content,
                     start = startPlan.start,
+                    requestId = unsentMessage.send?.requestId,
                 )
             } else {
                 host.sendBotMain(
@@ -949,17 +1043,19 @@ class BotComposerController(
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
-                    val failureText = formatFirstSendFailure(err)
+                    val pending = unsentMessage.send?.failed(err)
+                    val failureText = if (pending != null) host.unsureWords else formatFirstSendFailure(err)
                     synchronized(uploadHandoffLock) {
                         _state.update { latest ->
                             if (restoreDraftIfEmpty != null && !latest.hasPayload && latest.uploading == 0) {
                                 latest.copy(
                                     draft = restoreDraftIfEmpty,
                                     attachments = restoreAttachmentsIfEmpty,
+                                    pendingSend = pending,
                                     sending = false,
                                 )
                             } else {
-                                val kept = unsentMessage.copy(failure = failureText)
+                                val kept = unsentMessage.copy(failure = failureText, send = pending)
                                 latest.copy(
                                     unsent = (latest.unsent.filterNot { it.id == kept.id } + kept)
                                         .sortedBy { it.createdAt },
@@ -969,18 +1065,18 @@ class BotComposerController(
                             }
                         }
                     }
+                    // The state can be what was last saved from it, while the disk has the send.
+                    saveOnItsWay(_state.value)
+                    checkPendingSends()
                     onFailure(failureText)
                 }
         }
     }
 
     private fun formatFirstSendFailure(error: Throwable): String {
-        val code = (error as? HostRpcException)?.code
-        return when (code) {
-            "host_restarted" -> KettuStrings.t("Connection dropped before this computer responded")
-            "offline" -> error.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Computer is offline")
-            else -> error.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to send message")
-        }
+        val offline = (error as? HostRpcException)?.code == "offline"
+        return error.message?.takeIf { it.isNotBlank() }
+            ?: if (offline) KettuStrings.t("Computer is offline") else KettuStrings.t("Failed to send message")
     }
 
     /**

@@ -191,6 +191,7 @@ suspend fun HostClient.sendBotChat(
     text: String,
     content: List<UserContent>? = null,
     start: BotChatStart? = null,
+    requestId: String? = null,
 ): BotSendMainResult = call(
     "bots.sendChat",
     buildJsonObject {
@@ -199,6 +200,7 @@ suspend fun HostClient.sendBotChat(
         put("text", text)
         if (content != null) put("content", ModelJson.encodeToJsonElement(content))
         if (start != null) put("start", start.toJsonObject())
+        if (requestId != null) put("requestId", requestId)
     },
 )
 
@@ -228,6 +230,7 @@ suspend fun HostClient.handoffToBot(
     sessionId: String,
     text: String,
     contextSummary: String? = null,
+    requestId: String? = null,
 ): BotHandoffResult = call(
     "bots.handoff",
     buildJsonObject {
@@ -235,6 +238,7 @@ suspend fun HostClient.handoffToBot(
         put("sessionId", sessionId)
         put("text", text)
         if (!contextSummary.isNullOrBlank()) put("contextSummary", contextSummary)
+        if (requestId != null) put("requestId", requestId)
     },
 )
 
