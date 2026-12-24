@@ -515,6 +515,8 @@ class AppModel(val context: Context) {
     private fun loadInitialState(): AppUiState {
         val welcomeDone = prefs.getBoolean("welcomeFinished", false) ||
             knownHostStore.hosts.isNotEmpty() ||
+            // There were computers, so this is no first start; Home says what became of them.
+            !knownHostStore.readout.value.complete ||
             // An onboarding left midway after signing in comes back to its step.
             (account.status.value is AccountStatus.SignedIn && !prefs.contains(ONBOARDING_STEPS))
         val savedComputerFilter = prefs.getString(KEY_COMPUTER_FILTER, null)
@@ -2211,6 +2213,8 @@ class AppModel(val context: Context) {
         if (parsed.needsAccount(regions.main) && account.status.value !is AccountStatus.SignedIn) {
             return Result.failure(PairingException.SignedOut())
         }
+        // A pairing this device cannot store would only leave the computer with a device too many.
+        if (!knownHostStore.open()) return Result.failure(PairingException.Storage())
         val suggestedName = _state.value.chosenDeviceName ?: (Build.MODEL ?: "Android")
         val pairingDevice = PairingDevice(name = suggestedName, model = Build.MODEL ?: "Android")
         val expectedHostId = KnownHost(name = "", publicKey = parsed.hostKey).id
@@ -2280,7 +2284,7 @@ class AppModel(val context: Context) {
                 hostModels.remove(finalPaired.id)?.stop()
                 hostModels[finalPaired.id] = HostModel(finalPaired, ch, deviceCache, this, drafts = drafts)
             }
-            knownHostStore.save(finalPaired)
+            runCatching { knownHostStore.save(finalPaired) }.onFailure { throw PairingException.Storage() }
             rebuildVisibleHosts()
             Result.success(finalPaired)
         } catch (e: Throwable) {
@@ -2500,6 +2504,7 @@ class AppModel(val context: Context) {
         foregroundState.onEnterForeground()
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
+        knownHostStore.open()
         pairingRequests.expire()
         refreshOwnRelayDiscoveries()
         syncOwnRelays()
