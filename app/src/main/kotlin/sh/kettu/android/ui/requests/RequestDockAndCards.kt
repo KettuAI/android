@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -656,7 +657,7 @@ private fun PermissionRequestBody(
             val diff = remember(firstDiff) { firstDiff.computeLineDiff() }
             SelectionContainer {
                 Text(
-                    text = firstDiff.path,
+                    text = visibleRequestText(firstDiff.path),
                     style = KettuType.code.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     softWrap = true,
@@ -1666,7 +1667,7 @@ private fun ProjectMcpRequestBody(
             Text(
                 text = KettuStrings.tf(
                     "Run directly by the agent: %@",
-                    selfRun.joinToString(", "),
+                    visibleRequestText(selfRun.joinToString(", ")),
                 ),
                 style = KettuType.tag,
                 color = colors.ink3,
@@ -2984,7 +2985,7 @@ private fun RequestResourceRow(
         SelectionContainer(modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = title,
+                    text = visibleRequestText(title),
                     style = if (mono) KettuType.code else KettuType.facts.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     softWrap = true,
@@ -3017,7 +3018,7 @@ internal fun PermissionRequestDetails(
         presentation.toolName?.let { name ->
             SelectionContainer {
                 Text(
-                    text = name,
+                    text = visibleRequestText(name),
                     style = KettuType.code.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     softWrap = true,
@@ -3072,38 +3073,53 @@ internal fun permissionTextNotSent(presentation: PermissionRequestPresentation):
 @Composable
 internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
     val colors = Palette.colors
-    val trimmed = remember(text) { text.trim() }
-    var expanded by remember(trimmed) { mutableStateOf(false) }
-    // The estimate can miss a cut with large text or a narrow box, so the layout has the last word.
-    var cut by remember(trimmed, maxLines) { mutableStateOf(false) }
-    val expandable = cut || remember(trimmed, maxLines) {
-        shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = maxLines)
-    }
-
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(colors.codeBlock)
             .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        ExpandableRequestText(text = text, maxLines = maxLines, style = KettuType.code, color = colors.threadInk)
+    }
+}
+
+/** Request text with its hidden characters marked. One cut at [maxLines] says so and opens whole. */
+@Composable
+internal fun ExpandableRequestText(
+    text: String,
+    maxLines: Int,
+    style: TextStyle,
+    color: Color,
+    charsPerLine: Int = 34,
+) {
+    val colors = Palette.colors
+    val shown = remember(text) { visibleRequestText(text.trim()) }
+    var expanded by remember(shown) { mutableStateOf(false) }
+    // The estimate can miss a cut with large text or a narrow box, so the layout has the last word.
+    var cut by remember(shown, maxLines) { mutableStateOf(false) }
+    val expandable = cut || remember(shown, maxLines, charsPerLine) {
+        shouldOfferPreviewExpansion(shown, collapsedMaxLines = maxLines, charsPerLine = charsPerLine)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // Avoid nested verticalScroll inside RequestDock / RequestSheetPage so scrolling down to
-        // approval actions is never intercepted by the expanded preview box.
-        Box(modifier = Modifier.fillMaxWidth()) {
-            SelectionContainer {
-                Text(
-                    text = trimmed,
-                    style = KettuType.code,
-                    color = colors.threadInk,
-                    softWrap = true,
-                    onTextLayout = { if (!expanded && it.hasVisualOverflow) cut = true },
-                    maxLines = if (expanded) Int.MAX_VALUE else maxLines,
-                    overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+        // approval actions is never intercepted by the expanded text.
+        SelectionContainer {
+            Text(
+                text = shown,
+                style = style,
+                color = color,
+                softWrap = true,
+                onTextLayout = { if (!expanded && it.hasVisualOverflow) cut = true },
+                maxLines = if (expanded) Int.MAX_VALUE else maxLines,
+                overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         if (expandable) {
             Row(
@@ -3132,62 +3148,24 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
 @Composable
 private fun RequestReasonQuote(reason: String) {
     val colors = Palette.colors
-    val trimmed = remember(reason) { reason.trim() }
-    val collapsedLines = 4
-    val expandable = remember(trimmed) {
-        shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = collapsedLines, charsPerLine = 38)
-    }
-    var expanded by remember(trimmed) { mutableStateOf(false) }
-
-    Column(
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(2.dp)
-                    .heightIn(min = 18.dp)
-                    .background(colors.lineStrong, RoundedCornerShape(1.dp)),
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .heightIn(min = 18.dp)
+                .background(colors.lineStrong, RoundedCornerShape(1.dp)),
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            ExpandableRequestText(
+                text = reason,
+                maxLines = 4,
+                style = KettuType.facts,
+                color = colors.threadMuted,
+                charsPerLine = 38,
             )
-            // Avoid nested verticalScroll so outer RequestDock scrolling always reaches actions.
-            Box(modifier = Modifier.weight(1f)) {
-                SelectionContainer {
-                    Text(
-                        text = trimmed,
-                        style = KettuType.facts,
-                        color = colors.threadMuted,
-                        softWrap = true,
-                        maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
-                        overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        if (expandable) {
-            Row(
-                modifier = Modifier
-                    .padding(start = 10.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                KettuIconView(
-                    icon = if (expanded) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
-                    size = 12.dp,
-                    tint = colors.control,
-                )
-                Text(
-                    text = if (expanded) KettuStrings.t("Show less") else KettuStrings.t("Show more"),
-                    style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.control,
-                )
-            }
         }
     }
 }
@@ -3198,6 +3176,7 @@ private fun RequestKeyValueList(
     maxVisible: Int,
 ) {
     val colors = Palette.colors
+    var showAll by remember(rows) { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -3205,7 +3184,7 @@ private fun RequestKeyValueList(
             .background(colors.subtle)
             .padding(horizontal = 12.dp, vertical = 2.dp),
     ) {
-        rows.take(maxVisible).forEachIndexed { idx, (name, target) ->
+        rows.take(if (showAll) rows.size else maxVisible).forEachIndexed { idx, (name, target) ->
             if (idx > 0) HorizontalDivider(color = colors.line, thickness = 0.5.dp)
             SelectionContainer {
                 Column(
@@ -3215,14 +3194,14 @@ private fun RequestKeyValueList(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = name,
+                        text = visibleRequestText(name),
                         style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                         softWrap = true,
                     )
                     if (target.isNotBlank()) {
                         Text(
-                            text = target,
+                            text = visibleRequestText(target),
                             style = KettuType.code.copy(fontSize = 12.sp),
                             color = colors.ink3,
                             softWrap = true,
@@ -3234,10 +3213,13 @@ private fun RequestKeyValueList(
         if (rows.size > maxVisible) {
             HorizontalDivider(color = colors.line, thickness = 0.5.dp)
             Text(
-                text = KettuStrings.tf("%lld more", rows.size - maxVisible),
-                style = KettuType.tag,
-                color = colors.ink3,
-                modifier = Modifier.padding(vertical = 6.dp),
+                text = if (showAll) KettuStrings.t("Show less") else KettuStrings.tf("%lld more", rows.size - maxVisible),
+                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.control,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showAll = !showAll }
+                    .padding(vertical = 6.dp),
             )
         }
     }
@@ -3331,7 +3313,7 @@ internal fun CompactDiffPreview(
                                     DiffLine.Kind.CONTEXT -> " "
                                 }
                                 Text(
-                                    text = "$prefix ${line.text}",
+                                    text = "$prefix ${visibleRequestText(line.text, markBlanks = false)}",
                                     style = KettuType.code.copy(fontSize = 12.sp, lineHeight = 16.sp),
                                     color = fg,
                                     softWrap = true,

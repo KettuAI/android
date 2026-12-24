@@ -1072,21 +1072,23 @@ private fun SwarmApprovalPopoverDialog(
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.subtle)
-                            .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
-                            .clickable(onClick = onReject)
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = KettuStrings.t("Reject"),
-                            style = KettuType.buttonSmall,
-                            color = colors.ink,
-                        )
+                    if (approval.rejectOptionId != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.subtle)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                                .clickable(onClick = onReject)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = KettuStrings.t("Reject"),
+                                style = KettuType.buttonSmall,
+                                color = colors.ink,
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -1098,7 +1100,8 @@ private fun SwarmApprovalPopoverDialog(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = KettuStrings.t("Approve"),
+                            // Without the request itself there is nothing to approve here: the session has it.
+                            text = KettuStrings.t(if (approval.approveOptionId != null) "Approve" else "Open session"),
                             style = KettuType.buttonSmall,
                             color = Color.White,
                         )

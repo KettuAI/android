@@ -173,7 +173,7 @@ class NotificationReplySupportTest {
             isDestructive = false,
             requireBiometricForAllow = false,
         )
-        assertEquals(listOf(PermissionActionKind.DENY), hidden.orderedActions)
+        assertEquals(listOf(PermissionActionKind.DENY, PermissionActionKind.OPEN), hidden.orderedActions)
         assertNull(hidden.allowOnce)
     }
 

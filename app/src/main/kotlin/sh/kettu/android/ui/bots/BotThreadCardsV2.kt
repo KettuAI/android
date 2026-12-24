@@ -71,6 +71,7 @@ import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.requests.PermissionRequestDetails
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.localizedPermissionOptionLabel
+import sh.kettu.android.ui.requests.visibleRequestText
 import sh.kettu.kit.client.answerBotSshAccess
 import sh.kettu.kit.model.BotChannelReplyEntry
 import sh.kettu.kit.model.BotDelivery
@@ -1166,7 +1167,7 @@ fun BotSshAccessCard(
             }
 
             if (entry.reason.isNotBlank()) {
-                Text(text = entry.reason, style = KettuType.facts, color = colors.ink2)
+                Text(text = visibleRequestText(entry.reason), style = KettuType.facts, color = colors.ink2)
             }
 
             if (entry.level == BotSshGrantLevel.EXEC) {

@@ -52,7 +52,7 @@ internal data class PermissionRequestPresentation(
     val fitsOneLine: Boolean
         get() {
             val text = targetText?.trim() ?: return false
-            if (toolName != null || text.any { it == '\n' || it == '\r' }) return false
+            if (toolName != null || !saysRequestWhole(text)) return false
             return when (toolKind) {
                 ToolEntry.Kind.EXECUTE -> !previewsCommand(text)
                 ToolEntry.Kind.READ, ToolEntry.Kind.EDIT -> text.length <= ONE_LINE_PATH_MAX
@@ -74,19 +74,18 @@ internal data class PermissionRequestPresentation(
         get() = fitsOneLine && toolKind in ALLOW_ONCE_LINE_KINDS
 
     /**
-     * The request on one line, with a mark where each line of it ends. A very long one ends
-     * in an ellipsis, as does one the place that shows it cuts.
+     * The request on one line, with marks where a line ends or something would not be seen. A
+     * very long one ends in an ellipsis, as does one the place that shows it cuts.
      */
     val line: String
         get() {
-            val text = targetText?.lineSequence()
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                ?.joinToString(LINE_END_MARK)
-                ?.let { if (it.length > LINE_MAX) it.take(LINE_MAX).trimEnd() + "…" else it }
+            val text = targetText?.let(::visibleRequestLine)
+            val name = toolName?.let(::visibleRequestLine)
             return when {
-                text == null -> "${toolName ?: KettuStrings.t(actionTagKey)} · ${KettuStrings.t("exact text not sent")}"
-                toolName != null -> "$toolName · $text"
+                text == null && toolKind == ToolEntry.Kind.EXECUTE ->
+                    KettuStrings.t("The computer didn’t send the command")
+                text == null -> "${name ?: KettuStrings.t(actionTagKey)} · ${KettuStrings.t("content not sent")}"
+                name != null -> "$name · $text"
                 else -> text
             }
         }
@@ -102,8 +101,6 @@ internal data class PermissionRequestPresentation(
 
 private const val ONE_LINE_COMMAND_MAX = 60
 private const val ONE_LINE_PATH_MAX = 100
-private const val LINE_MAX = 300
-private const val LINE_END_MARK = " ↵ "
 private val MULTI_STEP_REGEX = Regex("""&&|\|\||[;|\n\r]""")
 private val ALLOW_ONCE_LINE_KINDS = setOf(
     ToolEntry.Kind.EXECUTE,

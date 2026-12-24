@@ -3156,9 +3156,10 @@
   "Nothing was added. %@ is already on this provider.": "没有添加：这个供应商里已经有 %@。",
   "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。",
   "Agent’s words": "智能体的说明",
-  "The computer didn’t send the command itself.": "电脑没有发来命令原文。",
-  "The computer didn’t send the command itself, only its size: %lld lines, %@.": "电脑没有发来命令原文，只发了大小：%lld 行，%@。",
-  "The computer didn’t send what this request would do.": "电脑没有发来这条请求的具体内容。",
-  "The computer didn’t send what this request would do, only its size: %lld lines, %@.": "电脑没有发来这条请求的具体内容，只发了大小：%lld 行，%@。",
-  "exact text not sent": "没有发来原文"
+  "The computer didn’t send the command": "电脑没有发来命令内容",
+  "The computer didn’t send the command itself.": "电脑没有发来命令内容。",
+  "The computer didn’t send the command itself, only its size: %lld lines, %@.": "电脑没有发来命令内容，只发了大小：%lld 行，%@。",
+  "The computer didn’t send what this request would do.": "电脑没有发来这条请求的内容。",
+  "The computer didn’t send what this request would do, only its size: %lld lines, %@.": "电脑没有发来这条请求的内容，只发了大小：%lld 行，%@。",
+  "content not sent": "没有发来内容"
 }

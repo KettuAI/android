@@ -29,6 +29,9 @@ import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.work
 import sh.kettu.kit.push.HostAttention
 import java.util.concurrent.ConcurrentHashMap
+import sh.kettu.android.ui.requests.saysRequestWhole
+import sh.kettu.android.ui.requests.visibleRequestLine
+import sh.kettu.android.ui.requests.visibleRequestText
 
 /**
  * Android 原生通知与 Live Updates 管理器（对应 iOS Notifications + Live Activity）。
@@ -317,7 +320,7 @@ class KettuNotificationManager(
         val showsDetails = details && showLockScreenDetails
         val waiting = KettuStrings.t("Waiting for your answer")
         val title = if (showsDetails) sessionTitle.ifBlank { hostName } else hostName
-        val body = if (showsDetails) summary else waiting
+        val body = if (showsDetails) visibleRequestText(summary) else waiting
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
 
         val attentionChannelId = resolveChannelForScenario(
@@ -363,6 +366,7 @@ class KettuNotificationManager(
                 showsDetails = showsDetails,
                 isDestructive = isDestructive,
                 requireBiometricForAllow = requireBiometricForAllow,
+                showsWholeRequest = saysRequestWhole(summary),
             )
             for (actionKind in permSpec.orderedActions) {
                 when (actionKind) {
@@ -682,7 +686,8 @@ class KettuNotificationManager(
         }
         val detailSummary = cached?.summary?.takeIf { it.isNotBlank() } ?: latestSummary?.takeIf { it.isNotBlank() }
         val body = if (showsDetails && detailSummary != null) {
-            listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, detailSummary).joinToString(" · ")
+            listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, visibleRequestLine(detailSummary))
+                .joinToString(" · ")
         } else {
             tapToAnswer
         }
@@ -690,6 +695,7 @@ class KettuNotificationManager(
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setWhen(waitingSince)
@@ -713,6 +719,7 @@ class KettuNotificationManager(
                 showsDetails = true,
                 isDestructive = cached.isDestructive,
                 requireBiometricForAllow = effectiveBiometric,
+                showsWholeRequest = saysRequestWhole(cached.summary),
             )
             for (kind in permSpec.orderedActions) {
                 when (kind) {

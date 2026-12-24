@@ -182,8 +182,8 @@ class PermissionRequestPresentationTest {
         assertNull(shown.targetText)
         assertEquals(listOf(WORDS, "pnpm test"), shown.agentWords)
         assertEquals("The computer didn’t send the command itself.", permissionTextNotSent(shown))
-        assertEquals("Run command · exact text not sent", requestHeadline(none))
-        assertEquals("Run command · exact text not sent", rowTitle(none))
+        assertEquals("The computer didn’t send the command", requestHeadline(none))
+        assertEquals("The computer didn’t send the command", rowTitle(none))
         assertFalse(shown.offersAllowOnce)
         assertFalse(isInboxEntryBatchEligible(entry(none)))
 
@@ -277,6 +277,8 @@ class PermissionRequestPresentationTest {
         assertFalse(row("pnpm build ↵ rm -r out", null).canQuickAllowOnce)
         assertFalse(row("x".repeat(41), "allow-r1").canQuickAllowOnce)
         assertFalse(row("", "allow-r1").canQuickAllowOnce)
+        assertFalse(row("ls\u202E", "allow-r1").canQuickAllowOnce)
+        assertEquals("ls[U+202E]", row("ls\u202E", "allow-r1").summary)
         assertTrue(row(SHORT, "allow-r1").canQuickAllowOnce)
     }
 
@@ -297,7 +299,7 @@ class PermissionRequestPresentationTest {
 
         val none = notice.heldTo(listOf(request(input = null, title = "pnpm test")))
         assertNull(none.allowOnce)
-        assertEquals("Run command · exact text not sent", none.summary)
+        assertEquals("The computer didn’t send the command", none.summary)
     }
 
     private companion object {

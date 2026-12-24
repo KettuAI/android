@@ -130,6 +130,7 @@ import sh.kettu.android.ui.requests.CompactDiffPreview
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.permissionTextNotSent
 import sh.kettu.android.ui.requests.toolKindIcon
+import sh.kettu.android.ui.requests.visibleRequestText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -4232,7 +4233,7 @@ internal fun ThreadRequestTimelineCard(
                     KettuStrings.t("Waiting for you"),
                     HistoryTone.Waiting,
                     null,
-                    waitingFor?.let { it.targetText ?: permissionTextNotSent(it) }
+                    waitingFor?.let { it.targetText?.let(::visibleRequestText) ?: permissionTextNotSent(it) }
                         ?: t.rawInput
                         ?: t.description.orEmpty(),
                 )
@@ -4610,7 +4611,7 @@ internal fun ThreadRequestTimelineCard(
                 icon = KettuIcon.Bot,
                 title = waitingFor?.let { it.toolName ?: KettuStrings.t(it.actionTagKey) }
                     ?: e.toolTitle.ifBlank { e.workSessionTitle.ifBlank { KettuStrings.t("Work approval") } },
-                detail = waitingFor?.let { it.targetText ?: permissionTextNotSent(it) } ?: e.reason.orEmpty(),
+                detail = waitingFor?.let { it.targetText?.let(::visibleRequestText) ?: permissionTextNotSent(it) } ?: e.reason.orEmpty(),
                 statusText = label,
                 tone = tone,
                 device = null,

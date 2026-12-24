@@ -74,6 +74,8 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlin.math.max
+import sh.kettu.android.ui.requests.saysRequestWhole
+import sh.kettu.android.ui.requests.visibleRequestLine
 
 /** Lightweight on-disk snapshot powering the Plan Limits and Overview Glance widgets. */
 @Serializable
@@ -392,11 +394,11 @@ internal fun resolveWidgetSessionApproval(item: WidgetSessionItem): WidgetSessio
     val allowOpt = (if (fromRow) item.allowOptionId else cached?.allowOptionId)
         ?.takeIf { it.isNotBlank() && !destructive }
         // A line the widget would cut is opened, not allowed.
-        ?.takeIf { summary.isNotBlank() && '\n' !in summary && visualTextUnits(summary) <= WIDGET_SUMMARY_MAX_UNITS }
+        ?.takeIf { saysRequestWhole(summary) && visualTextUnits(summary) <= WIDGET_SUMMARY_MAX_UNITS }
     return WidgetSessionApproval(
         requestId = reqId,
         allowOptionId = allowOpt,
-        summary = summary,
+        summary = visibleRequestLine(summary),
         isDestructive = destructive,
         requireBiometricForAllow = biometric,
     )
