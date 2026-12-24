@@ -2251,6 +2251,9 @@ fun SessionScreen(
                             ) {
                                 RequestDock(
                                     requests = directPendingRequests,
+                                    onOpenWorkSession = { thid, sid ->
+                                        onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                    },
                                     activeIndex = activeRequestIndex.coerceIn(0, directPendingRequests.lastIndex),
                                     onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
                                     replyInstead = if (isBotWorkSession) false else sessionState.replyInsteadMode,

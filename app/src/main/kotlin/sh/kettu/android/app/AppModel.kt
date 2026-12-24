@@ -70,16 +70,17 @@ import sh.kettu.android.ui.common.isDecodableAvatarImage
 import sh.kettu.android.ui.files.FilePreviewKind
 import sh.kettu.android.ui.files.FilePreviewPreferencesBackend
 import sh.kettu.android.ui.files.FilePreviewPreferencesStore
-import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.tasks.TaskScreenStateBackend
 import sh.kettu.android.ui.tasks.TaskScreenStateStore
 import sh.kettu.android.widget.WidgetPlanHostInput
+import sh.kettu.android.widget.WidgetRequest
 import sh.kettu.android.widget.WidgetSessionItem
 import sh.kettu.android.widget.WidgetSessionsSnapshot
 import sh.kettu.android.widget.WidgetSnapshotStore
 import sh.kettu.android.widget.buildWidgetPlanHostInput
 import sh.kettu.android.ui.newsession.AndroidNewSessionAttachmentStorage
 import sh.kettu.android.ui.newsession.NewSessionDrafts
+import sh.kettu.android.widget.resolveWidgetRequest
 import sh.kettu.kit.account.AccountAvatarStore
 import sh.kettu.kit.account.AccountClientInfo
 import sh.kettu.kit.account.AccountService
@@ -119,13 +120,13 @@ import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.HostThemes
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.ProviderImportLink
-import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.PermissionRisk
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.SiteIconStore
@@ -674,13 +675,14 @@ class AppModel(val context: Context) {
                 val effectiveAllowOnce = if (isDestructive) null else attention.allowOnce
                 val approvalKey = "${host.id}:${attention.sessionId}"
                 val cleanBody = attention.body.trim().takeIf { it.isNotEmpty() }
+                val approval = LivePendingApproval(
+                    allowOnce = effectiveAllowOnce,
+                    summary = cleanBody,
+                    isDestructive = isDestructive,
+                    denyRequestId = denyRequestId,
+                ).heldTo(waitingReqs)
                 if (effectiveAllowOnce != null || isDestructive || cleanBody != null) {
-                    livePendingApprovalsByKey[approvalKey] = LivePendingApproval(
-                        allowOnce = effectiveAllowOnce,
-                        summary = cleanBody,
-                        isDestructive = isDestructive,
-                        denyRequestId = denyRequestId,
-                    )
+                    livePendingApprovalsByKey[approvalKey] = approval
                     syncWidgetsAndLiveNotifications()
                 }
                 notifications.showApprovalNotification(
@@ -688,7 +690,7 @@ class AppModel(val context: Context) {
                     hostName = hostName,
                     sessionId = attention.sessionId,
                     sessionTitle = attention.title,
-                    summary = attention.body,
+                    summary = cleanBody.orEmpty(),
                     allowOnce = effectiveAllowOnce,
                     details = choices.details,
                     requireBiometricForAllow = lock.confirmApprovals.value,
@@ -697,6 +699,7 @@ class AppModel(val context: Context) {
                     agentName = agentName,
                     questionSpec = questionSpec,
                     soundScenario = soundScenario,
+                    kept = approval,
                 )
             } else {
                 notifications.showSessionNotification(
@@ -2518,6 +2521,38 @@ class AppModel(val context: Context) {
         }
     }
 
+    /** Resolves what widgets and the live notification show for a session, and keeps it for them. */
+    private fun keepWidgetRequest(h: HostModel, s: SessionSummary): WidgetRequest {
+        val waitingReqs = if (s.permissionCount > 0) {
+            requests.state.value.waitingRequestsFor(h.id, s.id, h.answers.of(s.id))
+        } else {
+            emptyList()
+        }
+        val shown = resolveWidgetRequest(
+            live = livePendingApprovalsByKey["${h.id}:${s.id}"],
+            waiting = waitingReqs,
+            cached = PendingWidgetApprovalCache.get(h.id, s.id),
+            fallbackSummary = s.description.orEmpty(),
+        )
+        val requestId = shown.requestId
+        if (s.permissionCount > 0 && !requestId.isNullOrBlank()) {
+            PendingWidgetApprovalCache.put(
+                CachedPendingApproval(
+                    hostId = h.id,
+                    sessionId = s.id,
+                    requestId = requestId,
+                    allowOptionId = shown.allowOptionId,
+                    summary = shown.summary,
+                    isDestructive = shown.isDestructive,
+                    requireBiometricForAllow = lock.confirmApprovals.value,
+                ),
+            )
+        } else if (s.permissionCount == 0) {
+            PendingWidgetApprovalCache.remove(h.id, s.id)
+        }
+        return shown
+    }
+
     /** Synchronizes Android Live Updates, on-demand keep-alive service, and Glance widgets. */
     fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
         val nowMs = System.currentTimeMillis()
@@ -2603,9 +2638,9 @@ class AppModel(val context: Context) {
                 }
                 val isTaskArchived = s.task?.taskId?.let { it in archivedTaskIds } == true
                 val pendingApproval = if (isSessionWaiting) {
-                    val base = livePendingApprovalsByKey[key]
-                    val cachedDestructive = requests.state.value
-                        .waitingRequestsFor(h.id, s.id, h.answers.of(s.id))
+                    val waitingReqs = requests.state.value.waitingRequestsFor(h.id, s.id, h.answers.of(s.id))
+                    val base = livePendingApprovalsByKey[key]?.heldTo(waitingReqs)
+                    val cachedDestructive = waitingReqs
                         .filterIsInstance<ThreadRequest.Permission>()
                         .firstOrNull { resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE }
                     if (cachedDestructive != null) {
@@ -2753,6 +2788,8 @@ class AppModel(val context: Context) {
             }
             val eligibleWaitingCount = eligibleWaiting.sumOf { it.second.permissionCount }
             val firstWaiting = eligibleWaiting.firstOrNull()
+            // The loaded request decides over what a notice left behind.
+            firstWaiting?.let { (h, s) -> keepWidgetRequest(h, s) }
             notifications.updateLiveWaiting(
                 waitingCount = eligibleWaitingCount,
                 latestHostId = firstWaiting?.first?.id,
@@ -2796,53 +2833,11 @@ class AppModel(val context: Context) {
             .distinctBy { "${it.first.id}:${it.second.id}" }
             .map { (h, s) ->
                 val planSummary = s.plan
-                val key = "${h.id}:${s.id}"
-                val livePending = livePendingApprovalsByKey[key]
-                val cachedPending = PendingWidgetApprovalCache.get(h.id, s.id)
-                val waitingReqs = if (s.permissionCount > 0) {
-                    requests.state.value.waitingRequestsFor(h.id, s.id, h.answers.of(s.id))
-                } else {
-                    emptyList()
-                }
-                val firstPerm = waitingReqs.filterIsInstance<ThreadRequest.Permission>().firstOrNull()
-                val destructiveFromReq = firstPerm != null &&
-                    resolvePermissionRisk(firstPerm.permission, firstPerm.tool.toolKind) == PermissionRisk.DESTRUCTIVE
-                val isDestructive = livePending?.isDestructive == true ||
-                    cachedPending?.isDestructive == true ||
-                    destructiveFromReq
-                val reqId = livePending?.denyRequestId
-                    ?: livePending?.allowOnce?.requestId
-                    ?: firstPerm?.permission?.requestId
-                    ?: cachedPending?.requestId
-                val allowOptId = if (isDestructive) {
-                    null
-                } else {
-                    livePending?.allowOnce?.optionId
-                        ?: firstPerm?.permission?.options
-                            ?.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
-                            ?.id
-                        ?: cachedPending?.allowOptionId
-                }
-                val summaryText = livePending?.summary?.takeIf { it.isNotBlank() }
-                    ?: firstPerm?.let { requestHeadline(it) }?.takeIf { it.isNotBlank() }
-                    ?: waitingReqs.firstOrNull()?.let { requestHeadline(it) }?.takeIf { it.isNotBlank() }
-                    ?: cachedPending?.summary?.takeIf { it.isNotBlank() }
-                    ?: s.description.orEmpty()
-                if (s.permissionCount > 0 && !reqId.isNullOrBlank()) {
-                    PendingWidgetApprovalCache.put(
-                        CachedPendingApproval(
-                            hostId = h.id,
-                            sessionId = s.id,
-                            requestId = reqId,
-                            allowOptionId = allowOptId,
-                            summary = summaryText,
-                            isDestructive = isDestructive,
-                            requireBiometricForAllow = requireBiometricForAllow,
-                        ),
-                    )
-                } else if (s.permissionCount == 0) {
-                    PendingWidgetApprovalCache.remove(h.id, s.id)
-                }
+                val shown = keepWidgetRequest(h, s)
+                val reqId = shown.requestId
+                val allowOptId = shown.allowOptionId
+                val summaryText = shown.summary
+                val isDestructive = shown.isDestructive
                 WidgetSessionItem(
                     title = s.title.orEmpty().ifBlank { KettuStrings.t("Untitled session") },
                     hostName = h.state.value.name,

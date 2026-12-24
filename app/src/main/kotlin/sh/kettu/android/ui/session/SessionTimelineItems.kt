@@ -126,7 +126,9 @@ import sh.kettu.android.ui.common.SiteIconRegistry
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.genui.GenUiActionRow
 import sh.kettu.android.ui.marketplace.MarketIconTile
+import sh.kettu.android.ui.bots.botWorkPermission
 import sh.kettu.android.ui.requests.CompactDiffPreview
+import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.toolKindIcon
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -4199,6 +4201,12 @@ internal fun ThreadRequestTimelineCard(
                 )
                 return
             }
+            val waitingFor = t.permission
+                ?.takeIf { p ->
+                    t.permissionResult == null && t.planVersion == null && t.question.isNullOrBlank() &&
+                        p.plan == null && p.questions.isNullOrEmpty() && p.elicitation == null && t.elicitation == null
+                }
+                ?.let { buildPermissionRequestPresentation(t, it.reason) }
             val (statusLabel, tone, device, subtitle) = when (val res = t.permissionResult) {
                 is PermissionResult.Answered -> {
                     val allowed = res.kind.allows
@@ -4218,7 +4226,14 @@ internal fun ThreadRequestTimelineCard(
                 }
                 PermissionResult.Cancelled -> Quad(KettuStrings.t("Cancelled"), HistoryTone.Neutral, null, "")
                 PermissionResult.Withdrawn -> Quad(KettuStrings.t("Withdrawn"), HistoryTone.Neutral, null, "")
-                null -> Quad(KettuStrings.t("Waiting for you"), HistoryTone.Waiting, null, t.rawInput ?: t.description.orEmpty())
+                null -> Quad(
+                    KettuStrings.t("Waiting for you"),
+                    HistoryTone.Waiting,
+                    null,
+                    waitingFor?.let { it.detail }
+                        ?: t.rawInput
+                        ?: t.description.orEmpty(),
+                )
             }
             RequestTimelineCardFrame(
                 icon = when {
@@ -4227,7 +4242,9 @@ internal fun ThreadRequestTimelineCard(
                     t.elicitation != null || t.permission?.elicitation != null -> KettuIcon.Mcp
                     else -> toolKindIcon(t.toolKind)
                 },
-                title = t.label?.takeIf { it.isNotBlank() } ?: t.title,
+                title = waitingFor?.let { it.toolName ?: KettuStrings.t(it.actionTagKey) }
+                    ?: t.label?.takeIf { it.isNotBlank() }
+                    ?: t.title,
                 detail = subtitle,
                 statusText = statusLabel,
                 tone = tone,
@@ -4586,10 +4603,12 @@ internal fun ThreadRequestTimelineCard(
                 e.permissionResult is PermissionResult.Answered -> KettuStrings.t("Allowed") to HistoryTone.Positive
                 else -> KettuStrings.t("Ended") to HistoryTone.Neutral
             }
+            val waitingFor = if (e.waits) botWorkPermission(e)?.let(::buildPermissionRequestPresentation) else null
             RequestTimelineCardFrame(
                 icon = KettuIcon.Bot,
-                title = e.toolTitle.ifBlank { e.workSessionTitle.ifBlank { KettuStrings.t("Work approval") } },
-                detail = e.reason.orEmpty(),
+                title = waitingFor?.let { it.toolName ?: KettuStrings.t(it.actionTagKey) }
+                    ?: e.toolTitle.ifBlank { e.workSessionTitle.ifBlank { KettuStrings.t("Work approval") } },
+                detail = waitingFor?.let { it.detail } ?: e.reason.orEmpty(),
                 statusText = label,
                 tone = tone,
                 device = null,
