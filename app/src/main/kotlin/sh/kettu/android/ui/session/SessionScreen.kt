@@ -1511,6 +1511,7 @@ fun SessionScreen(
                                     is ThreadEntry.Agent -> AgentReplyBlock(
                                         entry = entry.entry,
                                         sessionId = sessionRef.sessionId,
+                                        sessionModel = sessionModel,
                                         host = host,
                                         highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
                                         onLinkClick = { url -> handleMarkdownLink(url) },
@@ -1521,10 +1522,7 @@ fun SessionScreen(
                                             handleSessionFileOpen(path)
                                         },
                                         onOpenImage = openImage,
-                                        onAddAnnotation = { quote, note ->
-                                            sessionModel.addAnnotation(quote, note)
-                                            app.showToast(KettuStrings.t("Added to composer"))
-                                        },
+                                        onAnnotated = { app.showToast(KettuStrings.t("Added to composer")) },
                                         onAskSideChat = { quote ->
                                             sideChatInitialQuote = quote
                                             showSideChat = true

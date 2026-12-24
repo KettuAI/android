@@ -393,6 +393,11 @@ data class SessionUiState(
             pendingFiles.isNotEmpty() || pendingPluginMentions.isNotEmpty() ||
             pendingPages.isNotEmpty() || annotations.isNotEmpty()
 
+    /** The composer holds notes, long pastes, files, mentions or pages, which it shows as chips over the text. */
+    val hasContextChips: Boolean
+        get() = annotations.isNotEmpty() || pasted.isNotEmpty() || pendingFiles.isNotEmpty() ||
+            pendingPluginMentions.isNotEmpty() || pendingPages.isNotEmpty()
+
     /** Active set-aside turns from Edit from here until the next send or Put back. */
     val rewound: RewoundView?
         get() = sessionView?.rewound

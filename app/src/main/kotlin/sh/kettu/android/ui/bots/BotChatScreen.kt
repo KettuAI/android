@@ -124,6 +124,7 @@ import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.botEffortPicks
+import sh.kettu.android.app.draftWithQuote
 import sh.kettu.android.app.failureWords
 import sh.kettu.android.app.resolveBotActiveModelLabel
 import sh.kettu.android.app.resolveBotComposerOptions
@@ -202,6 +203,7 @@ import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.ComposerAttachmentCardsStrip
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
+import sh.kettu.android.ui.composer.ComposerContextChips
 import sh.kettu.android.ui.composer.HorizontalFitOrCompact
 import sh.kettu.android.ui.composer.KettuGlassComposerTray
 import sh.kettu.android.ui.composer.ModelComposerPill
@@ -576,7 +578,7 @@ fun BotChatScreen(
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
     var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
-    var appliedQuote by remember(host.id, bot.id, activeChatId, draftQuote) { mutableStateOf(false) }
+    var appliedQuote by rememberSaveable(host.id, bot.id, chatId, draftQuote) { mutableStateOf(false) }
 
     fun handleBotLink(url: String) {
         val botProjectPath = sessionState?.sessionView?.projectPath.orEmpty()
@@ -649,11 +651,9 @@ fun BotChatScreen(
         if (appliedQuote) return@LaunchedEffect
         appliedQuote = true
         if (sessionModel != null) {
-            if (sessionModel.state.value.draft.isBlank()) {
-                sessionModel.updateDraft(quote)
-            }
-        } else if (botComposer.state.value.draft.isBlank()) {
-            botComposer.updateDraft(quote)
+            sessionModel.updateDraft(draftWithQuote(sessionModel.state.value.draft, quote))
+        } else {
+            botComposer.updateDraft(draftWithQuote(botComposer.state.value.draft, quote))
         }
     }
 
@@ -1690,14 +1690,16 @@ fun BotChatScreen(
                                         is ThreadEntry.Agent -> AgentReplyBlock(
                                             entry = entry.entry,
                                             sessionId = activeSid,
+                                            sessionModel = sessionModel,
                                             host = host,
                                             highlightQuery = "",
                                             onLinkClick = ::handleBotLink,
                                             onRunShellCommand = { _, _ -> },
                                             onOpenFile = {},
                                             onOpenImage = openImage,
-                                            onAddAnnotation = { _, _ -> },
-                                            onAskSideChat = { _ -> },
+                                            onAnnotated = { app.showToast(KettuStrings.t("Added to composer")) },
+                                            // A Bot chat has no side chat, as on the desktop.
+                                            onAskSideChat = null,
                                             showStreamingSpinner = turnSpinnerOwner.showsAgentReplySpinner(entry.id),
                                         )
 
@@ -2453,6 +2455,11 @@ fun BotChatScreen(
                         onToggleSummarizeSwitch = { sessionModel?.setSummarizeBeforeSwitch(it) },
                         onCancelAgentSwitch = { sessionModel?.cancelAgentSwitch() },
                         attachments = activeAttachments,
+                        contextChips = if (sessionModel != null && sessionState?.hasContextChips == true) {
+                            { ComposerContextChips(sessionState = sessionState, sessionModel = sessionModel) }
+                        } else {
+                            null
+                        },
                         uploadingCount = activeUploading,
                         attachmentErrors = activeAttachmentErrors,
                         onRemoveAttachment = { attId ->
@@ -3550,6 +3557,7 @@ private fun BotComposerBar(
     onToggleSummarizeSwitch: (Boolean) -> Unit,
     onCancelAgentSwitch: () -> Unit,
     attachments: List<Attachment>,
+    contextChips: (@Composable () -> Unit)?,
     uploadingCount: Int,
     attachmentErrors: List<String>,
     onRemoveAttachment: (String) -> Unit,
@@ -3794,12 +3802,16 @@ private fun BotComposerBar(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 
+            // 4.1b Notes on replies, long pastes, files, mentions and pages the draft holds
+            contextChips?.invoke()
+
             // 4.2 Adaptive multi-line text field with Plan B1 inline next-message suggestion (`→|`)
             val visibleSuggestion = remember(
                 hasMainSession,
                 activeSuggestion,
                 draft,
                 attachments.size,
+                contextChips != null,
                 isRunning,
                 isChatArchived,
                 isOnline,
@@ -3814,7 +3826,7 @@ private fun BotComposerBar(
                 val input = PromptSuggestion.VisibilityInput(
                     suggestion = activeSuggestion,
                     draftText = draft,
-                    hasAttachments = attachments.isNotEmpty(),
+                    hasAttachments = attachments.isNotEmpty() || contextChips != null,
                     isRunning = isRunning,
                     isDisabled = isChatArchived || !isOnline,
                     hasPendingRequests = hasBlockingPendingRequests,

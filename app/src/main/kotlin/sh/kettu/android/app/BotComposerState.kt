@@ -186,6 +186,13 @@ internal fun resolveBotModeOption(
     return baseMode.copy(value = ConfigValue.Text(effectiveValue))
 }
 
+/** [draft] with [quote] added after what the composer already holds, once. */
+internal fun draftWithQuote(draft: String, quote: String): String = when {
+    draft.isBlank() -> quote
+    quote.trim() in draft -> draft
+    else -> draft.trimEnd() + "\n" + quote
+}
+
 /** Resolved `start` payload and post-creation option picks for a Bot's opening turn. */
 internal data class BotChatStartPlan(
     val start: BotChatStart?,

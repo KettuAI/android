@@ -98,6 +98,7 @@ import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.SessionUiState
 import sh.kettu.android.app.TaskRef
@@ -2203,14 +2204,15 @@ internal fun UserMessageBubble(
 internal fun AgentReplyBlock(
     entry: AgentEntry,
     sessionId: String,
+    sessionModel: SessionModel,
     host: HostModel,
     highlightQuery: String,
     onLinkClick: (String) -> Unit,
     onRunShellCommand: (command: String, notifyAgent: Boolean) -> Unit,
     onOpenFile: (String) -> Unit,
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
-    onAddAnnotation: (quote: String, note: String) -> Unit,
-    onAskSideChat: (quote: String) -> Unit,
+    onAnnotated: () -> Unit,
+    onAskSideChat: ((quote: String) -> Unit)?,
     showStreamingSpinner: Boolean = false,
 ) {
     if (entry.markdown.isBlank() && !showStreamingSpinner && entry.attachments.isEmpty()) {
@@ -2219,8 +2221,12 @@ internal fun AgentReplyBlock(
     val colors = Palette.colors
     var replyQuote by remember(entry.id) { mutableStateOf<String?>(null) }
     val askSideChat by rememberUpdatedState(onAskSideChat)
-    val passageActions = remember(entry.id) {
-        PassageActions(onReply = { replyQuote = it }, onSideChat = { askSideChat(it) })
+    val hasSideChat = onAskSideChat != null
+    val passageActions = remember(entry.id, hasSideChat) {
+        PassageActions(
+            onReply = { replyQuote = it },
+            onSideChat = if (hasSideChat) ({ askSideChat?.invoke(it) }) else null,
+        )
     }
 
     val hostState by host.state.collectAsState()
@@ -2322,7 +2328,7 @@ internal fun AgentReplyBlock(
         ReplyAnnotationDialog(
             defaultQuote = quote,
             onSubmit = { edited, note ->
-                onAddAnnotation(edited, note)
+                addReplyNote(sessionModel, edited, note, onAnnotated)
                 replyQuote = null
             },
             onDismiss = { replyQuote = null },
@@ -2439,6 +2445,12 @@ private fun MessageContextMenuRow(
         KettuIconView(icon = icon, size = 18.dp, tint = colors.iconInk)
         Text(text = label, style = KettuType.body.copy(fontSize = 15.sp), color = colors.ink)
     }
+}
+
+/** Puts a note on a reply in the composer of the session it is from, whichever screen shows the reply. */
+internal fun addReplyNote(sessionModel: SessionModel, quote: String, note: String, onAdded: () -> Unit) {
+    sessionModel.addAnnotation(quote, note)
+    onAdded()
 }
 
 @Composable

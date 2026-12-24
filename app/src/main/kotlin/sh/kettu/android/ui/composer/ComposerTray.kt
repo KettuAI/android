@@ -120,6 +120,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionProviderNotice
+import sh.kettu.android.app.SessionUiState
 import sh.kettu.android.app.resolvePendingSwitchOptions
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
@@ -488,7 +489,6 @@ fun ComposerTray(
         }
     }
 
-    var previewingPaste by remember { mutableStateOf<PastedText?>(null) }
 
     // 弹窗与菜单开关状态
     var showModelPicker by remember { mutableStateOf(false) }
@@ -1219,69 +1219,21 @@ fun ComposerTray(
             )
 
             // 7.1b Annotations, collapsed long pastes, mentioned files, plugin mentions, browser pages, and GitHub PR/Issue chips
-            val hasSecondaryChips = sessionState.annotations.isNotEmpty() ||
-                sessionState.pendingFiles.isNotEmpty() ||
-                sessionState.pendingPluginMentions.isNotEmpty() ||
-                sessionState.pendingPages.isNotEmpty() ||
-                sessionState.pasted.isNotEmpty() ||
-                draftGitHubChips.isNotEmpty()
+            val hasSecondaryChips = sessionState.hasContextChips || draftGitHubChips.isNotEmpty()
 
             if (hasSecondaryChips) {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val maxChipWidth = ComposerChipExtractor.clampedChipMaxWidthDp(maxWidth.value).dp
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        sessionState.annotations.forEach { ann ->
-                            AnnotationChip(
-                                annotation = ann,
-                                onRemove = { sessionModel.removeAnnotation(ann.id) },
-                            )
-                        }
-                        sessionState.pasted.forEach { block ->
-                            PastedBlockChip(
-                                block = block,
-                                onPreview = { previewingPaste = block },
-                                onRemove = { sessionModel.removePaste(block.id) },
-                            )
-                        }
-                        sessionState.pendingPages.forEach { page ->
-                            AttachmentChip(
-                                icon = KettuIcon.Browser,
-                                label = page.name,
-                                onRemove = { sessionModel.removePageRef(page.tabId) },
-                            )
-                        }
-                        sessionState.pendingFiles.forEach { path ->
-                            AttachmentChip(
-                                icon = KettuIcon.File,
-                                label = path.substringAfterLast('/'),
-                                onRemove = { sessionModel.removeSharedFile(path) },
-                            )
-                        }
-                        sessionState.pendingPluginMentions.forEach { mention ->
-                            AttachmentChip(
-                                icon = KettuIcon.Puzzle,
-                                label = "@${mention.word}",
-                                onRemove = { sessionModel.removePluginMention(mention) },
-                            )
-                        }
-                        draftGitHubChips.forEach { chip ->
-                            ComposerGitHubLinkChip(
-                                chip = chip,
-                                lookup = gitHubLookups[chip.key],
-                                maxWidth = maxChipWidth,
-                                onOpen = { onOpenLink(chip.rawUrl) },
-                                onRemove = {
-                                    val cleaned = ComposerChipExtractor.removeLinkFromDraft(draft, chip.rawUrl)
-                                    applyProgrammaticDraft(cleaned)
-                                },
-                            )
-                        }
+                ComposerContextChips(sessionState = sessionState, sessionModel = sessionModel) { maxChipWidth ->
+                    draftGitHubChips.forEach { chip ->
+                        ComposerGitHubLinkChip(
+                            chip = chip,
+                            lookup = gitHubLookups[chip.key],
+                            maxWidth = maxChipWidth,
+                            onOpen = { onOpenLink(chip.rawUrl) },
+                            onRemove = {
+                                val cleaned = ComposerChipExtractor.removeLinkFromDraft(draft, chip.rawUrl)
+                                applyProgrammaticDraft(cleaned)
+                            },
+                        )
                     }
                 }
             }
@@ -1720,18 +1672,6 @@ fun ComposerTray(
                 showHistorySheet = false
             },
             onDismiss = { showHistorySheet = false },
-        )
-    }
-
-    val pastedPreview = previewingPaste
-    if (pastedPreview != null) {
-        PastedBlockPreviewDialog(
-            block = pastedPreview,
-            onRemove = {
-                sessionModel.removePaste(pastedPreview.id)
-                previewingPaste = null
-            },
-            onDismiss = { previewingPaste = null },
         )
     }
 }
@@ -2507,6 +2447,77 @@ private fun InlineMentionFilesPopup(
 // ============================================================================
 // 卡片内芯片与胶囊组件
 // ============================================================================
+
+/**
+ * What a session's composer holds besides its text and attachments, as one row of chips: notes on
+ * replies, long pastes, pages, files and mentions. The Bot chat's composer shows the same row, so
+ * nothing the draft holds is sent unseen. [trailing] adds the caller's own chips, given their widest.
+ */
+@Composable
+internal fun ComposerContextChips(
+    sessionState: SessionUiState,
+    sessionModel: SessionModel,
+    trailing: @Composable (maxChipWidth: Dp) -> Unit = {},
+) {
+    var previewingPaste by remember(sessionModel) { mutableStateOf<PastedText?>(null) }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val maxChipWidth = ComposerChipExtractor.clampedChipMaxWidthDp(maxWidth.value).dp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            sessionState.annotations.forEach { ann ->
+                AnnotationChip(
+                    annotation = ann,
+                    onRemove = { sessionModel.removeAnnotation(ann.id) },
+                )
+            }
+            sessionState.pasted.forEach { block ->
+                PastedBlockChip(
+                    block = block,
+                    onPreview = { previewingPaste = block },
+                    onRemove = { sessionModel.removePaste(block.id) },
+                )
+            }
+            sessionState.pendingPages.forEach { page ->
+                AttachmentChip(
+                    icon = KettuIcon.Browser,
+                    label = page.name,
+                    onRemove = { sessionModel.removePageRef(page.tabId) },
+                )
+            }
+            sessionState.pendingFiles.forEach { path ->
+                AttachmentChip(
+                    icon = KettuIcon.File,
+                    label = path.substringAfterLast('/'),
+                    onRemove = { sessionModel.removeSharedFile(path) },
+                )
+            }
+            sessionState.pendingPluginMentions.forEach { mention ->
+                AttachmentChip(
+                    icon = KettuIcon.Puzzle,
+                    label = "@${mention.word}",
+                    onRemove = { sessionModel.removePluginMention(mention) },
+                )
+            }
+            trailing(maxChipWidth)
+        }
+    }
+
+    previewingPaste?.let { block ->
+        PastedBlockPreviewDialog(
+            block = block,
+            onRemove = {
+                sessionModel.removePaste(block.id)
+                previewingPaste = null
+            },
+            onDismiss = { previewingPaste = null },
+        )
+    }
+}
 
 @Composable
 private fun AnnotationChip(
