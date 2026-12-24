@@ -11823,6 +11823,7 @@ object KettuStrings {
         m["The computers that are listed stay. To use a removed one, pair it as a new computer."] = "列表里的电脑都会保留。要再用被移除的电脑，把它当作新电脑配对即可。"
         m["The list of paired computers can't be opened"] = "打不开已配对电脑的列表"
         m["The pairing could not be stored on this device. Computers says more if its list can't be opened."] = "配对没能存到这台设备上。如果是列表打不开，“电脑”页会有说明。"
+        m["This computer doesn’t take the answer from here. Open the session to answer it there."] = "这台电脑不接受在这里作答，请打开会话作答。"
         m["Tried again just now, without success."] = "刚才又试了一次，还是不行。"
         m["Use 4–16 letters (A–Z) and numbers (0–9)."] = "请输入 4–16 位英文字母或数字。"
         m["Wants to delete %@"] = "想删除 %@"

@@ -3215,5 +3215,6 @@
   "Start over…": "重新开始…",
   "Start over with an empty list?": "清空列表，重新开始？",
   "This clears the list of computers on this device. You have to pair every computer again. The copy of the damaged file is kept.": "会清空这台设备上的电脑列表，每台电脑都要重新配对。损坏文件的副本会保留。",
-  "Clear the list": "清空列表"
+  "Clear the list": "清空列表",
+  "This computer doesn’t take the answer from here. Open the session to answer it there.": "这台电脑不接受在这里作答，请打开会话作答。"
 }
