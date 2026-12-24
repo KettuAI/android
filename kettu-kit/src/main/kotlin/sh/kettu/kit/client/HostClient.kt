@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -260,10 +261,12 @@ class HostClient(
         }
     }
 
-    suspend fun prompt(sessionId: String, content: List<UserContent>) {
+    /** Sends a message. The host runs each [requestId] once, however often it comes. */
+    suspend fun prompt(sessionId: String, content: List<UserContent>, requestId: String? = null) {
         send("sessions.prompt", buildJsonObject {
             put("sessionId", sessionId)
             put("content", ModelJson.encodeToJsonElement(content))
+            if (requestId != null) put("requestId", requestId)
         })
     }
 
@@ -272,14 +275,28 @@ class HostClient(
         sessionId: String,
         content: List<UserContent>,
         comments: QueuedComments? = null,
+        requestId: String? = null,
     ): String? {
         val params = buildJsonObject {
             put("sessionId", sessionId)
             put("content", ModelJson.encodeToJsonElement(content))
             if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
+            if (requestId != null) put("requestId", requestId)
         }
         val result = channel.request("sessions.queue", params) as? JsonObject
         return result?.str("itemId")
+    }
+
+    /**
+     * Whether a message sent with [requestId] to [scope], a session or a Bot, has arrived
+     * (`sessions.checkSend`). Older hosts answer `unknown_method`.
+     */
+    suspend fun checkSend(scope: String, requestId: String): Boolean {
+        val result = channel.request("sessions.checkSend", buildJsonObject {
+            put("scope", scope)
+            put("requestId", requestId)
+        }) as? JsonObject
+        return (result?.get("sent") as? JsonPrimitive)?.booleanOrNull == true
     }
 
     suspend fun unqueue(sessionId: String, itemId: String) {
@@ -453,6 +470,7 @@ class HostClient(
         options: Map<String, ConfigValue> = emptyMap(),
         summarize: Boolean = false,
         provider: SessionProviderArg? = null,
+        requestId: String? = null,
     ) {
         send("sessions.switchAgent", buildJsonObject {
             put("sessionId", sessionId)
@@ -461,6 +479,7 @@ class HostClient(
             if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
             if (summarize) put("summarize", true)
             if (provider != null) put("provider", provider.toJsonElement())
+            if (requestId != null) put("requestId", requestId)
         })
     }
 

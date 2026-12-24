@@ -4240,10 +4240,25 @@ private fun CommentsBottomSheet(
                                     version = headVersion,
                                     threads = pendingThreads,
                                 )
-                                runCatching {
-                                    host.client.queue(selectedSession.id, listOf(UserContent.Text(promptText)))
-                                    host.client.markSent(artifactId, pendingThreads.map { it.id }, selectedSession.id)
+                                val sentThreadIds = pendingThreads.map { it.id }
+                                suspend fun arrived() {
+                                    host.client.markSent(artifactId, sentThreadIds, selectedSession.id)
                                     onRefreshComments()
+                                }
+                                runCatching {
+                                    host.sendOnce.send(
+                                        place = "comments",
+                                        to = selectedSession.id,
+                                        sent = listOf(promptText),
+                                        arrived = { runCatching { arrived() } },
+                                    ) { requestId ->
+                                        host.client.queue(
+                                            selectedSession.id,
+                                            listOf(UserContent.Text(promptText)),
+                                            requestId = requestId,
+                                        )
+                                    }
+                                    arrived()
                                 }.onSuccess {
                                     app.showToast(
                                         message = KettuStrings.t("Sent to session"),
@@ -4251,7 +4266,7 @@ private fun CommentsBottomSheet(
                                         onAction = { onOpenSession(selectedSession.id) },
                                     )
                                 }.onFailure {
-                                    app.showToast(it.message ?: KettuStrings.t("Failed"))
+                                    app.showToast(host.sendFailureWords(it) ?: KettuStrings.t("Failed"))
                                 }
                                 sending = false
                             }

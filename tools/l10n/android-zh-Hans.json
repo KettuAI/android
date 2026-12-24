@@ -3181,5 +3181,8 @@
   "content not sent": "没有发来内容",
   "%@ stopped on 1 conflicting file": "%@停在 1 个冲突的文件上",
   "1 file has conflicts": "1 个文件有冲突",
-  "Commit 1 changed file": "提交 1 个文件的更改"
+  "Commit 1 changed file": "提交 1 个文件的更改",
+  "Not sure it arrived": "还不知道有没有送到",
+  "%@ didn't answer, so this message may have arrived. It stays here for now.": "%@ 没有回应，这条消息可能已经送到，先留在这里。",
+  "%@ didn't answer, so the message may have arrived.": "%@ 没有回应，消息可能已经送到。"
 }
