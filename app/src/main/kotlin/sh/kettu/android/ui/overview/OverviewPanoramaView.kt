@@ -8,9 +8,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -331,31 +333,32 @@ internal fun OverviewPanoramaView(
                     )
                 }
 
+                // The plan card can have a line more than its neighbours; the cards of a row end together.
                 if (isWide) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        reviewTile(Modifier.weight(1f))
-                        liveTile(Modifier.weight(1f))
-                        loadTile(Modifier.weight(1f))
-                        quotaTile(Modifier.weight(1f))
+                        reviewTile(Modifier.weight(1f).fillMaxHeight())
+                        liveTile(Modifier.weight(1f).fillMaxHeight())
+                        loadTile(Modifier.weight(1f).fillMaxHeight())
+                        quotaTile(Modifier.weight(1f).fillMaxHeight())
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            reviewTile(Modifier.weight(1f))
-                            liveTile(Modifier.weight(1f))
+                            reviewTile(Modifier.weight(1f).fillMaxHeight())
+                            liveTile(Modifier.weight(1f).fillMaxHeight())
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            loadTile(Modifier.weight(1f))
-                            quotaTile(Modifier.weight(1f))
+                            loadTile(Modifier.weight(1f).fillMaxHeight())
+                            quotaTile(Modifier.weight(1f).fillMaxHeight())
                         }
                     }
                 }
