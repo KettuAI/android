@@ -55,6 +55,7 @@ import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.system.NotificationReplySupport
 import sh.kettu.android.system.PendingWidgetApprovalCache
+import sh.kettu.android.system.loadedPermissions
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.visualTextUnits
@@ -336,7 +337,7 @@ internal fun resolveWidgetRequest(
     cached: CachedPendingApproval?,
     fallbackSummary: String,
 ): WidgetRequest {
-    val permissions = waiting.filterIsInstance<ThreadRequest.Permission>()
+    val permissions = loadedPermissions(waiting)
     val liveId = live?.requestId
     val loaded = if (liveId != null) {
         permissions.firstOrNull { it.permission.requestId == liveId }
@@ -350,9 +351,14 @@ internal fun resolveWidgetRequest(
         val presentation = buildPermissionRequestPresentation(loaded)
         return WidgetRequest(
             requestId = loaded.permission.requestId,
-            allowOptionId = loaded.permission.options
-                .firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
-                ?.id
+            // For a Bot's work session only the computer's own offer counts.
+            allowOptionId = (
+                if (loaded in waiting) {
+                    loaded.permission.options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }?.id
+                } else {
+                    live?.allowOnce?.optionId
+                }
+                )
                 ?.takeIf { !destructive && presentation.offersAllowOnce },
             summary = presentation.headline,
             isDestructive = destructive,

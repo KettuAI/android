@@ -3,7 +3,6 @@ package sh.kettu.android.ui.requests
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -137,20 +136,20 @@ class VisibleRequestTextTest {
     }
 
     @Test
-    fun `a notification that withholds Allow once offers Open`() {
-        fun buttons(allowOnce: HostAttention.AllowOnce?, whole: Boolean) = NotificationReplySupport.resolvePermissionActions(
+    fun `a notification has the computer's buttons, and the live one adds Open where Allow once is withheld`() {
+        fun buttons(allowOnce: HostAttention.AllowOnce?, live: Boolean) = NotificationReplySupport.resolvePermissionActions(
             allowOnce = allowOnce,
             denyRequestId = "r1",
             showsDetails = true,
             isDestructive = false,
             requireBiometricForAllow = false,
-            showsWholeRequest = whole,
-        )
-        val open = listOf(PermissionActionKind.DENY, PermissionActionKind.OPEN)
-        assertEquals(open, buttons(null, whole = true).orderedActions)
-        assertEquals(open, buttons(allow, whole = false).orderedActions)
-        assertNull(buttons(allow, whole = false).allowOnce)
-        assertEquals(allow, buttons(allow, whole = true).allowOnce)
+            opensWithoutAllow = live,
+        ).orderedActions
+        val allowed = listOf(PermissionActionKind.DENY, PermissionActionKind.ALLOW_ONCE)
+        assertEquals(allowed, buttons(allow, live = false))
+        assertEquals(allowed, buttons(allow, live = true))
+        assertEquals(listOf(PermissionActionKind.DENY), buttons(null, live = false))
+        assertEquals(listOf(PermissionActionKind.DENY, PermissionActionKind.OPEN), buttons(null, live = true))
     }
 
     @Test

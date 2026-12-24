@@ -289,7 +289,7 @@ class PermissionRequestPresentationTest {
             summary = "Wants to run pnpm test",
         )
         assertEquals(notice, notice.heldTo(emptyList()))
-        assertEquals(notice, notice.heldTo(listOf(request())))
+        assertEquals(notice.copy(summary = SHORT), notice.heldTo(listOf(request())))
         assertEquals(notice, notice.heldTo(listOf(request(input = MULTI, id = "r2"))))
 
         val several = notice.heldTo(listOf(request(input = MULTI)))
@@ -300,6 +300,35 @@ class PermissionRequestPresentationTest {
         val none = notice.heldTo(listOf(request(input = null, title = "pnpm test")))
         assertNull(none.allowOnce)
         assertEquals("The computer didn’t send the command", none.summary)
+    }
+
+    @Test
+    fun `a Bot's work request in a Live Update or widget shows its command, not its title`() {
+        fun work(input: String?) = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(
+                id = "w1",
+                workSessionTitle = "Work session",
+                toolTitle = TITLE,
+                toolKind = ToolEntry.Kind.EXECUTE,
+                rawInput = input,
+                permission = request().permission,
+            ),
+        )
+        val notice = LivePendingApproval(allowOnce = HostAttention.AllowOnce("r1", "allow-r1"), summary = TITLE)
+        val held = notice.heldTo(listOf(work(SHORT)))
+        assertEquals(SHORT, held.summary)
+        assertEquals(notice.allowOnce, held.allowOnce)
+        val shown = widget(notice, listOf(work(SHORT)))
+        assertEquals(SHORT, shown.summary)
+        assertEquals("allow-r1", shown.allowOptionId)
+
+        for (input in listOf(null, MULTI)) {
+            assertNull(notice.heldTo(listOf(work(input))).allowOnce)
+            assertNull(widget(notice, listOf(work(input))).allowOptionId)
+            assertFalse(TITLE in widget(notice, listOf(work(input))).summary)
+        }
+        // The widget offers nothing for a work session that the computer did not offer.
+        assertNull(widget(null, listOf(work(SHORT))).allowOptionId)
     }
 
     private companion object {

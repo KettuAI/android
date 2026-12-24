@@ -275,7 +275,8 @@ class KettuNotificationManager(
     }
 
     /**
-     * A request that waits for the user.
+     * A request that waits for the user. Its text and buttons are the computer's own; [kept] is what
+     * the widgets and the live notification go by.
      * - For permission approvals, buttons follow Android system order: **Deny** first, then
      *   **Allow once** (requiring unlock). Destructive or biometric-gated approvals withhold Allow
      *   once and offer **Deny** + **Open**.
@@ -297,6 +298,7 @@ class KettuNotificationManager(
         agentName: String? = null,
         questionSpec: QuestionNotificationSpec? = null,
         soundScenario: KettuNotificationSoundScenario = KettuNotificationSoundScenario.APPROVAL,
+        kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
     ) {
         val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
         if (resolvedDenyId != null) {
@@ -305,8 +307,8 @@ class KettuNotificationManager(
                     hostId = hostId,
                     sessionId = sessionId,
                     requestId = resolvedDenyId,
-                    allowOptionId = if (isDestructive) null else allowOnce?.optionId,
-                    summary = summary.trim(),
+                    allowOptionId = if (isDestructive) null else kept.allowOnce?.optionId,
+                    summary = kept.summary.orEmpty().trim(),
                     isDestructive = isDestructive,
                     requireBiometricForAllow = requireBiometricForAllow,
                 ),
@@ -366,7 +368,6 @@ class KettuNotificationManager(
                 showsDetails = showsDetails,
                 isDestructive = isDestructive,
                 requireBiometricForAllow = requireBiometricForAllow,
-                showsWholeRequest = saysRequestWhole(summary),
             )
             for (actionKind in permSpec.orderedActions) {
                 when (actionKind) {
@@ -711,7 +712,9 @@ class KettuNotificationManager(
             }
 
         if (showsDetails && cached != null && latestHostId != null && latestSessionId != null) {
-            val allowOnce = cached.allowOptionId?.let { HostAttention.AllowOnce(cached.requestId, it) }
+            val allowOnce = cached.allowOptionId
+                ?.takeIf { saysRequestWhole(cached.summary) }
+                ?.let { HostAttention.AllowOnce(cached.requestId, it) }
             val effectiveBiometric = requireBiometricForAllow || cached.requireBiometricForAllow
             val permSpec = NotificationReplySupport.resolvePermissionActions(
                 allowOnce = allowOnce,
@@ -719,7 +722,7 @@ class KettuNotificationManager(
                 showsDetails = true,
                 isDestructive = cached.isDestructive,
                 requireBiometricForAllow = effectiveBiometric,
-                showsWholeRequest = saysRequestWhole(cached.summary),
+                opensWithoutAllow = true,
             )
             for (kind in permSpec.orderedActions) {
                 when (kind) {
