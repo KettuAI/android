@@ -200,6 +200,21 @@ suspend fun HostClient.cancelContinue(sessionId: String) {
     send("sessions.cancelContinue", buildJsonObject { put("sessionId", sessionId) })
 }
 
+/**
+ * Sends the message of the latest turn again, where that turn ended at the `turn_end` entry
+ * [entryId] with an empty reply (`sessions.retryEmpty`). The same [requestId] is sent only once.
+ */
+suspend fun HostClient.retryEmptyReply(sessionId: String, entryId: String, requestId: String) {
+    send(
+        "sessions.retryEmpty",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("requestId", requestId)
+        },
+    )
+}
+
 /** Resumes a session interrupted by a host restart, update, or crash (`sessions.resumeInterrupted`). */
 suspend fun HostClient.resumeInterrupted(sessionId: String): Boolean = try {
     val result = channel.request(

@@ -1,7 +1,5 @@
 package sh.kettu.android.ui.bots
 
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -30,7 +28,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,8 +39,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -55,8 +50,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import sh.kettu.android.R
 import sh.kettu.android.app.BotSortMode
 import sh.kettu.android.app.HostModel
@@ -110,7 +103,8 @@ fun BotAvatarPreset.drawableRes(): Int = when (animalName) {
 
 /**
  * Squircle Bot avatar rendering one of the 12 programmatic flat origami animals,
- * a monogram tile, or an uploaded custom photo (`bots.readAvatar`) with crop support,
+ * a monogram tile, an uploaded custom photo (`bots.readAvatar`) with crop support, or the
+ * still image of an avatar from a pack,
  * plus optional status dot overlay and top-right private lock badge.
  */
 @Composable
@@ -132,12 +126,10 @@ fun BotAvatarView(
     val colors = Palette.colors
     val shape = RoundedCornerShape(size * 0.265f)
 
-    var customBitmap by remember(botId, avatar) { mutableStateOf<ImageBitmap?>(null) }
-    if (avatar is BotAvatar.Image && botId != null && host != null && avatar.file.isNotBlank()) {
-        LaunchedEffect(botId, avatar.file) {
-            val dataUrl = host.loadBotAvatarDataUrl(botId, avatar.file) ?: return@LaunchedEffect
-            customBitmap = withContext(Dispatchers.Default) { decodeDataUrlBitmap(dataUrl) }
-        }
+    val customBitmap = if (host != null && botId != null && avatar.imageFile != null) {
+        rememberBotAvatarImage(host, botId, avatar)
+    } else {
+        null
     }
 
     Box(modifier = modifier.size(size)) {
@@ -213,22 +205,32 @@ fun BotAvatarView(
                                 },
                         )
                     } else {
-                        val initial = name.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "B" }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = initial,
-                                fontSize = (size.value * 0.44f).sp,
-                                fontWeight = FontWeight.Bold,
-                                color = BotAvatarPalette.SLATE.ink(colors.isDark),
-                            )
-                        }
+                        AvatarInitial(name, BotAvatarPalette.SLATE, size)
                     }
                 }
+
+                is BotAvatar.Pack -> {
+                    val bmp = customBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = name,
+                            contentScale = ContentScale.Crop,
+                            colorFilter = if (offline) {
+                                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.25f) })
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(avatar.tilePalette.tileBackground(colors.isDark)),
+                        )
+                    } else {
+                        AvatarInitial(name, avatar.tilePalette, size)
+                    }
+                }
+
+                is BotAvatar.Unknown -> AvatarInitial(name, BotAvatarPalette.SLATE, size)
             }
         }
 
@@ -289,15 +291,23 @@ fun BotAvatarView(
     }
 }
 
-private fun decodeDataUrlBitmap(dataUrl: String): ImageBitmap? {
-    val comma = dataUrl.indexOf(',')
-    if (comma < 0) return null
-    val b64 = dataUrl.substring(comma + 1).trim()
-    if (b64.isEmpty()) return null
-    return runCatching {
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-    }.getOrNull()
+/** The Bot's first letter, for an avatar whose image is not here yet or whose kind is unknown. */
+@Composable
+private fun AvatarInitial(name: String, palette: BotAvatarPalette, size: Dp) {
+    val isDark = Palette.colors.isDark
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.tileBackground(isDark)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = name.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "B" },
+            fontSize = (size.value * 0.44f).sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.ink(isDark),
+        )
+    }
 }
 
 // ============================================================================

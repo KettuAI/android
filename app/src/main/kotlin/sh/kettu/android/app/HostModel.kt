@@ -3720,16 +3720,31 @@ class HostModel(
 
     private val botAvatarCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    /** Loads and caches a Bot's custom uploaded avatar data URL from the host. */
-    suspend fun loadBotAvatarDataUrl(botId: String, cacheKey: String): String? {
-        val fullKey = "$botId:$cacheKey"
-        botAvatarCache[fullKey]?.let { return it }
+    private val botAvatarReads = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    /** The avatar image already read from the computer for this Bot and [file], or null. */
+    fun cachedBotAvatarDataUrl(botId: String, file: String): String? = botAvatarCache["$botId:$file"]
+
+    /**
+     * Reads a Bot's uploaded or pack avatar image as a data URL, once per Bot and [file].
+     * Returns null while the computer is offline; ask again once it is online.
+     */
+    suspend fun loadBotAvatarDataUrl(botId: String, file: String): String? {
+        val key = "$botId:$file"
+        botAvatarCache[key]?.let { return it }
         if (!isOnline) return null
-        val url = runCatching { client.readBotAvatar(botId) }.getOrNull()
-        if (!url.isNullOrBlank()) {
-            botAvatarCache[fullKey] = url
+        // The same Bot is often on screen several times: the others wait for the first read.
+        return botAvatarReads.getOrPut(key) { Mutex() }.withLock {
+            botAvatarCache[key]?.let { return@withLock it }
+            val url = try {
+                client.readBotAvatar(botId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            url?.takeIf { it.isNotBlank() }?.also { botAvatarCache[key] = it }
         }
-        return url
     }
 
     /** Refreshes cached agent configuration options from the host when online. */

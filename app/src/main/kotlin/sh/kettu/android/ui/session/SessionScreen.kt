@@ -1920,19 +1920,28 @@ fun SessionScreen(
                                         hostName = hostState.name,
                                     )
 
-                                    is ThreadEntry.TurnEnd -> TurnEndRow(
-                                        entry = entry.entry,
-                                        onEditCancelledTurn = if (
-                                            entry.id == lastTurnEndId &&
-                                            lastTurnUserId != null &&
-                                            lastTurnUserId in editableEntryIds &&
-                                            !sessionState.rewinding
-                                        ) {
-                                            { requestEditFrom(lastTurnUserId) }
-                                        } else {
-                                            null
-                                        },
-                                    )
+                                    is ThreadEntry.TurnEnd -> Column {
+                                        EmptyReplyUnderTurn(
+                                            endId = entry.id,
+                                            state = sessionState,
+                                            archived = isArchived,
+                                            isOnline = isOnline,
+                                            onRetry = sessionModel::retryEmptyReply,
+                                        )
+                                        TurnEndRow(
+                                            entry = entry.entry,
+                                            onEditCancelledTurn = if (
+                                                entry.id == lastTurnEndId &&
+                                                lastTurnUserId != null &&
+                                                lastTurnUserId in editableEntryIds &&
+                                                !sessionState.rewinding
+                                            ) {
+                                                { requestEditFrom(lastTurnUserId) }
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }
 
                                     is ThreadEntry.Unsupported -> UnsupportedRow(
                                         kind = entry.kind,

@@ -99,6 +99,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.SessionUiState
 import sh.kettu.android.app.TaskRef
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuBrandIcon
@@ -4044,6 +4045,63 @@ internal fun TurnEndRow(
             )
         }
     }
+}
+
+/** Under a turn that ended normally though the agent gave nothing; [onRetry] is null when it cannot be sent again. */
+@Composable
+internal fun EmptyReplyRow(
+    sending: Boolean,
+    enabled: Boolean,
+    error: String?,
+    onRetry: (() -> Unit)?,
+) {
+    val colors = Palette.colors
+    KettuCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp),
+        cornerRadius = 14.dp,
+        padding = PaddingValues(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            KettuIconView(icon = KettuIcon.Info, size = 16.dp, tint = colors.ink3)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(text = KettuStrings.t("The agent returned nothing."), style = KettuType.facts, color = colors.ink2)
+                if (onRetry != null && error != null) {
+                    Text(text = error, style = KettuType.facts, color = colors.dangerStrong)
+                }
+            }
+            if (onRetry != null) {
+                KettuButton(
+                    text = KettuStrings.t("Retry"),
+                    onClick = onRetry,
+                    style = KettuButtonStyle.Subtle,
+                    compact = true,
+                    loading = sending,
+                    enabled = enabled,
+                )
+            }
+        }
+    }
+}
+
+/** Says that the agent returned nothing in the turn that ended at [endId], when it did. */
+@Composable
+internal fun EmptyReplyUnderTurn(
+    endId: String,
+    state: SessionUiState,
+    archived: Boolean,
+    isOnline: Boolean,
+    onRetry: (String) -> Unit,
+) {
+    val reply = state.emptyReplies[endId] ?: return
+    val press = state.emptyReplyRetry?.takeIf { it.endId == endId }
+    EmptyReplyRow(
+        sending = press?.sending == true,
+        enabled = isOnline && state.canRetryEmptyReply(endId),
+        error = press?.error,
+        onRetry = if (reply.retryable && !archived) ({ onRetry(endId) }) else null,
+    )
 }
 
 @Composable

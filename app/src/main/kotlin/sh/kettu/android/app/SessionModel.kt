@@ -30,6 +30,7 @@ import sh.kettu.kit.client.applySessionMcp
 import sh.kettu.kit.client.context
 import sh.kettu.kit.client.heldAttachments
 import sh.kettu.kit.client.removeAttachment
+import sh.kettu.kit.client.retryEmptyReply
 import sh.kettu.kit.client.runCommand
 import sh.kettu.kit.client.sideAsk
 import sh.kettu.kit.client.sideClear
@@ -56,6 +57,7 @@ import sh.kettu.kit.model.ContentDraftPayload
 import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.ContextBreakdown
 import sh.kettu.kit.model.DraftPageRef
+import sh.kettu.kit.model.EmptyReply
 import sh.kettu.kit.model.HostEventMessage
 import sh.kettu.kit.model.LastRequest
 import sh.kettu.kit.model.OptimisticSendTracker
@@ -76,6 +78,7 @@ import sh.kettu.kit.model.extractContentDraftPayload
 import sh.kettu.kit.model.extractDraftPayload
 import sh.kettu.kit.model.SessionDraft
 import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.SessionView
@@ -83,6 +86,7 @@ import sh.kettu.kit.model.SideChatView
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ThreadState
+import sh.kettu.kit.model.emptyReplies
 import sh.kettu.kit.model.ToolTimes
 import sh.kettu.kit.model.TurnRunState
 import sh.kettu.kit.model.UnsentMessage
@@ -290,6 +294,15 @@ internal fun reconcilePutBackDraft(
     )
 }
 
+/** One press of Retry under an empty reply. */
+data class EmptyReplyRetry(
+    val endId: String,
+    val requestId: String,
+    val sending: Boolean = false,
+    /** Why it was not sent. */
+    val error: String? = null,
+)
+
 /** 单个会话页完整可观察状态快照。 */
 data class SessionUiState(
     val ref: SessionRef,
@@ -362,6 +375,10 @@ data class SessionUiState(
     val puttingBack: Boolean = false,
     /** True while `sessions.retry` is in flight, preventing duplicate retry requests. */
     val retryingTurn: Boolean = false,
+    /** Turns that ended though the agent returned nothing, by their `turn_end` entry. */
+    val emptyReplies: Map<String, EmptyReply> = thread?.emptyReplies().orEmpty(),
+    /** The latest press of Retry under one of [emptyReplies]. */
+    val emptyReplyRetry: EmptyReplyRetry? = null,
     /** True while a notice Resume action (`sessions.queue("Continue")`) is in flight. */
     val resumingTurn: Boolean = false,
     /** Increments whenever an MCP check, tool-change, or connection event arrives from the host. */
@@ -472,11 +489,19 @@ data class SessionUiState(
     val hasOlder: Boolean
         get() = olderCursor != null
 
+    /** Whether Retry under an empty reply can be pressed: no turn runs, and none is being asked for. */
+    fun canRetryEmptyReply(endId: String): Boolean =
+        emptyReplies[endId]?.retryable == true &&
+            (sessionView?.status == SessionStatus.READY || sessionView?.status == SessionStatus.CLOSED) &&
+            sessionView.heldOutside != true &&
+            !(emptyReplyRetry?.endId == endId && emptyReplyRetry.sending)
+
     /** 返回同步了最新线程修订号与不可变条目快照的新 UI 状态。 */
     internal fun withThread(next: ThreadState?): SessionUiState = copy(
         thread = next,
         threadRevision = next?.revision ?: 0L,
         entries = next?.entries ?: emptyList(),
+        emptyReplies = next?.emptyReplies().orEmpty(),
         sessionView = next?.session,
         olderCursor = next?.older,
         snapshotPlanEntry = next?.planEntry,
@@ -2223,6 +2248,34 @@ class SessionModel(
                 host.reportActionError(e.message)
             } finally {
                 _state.update { it.copy(retryingTurn = false) }
+            }
+        }
+    }
+
+    /**
+     * Sends the message of the turn that ended at [endId] again, whose reply was empty. A press after
+     * a failure has the same request id, so a message that did arrive is not sent twice.
+     */
+    fun retryEmptyReply(endId: String) {
+        val cur = _state.value
+        if (!cur.canRetryEmptyReply(endId)) return
+        val requestId = cur.emptyReplyRetry?.takeIf { it.endId == endId }?.requestId ?: UUID.randomUUID().toString()
+        val press = EmptyReplyRetry(endId = endId, requestId = requestId, sending = true)
+        _state.update { it.copy(emptyReplyRetry = press) }
+        scope.launch {
+            try {
+                // Held after a success: the button goes once the turn that starts is in the thread.
+                host.client.retryEmptyReply(ref.sessionId, endId, requestId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val tooOld = (e as? HostRpcException)?.code in listOf("unknown_method", "method_not_found")
+                val words = if (tooOld) {
+                    KettuStrings.t("Kettu on that computer is too old to send it again. Update it there.")
+                } else {
+                    failureWords(e, host.state.value.name)
+                }
+                _state.update { it.copy(emptyReplyRetry = press.copy(sending = false, error = words)) }
             }
         }
     }
