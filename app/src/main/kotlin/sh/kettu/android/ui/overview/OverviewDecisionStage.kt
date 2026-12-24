@@ -77,6 +77,7 @@ import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.requests.RequestInteractiveContent
+import sh.kettu.android.ui.requests.PermissionRequestDetails
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.formatCompactRelativeMs
 import sh.kettu.android.ui.requests.permissionKindLabelKey
@@ -986,7 +987,7 @@ private fun BlockingStageBody(
             val risk = remember(req.permission, req.tool.toolKind) {
                 resolvePermissionRisk(req.permission, req.tool.toolKind)
             }
-            val presentation = remember(req.tool) { buildPermissionRequestPresentation(req.tool) }
+            val presentation = remember(req) { buildPermissionRequestPresentation(req) }
             val lastAgentText = entry.sessionId?.let { sid ->
                 item.host.cachedLastAgentMessage(sid) ?: requestSnapshot.lastAgentTextFor(item.host.id, sid)
             }
@@ -1020,30 +1021,9 @@ private fun BlockingStageBody(
                 }
             }
 
-            // Command / target preview block
-            val rawDetail = req.tool.rawInput?.trim()?.takeIf { it.isNotEmpty() }
-                ?: presentation.targetText?.trim()?.takeIf { it.isNotEmpty() }
-            if (rawDetail != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.codeBlock)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                ) {
-                    Text(
-                        text = rawDetail.take(1200),
-                        style = KettuType.code.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-                        color = colors.ink,
-                    )
-                }
-            }
+            PermissionRequestDetails(presentation = presentation, maxLines = 12)
 
             val facts = buildList {
-                if (presentation.headline.isNotBlank()) {
-                    add(AgentInboxFact(label = KettuStrings.t("Target"), value = presentation.headline))
-                }
                 needItem.folder?.takeIf { it.isNotBlank() }?.let { dir ->
                     add(AgentInboxFact(label = KettuStrings.t("Directory"), value = dir, mono = true))
                 }

@@ -70,7 +70,6 @@ import sh.kettu.android.ui.common.isDecodableAvatarImage
 import sh.kettu.android.ui.files.FilePreviewKind
 import sh.kettu.android.ui.files.FilePreviewPreferencesBackend
 import sh.kettu.android.ui.files.FilePreviewPreferencesStore
-import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.tasks.TaskScreenStateBackend
 import sh.kettu.android.ui.tasks.TaskScreenStateStore
 import sh.kettu.android.widget.WidgetPlanHostInput
@@ -80,6 +79,7 @@ import sh.kettu.android.widget.WidgetSnapshotStore
 import sh.kettu.android.widget.buildWidgetPlanHostInput
 import sh.kettu.android.ui.newsession.AndroidNewSessionAttachmentStorage
 import sh.kettu.android.ui.newsession.NewSessionDrafts
+import sh.kettu.android.widget.resolveWidgetRequest
 import sh.kettu.kit.account.AccountAvatarStore
 import sh.kettu.kit.account.AccountClientInfo
 import sh.kettu.kit.account.AccountService
@@ -119,7 +119,6 @@ import sh.kettu.kit.model.HostAdminEvent
 import sh.kettu.kit.model.HostThemes
 import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.ProviderImportLink
-import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.PermissionRisk
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.RunningSendMode
@@ -674,13 +673,14 @@ class AppModel(val context: Context) {
                 val effectiveAllowOnce = if (isDestructive) null else attention.allowOnce
                 val approvalKey = "${host.id}:${attention.sessionId}"
                 val cleanBody = attention.body.trim().takeIf { it.isNotEmpty() }
+                val approval = LivePendingApproval(
+                    allowOnce = effectiveAllowOnce,
+                    summary = cleanBody,
+                    isDestructive = isDestructive,
+                    denyRequestId = denyRequestId,
+                ).heldTo(waitingReqs)
                 if (effectiveAllowOnce != null || isDestructive || cleanBody != null) {
-                    livePendingApprovalsByKey[approvalKey] = LivePendingApproval(
-                        allowOnce = effectiveAllowOnce,
-                        summary = cleanBody,
-                        isDestructive = isDestructive,
-                        denyRequestId = denyRequestId,
-                    )
+                    livePendingApprovalsByKey[approvalKey] = approval
                     syncWidgetsAndLiveNotifications()
                 }
                 notifications.showApprovalNotification(
@@ -688,8 +688,8 @@ class AppModel(val context: Context) {
                     hostName = hostName,
                     sessionId = attention.sessionId,
                     sessionTitle = attention.title,
-                    summary = attention.body,
-                    allowOnce = effectiveAllowOnce,
+                    summary = approval.summary.orEmpty(),
+                    allowOnce = approval.allowOnce,
                     details = choices.details,
                     requireBiometricForAllow = lock.confirmApprovals.value,
                     isDestructive = isDestructive,
@@ -2603,9 +2603,9 @@ class AppModel(val context: Context) {
                 }
                 val isTaskArchived = s.task?.taskId?.let { it in archivedTaskIds } == true
                 val pendingApproval = if (isSessionWaiting) {
-                    val base = livePendingApprovalsByKey[key]
-                    val cachedDestructive = requests.state.value
-                        .waitingRequestsFor(h.id, s.id, h.answers.of(s.id))
+                    val waitingReqs = requests.state.value.waitingRequestsFor(h.id, s.id, h.answers.of(s.id))
+                    val base = livePendingApprovalsByKey[key]?.heldTo(waitingReqs)
+                    val cachedDestructive = waitingReqs
                         .filterIsInstance<ThreadRequest.Permission>()
                         .firstOrNull { resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE }
                     if (cachedDestructive != null) {
@@ -2804,30 +2804,16 @@ class AppModel(val context: Context) {
                 } else {
                     emptyList()
                 }
-                val firstPerm = waitingReqs.filterIsInstance<ThreadRequest.Permission>().firstOrNull()
-                val destructiveFromReq = firstPerm != null &&
-                    resolvePermissionRisk(firstPerm.permission, firstPerm.tool.toolKind) == PermissionRisk.DESTRUCTIVE
-                val isDestructive = livePending?.isDestructive == true ||
-                    cachedPending?.isDestructive == true ||
-                    destructiveFromReq
-                val reqId = livePending?.denyRequestId
-                    ?: livePending?.allowOnce?.requestId
-                    ?: firstPerm?.permission?.requestId
-                    ?: cachedPending?.requestId
-                val allowOptId = if (isDestructive) {
-                    null
-                } else {
-                    livePending?.allowOnce?.optionId
-                        ?: firstPerm?.permission?.options
-                            ?.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
-                            ?.id
-                        ?: cachedPending?.allowOptionId
-                }
-                val summaryText = livePending?.summary?.takeIf { it.isNotBlank() }
-                    ?: firstPerm?.let { requestHeadline(it) }?.takeIf { it.isNotBlank() }
-                    ?: waitingReqs.firstOrNull()?.let { requestHeadline(it) }?.takeIf { it.isNotBlank() }
-                    ?: cachedPending?.summary?.takeIf { it.isNotBlank() }
-                    ?: s.description.orEmpty()
+                val shown = resolveWidgetRequest(
+                    live = livePending,
+                    waiting = waitingReqs,
+                    cached = cachedPending,
+                    fallbackSummary = s.description.orEmpty(),
+                )
+                val reqId = shown.requestId
+                val allowOptId = shown.allowOptionId
+                val summaryText = shown.summary
+                val isDestructive = shown.isDestructive
                 if (s.permissionCount > 0 && !reqId.isNullOrBlank()) {
                     PendingWidgetApprovalCache.put(
                         CachedPendingApproval(

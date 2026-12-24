@@ -77,7 +77,9 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.bots.botWorkPermission
 import sh.kettu.android.ui.bots.resolveBotWorkApprovalSubRequest
+import sh.kettu.android.ui.settings.formatByteSize
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -619,7 +621,7 @@ private fun PermissionRequestBody(
     val risk = remember(request.permission, tool.toolKind) {
         resolvePermissionRisk(request.permission, tool.toolKind)
     }
-    val presentation = remember(tool) { buildPermissionRequestPresentation(tool) }
+    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
     val orderedOptions = remember(options, risk) { orderPermissionOptions(options, risk) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -662,18 +664,12 @@ private fun PermissionRequestBody(
                 )
             }
             CompactDiffPreview(diff = diff, maxLines = if (compact) 6 else 10)
-        } else if (!presentation.targetText.isNullOrBlank()) {
-            RequestCodePreviewBox(
-                text = presentation.targetText,
-                maxLines = if (compact) 4 else 6,
-            )
         }
-
-        // Tool reason or context description (selectable and expandable when long).
-        val reasonText = presentation.reason ?: request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
-        if (!reasonText.isNullOrBlank()) {
-            RequestReasonQuote(reasonText)
-        }
+        PermissionRequestDetails(
+            presentation = presentation,
+            maxLines = if (compact) 4 else 6,
+            diffPath = firstDiff?.path,
+        )
 
         // Reject-with-note input flow.
         if (noteMode) {
@@ -3006,14 +3002,83 @@ private fun RequestResourceRow(
     }
 }
 
+/**
+ * What a permission request would do, whole or one tap from whole, with the agent's words apart
+ * from it. [diffPath] is a file whose change is already shown above.
+ */
+@Composable
+internal fun PermissionRequestDetails(
+    presentation: PermissionRequestPresentation,
+    maxLines: Int = 6,
+    diffPath: String? = null,
+) {
+    val colors = Palette.colors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        presentation.toolName?.let { name ->
+            SelectionContainer {
+                Text(
+                    text = name,
+                    style = KettuType.code.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        val target = presentation.targetText
+        if (target == null) {
+            Text(
+                text = permissionTextNotSent(presentation),
+                style = KettuType.facts,
+                color = colors.ink2,
+            )
+        } else if (target != diffPath) {
+            RequestCodePreviewBox(text = target, maxLines = maxLines)
+        }
+        if (diffPath == null) {
+            presentation.inputText?.let { RequestCodePreviewBox(text = it, maxLines = maxLines) }
+        }
+        if (presentation.agentWords.isNotEmpty()) {
+            Text(
+                text = KettuStrings.t("Agent’s words"),
+                style = KettuType.tag,
+                color = colors.ink3,
+            )
+            presentation.agentWords.forEach { RequestReasonQuote(it) }
+        }
+    }
+}
+
+/** Says that the computer did not send what the request would do, and its size when it sent that. */
+internal fun permissionTextNotSent(presentation: PermissionRequestPresentation): String {
+    val runs = presentation.toolKind == ToolEntry.Kind.EXECUTE
+    val omitted = presentation.omittedInput
+    return when {
+        omitted != null && runs -> KettuStrings.tf(
+            "The computer didn’t send the command itself, only its size: %lld lines, %@.",
+            omitted.lines,
+            formatByteSize(omitted.size.toLong()),
+        )
+        omitted != null -> KettuStrings.tf(
+            "The computer didn’t send what this request would do, only its size: %lld lines, %@.",
+            omitted.lines,
+            formatByteSize(omitted.size.toLong()),
+        )
+        runs -> KettuStrings.t("The computer didn’t send the command itself.")
+        else -> KettuStrings.t("The computer didn’t send what this request would do.")
+    }
+}
+
 @Composable
 internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
     val colors = Palette.colors
     val trimmed = remember(text) { text.trim() }
-    val expandable = remember(trimmed, maxLines) {
+    var expanded by remember(trimmed) { mutableStateOf(false) }
+    // The estimate can miss a cut with large text or a narrow box, so the layout has the last word.
+    var cut by remember(trimmed, maxLines) { mutableStateOf(false) }
+    val expandable = cut || remember(trimmed, maxLines) {
         shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = maxLines)
     }
-    var expanded by remember(trimmed) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -3033,6 +3098,7 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
                     style = KettuType.code,
                     color = colors.threadInk,
                     softWrap = true,
+                    onTextLayout = { if (!expanded && it.hasVisualOverflow) cut = true },
                     maxLines = if (expanded) Int.MAX_VALUE else maxLines,
                     overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
@@ -3528,9 +3594,7 @@ private fun setupStepLabel(step: HostRequestEntry.SetupStep): String = when (ste
 }
 
 internal fun requestHeadline(request: ThreadRequest, computerName: String? = null): String = when (request) {
-    is ThreadRequest.Permission -> request.tool.label?.trim()?.takeIf { it.isNotEmpty() }
-        ?: request.tool.title.trim().takeIf { it.isNotEmpty() }
-        ?: KettuStrings.t(permissionActionTagKey(request.tool.toolKind))
+    is ThreadRequest.Permission -> buildPermissionRequestPresentation(request).headline
     is ThreadRequest.Questions -> request.questions.firstOrNull()?.header?.takeIf { it.isNotBlank() }
         ?: KettuStrings.t("Questions")
     is ThreadRequest.PlanApproval -> KettuStrings.t("Plan ready")
@@ -3609,9 +3673,11 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     }
     is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
         ?: request.entry.channelTitle.ifBlank { KettuStrings.t("Channel reply") }
-    is ThreadRequest.BotWorkRequest -> request.entry.toolTitle.ifBlank {
-        request.entry.workSessionTitle.ifBlank { KettuStrings.t("Work approval") }
-    }
+    is ThreadRequest.BotWorkRequest -> botWorkPermission(request.entry)
+        ?.let { buildPermissionRequestPresentation(it).headline }
+        ?: request.entry.toolTitle.ifBlank {
+            request.entry.workSessionTitle.ifBlank { KettuStrings.t("Work approval") }
+        }
     is ThreadRequest.BotDelivery -> request.entry.title.ifBlank {
         request.entry.projectName.ifBlank { KettuStrings.t("Code delivery") }
     }

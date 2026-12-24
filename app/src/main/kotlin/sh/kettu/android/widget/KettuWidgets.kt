@@ -48,18 +48,27 @@ import kotlinx.serialization.json.Json
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
 import sh.kettu.android.system.AppShortcutsController
+import sh.kettu.android.system.CachedPendingApproval
 import sh.kettu.android.system.KettuNotificationManager
+import sh.kettu.android.system.LivePendingApproval
 import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.system.NotificationReplySupport
 import sh.kettu.android.system.PendingWidgetApprovalCache
+import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
+import sh.kettu.android.ui.requests.requestHeadline
+import sh.kettu.android.ui.requests.visualTextUnits
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.CardWindow
+import sh.kettu.kit.model.PermissionKind
+import sh.kettu.kit.model.PermissionRisk
 import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PlanLimitDisplayMode
 import sh.kettu.kit.model.PlanLimitLevel
+import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.WidgetWindowResolver
 import sh.kettu.kit.model.WidgetWindowSelection
+import sh.kettu.kit.model.resolvePermissionRisk
 import sh.kettu.kit.model.widgetBriefLabel
 import java.io.File
 import java.nio.file.Files
@@ -306,6 +315,68 @@ internal fun resolveWidgetLimitCard(
     )
 }
 
+/** The request a widget row stands for, with the text and the option of that same request. */
+internal data class WidgetRequest(
+    val requestId: String?,
+    val allowOptionId: String?,
+    val summary: String,
+    val isDestructive: Boolean,
+)
+
+/**
+ * Picks what a widget row shows and offers for a waiting session: the notice's request, else the
+ * first permission loaded, else the one kept from before. The loaded request decides over the
+ * notice, and Allow once is offered only where the line says all it allows.
+ */
+internal fun resolveWidgetRequest(
+    live: LivePendingApproval?,
+    waiting: List<ThreadRequest>,
+    cached: CachedPendingApproval?,
+    fallbackSummary: String,
+): WidgetRequest {
+    val permissions = waiting.filterIsInstance<ThreadRequest.Permission>()
+    val liveId = live?.requestId
+    val loaded = if (liveId != null) {
+        permissions.firstOrNull { it.permission.requestId == liveId }
+    } else {
+        permissions.firstOrNull()
+    }
+    val destructive = live?.isDestructive == true ||
+        cached?.isDestructive == true ||
+        loaded?.let { resolvePermissionRisk(it.permission, it.tool.toolKind) } == PermissionRisk.DESTRUCTIVE
+    if (loaded != null) {
+        val presentation = buildPermissionRequestPresentation(loaded)
+        return WidgetRequest(
+            requestId = loaded.permission.requestId,
+            allowOptionId = loaded.permission.options
+                .firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
+                ?.id
+                ?.takeIf { !destructive && presentation.offersAllowOnce },
+            summary = presentation.headline,
+            isDestructive = destructive,
+        )
+    }
+    val kept = cached?.takeIf { liveId == null || it.requestId == liveId }
+    val liveSummary = live?.summary?.takeIf { it.isNotBlank() }
+    return WidgetRequest(
+        requestId = liveId ?: kept?.requestId,
+        allowOptionId = when {
+            destructive -> null
+            live != null -> live.allowOnce?.optionId.takeIf { liveSummary != null }
+            waiting.isEmpty() -> kept?.allowOptionId.takeIf { !kept?.summary.isNullOrBlank() }
+            else -> null
+        },
+        summary = liveSummary
+            ?: waiting.firstOrNull()?.let { requestHeadline(it) }?.takeIf { it.isNotBlank() }
+            ?: kept?.summary?.takeIf { it.isNotBlank() }
+            ?: fallbackSummary,
+        isDestructive = destructive,
+    )
+}
+
+/** About two lines of the narrowest widget, beside its button. */
+private const val WIDGET_SUMMARY_MAX_UNITS = 40
+
 internal fun resolveWidgetSessionApproval(item: WidgetSessionItem): WidgetSessionApproval {
     val cached = if (item.hostId.isNotBlank() && item.sessionId.isNotBlank() && !item.isTask) {
         PendingWidgetApprovalCache.get(item.hostId, item.sessionId)
@@ -315,8 +386,13 @@ internal fun resolveWidgetSessionApproval(item: WidgetSessionItem): WidgetSessio
     val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: cached?.requestId
     val destructive = item.isDestructive || cached?.isDestructive == true
     val biometric = item.requireBiometricForAllow || cached?.requireBiometricForAllow == true
-    val allowOpt = if (destructive) null else (item.allowOptionId?.takeIf { it.isNotBlank() } ?: cached?.allowOptionId)
-    val summary = item.summary.takeIf { it.isNotBlank() } ?: cached?.summary.orEmpty()
+    // The row's own request decides; the kept one stands in only for a row that has none.
+    val fromRow = !item.requestId.isNullOrBlank()
+    val summary = if (fromRow) item.summary else cached?.summary?.takeIf { it.isNotBlank() } ?: item.summary
+    val allowOpt = (if (fromRow) item.allowOptionId else cached?.allowOptionId)
+        ?.takeIf { it.isNotBlank() && !destructive }
+        // A line the widget would cut is opened, not allowed.
+        ?.takeIf { summary.isNotBlank() && '\n' !in summary && visualTextUnits(summary) <= WIDGET_SUMMARY_MAX_UNITS }
     return WidgetSessionApproval(
         requestId = reqId,
         allowOptionId = allowOpt,
@@ -1191,7 +1267,7 @@ private fun WaitingLeadCard(
             Text(
                 text = approval.summary,
                 style = TextStyle(fontSize = 11.sp, color = WidgetPalette.ink2),
-                maxLines = 1,
+                maxLines = if (approval.canQuickAllowOnce) 2 else 1,
             )
         }
         Spacer(GlanceModifier.height(7.dp))
@@ -1413,7 +1489,7 @@ private fun OverviewWidgetContent(
                         Text(
                             text = detailLine,
                             style = TextStyle(fontSize = 10.5.sp, color = WidgetPalette.ink3),
-                            maxLines = 1,
+                            maxLines = if (approval?.canQuickAllowOnce == true) 2 else 1,
                         )
                     }
                 }

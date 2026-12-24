@@ -68,6 +68,8 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.requests.PermissionRequestDetails
+import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.localizedPermissionOptionLabel
 import sh.kettu.kit.client.answerBotSshAccess
 import sh.kettu.kit.model.BotChannelReplyEntry
@@ -1573,6 +1575,7 @@ fun BotWorkRequestCard(
         }
     }
 
+    val presentation = remember(entry) { botWorkPermission(entry)?.let(::buildPermissionRequestPresentation) }
     val shape = RoundedCornerShape(14.dp)
     Surface(
         modifier = modifier
@@ -1596,7 +1599,7 @@ fun BotWorkRequestCard(
                 AgentMark(agentId = entry.workAgentId, size = 18.dp)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = title,
+                        text = presentation?.let { KettuStrings.t(it.actionTagKey) } ?: title,
                         style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
                         maxLines = 2,
@@ -1630,8 +1633,10 @@ fun BotWorkRequestCard(
                 }
             }
 
-            val detail = entry.reason?.takeIf { it.isNotBlank() } ?: entry.rawInput?.takeIf { it.isNotBlank() }
-            if (detail != null) {
+            val detail = entry.reason?.takeIf { it.isNotBlank() }
+            if (presentation != null) {
+                PermissionRequestDetails(presentation = presentation, maxLines = 4)
+            } else if (detail != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1641,7 +1646,7 @@ fun BotWorkRequestCard(
                 ) {
                     Text(
                         text = detail,
-                        style = KettuType.code.copy(fontSize = 12.sp),
+                        style = KettuType.facts,
                         color = colors.ink2,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,

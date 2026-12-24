@@ -1,6 +1,7 @@
 package sh.kettu.android.system
 
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
@@ -8,6 +9,7 @@ import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionWork
+import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 
@@ -34,7 +36,25 @@ data class LivePendingApproval(
     val summary: String? = null,
     val isDestructive: Boolean = false,
     val denyRequestId: String? = allowOnce?.requestId,
-)
+) {
+    val requestId: String?
+        get() = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
+
+    /**
+     * This notice held to the request itself once it is loaded: Allow once stays only where a line
+     * says all it allows, and a line that would leave something out is replaced.
+     */
+    internal fun heldTo(waiting: List<ThreadRequest>): LivePendingApproval {
+        val permissions = waiting.filterIsInstance<ThreadRequest.Permission>()
+        val request = when (val id = requestId) {
+            null -> permissions.singleOrNull()?.takeIf { waiting.size == 1 }
+            else -> permissions.firstOrNull { it.permission.requestId == id }
+        } ?: return this
+        val presentation = buildPermissionRequestPresentation(request)
+        if (presentation.offersAllowOnce) return this
+        return copy(allowOnce = null, summary = presentation.headline, denyRequestId = requestId)
+    }
+}
 
 /** Pure JVM snapshot of a single session used as input to [LiveUpdateReducer]. */
 data class LiveSessionSnapshot(
