@@ -825,11 +825,10 @@ class AppModel(val context: Context) {
                     // Use elapsedRealtime() so Doze sleep counts toward host silence detection.
                     nowMonotonicMs = { SystemClock.elapsedRealtime() },
                     peers = peerSystem,
-                ).apply {
-                    setCellularOnly(lastCellularOnly)
-                    start()
-                }
+                ).apply { setCellularOnly(lastCellularOnly) }
                 hostModels[known.id] = HostModel(known, ch, deviceCache, this, drafts = drafts)
+                // After the model listens: a computer on the same network is online within milliseconds.
+                if (adopted == null) ch.start()
             }
         }
 
