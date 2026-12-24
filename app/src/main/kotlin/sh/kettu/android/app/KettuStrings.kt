@@ -457,6 +457,8 @@ object KettuStrings {
         m["%@ denied %@"] = "%1\$@ 拒绝了 %2\$@"
         m["%@ did not add this %@."] = "%1\$@ 没有添加这台 %2\$@。"
         m["%@ didn't answer in time. Try again in a moment."] = "%@ 没有及时回应，请稍后再试。"
+        m["%@ didn't answer, so the message may have arrived."] = "%@ 没有回应，消息可能已经送到。"
+        m["%@ didn't answer, so this message may have arrived. It stays here for now."] = "%@ 没有回应，这条消息可能已经送到，先留在这里。"
         m["%@ didn't get your answer. Open the request to answer it."] = "%@ 没有收到你的回答。打开这个请求再回答一次。"
         m["%@ do not report limits."] = "%@ 不报告用量限制。"
         m["%@ does not report limits."] = "%@ 不报告用量限制。"
@@ -11816,6 +11818,7 @@ object KettuStrings {
         m["In %@, entries Kettu wrote were changed outside Kettu. Kettu won’t change them back on its own."] = "%@ 里有 Kettu 写的条目在 Kettu 之外被改过。Kettu 不会自己改回去。"
         m["Leave blank for a random 4-character code, or enter 4–16 letters or numbers."] = "留空将随机生成 4 位访问码，或输入 4–16 位字母或数字。"
         m["Leave blank for random"] = "留空则随机生成"
+        m["Not sure it arrived"] = "还不知道有没有送到"
         m["Nothing was removed: %@"] = "没有移除任何记录：%@"
         m["Random"] = "随机生成"
         m["Regenerate"] = "随机生成"
@@ -11832,6 +11835,7 @@ object KettuStrings {
         m["Wants to run a command"] = "想运行一条命令"
         m["Wants to run a command. The agent says: %@"] = "想运行一条命令。智能体的说明：%@"
         m["Wants to use %@"] = "想使用 %@"
+        m["What the file has now can’t be read. Look at it on the computer before you choose."] = "读不出文件里现在的内容。先在电脑上看一下再选。"
         m["Damaged entries stay on this device until you pair again or remove them."] = "损坏的记录会留在这台设备上，直到你重新配对或移除。"
         m["Start over with an empty list?"] = "清空列表，重新开始？"
         m["Start over…"] = "重新开始…"
@@ -11840,7 +11844,6 @@ object KettuStrings {
         m["The list was not cleared: %@"] = "列表没有清空：%@"
         m["This clears the list of computers on this device. You have to pair every computer again. The copy of the damaged file is kept."] = "会清空这台设备上的电脑列表，每台电脑都要重新配对。损坏文件的副本会保留。"
         m["This device doesn't give it out right now. Kettu tries again by itself. The file was not changed."] = "这台设备现在不让读取。Kettu 会自动再试，文件没有改动。"
-        m["What the file has now can’t be read. Look at it on the computer before you choose."] = "读不出文件里现在的内容。先在电脑上看一下再选。"
         m["You can start over once there is a copy of it. Saving the copy did not work: %@"] = "存好副本之后才能重新开始。副本没有存成：%@"
     }
 }

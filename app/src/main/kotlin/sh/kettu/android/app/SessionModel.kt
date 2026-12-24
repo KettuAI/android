@@ -26,6 +26,7 @@ import sh.kettu.android.ui.composer.planAttachmentBatch
 import sh.kettu.android.ui.common.ShellCommandAction
 import sh.kettu.android.ui.session.ComposeSessionDisclosures
 import sh.kettu.android.ui.session.createImageThumbnailDataUrl
+import sh.kettu.kit.client.PendingSend
 import sh.kettu.kit.client.addAttachment
 import sh.kettu.kit.client.applySessionMcp
 import sh.kettu.kit.client.context
@@ -347,6 +348,8 @@ data class SessionUiState(
     /** True while an optimistic send is holding the current suggestion hidden. */
     val suggestionHoldingSend: Boolean = false,
     val unsent: List<UnsentMessage> = emptyList(),
+    /** The draft's send that got no answer, so it may have arrived; the draft emptied drops it. */
+    val pendingSend: PendingSend? = null,
     val sentHistory: List<String> = emptyList(),
     val contextBreakdown: ContextBreakdown? = null,
     val activeRequestIndex: Int = 0,
@@ -606,7 +609,7 @@ class SessionModel(
             ref = ref,
             summary = host.sessionSummary(ref.sessionId),
             answers = host.answers.of(ref.sessionId),
-        ).restoring(saved),
+        ).restoring(saved, host.unsureWords),
     )
     val state: StateFlow<SessionUiState> = _state.asStateFlow()
 
@@ -648,6 +651,12 @@ class SessionModel(
     private var flushing = false
     /** Unsent outbox message IDs currently in flight so retries/flushes never double-send them. */
     private val inFlightOutboxIds = HashSet<String>()
+    /** Messages the box sent that wait for their answer, saved with the draft in case the app ends first. */
+    private val sendingNow = LinkedHashMap<String, UnsentMessage>()
+    /** Asking the host whether a send without an answer arrived, by its request id. */
+    private val sendChecks = HashMap<String, Job>()
+    /** Sends the host said had arrived, by their request ids. */
+    private val arrivedSends = HashSet<String>()
     /** Attachments restored with the draft are checked with the host once, as it keeps them. */
     private var attachmentsChecked = saved?.attachments.isNullOrEmpty()
     /** 当前帧窗口内待合并应用的补丁批次队列。 */
@@ -1329,7 +1338,10 @@ class SessionModel(
 
     /** Changes what the composer holds and saves it on the device. */
     private fun editDraft(change: (SessionUiState) -> SessionUiState) {
-        _state.update(change)
+        _state.update { cur ->
+            val next = change(cur)
+            if (next.pendingSend != null && !next.hasDraftPayload) next.copy(pendingSend = null) else next
+        }
         persistDraft(_state.value)
     }
 
@@ -1351,7 +1363,8 @@ class SessionModel(
                 files = now.pendingFiles,
                 pluginMentions = now.pendingPluginMentions,
                 pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
-                unsent = now.unsent,
+                unsent = now.unsent + sendingNow.values.map { it.copy(send = it.send?.copy(unsure = true)) },
+                pending = now.pendingSend,
                 switchAgentId = switchAgentId,
                 switchOptions = if (switchAgentId != null) now.pendingSwitchOptions else emptyMap(),
                 switchProvider = switchProvider,
@@ -1391,6 +1404,7 @@ class SessionModel(
         attachments: List<Attachment>,
         unsent: List<UnsentMessage> = emptyList(),
         prepend: Boolean = true,
+        pendingSend: PendingSend? = null,
     ) {
         if (text.isEmpty() && attachments.isEmpty() && unsent.isEmpty()) return
         editDraft { cur ->
@@ -1415,8 +1429,10 @@ class SessionModel(
                 draft = nextDraft,
                 attachments = nextAttachments,
                 unsent = nextUnsent,
+                pendingSend = cur.pendingSend ?: pendingSend.takeIf { !cur.hasDraftPayload },
             )
         }
+        checkPendingSends()
         if (text.isNotBlank()) {
             maybeAttachEarly(text)
         }
@@ -1651,6 +1667,12 @@ class SessionModel(
     private suspend fun checkRestoredAttachments() {
         if (attachmentsChecked) return
         attachmentsChecked = true
+        // The host lets go of the attachments of a message it got.
+        val pending = _state.value.pendingSend
+        if (pending != null && hasArrived(pending)) {
+            sendArrived(pending)
+            return
+        }
         val ids = _state.value.attachments.map { it.id }
         if (ids.isEmpty()) return
         val held = try {
@@ -1718,10 +1740,11 @@ class SessionModel(
             return
         }
         val hold = promptSuggestion.beginSend()
+        val again = host.sendOnce.isUnsure("suggestion", ref.sessionId, listOf(text))
         val shouldQueue = cur.shouldQueueDelivery
         val steerNow = cur.isRunning &&
             runningMode.effectiveMode(supportsSteering = supportsSteering) == RunningSendMode.STEER
-        val optimisticEntry = if (!shouldQueue) {
+        val optimisticEntry = if (!shouldQueue && !again) {
             val thread = _state.value.thread
             val created = optimistic.beginSend(
                 content = content,
@@ -1742,14 +1765,16 @@ class SessionModel(
         scope.launch {
             var succeeded = false
             try {
-                if (shouldQueue) {
-                    val queuedId = host.client.queue(ref.sessionId, content)
-                    if (steerNow && queuedId != null) {
-                        runCatching { host.client.steer(ref.sessionId, queuedId) }
-                            .onFailure { host.reportActionError(it.message) }
+                host.sendOnce.send("suggestion", ref.sessionId, listOf(text)) { requestId ->
+                    if (shouldQueue) {
+                        val queuedId = host.client.queue(ref.sessionId, content, requestId = requestId)
+                        if (steerNow && queuedId != null) {
+                            runCatching { host.client.steer(ref.sessionId, queuedId) }
+                                .onFailure { if (!again) host.reportActionError(it.message) }
+                        }
+                    } else {
+                        host.client.prompt(ref.sessionId, content, requestId = requestId)
                     }
-                } else {
-                    host.client.prompt(ref.sessionId, content)
                 }
                 succeeded = true
             } catch (e: Throwable) {
@@ -1760,7 +1785,7 @@ class SessionModel(
                         _state.update { it.withThread(currentThread) }
                     }
                 }
-                val errText = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Not sent yet")
+                val errText = host.sendFailureWords(e)?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Not sent yet")
                 host.reportActionError(errText)
                 if (e is CancellationException) throw e
             } finally {
@@ -1822,6 +1847,11 @@ class SessionModel(
         }
         val sentAt = nowMs()
         val switchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+        val fingerprint = PendingSend.message(content)
+        val before = cur.pendingSend?.takeIf { it.message == fingerprint }
+        val send = PendingSend.next(before, ref.sessionId, fingerprint, switchFingerprint(cur))
+        // Sent again, so it may be in the thread or the queue already.
+        val again = before != null && (before.scope != send.scope || before.requestId == send.requestId)
         val message = UnsentMessage(
             text = text,
             content = content,
@@ -1835,12 +1865,14 @@ class SessionModel(
             },
             switchProviderOfficial = switchAgentId != null && cur.pendingSwitchProvider is SessionProviderArg.Official,
             summarize = cur.summarizeBeforeSwitch,
+            send = send,
         )
         val online = host.isOnline
         val shouldQueue = cur.shouldQueueDelivery
         val immediatePrompt = online && message.switchAgentId == null && !shouldQueue
         val suggestionHold = if (online) promptSuggestion.beginSend() else null
         composerSendGeneration.incrementAndGet()
+        if (online) sendingNow[message.id] = message
         editDraft {
             syncSuggestion(
                 it.copy(
@@ -1865,7 +1897,7 @@ class SessionModel(
         if (!online) return
 
         // 在线立即发送普通消息时，马上在当前会话线程末尾插入乐观用户气泡，降低发送体感延迟
-        val optimisticEntry = if (immediatePrompt) {
+        val optimisticEntry = if (immediatePrompt && !again) {
             val thread = _state.value.thread
             val created = optimistic.beginSend(
                 content = content,
@@ -1885,7 +1917,9 @@ class SessionModel(
             var succeeded = false
             try {
                 val switchTo = message.switchAgentId
-                if (switchTo != null) {
+                if (before != null && before.scope != send.scope && hasArrived(before)) {
+                    // It started this chat, before the chat had its session.
+                } else if (switchTo != null) {
                     host.client.switchAgent(
                         sessionId = ref.sessionId,
                         agentId = switchTo,
@@ -1893,28 +1927,35 @@ class SessionModel(
                         options = message.switchOptions,
                         summarize = message.summarize,
                         provider = message.resolveSwitchProviderArg(),
+                        requestId = send.requestId,
                     )
                 } else if (shouldQueue) {
-                    val queuedId = host.client.queue(ref.sessionId, content)
+                    val queuedId = host.client.queue(ref.sessionId, content, requestId = send.requestId)
                     if (steerNow && cur.isRunning && queuedId != null) {
                         // 消息已排入队列，仅插话失败时留在队列中并提示错误
                         runCatching { host.client.steer(ref.sessionId, queuedId) }
-                            .onFailure { host.reportActionError(it.message) }
+                            .onFailure { if (!again) host.reportActionError(it.message) }
                     }
                 } else {
-                    host.client.prompt(ref.sessionId, content)
+                    host.client.prompt(ref.sessionId, content, requestId = send.requestId)
                 }
                 succeeded = true
+                sendingNow.remove(message.id)
+                persistDraft(_state.value)
             } catch (e: Throwable) {
-                if (optimisticEntry != null) {
+                sendingNow.remove(message.id)
+                val kept = send.failed(e)
+                if (immediatePrompt) {
                     val currentThread = _state.value.thread
-                    val stillPending = optimistic.cancel(optimisticEntry.id, currentThread)
+                    val stillPending = optimisticEntry == null || optimistic.cancel(optimisticEntry.id, currentThread)
                     if (stillPending) {
                         if (currentThread != null) {
                             _state.update { it.withThread(currentThread) }
                         }
-                        val errText = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Not sent yet")
-                        host.reportActionError(errText)
+                        if (kept == null) {
+                            // One that may have arrived is said over the draft instead.
+                            host.reportActionError(e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Not sent yet"))
+                        }
                         if (!_state.value.hasDraftPayload) {
                             // 输入框仍为空时自动恢复原草稿内容，方便用户直接重试或修改
                             editDraft {
@@ -1926,16 +1967,20 @@ class SessionModel(
                                     pendingFiles = savedPendingFiles,
                                     pendingPluginMentions = savedPluginMentions,
                                     pendingPages = savedPages,
+                                    pendingSend = kept,
                                 )
                             }
                         } else {
                             // 用户已开始撰写新内容，不覆盖输入框，转入未发送列表供重试
                             keepUnsent(message, e)
                         }
+                    } else {
+                        persistDraft(_state.value)
                     }
                 } else {
                     keepUnsent(message, e)
                 }
+                checkPendingSends()
                 if (e is CancellationException) throw e
             } finally {
                 sending -= 1
@@ -1996,6 +2041,8 @@ class SessionModel(
                 add(UserContent.Ref(page))
             }
         }
+        val fingerprint = PendingSend.message(buildDraftContent(cur))
+        val send = PendingSend.next(cur.pendingSend, bot.id, fingerprint, PendingSend.fingerprint(listOf("handoff", bot.id)))
         val unsentMessage = UnsentMessage(
             text = editableText,
             content = unsentContent,
@@ -2003,10 +2050,12 @@ class SessionModel(
             handoffBotId = bot.id,
             handoffText = handoffText,
             handoffContextSummary = contextSummary,
+            send = send,
         )
         val suggestionHold = promptSuggestion.beginSend()
 
         composerSendGeneration.incrementAndGet()
+        sendingNow[unsentMessage.id] = unsentMessage
         editDraft {
             syncSuggestion(
                 it.copy(
@@ -2037,11 +2086,16 @@ class SessionModel(
                     sessionId = ref.sessionId,
                     text = handoffText,
                     contextSummary = contextSummary,
+                    requestId = send.requestId,
                 ).getOrThrow()
                 succeeded = true
+                sendingNow.remove(unsentMessage.id)
+                persistDraft(_state.value)
                 host.app?.showToast(KettuStrings.tf("Handed off to %@ (@%@)", bot.name, bot.handle))
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
+                sendingNow.remove(unsentMessage.id)
+                val kept = send.failed(e)
                 if (!_state.value.hasDraftPayload) {
                     editDraft {
                         it.copy(
@@ -2052,13 +2106,16 @@ class SessionModel(
                             pendingFiles = savedPendingFiles,
                             pendingPluginMentions = savedPluginMentions,
                             pendingPages = savedPages,
+                            pendingSend = kept,
                         )
                     }
                 } else {
                     keepUnsent(unsentMessage, e)
                 }
-                val errText = e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to hand off to Bot")
-                host.reportActionError(errText)
+                if (kept == null) {
+                    host.reportActionError(e.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Failed to hand off to Bot"))
+                }
+                checkPendingSends()
             } finally {
                 sending -= 1
                 promptSuggestion.endSend(suggestionHold, succeeded = succeeded)
@@ -2070,13 +2127,93 @@ class SessionModel(
     /** Sends a command such as `/compact` on its own, leaving the draft as it is. */
     fun sendCommand(text: String) {
         scope.launch {
-            runCatching { host.client.prompt(ref.sessionId, listOf(UserContent.Text(text))) }
-                .onFailure { host.reportActionError(it.message) }
+            runCatching {
+                host.sendOnce.send("command", ref.sessionId, listOf(text)) { requestId ->
+                    host.client.prompt(ref.sessionId, listOf(UserContent.Text(text)), requestId = requestId)
+                }
+            }.onFailure { host.reportActionError(host.sendFailureWords(it)) }
         }
+    }
+
+    // ==================== Sends without an answer ====================
+
+    /** What a message that switches agents was sent with; empty for one that doesn't. */
+    private fun switchFingerprint(state: SessionUiState): String {
+        val agentId = state.pendingSwitchAgentId?.takeIf { it.isNotBlank() } ?: return ""
+        return PendingSend.fingerprint(
+            listOf("switch", agentId, state.summarizeBeforeSwitch.toString(), state.pendingSwitchProvider.toString()) +
+                state.pendingSwitchOptions.toSortedMap().map { (id, value) -> "$id=$value" },
+        )
+    }
+
+    /** Asks once whether [pending] arrived; false when the host can't be reached or is too old to tell. */
+    private suspend fun hasArrived(pending: PendingSend): Boolean = try {
+        host.client.checkSend(pending.scope, pending.requestId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        false
+    }
+
+    /**
+     * Asks the host whether the sends without an answer arrived, from the start when it is asked
+     * already, as once it is back.
+     */
+    private fun checkPendingSends() {
+        sendChecks.values.forEach { it.cancel() }
+        sendChecks.clear()
+        val cur = _state.value
+        (listOfNotNull(cur.pendingSend) + cur.unsent.mapNotNull { it.send }).filter { it.unsure }.forEach { pending ->
+            sendChecks[pending.requestId] = scope.launch {
+                val arrived = pending.confirm(
+                    client = host.client,
+                    isCurrent = {
+                        val now = _state.value
+                        now.pendingSend?.requestId == pending.requestId ||
+                            now.unsent.any { it.send?.requestId == pending.requestId }
+                    },
+                )
+                if (arrived) sendArrived(pending)
+            }
+        }
+    }
+
+    /** The message had arrived: it goes from here, unless what the box holds was changed since. */
+    private fun sendArrived(pending: PendingSend) {
+        arrivedSends.add(pending.requestId)
+        editDraft { cur ->
+            val left = cur.copy(unsent = cur.unsent.filterNot { it.send?.requestId == pending.requestId })
+            when {
+                cur.pendingSend?.requestId != pending.requestId -> left
+                PendingSend.message(buildDraftContent(cur)) != pending.message -> left.copy(pendingSend = null)
+                else -> {
+                    val switched = cur.pendingSwitchAgentId != null && switchFingerprint(cur) == pending.options
+                    left.copy(
+                        draft = "",
+                        pasted = emptyList(),
+                        attachments = emptyList(),
+                        annotations = emptyList(),
+                        pendingFiles = emptyList(),
+                        pendingPluginMentions = emptyList(),
+                        pendingPages = emptyList(),
+                        pendingSwitchAgentId = cur.pendingSwitchAgentId.takeUnless { switched },
+                        pendingSwitchOptions = if (switched) emptyMap() else cur.pendingSwitchOptions,
+                        pendingSwitchProvider = cur.pendingSwitchProvider.takeUnless { switched },
+                        providerSwitchNotice = cur.providerSwitchNotice.takeUnless { switched },
+                    )
+                }
+            }
+        }
+    }
+
+    /** The user picked something else for the draft to run with, so it is a new message. */
+    private fun sendOptionsChanged() {
+        if (_state.value.pendingSend != null) editDraft { it.copy(pendingSend = it.pendingSend?.withOtherOptions()) }
     }
 
     /** Sends again the messages held while the computer was away, oldest first. */
     fun flushOfflineOutbox() {
+        if (host.isOnline) checkPendingSends()
         if (!host.isOnline || flushing || !scope.isActive) return
         val initial = _state.value.unsent.filter { it.failure == null && it.id !in inFlightOutboxIds }
         if (initial.isEmpty()) return
@@ -2137,7 +2274,7 @@ class SessionModel(
             val currentSwitchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
             val messageSwitchAgentId = message.switchAgentId?.takeIf { it.isNotBlank() }
             val restoresSwitch = currentSwitchAgentId == null && messageSwitchAgentId != null
-            cur.copy(
+            val next = cur.copy(
                 unsent = cur.unsent.filterNot { it.id == id },
                 draft = when {
                     message.text.isEmpty() -> cur.draft
@@ -2156,7 +2293,10 @@ class SessionModel(
                 providerSwitchNotice = if (restoresSwitch) null else cur.providerSwitchNotice,
                 summarizeBeforeSwitch = if (restoresSwitch) message.summarize else cur.summarizeBeforeSwitch,
             )
+            val send = message.send?.takeIf { it.unsure && !cur.hasDraftPayload } ?: return@editDraft next
+            next.copy(pendingSend = send.copy(message = PendingSend.message(buildDraftContent(next))))
         }
+        checkPendingSends()
     }
 
     fun removeUnsent(id: String) {
@@ -2180,17 +2320,30 @@ class SessionModel(
      * regular messages go through `sessions.queue` (which sends at once when idle and keeps order).
      * Cancellation leaves the persisted outbox entry untouched; other errors record their failure.
      */
-    private suspend fun resendKeeping(message: UnsentMessage): ResendOutcome {
+    private suspend fun resendKeeping(unsent: UnsentMessage): ResendOutcome {
+        val to = unsent.handoffBotId ?: ref.sessionId
+        val before = unsent.send
+        val send = before?.takeIf { it.scope == to }
+            ?: PendingSend(scope = to, message = PendingSend.message(unsent.content))
+        val message = unsent.copy(send = send)
         return try {
             val handoffBotId = message.handoffBotId
             val switchTo = message.switchAgentId?.takeIf { it.isNotBlank() }
-            if (handoffBotId != null) {
+            // One that may have started this chat, before the chat had its session.
+            val started = before != null && before.unsure && before.scope != to && hasArrived(before)
+            if (!started && before != send) {
+                editDraft { cur -> cur.copy(unsent = cur.unsent.map { if (it.id == message.id) message else it }) }
+            }
+            if (started) {
+                editDraft { cur -> cur.copy(unsent = cur.unsent.filterNot { it.id == message.id }) }
+            } else if (handoffBotId != null) {
                 val handoffText = message.handoffText?.takeIf { it.isNotBlank() } ?: message.text
                 host.handoffToBot(
                     botId = handoffBotId,
                     sessionId = ref.sessionId,
                     text = handoffText,
                     contextSummary = message.handoffContextSummary,
+                    requestId = send.requestId,
                 ).getOrThrow()
                 editDraft { cur -> cur.copy(unsent = cur.unsent.filterNot { it.id == message.id }) }
                 val targetBot = host.state.value.bots.firstOrNull { it.id == handoffBotId }
@@ -2205,10 +2358,11 @@ class SessionModel(
                     options = message.switchOptions,
                     summarize = message.summarize,
                     provider = message.resolveSwitchProviderArg(),
+                    requestId = send.requestId,
                 )
                 editDraft { cur -> cur.copy(unsent = cur.unsent.filterNot { it.id == message.id }) }
             } else {
-                host.client.queue(ref.sessionId, message.content)
+                host.client.queue(ref.sessionId, message.content, requestId = send.requestId)
                 editDraft { cur -> cur.copy(unsent = cur.unsent.filterNot { it.id == message.id }) }
             }
             ResendOutcome.SENT
@@ -2216,6 +2370,7 @@ class SessionModel(
             throw e
         } catch (e: Throwable) {
             keepUnsent(message, e)
+            checkPendingSends()
             if ((e as? HostRpcException)?.code == "offline") {
                 ResendOutcome.OFFLINE
             } else {
@@ -2224,15 +2379,22 @@ class SessionModel(
         }
     }
 
-    /** Keeps a message that did not go: held when it never left the device, else with why. */
+    /**
+     * Keeps a message that did not go: held when it never left the device, else with why. One whose
+     * send may have arrived says so.
+     */
     private fun keepUnsent(message: UnsentMessage, error: Throwable) {
-        val code = (error as? HostRpcException)?.code
-        val failure = when (code) {
-            "offline" -> null
-            "host_restarted" -> KettuStrings.t("Connection dropped before this computer responded")
+        val send = message.send?.failed(error)
+        if (send != null && send.requestId in arrivedSends) {
+            persistDraft(_state.value)
+            return
+        }
+        val failure = when {
+            send != null -> host.unsureWords
+            (error as? HostRpcException)?.code == "offline" -> null
             else -> error.message?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Not sent yet")
         }
-        val kept = message.copy(failure = failure)
+        val kept = message.copy(failure = failure, send = send)
         editDraft { cur -> cur.copy(unsent = (cur.unsent.filterNot { it.id == kept.id } + kept).sortedBy { it.createdAt }) }
     }
 
@@ -2307,11 +2469,15 @@ class SessionModel(
         _state.update { it.copy(resumingTurn = true) }
         scope.launch {
             try {
-                host.client.queue(ref.sessionId, listOf(UserContent.Text(KettuStrings.t("Continue"))))
+                val text = KettuStrings.t("Continue")
+                // One for each cut turn: the thread ends elsewhere once the message has arrived.
+                host.sendOnce.send("continue:${cur.entries.lastOrNull()?.id}", ref.sessionId, listOf(text)) { requestId ->
+                    host.client.queue(ref.sessionId, listOf(UserContent.Text(text)), requestId = requestId)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                host.reportActionError(e.message)
+                host.reportActionError(host.sendFailureWords(e))
             } finally {
                 _state.update { it.copy(resumingTurn = false) }
             }
@@ -2410,6 +2576,7 @@ class SessionModel(
         if (currentOption != null && currentOption.matchesPending(value)) {
             return
         }
+        sendOptionsChanged()
         val agentId = _state.value.sessionView?.agentId ?: _state.value.summary?.agentId
         val agentEntry = agentId?.let { id ->
             host.state.value.agentOptions.firstOrNull { it.agentId == id }
@@ -2750,6 +2917,7 @@ class SessionModel(
                     null
                 }
                 if (!scope.isActive) return
+                sendOptionsChanged()
                 providerSwitchToken += 1L
                 val token = providerSwitchToken
                 val optimisticModelValue = if (nextView == null && modelOptionId != null) {
@@ -3107,9 +3275,15 @@ class SessionModel(
         if (question.isBlank()) return
         scope.launch {
             runCatching {
-                host.client.sideAsk(ref.sessionId, question, quote = quote, agentId = agentId)
+                host.sendOnce.send(
+                    place = "side",
+                    to = ref.sessionId,
+                    sent = listOf(question, quote.orEmpty(), agentId.orEmpty()),
+                ) { requestId ->
+                    host.client.sideAsk(ref.sessionId, question, quote = quote, agentId = agentId, requestId = requestId)
+                }
                 reloadSnapshot()
-            }.onFailure { host.reportActionError(it.message) }
+            }.onFailure { host.reportActionError(host.sendFailureWords(it)) }
         }
     }
 
@@ -3176,7 +3350,7 @@ class SessionModel(
 }
 
 /** The composer as the device saved it; messages held in an earlier run wait for Retry, not sent unasked. */
-private fun SessionUiState.restoring(saved: SessionDraft?): SessionUiState {
+private fun SessionUiState.restoring(saved: SessionDraft?, unsureWords: String): SessionUiState {
     if (saved == null) return this
     val restoredSwitchAgentId = saved.switchAgentId?.takeIf { it.isNotBlank() }
     return copy(
@@ -3193,6 +3367,13 @@ private fun SessionUiState.restoring(saved: SessionDraft?): SessionUiState {
         pendingSwitchOptions = if (restoredSwitchAgentId != null) saved.switchOptions else emptyMap(),
         pendingSwitchProvider = if (restoredSwitchAgentId != null) saved.resolveSwitchProviderArg() else null,
         summarizeBeforeSwitch = saved.summarize,
-        unsent = saved.unsent.map { if (it.failure == null) it.copy(failure = KettuStrings.t("Not sent yet")) else it },
+        unsent = saved.unsent.map {
+            when {
+                it.send?.unsure == true -> it.copy(failure = unsureWords)
+                it.failure == null -> it.copy(failure = KettuStrings.t("Not sent yet"))
+                else -> it
+            }
+        },
+        pendingSend = saved.pending,
     )
 }
