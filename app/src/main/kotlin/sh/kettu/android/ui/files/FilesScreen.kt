@@ -84,6 +84,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.system.ApkInstallFailureReason
 import sh.kettu.android.system.ApkInstaller
 import sh.kettu.android.system.ApkValidationResult
@@ -288,7 +289,7 @@ fun FilesPanelScreen(
         searchingContent = true
         searchError = null
         delay(240)
-        runCatching {
+        runCatchingActive {
             val res = host.client.searchFiles(projectPath, contentQuery)
             contentMatches = res.matches
             contentTruncated = res.truncated
@@ -1639,7 +1640,7 @@ fun FileViewerScreen(
             apkDownloadProgress = null
             apkError = null
         }
-        runCatching {
+        runCatchingActive {
             val loaded = host.client.readFile(effectiveProjectPath, effectiveFilePath)
             if (silent && loaded != content) {
                 downloadedApk = null
@@ -1649,7 +1650,7 @@ fun FileViewerScreen(
             if (loaded is FileContent.Media) {
                 when (loaded.media.kind) {
                     MediaKind.IMAGE -> {
-                        val read = runCatching { host.client.readMedia(effectiveProjectPath, effectiveFilePath) }.getOrNull()
+                        val read = runCatchingActive { host.client.readMedia(effectiveProjectPath, effectiveFilePath) }.getOrNull()
                         if (read is MediaRead.Granted) {
                             imageBytes = read.bytes
                             if (previewKind == FilePreviewKind.SVG || loaded.media.mimeType.equals("image/svg+xml", ignoreCase = true)) {
@@ -1667,7 +1668,7 @@ fun FileViewerScreen(
                         }
                     }
                     MediaKind.VIDEO, MediaKind.AUDIO -> {
-                        val downloaded = runCatching {
+                        val downloaded = runCatchingActive {
                             host.client.downloadFileToDir(
                                 cacheRoot = context.cacheDir,
                                 path = effectiveFilePath,
@@ -1681,7 +1682,7 @@ fun FileViewerScreen(
                 }
             }
             if (loaded is FileContent.Text) {
-                val diff = runCatching { host.client.fileDiff(effectiveProjectPath, effectiveFilePath, oldPath = null) }.getOrNull()
+                val diff = runCatchingActive { host.client.fileDiff(effectiveProjectPath, effectiveFilePath, oldPath = null) }.getOrNull()
                 if (diff != null && !diff.binary && !diff.tooLarge && diff.oldText != diff.newText) {
                     val computed = withContext(Dispatchers.Default) {
                         LineDiff.compute(diff.oldText, diff.newText, context = 0)

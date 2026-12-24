@@ -36,6 +36,7 @@ import sh.kettu.android.ui.marketplace.MarketplaceStateHolder
 import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.BotScreens
 import sh.kettu.kit.client.HostClient
+import sh.kettu.kit.client.ProviderSaves
 import sh.kettu.kit.client.MobileDeviceClient
 import sh.kettu.kit.client.MobileDeviceListWatcher
 import sh.kettu.kit.client.RemoteDesktopClient
@@ -148,6 +149,7 @@ import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.ConfigOption
+import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderModel
 import sh.kettu.kit.model.ProviderModelSource
@@ -220,16 +222,20 @@ import sh.kettu.kit.model.SessionOutputs
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionView
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ThreadState
 import sh.kettu.kit.model.UpdateConfirmationAction
 import sh.kettu.kit.model.UserContent
+import sh.kettu.kit.model.WorktreeInspection
 import sh.kettu.kit.model.filterActiveUserSessions
 import sh.kettu.kit.model.filterArchivedSessions
 import sh.kettu.kit.model.filterVisibleSessions
 import sh.kettu.kit.model.isSessionArchived
+import sh.kettu.kit.model.served
+import sh.kettu.kit.model.work
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.kit.remote.ChannelMessage
@@ -467,6 +473,20 @@ data class HostUiState(
         return null
     }
 
+    /** An agent's options as they show while [provider] serves its model. */
+    fun served(
+        options: List<ConfigOption>,
+        provider: SessionProviderView?,
+        agentId: String,
+        picks: Map<String, ConfigValue>,
+    ): List<ConfigOption> = options.served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = agentOptions.firstOrNull { it.agentId == agentId }?.levels,
+        picks = picks,
+    )
+
     /**
      * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
      * models (encoded with `kettu-provider:...`) followed by official models unless `officialDisabled` is set.
@@ -690,12 +710,18 @@ data class HostUiState(
     val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         var count = 0
         for (s in sessions) {
-            if (s.status.isRunning && s.permissionCount == 0 && s.prepared == null && !isSessionArchived(s.id)) {
+            if (s.work == SessionWork.Running && s.permissionCount == 0 && s.prepared == null && !isSessionArchived(s.id)) {
                 count++
             }
         }
         count
     }
+
+    /** Sessions whose turn is open, also when it only waits on background tasks: an update would cut them off. */
+    val openTurnCount: Int
+        get() = sessions.count {
+            it.status.isRunning && it.permissionCount == 0 && it.prepared == null && !isSessionArchived(it.id)
+        }
 
     /** 当前是否正在经由直连接入。 */
     val isDirectReach: Boolean
@@ -726,6 +752,10 @@ data class HostUiState(
         snapshot = regionSnapshot,
         main = main,
     )
+
+    /** [connectionEpoch] while online, else null: changes each time the computer comes online. */
+    val onlineEpoch: Long?
+        get() = connectionEpoch.takeIf { linkVisual == HostLinkVisual.Online }
 
     /** Whether tapping Retry can attempt a reconnection (false while online or permanently forgotten). */
     val canRetry: Boolean
@@ -842,6 +872,9 @@ class HostModel(
     val sessionOutputs: StateFlow<Map<String, SessionOutputs>> get() = sessionOutputsCache.outputs
     val remote: RemoteChannel? = channel as? RemoteChannel
     val client = HostClient(channel)
+
+    /** Every change to a model provider goes through here, from whichever page. */
+    val providerSaves = ProviderSaves(client)
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
@@ -857,6 +890,7 @@ class HostModel(
     private val browserTabsTracker = SessionBrowserTabsTracker()
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
+    private val botComposers = HashMap<String, BotComposerController>()
     private val shownSessionIds = LinkedHashSet<String>()
     private var lastReportedShownIds: List<String>? = null
     private var isAppForeground = true
@@ -1439,6 +1473,15 @@ class HostModel(
     }
 
     private fun observeRemote(ch: RemoteChannel) {
+        // 统一消费非合流的 ChannelMessage 流（1:1 对齐 iOS HostModel.handle）：
+        // 避免 StateFlow 合流吞掉静默断线未恢复重连时的 Reconnecting -> Online 过渡导致永远不刷新
+        // Undispatched, so that it listens before this returns: a message nobody hears is lost, and the
+        // computer would show as connecting until the connection dropped.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ch.messages.collect { msg ->
+                handleChannelMessage(msg)
+            }
+        }
         // 先对齐订阅前的当前连接态（例如刚配对完接管的已在线通道，其首个 State(Online) 已在订阅前发出）
         val initialState = ch.connectionState.value
         applyConnectionState(initialState, shouldRefreshIfOnline = initialState is ConnectionState.Online)
@@ -1497,13 +1540,6 @@ class HostModel(
                     daemonBackfillAttempts = 0
                     maybeBackfillDaemonAccount()
                 }
-            }
-        }
-        // 统一消费非合流的 ChannelMessage 流（1:1 对齐 iOS HostModel.handle）：
-        // 避免 StateFlow 合流吞掉静默断线未恢复重连时的 Reconnecting -> Online 过渡导致永远不刷新
-        scope.launch {
-            ch.messages.collect { msg ->
-                handleChannelMessage(msg)
             }
         }
     }
@@ -2428,6 +2464,10 @@ class HostModel(
                 sessionsRevision = null
             }
         }
+        app?.notifications?.sessionsArchived(
+            id,
+            hostCache.summaries.values.filter { it.archivedAt != null }.map { it.id },
+        )
         synchronized(listRevisionLock) {
             sessionSummaryChangeSeq += 1L
             sessionsBaselineChangeSeq = sessionSummaryChangeSeq
@@ -2838,6 +2878,19 @@ class HostModel(
         return created
     }
 
+    /** What a Bot chat's composer holds before the chat has a session, the same for every visit. */
+    fun botComposer(botId: String, chatId: String): BotComposerController {
+        val key = botDraftKey(botId, chatId)
+        return botComposers.getOrPut(key) { BotComposerController(botId, this, nowMs = nowMs, draftKey = key) }
+    }
+
+    private fun botDraftKey(botId: String, chatId: String): String = "bot-chat:$botId:$chatId"
+
+    private fun forgetBotComposer(botId: String, chatId: String) {
+        val key = botDraftKey(botId, chatId)
+        botComposers.remove(key)?.dispose() ?: saveDraft(key, SessionDraft())
+    }
+
     /** 已缓存的会话模型数量（仅供测试断言淘汰上限）。 */
     internal fun cachedSessionModelCount(): Int = sessionModels.size
 
@@ -3039,6 +3092,7 @@ class HostModel(
             runCatching {
                 client.archive(sessionId, subSessions = cascadeChildren)
                 hostCache.archiveSettled(sessionId, at = at, archived = true)
+                app?.notifications?.cancelForSession(id, sessionId)
                 publishCache()
                 persistLists()
                 refreshAll()
@@ -3685,16 +3739,31 @@ class HostModel(
 
     private val botAvatarCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    /** Loads and caches a Bot's custom uploaded avatar data URL from the host. */
-    suspend fun loadBotAvatarDataUrl(botId: String, cacheKey: String): String? {
-        val fullKey = "$botId:$cacheKey"
-        botAvatarCache[fullKey]?.let { return it }
+    private val botAvatarReads = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    /** The avatar image already read from the computer for this Bot and [file], or null. */
+    fun cachedBotAvatarDataUrl(botId: String, file: String): String? = botAvatarCache["$botId:$file"]
+
+    /**
+     * Reads a Bot's uploaded or pack avatar image as a data URL, once per Bot and [file].
+     * Returns null while the computer is offline; ask again once it is online.
+     */
+    suspend fun loadBotAvatarDataUrl(botId: String, file: String): String? {
+        val key = "$botId:$file"
+        botAvatarCache[key]?.let { return it }
         if (!isOnline) return null
-        val url = runCatching { client.readBotAvatar(botId) }.getOrNull()
-        if (!url.isNullOrBlank()) {
-            botAvatarCache[fullKey] = url
+        // The same Bot is often on screen several times: the others wait for the first read.
+        return botAvatarReads.getOrPut(key) { Mutex() }.withLock {
+            botAvatarCache[key]?.let { return@withLock it }
+            val url = try {
+                client.readBotAvatar(botId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            url?.takeIf { it.isNotBlank() }?.also { botAvatarCache[key] = it }
         }
-        return url
     }
 
     /** Refreshes cached agent configuration options from the host when online. */
@@ -3734,6 +3803,7 @@ class HostModel(
     suspend fun deleteBot(botId: String, keepSessions: Boolean = true): Result<Unit> =
         runCatching {
             client.deleteBot(botId, keepSessions = keepSessions)
+            _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
             botAvatarCache.keys.removeAll { it.startsWith("$botId:") }
             hostCache.apply(HostEventMessage.BotRemoved(botId))
             publishCache()
@@ -4103,6 +4173,7 @@ class HostModel(
     /** Permanently deletes a Bot conversation (`bots.deleteChat`). */
     suspend fun deleteBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
         val updated = client.deleteBotChat(botId, chatId)
+        forgetBotComposer(botId, chatId)
         hostCache.apply(HostEventMessage.BotChanged(updated))
         publishCache()
         persistLists()
@@ -4149,16 +4220,43 @@ class HostModel(
         created
     }
 
-    /** Runs a code delivery action on a Bot request (`bots.deliveryAction`). */
+    /**
+     * Runs a code delivery action on a Bot request (`bots.deliveryAction`). [inspected] is what the
+     * user was shown before a discard, only when that loses work.
+     */
     suspend fun botDeliveryAction(
         requestId: String,
         action: BotDeliveryAction,
-    ): Result<BotRequest> = runCatching {
-        val updated = client.botDeliveryAction(requestId, action)
-        hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
-        publishCache()
-        persistLists()
-        updated
+        inspected: WorktreeInspection? = null,
+    ): Result<BotRequest> = answers.givenHere(requestId) {
+        runCatching {
+            val updated = client.botDeliveryAction(requestId, action, inspected)
+            hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
+            publishCache()
+            persistLists()
+            updated
+        }
+    }
+
+    /**
+     * Ends the terminals open in a folder and those of the [sessions] working in it, as the desktop
+     * does before it removes the folder.
+     */
+    internal suspend fun endTerminals(path: String, sessions: Set<String> = emptySet()) {
+        if (!_state.value.terminalAllowed || path.isEmpty()) return
+        val open = runCatching { terminals.list() }.getOrDefault(emptyList())
+        for (terminal in open) {
+            if (terminal.exitCode != null) continue
+            if (terminal.projectPath == path || terminal.sessionId in sessions) runCatching { terminals.kill(terminal.id) }
+        }
+    }
+
+    /** These sessions and their sub-sessions at any depth. */
+    internal fun sessionsWorkingFor(ids: List<String>): Set<String> {
+        val users = ids.toMutableSet()
+        val all = _state.value.sessions
+        while (all.any { it.parentId in users && users.add(it.id) }) Unit
+        return users
     }
 
     /** Reassigns an offline-waiting Bot request to another computer (`bots.moveRequest`). */
@@ -4344,12 +4442,14 @@ class HostModel(
         replyId: String,
         sendToChannel: Boolean,
         text: String? = null,
-    ): Result<BotView> = runCatching {
-        val updated = client.answerBotChannelReply(botId, replyId, sendToChannel, text)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
-        publishCache()
-        persistLists()
-        updated
+    ): Result<BotView> = answers.givenHere(replyId) {
+        runCatching {
+            val updated = client.answerBotChannelReply(botId, replyId, sendToChannel, text)
+            hostCache.apply(HostEventMessage.BotChanged(updated))
+            publishCache()
+            persistLists()
+            updated
+        }
     }
 
     /** Answers an in-session Bot target access card (`sessions.answerBotTargetAccess`). */
@@ -4361,16 +4461,18 @@ class HostModel(
         projectPaths: List<String>? = null,
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
-    ): Result<Unit> = runCatching {
-        client.answerBotTargetAccess(
-            sessionId = sessionId,
-            entryId = entryId,
-            decision = decision,
-            projectMode = projectMode,
-            projectPaths = projectPaths,
-            level = level,
-            registerProject = registerProject,
-        )
+    ): Result<Unit> = answers.givenHere(entryId) {
+        runCatching {
+            client.answerBotTargetAccess(
+                sessionId = sessionId,
+                entryId = entryId,
+                decision = decision,
+                projectMode = projectMode,
+                projectPaths = projectPaths,
+                level = level,
+                registerProject = registerProject,
+            )
+        }
     }
 
     /** Creates a Bot webhook and returns its one-time signing secret (`bots.webhookCreate`). */

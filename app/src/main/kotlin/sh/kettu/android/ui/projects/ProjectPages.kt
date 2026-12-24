@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.projects
+import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
@@ -78,6 +79,7 @@ import sh.kettu.android.app.RequestStore
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -90,6 +92,7 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionDot
+import sh.kettu.android.ui.common.BackgroundTasksMark
 import sh.kettu.android.ui.common.ChildRowMenuKind
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
@@ -331,7 +334,7 @@ fun ProjectPageScreen(
         }
     }
     val waitingKey = waitingAskTargets.joinToString("|") { "${it.second}@${it.third}" }
-    LaunchedEffect(waitingKey) {
+    LaunchedEffect(waitingKey, hostState.onlineEpoch) {
         if (waitingAskTargets.isNotEmpty()) {
             app.requests.refreshSessionAsks(waitingAskTargets)
         }
@@ -1676,6 +1679,16 @@ private fun ProjectTreeNodeItem(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
+                                session != null && node.waitsOnBackground -> {
+                                    Text(
+                                        text = BackgroundWords.of(session).orEmpty(),
+                                        style = KettuType.facts,
+                                        color = colors.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 session?.lastTurn?.reason == LastTurn.Reason.LIMIT -> {
                                     val lim = session.lastTurn?.limit
                                     val label = lim?.label?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Subscription plan")
@@ -1928,6 +1941,8 @@ private fun ProjectTreeChildRow(
                 AttentionDot(size = 7.dp)
             } else if (child.running) {
                 DotMatrix(size = 11.dp, color = colors.fox)
+            } else if (child.waitsOnBackground) {
+                BackgroundTasksMark(session = child.session, size = 11.dp)
             } else if (showUnread) {
                 Box(
                     modifier = Modifier
@@ -2336,7 +2351,7 @@ fun ProjectWorktreeSettingsScreen(
 
     LaunchedEffect(projectPath, attempt) {
         loadError = null
-        runCatching { host.client.worktreeSettings(projectPath) }
+        runCatchingActive { host.client.worktreeSettings(projectPath) }
             .onSuccess { settings ->
                 loaded = settings
                 branchTemplate = settings.branchTemplate

@@ -36,13 +36,14 @@ internal object KeepAlivePolicy {
         runningSessions: Int,
         waitingRequests: Int,
         manuallyStopped: Boolean = false,
+        holdsForBackgroundTasks: Boolean = false,
     ): Boolean =
         notificationsEnabled &&
             featureEnabled &&
             hasNotificationPermission &&
             inBackground &&
             !manuallyStopped &&
-            (runningSessions > 0 || waitingRequests > 0)
+            (runningSessions > 0 || waitingRequests > 0 || holdsForBackgroundTasks)
 
     /** Returns true when [host] has a live snapshot and is either online or within [offlineGraceMs]. */
     fun isHostEligibleForBackgroundKeepAlive(
@@ -68,11 +69,12 @@ internal object KeepAlivePolicy {
         hostWaitingRequests: Int,
         hostEligible: Boolean,
         manuallyStopped: Boolean = false,
+        holdsForBackgroundTasks: Boolean = false,
     ): Boolean =
         featureEnabled &&
             !manuallyStopped &&
             hostEligible &&
-            (hostRunningSessions > 0 || hostWaitingRequests > 0)
+            (hostRunningSessions > 0 || hostWaitingRequests > 0 || holdsForBackgroundTasks)
 
     /**
      * Returns the earliest remaining delay (ms) until an offline active host exits [offlineGraceMs]
@@ -389,6 +391,8 @@ class KettuKeepAliveService : Service() {
             runningSessions: Int,
             waitingRequests: Int,
             manuallyStopped: Boolean = false,
+            /** Whether [BackgroundTaskHold] still stays connected for background tasks, which do not count as running. */
+            holdsForBackgroundTasks: Boolean = false,
         ) {
             val shouldRun = KeepAlivePolicy.shouldRun(
                 notificationsEnabled = notificationsEnabled,
@@ -398,6 +402,7 @@ class KettuKeepAliveService : Service() {
                 runningSessions = runningSessions,
                 waitingRequests = waitingRequests,
                 manuallyStopped = manuallyStopped,
+                holdsForBackgroundTasks = holdsForBackgroundTasks,
             )
             val syncAction = synchronized(lock) {
                 val next = stateMachine.sync(

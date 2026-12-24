@@ -69,6 +69,7 @@ import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -80,6 +81,7 @@ import sh.kettu.android.ui.bots.BotWorkAttributionChip
 import sh.kettu.android.ui.bots.resolveBotSessionSourceLabel
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionCountBadge
+import sh.kettu.android.ui.common.BackgroundTasksMark
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
@@ -96,6 +98,7 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.remotedesktop.RemoteDesktopHostNavEntry
 import sh.kettu.android.ui.remotedesktop.rememberRemoteDesktopStatus
+import sh.kettu.android.ui.remotedesktop.remoteDesktopPathText
 import sh.kettu.kit.client.addProject
 import sh.kettu.kit.client.completePath
 import sh.kettu.kit.client.diagnosticsStatus
@@ -123,7 +126,10 @@ import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectWorktreeSettings
 import sh.kettu.kit.model.RemoteAccessStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.UsageTotal
+import sh.kettu.kit.model.waitsForTasks
+import sh.kettu.kit.model.work
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.HostRelayPreference
 import sh.kettu.kit.remote.OwnRelay
@@ -623,12 +629,14 @@ fun HostDashboardScreen(
                                 value = routeStatus.normalPreviewText,
                             )
                         }
-                        HostCardDivider()
-                        HostConnectionDetailRow(
-                            label = KettuStrings.t("Remote Desktop path"),
-                            value = routeStatus.rdStatusText,
-                            muted = !routeStatus.rdAllowed,
-                        )
+                        remoteDesktopPathText(routeStatus, remoteDesktopStatus)?.let { path ->
+                            HostCardDivider()
+                            HostConnectionDetailRow(
+                                label = KettuStrings.t("Remote Desktop path"),
+                                value = path,
+                                muted = !routeStatus.rdAllowed,
+                            )
+                        }
                         if (directAddr != null) {
                             HostCardDivider()
                             HostConnectionDetailRow(
@@ -899,7 +907,7 @@ fun HostDashboardScreen(
                         title = KettuStrings.t("Routines"),
                         icon = KettuIcon.Routines,
                         value = activeRoutinesCount?.let {
-                            if (it == 0) KettuStrings.t("None") else KettuStrings.tf("%lld on", it)
+                            if (it == 0) KettuStrings.t("None (value)") else KettuStrings.tf("%lld on", it)
                         },
                         enabled = online,
                         onClick = { onNavigate(AppRoute.Routines(host.id)) },
@@ -2015,7 +2023,7 @@ private fun AddProjectPathBrowserSheet(
     LaunchedEffect(typed) {
         delay(180)
         loading = true
-        runCatching { host.client.completePath(typed.ifBlank { "~/" }) }
+        runCatchingActive { host.client.completePath(typed.ifBlank { "~/" }) }
             .onSuccess {
                 completion = it
                 errorText = null
@@ -2703,7 +2711,7 @@ fun HostSessionsScreen(
     val filtered = remember(hostUi.sessions, currentFilter) {
         val visible = hostUi.visibleSessions
         val list = when (currentFilter) {
-            "running" -> visible.filter { it.status.isRunning }
+            "running" -> visible.filter { it.work == SessionWork.Running }
             "waiting" -> visible.filter { it.permissionCount > 0 }
             else -> visible
         }
@@ -2861,8 +2869,10 @@ private fun HostSessionRow(
         }
         if (session.permissionCount > 0) {
             AttentionCountBadge(count = session.permissionCount)
-        } else if (session.status.isRunning) {
+        } else if (session.work == SessionWork.Running) {
             DotMatrix(size = 13.dp, color = colors.fox)
+        } else if (session.waitsForTasks) {
+            BackgroundTasksMark(session = session, size = 13.dp)
         }
         if (onTogglePin != null) {
             Box(

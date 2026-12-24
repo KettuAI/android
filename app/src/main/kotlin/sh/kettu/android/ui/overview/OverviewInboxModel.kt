@@ -8,6 +8,7 @@ import sh.kettu.android.app.NeedItem
 import sh.kettu.android.app.RequestStore
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.WaitingRequestEntry
+import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.home.HomeNode
@@ -39,6 +40,7 @@ import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.SessionOutputs
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskSummary
@@ -58,6 +60,8 @@ import sh.kettu.kit.model.resolvePermissionRisk
 import sh.kettu.kit.model.selectDoneAgentInboxItems
 import sh.kettu.kit.model.selectOpenAgentInboxItems
 import sh.kettu.kit.model.selectPendingBotWorktreeDeliveries
+import sh.kettu.kit.model.waitsForTasks
+import sh.kettu.kit.model.work
 
 internal const val OVERVIEW_OUTPUTS_PREFETCH_LIMIT = 24
 internal const val OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS = 24 * 3600_000L
@@ -219,7 +223,7 @@ internal fun needsOutputsForReadyClassification(
     nowMs: Long = System.currentTimeMillis(),
 ): Boolean {
     if (node.needsYou) return false
-    if (node.running || node.task?.status == TaskStatus.RUNNING) return false
+    if (node.running || node.waitsOnBackground || node.task?.status == TaskStatus.RUNNING) return false
     if (node.task != null) return false
     val session = node.session ?: return false
     if (session.isOverviewFailed()) return false
@@ -248,7 +252,7 @@ internal fun nextOverviewReadyExpiryMs(
 ): Long? {
     var earliest: Long? = null
     for (node in nodes) {
-        if (node.needsYou || node.running || node.task != null) continue
+        if (node.needsYou || node.running || node.waitsOnBackground || node.task != null) continue
         val session = node.session ?: continue
         if (session.endedReason != LastTurn.Reason.END_TURN) continue
         if (session.isOverviewFailed()) continue
@@ -504,7 +508,8 @@ internal fun buildOverviewReviewGroups(
 
 /**
  * Returns true when a blocking row can be checked in batch Select mode:
- * only safe permissions belonging to a non-Bot session that offer an allow action.
+ * only safe permissions belonging to a non-Bot session that offer an allow action, and whose row
+ * says all they would do. The others are opened and answered one by one.
  */
 internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
     if (entry.sessionId == null) return false
@@ -512,6 +517,7 @@ internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
     if ((entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.let { it.isBotWork || it.isBotMain } == true) return false
     val req = entry.request as? ThreadRequest.Permission ?: return false
     if (!isBatchSelectablePermission(req.permission, req.tool.toolKind)) return false
+    if (!buildPermissionRequestPresentation(req).fitsOneLine) return false
     val options = req.permission.options
     return options.isEmpty() || options.any { it.kind.allows }
 }
@@ -640,29 +646,13 @@ internal fun buildReviewRowPresentation(
     }
 }
 
-private fun resolveInboxRowTitle(
+internal fun resolveInboxRowTitle(
     entry: WaitingRequestEntry,
     snapshot: RequestStore.Snapshot,
 ): Pair<String, Boolean> {
     return when (val req = entry.request) {
         is ThreadRequest.Permission -> {
-            val tool = req.tool
-            if (tool.toolKind == ToolEntry.Kind.EXECUTE) {
-                val cmd = tool.rawInput
-                    ?.lineSequence()
-                    ?.map { it.trim() }
-                    ?.firstOrNull { it.isNotEmpty() }
-                    ?: tool.title.trim().takeIf { it.isNotEmpty() }
-                    ?: requestHeadline(req, entry.hostState.name)
-                cmd to true
-            } else {
-                val presentation = buildPermissionRequestPresentation(tool)
-                val targetLine = presentation.targetText
-                    ?.lineSequence()
-                    ?.map { it.trim() }
-                    ?.firstOrNull { it.isNotEmpty() }
-                (targetLine ?: presentation.headline) to false
-            }
+            buildPermissionRequestPresentation(req).line to (req.tool.toolKind == ToolEntry.Kind.EXECUTE)
         }
         is ThreadRequest.Questions -> {
             val text = req.questions.firstOrNull()?.question?.trim()?.takeIf { it.isNotEmpty() }
@@ -737,6 +727,8 @@ internal enum class OverviewLiveJobKind {
 internal enum class OverviewLiveJobState {
     NeedsYou,
     Running,
+    /** Replied, while background tasks go on. */
+    Background,
     Paused,
 }
 
@@ -762,6 +754,10 @@ internal data class OverviewLiveJob(
     val canResume: Boolean,
     val taskBranch: String? = null,
 )
+
+/** The jobs at work now, without the ones that wait for an answer, wait on background tasks or are paused. */
+internal fun runningLiveJobs(jobs: List<OverviewLiveJob>): List<OverviewLiveJob> =
+    jobs.filter { it.state == OverviewLiveJobState.Running }
 
 /** Projects all currently running / waiting / paused jobs across scoped hosts for Panorama & queue footer. */
 internal fun buildOverviewLiveJobs(
@@ -847,7 +843,7 @@ internal fun buildOverviewLiveJobs(
                     statusLine = front?.name?.takeIf { it.isNotBlank() } ?: when (jobState) {
                         OverviewLiveJobState.NeedsYou -> KettuStrings.t("Needs you")
                         OverviewLiveJobState.Paused -> KettuStrings.t("Paused")
-                        OverviewLiveJobState.Running -> KettuStrings.t("Working")
+                        OverviewLiveJobState.Running, OverviewLiveJobState.Background -> KettuStrings.t("Working")
                     },
                     startedAtMs = task.createdAt.toLong().takeIf { it > 0L } ?: task.updatedAt.toLong(),
                     state = jobState,
@@ -865,15 +861,17 @@ internal fun buildOverviewLiveJobs(
             val composite = "${host.id}/${summary.id}"
             if (composite in seenSessions) continue
             val waiting = summary.permissionCount > 0 || summary.status == SessionStatus.AWAITING_PERMISSION
-            val running = summary.status.isRunning
-            val paused = !waiting && !running && summary.isInterrupted
-            if (!waiting && !running && !paused) continue
+            val running = summary.work == SessionWork.Running
+            val background = !waiting && summary.waitsForTasks
+            val paused = !waiting && !running && !background && summary.isInterrupted
+            if (!waiting && !running && !background && !paused) continue
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
             val bot = summary.bot?.botId?.let { state.bot(it) }
             val jobState = when {
                 waiting -> OverviewLiveJobState.NeedsYou
                 running -> OverviewLiveJobState.Running
+                background -> OverviewLiveJobState.Background
                 else -> OverviewLiveJobState.Paused
             }
             out.add(
@@ -898,12 +896,13 @@ internal fun buildOverviewLiveJobs(
                     statusLine = when (jobState) {
                         OverviewLiveJobState.NeedsYou -> KettuStrings.t("Needs you")
                         OverviewLiveJobState.Paused -> KettuStrings.t("Paused")
+                        OverviewLiveJobState.Background -> BackgroundWords.of(summary).orEmpty()
                         OverviewLiveJobState.Running -> summary.plan?.current?.text?.takeIf { it.isNotBlank() }
                             ?: KettuStrings.t("Working")
                     },
                     startedAtMs = (summary.turnStartedAt ?: summary.updatedAt).toLong(),
                     state = jobState,
-                    canStop = running,
+                    canStop = summary.status.isRunning,
                     canResume = paused,
                 ),
             )
@@ -946,7 +945,8 @@ internal fun buildOverviewLiveJobs(
         when (it) {
             OverviewLiveJobState.NeedsYou -> 0
             OverviewLiveJobState.Running -> 1
-            OverviewLiveJobState.Paused -> 2
+            OverviewLiveJobState.Background -> 2
+            OverviewLiveJobState.Paused -> 3
         }
     }
     return out.sortedWith(

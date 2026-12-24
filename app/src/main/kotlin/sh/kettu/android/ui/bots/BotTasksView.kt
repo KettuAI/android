@@ -57,6 +57,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.work
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -1535,9 +1536,7 @@ fun BotTaskDetailScreen(
                         Box(modifier = Modifier.padding(14.dp)) {
                             BotDeliveryDetailBlock(
                                 delivery = delivery,
-                                requestId = req.id,
-                                branch = req.branch,
-                                host = host,
+                                work = req.work(host),
                             )
                         }
                     }

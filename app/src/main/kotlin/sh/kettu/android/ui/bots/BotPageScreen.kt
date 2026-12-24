@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -1559,6 +1560,7 @@ internal fun chatPreviewText(
         if (session.attention == SessionAttention.PERMISSION || session.permissionCount > 0) {
             return KettuStrings.t("Waiting for your approval")
         }
+        BackgroundWords.of(session)?.let { return it }
         if (session.status.isRunning) return KettuStrings.t("Working…")
         val sessionTitle = session.title?.trim().orEmpty()
         if (sessionTitle.isNotEmpty() && sessionTitle != chat.title) return sessionTitle

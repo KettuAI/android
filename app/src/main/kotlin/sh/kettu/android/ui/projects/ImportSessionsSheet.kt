@@ -241,7 +241,7 @@ fun ImportSessionsSheet(
                                         }
                                         val statusLabel = when {
                                             st == null || (st.loading && st.sessions.isEmpty()) -> KettuStrings.t("Reading…")
-                                            openSessions.isEmpty() -> KettuStrings.t("None")
+                                            openSessions.isEmpty() -> KettuStrings.t("None (value)")
                                             pickedCount > 0 -> KettuStrings.tf("%d / %d selected", pickedCount, openSessions.size)
                                             else -> KettuStrings.tf("%d to import", openSessions.size)
                                         }

@@ -22,7 +22,7 @@ class ThreadRefsTest {
         permissionCount: Int = 0,
         interrupted: SessionInterrupted? = null,
         waitsOnBackground: Boolean = false,
-        backgroundWork: Boolean? = null,
+        stillRunning: StillRunning? = null,
     ) = SessionSummary(
         id = id,
         agentId = "claude-code",
@@ -32,7 +32,7 @@ class ThreadRefsTest {
         permissionCount = permissionCount,
         interrupted = interrupted,
         waitsOnBackground = waitsOnBackground,
-        backgroundWork = backgroundWork,
+        stillRunning = stillRunning,
     )
 
     private fun request(
@@ -209,9 +209,9 @@ class ThreadRefsTest {
             session(status = SessionStatus.STARTING) to ThreadRefMark.RUNNING,
             session(status = SessionStatus.RUNNING) to ThreadRefMark.RUNNING,
             session(status = SessionStatus.RUNNING, waitsOnBackground = true) to ThreadRefMark.BACKGROUND,
-            session(status = SessionStatus.RUNNING, waitsOnBackground = true, backgroundWork = false) to ThreadRefMark.IDLE,
-            session(backgroundWork = true) to ThreadRefMark.BACKGROUND,
-            session(interrupted = SessionInterrupted(), backgroundWork = true) to ThreadRefMark.INTERRUPTED,
+            session(status = SessionStatus.RUNNING, waitsOnBackground = true, stillRunning = StillRunning()) to ThreadRefMark.IDLE,
+            session(stillRunning = StillRunning(commands = 1)) to ThreadRefMark.BACKGROUND,
+            session(interrupted = SessionInterrupted(), stillRunning = StillRunning(commands = 1)) to ThreadRefMark.INTERRUPTED,
             session(status = SessionStatus.RUNNING, permissionCount = 1) to ThreadRefMark.WAITING,
             session(status = SessionStatus.AWAITING_PERMISSION) to ThreadRefMark.WAITING,
             session(status = SessionStatus.AUTH_REQUIRED) to ThreadRefMark.WAITING,
@@ -227,20 +227,20 @@ class ThreadRefsTest {
         fun decode(fields: String) = ModelJson.decodeFromString<SessionSummary>(
             """{"id":"s","agentId":"a","projectPath":"/p","status":"running"$fields}""",
         )
-        assertNull(decode("").backgroundWork)
+        assertNull(decode("").stillRunning)
         assertFalse(decode("").waitsOnBackground)
         assertFalse(decode(""","phase":null""").waitsOnBackground)
         assertFalse(decode(""","phase":"thinking"""").waitsOnBackground)
-        assertEquals(false, decode(""","stillRunning":null""").backgroundWork)
+        assertEquals(StillRunning(), decode(""","stillRunning":null""").stillRunning)
         assertEquals(
-            false,
-            decode(""","stillRunning":{"commands":0,"subagents":0,"reportsBack":false}""").backgroundWork,
+            StillRunning(),
+            decode(""","stillRunning":{"commands":0,"subagents":0,"reportsBack":false}""").stillRunning,
         )
         val waiting = decode(
             ""","phase":"waiting_background","stillRunning":{"commands":0,"subagents":2,"reportsBack":true}""",
         )
         assertTrue(waiting.waitsOnBackground)
-        assertEquals(true, waiting.backgroundWork)
+        assertEquals(StillRunning(subagents = 2), waiting.stillRunning)
 
         // The device cache keeps all three answers.
         for (summary in listOf(decode(""), decode(""","stillRunning":null"""), waiting)) {

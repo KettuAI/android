@@ -1,4 +1,9 @@
 package sh.kettu.android.ui.bots
+import sh.kettu.android.ui.common.AnnounceItemByItself
+import sh.kettu.android.ui.common.AnswerPause
+import sh.kettu.android.ui.common.AnswerPauseScope
+import sh.kettu.android.ui.common.AnswerableItem
+import sh.kettu.android.ui.common.dropsPausedTaps
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Intent
@@ -116,13 +121,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
-import sh.kettu.android.app.BotComposerController
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
+import sh.kettu.android.app.RequestAnswerer
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.answerKey
+import sh.kettu.android.app.botEffortPicks
+import sh.kettu.android.app.draftWithQuote
 import sh.kettu.android.app.failureWords
 import sh.kettu.android.app.resolveBotActiveModelLabel
 import sh.kettu.android.app.resolveBotComposerOptions
@@ -130,6 +138,7 @@ import sh.kettu.android.app.resolveBotModeOption
 import sh.kettu.android.app.resolvePendingSwitchOptions
 import sh.kettu.android.app.waitingRequests
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.composer.ComposerActionControls
 import sh.kettu.android.ui.composer.ComposerFooterMetric
 import sh.kettu.android.ui.composer.ComposerFooterMetricsRow
@@ -201,6 +210,7 @@ import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.ComposerAttachmentCardsStrip
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
+import sh.kettu.android.ui.composer.ComposerContextChips
 import sh.kettu.android.ui.composer.HorizontalFitOrCompact
 import sh.kettu.android.ui.composer.KettuGlassComposerTray
 import sh.kettu.android.ui.composer.ModelComposerPill
@@ -247,6 +257,7 @@ import sh.kettu.android.ui.session.WaitingBelowChip
 import sh.kettu.android.ui.session.WaitingCardHighlightFrame
 import sh.kettu.android.ui.session.WorkingFooterRow
 import sh.kettu.android.ui.session.activeWorkGroupSpinnerStepId
+import sh.kettu.android.ui.session.answerableCards
 import sh.kettu.android.ui.session.distanceToEnd
 import sh.kettu.android.ui.session.findFirstWaitingCardTarget
 import sh.kettu.android.ui.session.findTranscriptIndexForEntry
@@ -273,6 +284,7 @@ import sh.kettu.android.ui.session.TakeoverDivider
 import sh.kettu.android.ui.session.TaskDeliveryCard
 import sh.kettu.android.ui.session.ThreadRequestTimelineCard
 import sh.kettu.android.ui.session.TurnEndRow
+import sh.kettu.android.ui.session.EmptyReplyUnderTurn
 import sh.kettu.android.ui.session.TurnFooterRow
 import sh.kettu.android.ui.session.UnsupportedRow
 import sh.kettu.android.ui.session.UserMessageBubble
@@ -424,6 +436,9 @@ fun BotChatScreen(
     val dockMainPendingRequests = remember(mainPendingRequests) {
         mainPendingRequests.filterNot { it is ThreadRequest.Questions }
     }
+    val cardsPause = remember(host.id, mainSessionId) { AnswerPause() }
+    cardsPause.watch(answerableCards(mainPendingRequests, host.answers, mainSessionId.orEmpty()))
+    val cardsPauseView = cardsPause.view()
     val decisionSelections = remember(host.id, botId, mainSessionId) { mutableStateMapOf<String, String>() }
     var comparingDecision by remember(host.id, botId, mainSessionId) { mutableStateOf<DecisionEntry?>(null) }
     val hostOnline = hostState.effectiveLinkVisual() == HostLinkVisual.Online
@@ -574,7 +589,7 @@ fun BotChatScreen(
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
     var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
-    var appliedQuote by remember(host.id, bot.id, activeChatId, draftQuote) { mutableStateOf(false) }
+    var appliedQuote by rememberSaveable(host.id, bot.id, chatId, draftQuote) { mutableStateOf(false) }
 
     fun handleBotLink(url: String) {
         val botProjectPath = sessionState?.sessionView?.projectPath.orEmpty()
@@ -635,24 +650,23 @@ fun BotChatScreen(
     }
 
     // Pre-session composer controller (used before the chat has a backing sessionId).
-    val botComposer = remember(host.id, bot.id, activeChatId) { BotComposerController(botId = bot.id, host = host) }
-    DisposableEffect(botComposer) {
-        onDispose { botComposer.dispose() }
-    }
+    // It belongs to the computer's model, so what it holds is still there on the next visit.
+    val botComposer = remember(host, bot.id, activeChatId) { host.botComposer(bot.id, activeChatId) }
+    LaunchedEffect(botComposer, host.isOnline) { botComposer.checkRestoredAttachments() }
     val preSessionState by botComposer.state.collectAsState()
 
-    // Apply incoming draftQuote once (e.g. arriving from "Tell <Bot>" on a read-only work session).
-    LaunchedEffect(draftQuote, sessionModel, appliedQuote) {
+    // Put the incoming draftQuote (from "Tell <Bot>" on a read-only work session) in the chat it was
+    // brought to, once.
+    val quoteChatId = (bot.chat(chatId) ?: bot.defaultChat ?: bot.allChats.firstOrNull())?.id ?: chatId
+    LaunchedEffect(draftQuote, sessionModel, botComposer) {
         val quote = draftQuote?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        if (appliedQuote) return@LaunchedEffect
-        appliedQuote = true
-        if (sessionModel != null) {
-            if (sessionModel.state.value.draft.isBlank()) {
-                sessionModel.updateDraft(quote)
-            }
-        } else if (botComposer.state.value.draft.isBlank()) {
-            botComposer.updateDraft(quote)
+        if (activeChatId != quoteChatId || appliedQuote) return@LaunchedEffect
+        if (sessionModel == null) {
+            botComposer.updateDraft(draftWithQuote(botComposer.state.value.draft, quote))
+        } else {
+            sessionModel.updateDraft(draftWithQuote(sessionModel.state.value.draft, quote))
         }
+        appliedQuote = true
     }
 
     // Migrate any pre-session draft, attachments, or failed unsent items once a backing session
@@ -664,8 +678,10 @@ fun BotChatScreen(
         preSessionState.attachments,
         preSessionState.uploading,
         preSessionState.unsent,
+        preSessionState.sending,
     ) {
         val model = sessionModel ?: return@LaunchedEffect
+        if (preSessionState.hasPicks) botComposer.clearPicks()
         if (
             preSessionState.draft.isNotEmpty() ||
             preSessionState.attachments.isNotEmpty() ||
@@ -721,7 +737,7 @@ fun BotChatScreen(
             emptyList()
         }
     }
-    val resolvedModelOptions = remember(
+    val ownModelOptions = remember(
         bot,
         switchTargetId,
         pendingSwitchConfig,
@@ -789,6 +805,35 @@ fun BotChatScreen(
     val activeBotProviderRecord = remember(activeBotProvider, hostState.providers) {
         activeBotProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
     }
+    val resolvedModelOptions = remember(
+        ownModelOptions,
+        activeBotProvider,
+        composerAgentId,
+        switchTargetId,
+        hasMainSession,
+        bot,
+        preSessionState.preSessionPicks,
+        sessionState?.pendingSwitchOptions,
+        hostState.providers,
+        hostState.agentOptions,
+    ) {
+        when {
+            switchTargetId != null -> hostState.served(
+                options = ownModelOptions,
+                provider = activeBotProvider,
+                agentId = composerAgentId,
+                picks = sessionState?.pendingSwitchOptions.orEmpty(),
+            )
+            // A session resolves its own.
+            hasMainSession -> ownModelOptions
+            else -> hostState.served(
+                options = ownModelOptions,
+                provider = activeBotProvider,
+                agentId = composerAgentId,
+                picks = botEffortPicks(bot, composerAgentId, preSessionState.preSessionPicks),
+            )
+        }
+    }
     val activeBotProviderName = remember(activeBotProvider, activeBotProviderRecord) {
         activeBotProvider?.let { activeBotProviderRecord?.name ?: it.providerId }
     }
@@ -826,30 +871,11 @@ fun BotChatScreen(
     val activeSpeed = remember(resolvedModelOptions, activeBotProviderName, hideOfficialBotModelLabel) {
         if (activeBotProviderName != null || hideOfficialBotModelLabel) null else resolvedModelOptions.activeSpeed()
     }
-    val rawEffortOption = remember(resolvedModelOptions) {
-        resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
-    }
-    val effortOption = remember(
-        rawEffortOption,
-        activeBotProvider,
-        activeBotProviderRecord,
-        composerAgentId,
-        hostState.agentOptions,
-        hideOfficialBotModelLabel,
-    ) {
-        when {
-            hideOfficialBotModelLabel -> null
-            activeBotProvider == null -> rawEffortOption
-            else -> {
-                val knownLevels = hostState.agentOptions.firstOrNull { it.agentId == composerAgentId }?.levels
-                AgentProviderRouting.resolveEffortOption(
-                    agentId = composerAgentId,
-                    providerView = activeBotProvider,
-                    providerRecord = activeBotProviderRecord,
-                    knownLevels = knownLevels,
-                    fallbackOption = rawEffortOption,
-                )
-            }
+    val effortOption = remember(resolvedModelOptions, hideOfficialBotModelLabel) {
+        if (hideOfficialBotModelLabel) {
+            null
+        } else {
+            resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
         }
     }
     val ultracodeOn = remember(resolvedModelOptions, hideOfficialBotModelLabel) {
@@ -1572,7 +1598,12 @@ fun BotChatScreen(
                         ) { item ->
                             val isWaitingHighlighted = highlightedWaitingEntryId != null &&
                                 timelineItemMatchesEntryId(item, highlightedWaitingEntryId!!)
-                            WaitingCardHighlightFrame(highlighted = isWaitingHighlighted) {
+                            WaitingCardHighlightFrame(
+                                highlighted = isWaitingHighlighted,
+                                pauseView = cardsPauseView.takeIf {
+                                    mainPendingRequests.any { timelineItemMatchesEntryId(item, it.id) }
+                                },
+                            ) {
                             when (item) {
                                 is SessionTimelineItem.WorkGroup -> WorkGroupRow(
                                     group = item,
@@ -1678,14 +1709,16 @@ fun BotChatScreen(
                                         is ThreadEntry.Agent -> AgentReplyBlock(
                                             entry = entry.entry,
                                             sessionId = activeSid,
+                                            sessionModel = sessionModel,
                                             host = host,
                                             highlightQuery = "",
                                             onLinkClick = ::handleBotLink,
-                                            onRunShellCommand = { _, _ -> },
+                                            onShellCommand = sessionModel::shellCommand,
                                             onOpenFile = {},
                                             onOpenImage = openImage,
-                                            onAddAnnotation = { _, _ -> },
-                                            onAskSideChat = { _ -> },
+                                            onAnnotated = { app.showToast(KettuStrings.t("Added to composer")) },
+                                            // A Bot chat has no side chat, as on the desktop.
+                                            onAskSideChat = null,
                                             showStreamingSpinner = turnSpinnerOwner.showsAgentReplySpinner(entry.id),
                                         )
 
@@ -2060,7 +2093,16 @@ fun BotChatScreen(
                                             },
                                         )
 
-                                        is ThreadEntry.TurnEnd -> TurnEndRow(entry.entry)
+                                        is ThreadEntry.TurnEnd -> Column {
+                                            EmptyReplyUnderTurn(
+                                                endId = entry.id,
+                                                state = sessionState,
+                                                archived = false,
+                                                isOnline = hostOnline,
+                                                onRetry = { sessionModel?.retryEmptyReply(it) },
+                                            )
+                                            TurnEndRow(entry.entry)
+                                        }
                                         is ThreadEntry.Unsupported -> UnsupportedRow(
                                             kind = entry.kind,
                                             computerName = hostState.name,
@@ -2254,12 +2296,15 @@ fun BotChatScreen(
                     if (dockWorkApprovals.isNotEmpty()) {
                         val safeIdx = approvalIndex.coerceIn(0, dockWorkApprovals.lastIndex)
                         val currentItem = dockWorkApprovals[safeIdx]
-                        val matchedEscalated = resolveEscalatedWorkRequest(
-                            item = currentItem,
-                            escalatedRequests = botMainAnswers.showing(escalatedWorkRequests)
-                                .filterIsInstance<ThreadRequest.BotWorkRequest>(),
-                            totalApprovalCount = dockWorkApprovals.size,
-                        )
+                        val matchedByItem = dockWorkApprovals.map { item ->
+                            resolveEscalatedWorkRequest(
+                                item = item,
+                                escalatedRequests = botMainAnswers.showing(escalatedWorkRequests)
+                                    .filterIsInstance<ThreadRequest.BotWorkRequest>(),
+                                totalApprovalCount = dockWorkApprovals.size,
+                            )
+                        }
+                        val matchedEscalated = matchedByItem[safeIdx]
                         val dockMode = resolveBotWorkDockMode(
                             isOnline = hostOnline,
                             isViewingBotMainChat = isViewingBotMainChat,
@@ -2270,6 +2315,10 @@ fun BotChatScreen(
                         )
                         BotWorkApprovalDock(
                             items = dockWorkApprovals,
+                            waitingIds = dockWorkApprovals.zip(matchedByItem) { item, request ->
+                                "${item.key}/${request?.answerKey.orEmpty()}"
+                            },
+                            answers = host.answers,
                             activeIndex = safeIdx,
                             mode = dockMode,
                             hostState = hostState,
@@ -2362,6 +2411,7 @@ fun BotChatScreen(
                             selectedDecisionOptionId = { entryId -> decisionSelections[entryId] },
                             onSelectDecisionOption = { entryId, optId -> decisionSelections[entryId] = optId },
                             onOpenDecisionCompare = { entry -> comparingDecision = entry },
+                            onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
                         )
                     }
                 } else {
@@ -2432,6 +2482,11 @@ fun BotChatScreen(
                         onToggleSummarizeSwitch = { sessionModel?.setSummarizeBeforeSwitch(it) },
                         onCancelAgentSwitch = { sessionModel?.cancelAgentSwitch() },
                         attachments = activeAttachments,
+                        contextChips = if (sessionModel != null && sessionState?.hasContextChips == true) {
+                            { ComposerContextChips(sessionState = sessionState, sessionModel = sessionModel) }
+                        } else {
+                            null
+                        },
                         uploadingCount = activeUploading,
                         attachmentErrors = activeAttachmentErrors,
                         onRemoveAttachment = { attId ->
@@ -3241,6 +3296,9 @@ private fun BotEmptyChatView(
 @Composable
 private fun BotWorkApprovalDock(
     items: List<BotWorkApprovalItem>,
+    /** Tells each of [items] apart by the request it waits on as well. */
+    waitingIds: List<String>,
+    answers: RequestAnswerer,
     activeIndex: Int,
     mode: BotWorkDockMode,
     hostState: HostUiState,
@@ -3253,6 +3311,17 @@ private fun BotWorkApprovalDock(
 ) {
     val colors = Palette.colors
     val item = items[activeIndex.coerceIn(0, items.lastIndex)]
+
+    val direct = mode as? BotWorkDockMode.DirectAnswer
+    val pause = remember { AnswerPause() }
+    pause.show(
+        item = AnswerableItem(id = waitingIds[activeIndex], group = item.key, loading = direct == null) {
+            direct != null && answers.answeredHere(direct.mainSessionId, direct.request)
+        },
+        waiting = waitingIds,
+    )
+    val pauseView = pause.view()
+    AnnounceItemByItself(pauseView, item.title)
 
     val dockShape = RoundedCornerShape(30.dp)
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -3374,20 +3443,23 @@ private fun BotWorkApprovalDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
+                        .dropsPausedTaps(pause)
                         .verticalScroll(bodyScrollState),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     when (mode) {
                         is BotWorkDockMode.DirectAnswer -> {
-                            RequestInteractiveContent(
-                                request = mode.request,
-                                compact = true,
-                                onAnswer = { decision, payload ->
-                                    onAnswer(mode.mainSessionId, mode.request, decision, payload)
-                                },
-                                onOpenSession = null,
-                                hostState = hostState,
-                            )
+                            AnswerPauseScope(pauseView) {
+                                RequestInteractiveContent(
+                                    request = mode.request,
+                                    compact = true,
+                                    onAnswer = { decision, payload ->
+                                        onAnswer(mode.mainSessionId, mode.request, decision, payload)
+                                    },
+                                    onOpenSession = onOpenWorkSession.takeIf { botWorkPermission(mode.request.entry) != null },
+                                    hostState = hostState,
+                                )
+                            }
                             if (!failure.isNullOrBlank()) {
                                 HostBanner(text = failure)
                             }
@@ -3529,6 +3601,7 @@ private fun BotComposerBar(
     onToggleSummarizeSwitch: (Boolean) -> Unit,
     onCancelAgentSwitch: () -> Unit,
     attachments: List<Attachment>,
+    contextChips: (@Composable () -> Unit)?,
     uploadingCount: Int,
     attachmentErrors: List<String>,
     onRemoveAttachment: (String) -> Unit,
@@ -3773,12 +3846,16 @@ private fun BotComposerBar(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 
+            // 4.1b Notes on replies, long pastes, files, mentions and pages the draft holds
+            contextChips?.invoke()
+
             // 4.2 Adaptive multi-line text field with Plan B1 inline next-message suggestion (`→|`)
             val visibleSuggestion = remember(
                 hasMainSession,
                 activeSuggestion,
                 draft,
                 attachments.size,
+                contextChips != null,
                 isRunning,
                 isChatArchived,
                 isOnline,
@@ -3793,7 +3870,7 @@ private fun BotComposerBar(
                 val input = PromptSuggestion.VisibilityInput(
                     suggestion = activeSuggestion,
                     draftText = draft,
-                    hasAttachments = attachments.isNotEmpty(),
+                    hasAttachments = attachments.isNotEmpty() || contextChips != null,
                     isRunning = isRunning,
                     isDisabled = isChatArchived || !isOnline,
                     hasPendingRequests = hasBlockingPendingRequests,

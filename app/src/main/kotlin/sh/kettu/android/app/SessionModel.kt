@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 import sh.kettu.android.system.Traces
 import sh.kettu.android.ui.composer.formatAttachmentBatchError
 import sh.kettu.android.ui.composer.planAttachmentBatch
+import sh.kettu.android.ui.common.ShellCommandAction
 import sh.kettu.android.ui.session.ComposeSessionDisclosures
 import sh.kettu.android.ui.session.createImageThumbnailDataUrl
 import sh.kettu.kit.client.addAttachment
@@ -30,6 +31,7 @@ import sh.kettu.kit.client.applySessionMcp
 import sh.kettu.kit.client.context
 import sh.kettu.kit.client.heldAttachments
 import sh.kettu.kit.client.removeAttachment
+import sh.kettu.kit.client.retryEmptyReply
 import sh.kettu.kit.client.runCommand
 import sh.kettu.kit.client.sideAsk
 import sh.kettu.kit.client.sideClear
@@ -42,6 +44,7 @@ import sh.kettu.kit.model.AgentDefaultProviderChoice
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.BotDeliveryAction
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderProtocol
 import sh.kettu.kit.model.ProviderSelectionDecision
@@ -55,6 +58,7 @@ import sh.kettu.kit.model.ContentDraftPayload
 import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.ContextBreakdown
 import sh.kettu.kit.model.DraftPageRef
+import sh.kettu.kit.model.EmptyReply
 import sh.kettu.kit.model.HostEventMessage
 import sh.kettu.kit.model.LastRequest
 import sh.kettu.kit.model.OptimisticSendTracker
@@ -75,13 +79,16 @@ import sh.kettu.kit.model.extractContentDraftPayload
 import sh.kettu.kit.model.extractDraftPayload
 import sh.kettu.kit.model.SessionDraft
 import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SideChatView
+import sh.kettu.kit.model.TerminalCommand
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ThreadState
+import sh.kettu.kit.model.emptyReplies
 import sh.kettu.kit.model.ToolTimes
 import sh.kettu.kit.model.TurnRunState
 import sh.kettu.kit.model.UnsentMessage
@@ -91,7 +98,9 @@ import sh.kettu.kit.model.WorkflowSuggestion
 import sh.kettu.kit.model.applyConfigOptionPick
 import sh.kettu.kit.model.formatBotHandoffResources
 import sh.kettu.kit.model.matchLeadingBotHandoff
+import sh.kettu.kit.model.served
 import sh.kettu.kit.model.showing
+import sh.kettu.kit.terminal.TerminalEmulator
 
 /** Selection emitted when the user picks a custom provider model or official model in the picker. */
 data class ModelPickerProviderSelection(
@@ -125,9 +134,13 @@ internal fun seedPendingSwitchOptions(
     agentOptions: List<AgentOptions>,
 ): Map<String, ConfigValue> {
     val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return emptyMap()
-    val resolved = entry.startConfig()
+    return entry.startConfig().handoffValues()
+}
+
+/** The values a handoff passes on, since the host carries none over: model, effort, model_config, and speed. */
+private fun List<ConfigOption>.handoffValues(): Map<String, ConfigValue> {
     val seeded = LinkedHashMap<String, ConfigValue>()
-    for (opt in resolved) {
+    for (opt in this) {
         val shouldSeed = opt.category == ConfigOption.Category.MODEL ||
             opt.category == ConfigOption.Category.THOUGHT_LEVEL ||
             opt.category == ConfigOption.Category.MODEL_CONFIG ||
@@ -152,6 +165,31 @@ internal fun resolvePendingSwitchOptions(
 ): List<ConfigOption> {
     val entry = agentOptions.firstOrNull { it.agentId == targetAgentId } ?: return emptyList()
     return entry.startConfig(pendingPicks)
+}
+
+/**
+ * What a handoff to another account of the same agent, a model provider or its own sign-in, starts with.
+ * It keeps what is already [staged], so another model picked before sending does not undo the level.
+ */
+internal fun providerHandoffOptions(
+    agentId: String,
+    provider: SessionProviderView?,
+    officialModel: Pair<String, String>?,
+    staged: Map<String, ConfigValue>,
+    agentOptions: List<AgentOptions>,
+    providers: List<HostModelProvider>,
+): Map<String, ConfigValue> {
+    val model = officialModel?.takeIf { provider == null }?.let { (id, value) -> mapOf(id to ConfigValue.Text(value)) }.orEmpty()
+    val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return staged + model
+    val options = entry.startConfig(staged + model).served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = entry.levels,
+        picks = staged,
+    )
+    // The provider names the model itself.
+    return options.filterNot { provider != null && it.category == ConfigOption.Category.MODEL }.handoffValues() + model
 }
 
 /**
@@ -259,6 +297,15 @@ internal fun reconcilePutBackDraft(
     )
 }
 
+/** One press of Retry under an empty reply. */
+data class EmptyReplyRetry(
+    val endId: String,
+    val requestId: String,
+    val sending: Boolean = false,
+    /** Why it was not sent. */
+    val error: String? = null,
+)
+
 /** 单个会话页完整可观察状态快照。 */
 data class SessionUiState(
     val ref: SessionRef,
@@ -331,6 +378,10 @@ data class SessionUiState(
     val puttingBack: Boolean = false,
     /** True while `sessions.retry` is in flight, preventing duplicate retry requests. */
     val retryingTurn: Boolean = false,
+    /** Turns that ended though the agent returned nothing, by their `turn_end` entry. */
+    val emptyReplies: Map<String, EmptyReply> = thread?.emptyReplies().orEmpty(),
+    /** The latest press of Retry under one of [emptyReplies]. */
+    val emptyReplyRetry: EmptyReplyRetry? = null,
     /** True while a notice Resume action (`sessions.queue("Continue")`) is in flight. */
     val resumingTurn: Boolean = false,
     /** Increments whenever an MCP check, tool-change, or connection event arrives from the host. */
@@ -344,6 +395,11 @@ data class SessionUiState(
         get() = draft.isNotBlank() || pasted.isNotEmpty() || attachments.isNotEmpty() ||
             pendingFiles.isNotEmpty() || pendingPluginMentions.isNotEmpty() ||
             pendingPages.isNotEmpty() || annotations.isNotEmpty()
+
+    /** The composer holds notes, long pastes, files, mentions or pages, which it shows as chips over the text. */
+    val hasContextChips: Boolean
+        get() = annotations.isNotEmpty() || pasted.isNotEmpty() || pendingFiles.isNotEmpty() ||
+            pendingPluginMentions.isNotEmpty() || pendingPages.isNotEmpty()
 
     /** Active set-aside turns from Edit from here until the next send or Put back. */
     val rewound: RewoundView?
@@ -372,46 +428,25 @@ data class SessionUiState(
             )
         }
 
-    /** Session config options overlaid with optimistic picks and dynamic custom-provider effort. */
+    /**
+     * Session config options overlaid with optimistic picks. The levels are the ones the session reported;
+     * they are worked out here only while another provider or model was picked and the host has not answered.
+     */
     fun resolvedConfigOptions(
         providers: List<HostModelProvider>,
         agentOptions: List<AgentOptions>,
     ): List<ConfigOption> {
         val shown = configOptions
-        val activeProv = effectiveProvider ?: return shown
+        val provider = effectiveProvider ?: return shown
         val currentAgentId = sessionView?.agentId ?: summary?.agentId ?: return shown
-        val providerRecord = providers.firstOrNull { it.id == activeProv.providerId }
-        val knownLevels = agentOptions.firstOrNull { it.agentId == currentAgentId }?.levels
-        val currentEffort = shown.firstOrNull {
-            it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean
-        }
-        val effortId = AgentProviderRouting.effortOptionId(currentAgentId)
-        val pickedEffort = effortId?.let { (pendingConfigPicks[it] as? ConfigValue.Text)?.value }
-        val resolvedEffort = AgentProviderRouting.resolveEffortOption(
+        return shown.served(
+            by = provider,
             agentId = currentAgentId,
-            providerView = activeProv,
-            providerRecord = providerRecord,
-            knownLevels = knownLevels,
-            fallbackOption = currentEffort,
-            pickedValue = pickedEffort,
+            record = providers.firstOrNull { it.id == provider.providerId },
+            levels = agentOptions.firstOrNull { it.agentId == currentAgentId }?.levels,
+            picks = pendingConfigPicks,
+            reportedOn = baseProvider.takeIf { pendingSwitchAgentId == null },
         )
-        return if (resolvedEffort != null) {
-            val idx = shown.indexOfFirst { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
-            if (idx >= 0) {
-                shown.mapIndexed { i, opt -> if (i == idx) resolvedEffort else opt }
-            } else {
-                val modelIdx = shown.indexOfFirst { it.category == ConfigOption.Category.MODEL }
-                val insertAt = if (modelIdx >= 0) modelIdx + 1 else shown.size
-                shown.toMutableList().apply { add(insertAt, resolvedEffort) }
-            }
-        } else {
-            val modelMeta = providerRecord?.models?.firstOrNull { it.id == activeProv.model }
-            if (modelMeta?.reasoning == false) {
-                shown.filterNot { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
-            } else {
-                shown
-            }
-        }
     }
 
     /** Session config options overlaid with any in-flight optimistic selections. */
@@ -462,11 +497,19 @@ data class SessionUiState(
     val hasOlder: Boolean
         get() = olderCursor != null
 
+    /** Whether Retry under an empty reply can be pressed: no turn runs, and none is being asked for. */
+    fun canRetryEmptyReply(endId: String): Boolean =
+        emptyReplies[endId]?.retryable == true &&
+            (sessionView?.status == SessionStatus.READY || sessionView?.status == SessionStatus.CLOSED) &&
+            sessionView.heldOutside != true &&
+            !(emptyReplyRetry?.endId == endId && emptyReplyRetry.sending)
+
     /** 返回同步了最新线程修订号与不可变条目快照的新 UI 状态。 */
     internal fun withThread(next: ThreadState?): SessionUiState = copy(
         thread = next,
         threadRevision = next?.revision ?: 0L,
         entries = next?.entries ?: emptyList(),
+        emptyReplies = next?.emptyReplies().orEmpty(),
         sessionView = next?.session,
         olderCursor = next?.older,
         snapshotPlanEntry = next?.planEntry,
@@ -548,6 +591,9 @@ class SessionModel(
         internal const val ATTACH_EARLY_THROTTLE_MS = 60_000L
         /** Maximum live patch batches buffered while a snapshot is in flight before forcing a resync. */
         internal const val MAX_EARLY_PATCHES = 256
+        /** Characters that show as nothing or reorder what is shown, as the desktop refuses them. */
+        private val HIDDEN_COMMAND_CHARACTERS =
+            Regex("[\\u00ad\\u061c\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]")
     }
 
     private val scope = CoroutineScope(SupervisorJob(host.scopeJob) + host.dispatcher)
@@ -2218,6 +2264,34 @@ class SessionModel(
     }
 
     /**
+     * Sends the message of the turn that ended at [endId] again, whose reply was empty. A press after
+     * a failure has the same request id, so a message that did arrive is not sent twice.
+     */
+    fun retryEmptyReply(endId: String) {
+        val cur = _state.value
+        if (!cur.canRetryEmptyReply(endId)) return
+        val requestId = cur.emptyReplyRetry?.takeIf { it.endId == endId }?.requestId ?: UUID.randomUUID().toString()
+        val press = EmptyReplyRetry(endId = endId, requestId = requestId, sending = true)
+        _state.update { it.copy(emptyReplyRetry = press) }
+        scope.launch {
+            try {
+                // Held after a success: the button goes once the turn that starts is in the thread.
+                host.client.retryEmptyReply(ref.sessionId, endId, requestId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val tooOld = (e as? HostRpcException)?.code in listOf("unknown_method", "method_not_found")
+                val words = if (tooOld) {
+                    KettuStrings.t("Kettu on that computer is too old to send it again. Update it there.")
+                } else {
+                    failureWords(e, host.state.value.name)
+                }
+                _state.update { it.copy(emptyReplyRetry = press.copy(sending = false, error = words)) }
+            }
+        }
+    }
+
+    /**
      * Continues a turn cut short by agent exit or post-update restart block by queuing
      * the localized Continue prompt, matching Desktop (`CutTurnEnd` / `UpdateResumeBlockedNotice`)
      * and iOS (`SessionModel.resume`).
@@ -2625,11 +2699,15 @@ class SessionModel(
             }
             is ProviderSelectionDecision.StageHandoff -> {
                 val nextArg = if (nextView != null) SessionProviderArg.Provider(nextView) else SessionProviderArg.Official
-                val handoffOpts = if (nextView == null && modelOptionId != null) {
-                    mapOf(modelOptionId to ConfigValue.Text(selection.modelId))
-                } else {
-                    emptyMap()
-                }
+                val hostState = host.state.value
+                val handoffOpts = providerHandoffOptions(
+                    agentId = currentAgentId,
+                    provider = nextView,
+                    officialModel = modelOptionId?.let { it to selection.modelId },
+                    staged = if (cur.pendingSwitchAgentId == currentAgentId) cur.pendingSwitchOptions else emptyMap(),
+                    agentOptions = hostState.agentOptions,
+                    providers = hostState.providers,
+                )
                 val notice = SessionProviderNotice(
                     target = nextTarget,
                     targetProviderName = selection.provider?.name ?: KettuStrings.t("Official"),
@@ -2912,6 +2990,26 @@ class SessionModel(
         onRestrictedFailure: (() -> Unit)? = null,
         onAnswered: () -> Unit = {},
     ) {
+        val questions = host.app?.worktreeQuestions
+        if (questions != null && request is ThreadRequest.BotDelivery && decision == BotDeliveryAction.DISCARD.rawValue) {
+            scope.launch {
+                if (!questions.asksAboutDiscard(request.entry.work(host), done = onAnswered)) {
+                    sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onAnswered)
+                }
+            }
+            return
+        }
+        sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onAnswered)
+    }
+
+    private fun sendAnswer(
+        request: ThreadRequest,
+        decision: String,
+        payload: Map<String, Any?>,
+        fallbackOnRestricted: (suspend () -> Any?)?,
+        onRestrictedFailure: (() -> Unit)?,
+        onAnswered: () -> Unit,
+    ) {
         host.answers.answer(
             sessionId = ref.sessionId,
             request = request,
@@ -2932,12 +3030,56 @@ class SessionModel(
         _state.update { it.copy(answers = answers) }
     }
 
-    /** 在会话终端中执行回复中的 Shell 命令条。 */
-    fun runShellCommand(command: String, notifyAgent: Boolean) {
+    /** Does what a button of a reply's command bar says: runs the command, or only types it. */
+    fun shellCommand(command: String, action: ShellCommandAction) {
+        when (action) {
+            ShellCommandAction.RUN -> runInTerminal(command)
+            ShellCommandAction.PUT_IN_TERMINAL -> putInTerminal(command)
+        }
+    }
+
+    private fun runInTerminal(command: String) {
         scope.launch {
             runCatching {
-                host.client.runCommand(ref.sessionId, command, notifyAgent)
+                host.client.runCommand(ref.sessionId, command, notify = false)
                 host.app?.showToast(KettuStrings.t("Running in terminal"))
+            }.onFailure { host.reportActionError(it.message) }
+        }
+    }
+
+    /**
+     * Types [command] into a new terminal of the session without Enter, as the desktop does. The
+     * computer pastes several lines as one block, and leaves them out when the shell cannot take
+     * them so, as each line end would start a command. It does not say when it did.
+     */
+    private fun putInTerminal(command: String) {
+        // The computer checks this for a command it runs, but not for one it types.
+        if (HIDDEN_COMMAND_CHARACTERS.containsMatchIn(command)) {
+            host.reportActionError(KettuStrings.t("Not put in a terminal: the command has hidden characters"))
+            return
+        }
+        val folder = host.sessionSummary(ref.sessionId)?.folder?.takeIf { it.isNotBlank() }
+            ?: _state.value.sessionView?.projectPath?.takeIf { it.isNotBlank() }
+        if (folder == null) {
+            host.reportActionError(KettuStrings.t("Couldn't open terminal"))
+            return
+        }
+        scope.launch {
+            runCatching {
+                host.terminals.create(
+                    projectPath = folder,
+                    cols = TerminalEmulator.DEFAULT_COLS,
+                    rows = TerminalEmulator.DEFAULT_ROWS,
+                    command = TerminalCommand(text = command, run = false),
+                    sessionId = ref.sessionId,
+                )
+                host.app?.showToast(
+                    if ('\n' in command) {
+                        KettuStrings.t("Put in terminal, not run. Left out if the shell can't paste several lines.")
+                    } else {
+                        KettuStrings.t("Put in terminal, not run")
+                    },
+                )
             }.onFailure { host.reportActionError(it.message) }
         }
     }

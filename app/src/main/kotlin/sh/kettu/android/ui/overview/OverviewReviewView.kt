@@ -480,7 +480,8 @@ private fun ReviewDecisionCard(
                         KettuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                     },
                     color = colors.ink,
-                    maxLines = 2,
+                    // A row that can be picked for allowing several at once shows all of its request.
+                    maxLines = if (row.batchEligible) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )

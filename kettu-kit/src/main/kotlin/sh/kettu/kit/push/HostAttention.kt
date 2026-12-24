@@ -2,6 +2,7 @@ package sh.kettu.kit.push
 
 import kotlinx.serialization.json.JsonElement
 import sh.kettu.kit.core.bool
+import sh.kettu.kit.core.int
 import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.KettuNotificationSoundScenario
@@ -24,6 +25,8 @@ data class HostAttention(
     val denyRequestId: String? = allowOnce?.requestId,
     /** Optional notification sound scenario override reported by the host (`approval`, `turnEnded`, `bot`, `subtask`, `error`). */
     val soundScenario: KettuNotificationSoundScenario? = null,
+    /** How many background tasks still run after the turn that ended. */
+    val backgroundTasks: Int = 0,
 ) {
     val isDestructive: Boolean
         get() = risk == PermissionRisk.DESTRUCTIVE
@@ -78,6 +81,11 @@ data class HostAttention(
                 risk = parsedRisk,
                 denyRequestId = resolvedDenyId,
                 soundScenario = parsedSoundScenario,
+                backgroundTasks = if (kind == Kind.TURN_ENDED) {
+                    attention.int("backgroundTasks")?.coerceAtLeast(0) ?: 0
+                } else {
+                    0
+                },
             )
         }
 

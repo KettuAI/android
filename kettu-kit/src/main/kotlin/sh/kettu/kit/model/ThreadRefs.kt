@@ -134,18 +134,8 @@ fun requestRefMark(request: BotRequest): ThreadRefMark = when (request.status) {
     BotRequestStatus.Queued, BotRequestStatus.WaitingHost -> ThreadRefMark.QUEUED
     BotRequestStatus.Received, BotRequestStatus.Running -> ThreadRefMark.RUNNING
     BotRequestStatus.Failed -> ThreadRefMark.FAILED
-    BotRequestStatus.Delivered -> if (deliveryWaits(request.delivery)) ThreadRefMark.WAITING else ThreadRefMark.DONE
+    BotRequestStatus.Delivered -> if (request.awaitsDeliveryAction) ThreadRefMark.WAITING else ThreadRefMark.DONE
     else -> ThreadRefMark.IDLE
-}
-
-/** Whether delivered work still needs the user, as desktop's `botDeliveryWaits` tells it. */
-private fun deliveryWaits(delivery: BotDelivery?): Boolean {
-    if (delivery == null || delivery.isMerged || delivery.passedAt != null) return false
-    val awaitsChoice = delivery.empty != true &&
-        delivery.choice == null &&
-        delivery.cleanedAt == null &&
-        delivery.steps.none { it.kind != BotDeliveryStepKind.CLEANUP }
-    return awaitsChoice || delivery.stuck != null
 }
 
 /** Where a session stands, in the order of its list row's one status. */
@@ -157,7 +147,7 @@ fun sessionRefMark(session: SessionSummary): ThreadRefMark = when {
     session.status == SessionStatus.STARTING ||
         (session.status == SessionStatus.RUNNING && !session.waitsOnBackground) -> ThreadRefMark.RUNNING
     session.interrupted != null -> ThreadRefMark.INTERRUPTED
-    session.backgroundWork ?: (session.status == SessionStatus.RUNNING) -> ThreadRefMark.BACKGROUND
+    session.stillRunning?.isActive ?: (session.status == SessionStatus.RUNNING) -> ThreadRefMark.BACKGROUND
     else -> ThreadRefMark.IDLE
 }
 

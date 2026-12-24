@@ -56,6 +56,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.ContextPie
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.turnsText
 import sh.kettu.android.ui.live.TurnDots
 import sh.kettu.android.ui.plugins.AddPanelSheetContent
 import sh.kettu.android.ui.plugins.OpenedPluginPanels
@@ -119,9 +120,8 @@ enum class WorkbenchSessionAction {
 
 /** Optional live summary counts rendered beneath each Workbench tile (auto-computed when omitted). */
 data class WorkbenchLiveSummary(
-    val changedFilesCount: Int = 0,
-    val insertions: Int = 0,
-    val deletions: Int = 0,
+    /** Null while it is not known. */
+    val changedFilesCount: Int? = null,
     val terminalRunningLabel: String? = null,
     val browserTabCount: Int = 0,
     val browserAgentUsing: Boolean = false,
@@ -250,8 +250,13 @@ fun SessionWorkbenchContent(
         openedPanelIds.mapNotNull { byId[it] }
     }
 
+    val folder = sessionRef?.let { host.sessionSummary(it.sessionId)?.folder }
+        ?: sessionUi?.sessionView?.projectPath
+    val changedFiles = folder?.takeIf { summary == null && it.isNotBlank() }
+        ?.let { rememberChangedFilesCount(host = host, projectPath = it) }
+
     // Derive live summary from host & session models when caller omits explicit WorkbenchLiveSummary
-    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef) {
+    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef, changedFiles) {
         if (summary != null) {
             summary
         } else {
@@ -270,6 +275,7 @@ fun SessionWorkbenchContent(
             }
             val turns = sessionUi?.thread?.entries?.count { it is sh.kettu.kit.model.ThreadEntry.User } ?: 0
             WorkbenchLiveSummary(
+                changedFilesCount = changedFiles,
                 browserTabCount = browserTabs.size,
                 browserAgentUsing = browserTabs.any { it.control?.rawValue == "agent" },
                 computerActiveApp = computer?.app,
@@ -323,11 +329,9 @@ fun SessionWorkbenchContent(
                     panel = WorkbenchPanel.Files,
                     icon = KettuIcon.Folder,
                     label = KettuStrings.t("Files"),
-                    subtitle = if (effectiveSummary.changedFilesCount > 0) {
-                        KettuStrings.tf("%lld changed", effectiveSummary.changedFilesCount)
-                    } else {
-                        KettuStrings.t("Browse")
-                    },
+                    subtitle = effectiveSummary.changedFilesCount?.takeIf { it > 0 }
+                        ?.let { KettuStrings.tf("%lld changed", it) }
+                        ?: KettuStrings.t("Browse"),
                     dimmed = !hasProject,
                 ),
             )
@@ -336,13 +340,7 @@ fun SessionWorkbenchContent(
                     panel = WorkbenchPanel.Changes,
                     icon = KettuIcon.GitCompare,
                     label = KettuStrings.t("Changes"),
-                    subtitle = if (effectiveSummary.insertions > 0 || effectiveSummary.deletions > 0) {
-                        "+${effectiveSummary.insertions} −${effectiveSummary.deletions}"
-                    } else if (effectiveSummary.changedFilesCount > 0) {
-                        KettuStrings.tf("%lld files", effectiveSummary.changedFilesCount)
-                    } else {
-                        KettuStrings.t("Clean (git)")
-                    },
+                    subtitle = changesTileText(effectiveSummary.changedFilesCount),
                     dimmed = !hasProject,
                 ),
             )
@@ -421,7 +419,7 @@ fun SessionWorkbenchContent(
                         subtitle = if (effectiveSummary.subSessionCount > 0) {
                             KettuStrings.tf("%lld active", effectiveSummary.subSessionCount)
                         } else {
-                            KettuStrings.t("None")
+                            KettuStrings.t("None (value)")
                         },
                         dimmed = effectiveSummary.subSessionCount == 0,
                     ),
@@ -446,7 +444,7 @@ fun SessionWorkbenchContent(
                         subtitle = if (effectiveSummary.artifactCount > 0) {
                             effectiveSummary.artifactCount.toString()
                         } else {
-                            KettuStrings.t("None")
+                            KettuStrings.t("None (value)")
                         },
                         dimmed = effectiveSummary.artifactCount == 0,
                     ),
@@ -558,7 +556,7 @@ fun SessionWorkbenchContent(
                     icon = KettuIcon.Outline,
                     label = KettuStrings.t("Outline"),
                     value = if (effectiveSummary.turnCount > 0) {
-                        KettuStrings.tf("%lld turns", effectiveSummary.turnCount)
+                        turnsText(effectiveSummary.turnCount)
                     } else {
                         null
                     },
