@@ -165,7 +165,7 @@ fun ModelProvidersScreen(
                 presets = runCatching { host.client.providerPresets(refresh = false) }.getOrNull()
             }
         }.onFailure { err ->
-            error = failureWords(err, host.name)
+            error = failureWords(err, host.state.value.name)
         }
         loading = false
     }
@@ -316,7 +316,7 @@ fun ModelProvidersScreen(
                                                         app.showToast(KettuStrings.tf("Imported %@", res.provider.name))
                                                         reload()
                                                     }.onFailure { err ->
-                                                        error = failureWords(err, host.name)
+                                                        error = failureWords(err, host.state.value.name)
                                                     }
                                                     importingId = null
                                                 }
@@ -602,7 +602,7 @@ fun ModelProviderDetailScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = failureWords(e, host.name)
+            error = failureWords(e, host.state.value.name)
         }
         loading = false
     }
@@ -623,7 +623,7 @@ fun ModelProviderDetailScreen(
                 val outcome = host.providerSaves.change()
                 val gone = outcome.problem == ProviderSaveProblem.PROVIDER_GONE
                 if (gone) show(null) else outcome.provider?.let { show(it, addresses.takeIf { outcome.problem == null }) }
-                saveFailure = providerSaveFailure(outcome, model = model, provider = name, computer = host.name)
+                saveFailure = providerSaveFailure(outcome, model = model, provider = name, computer = host.state.value.name)
                 if (outcome.problem == null && done != null) app.showToast(done)
             } finally {
                 saves -= 1
@@ -743,7 +743,7 @@ fun ModelProviderDetailScreen(
                                             testResult = res
                                             reload()
                                         }.onFailure { err ->
-                                            error = failureWords(err, host.name)
+                                            error = failureWords(err, host.state.value.name)
                                         }
                                         testing = false
                                     }
@@ -869,7 +869,7 @@ fun ModelProviderDetailScreen(
                                                 runCatching {
                                                     val updatedBal = host.client.refreshProviderBalance(p.id)
                                                     provider = provider?.copy(balance = updatedBal)
-                                                }.onFailure { error = failureWords(it, host.name) }
+                                                }.onFailure { error = failureWords(it, host.state.value.name) }
                                                 refreshingBalance = false
                                             }
                                         },
@@ -992,7 +992,7 @@ fun ModelProviderDetailScreen(
                                         scope.launch {
                                             runCatching {
                                                 syncPreview = host.client.syncProviderModels(p.id)
-                                            }.onFailure { error = failureWords(it, host.name) }
+                                            }.onFailure { error = failureWords(it, host.state.value.name) }
                                             syncingModels = false
                                         }
                                     },
@@ -1654,7 +1654,7 @@ private fun AddModelProviderSheet(
                                                             draftModels.add(disc.toSyncedModel(enabled = draftModels.size < 8))
                                                         }
                                                     }
-                                                }.onFailure { error = failureWords(it, host.name) }
+                                                }.onFailure { error = failureWords(it, host.state.value.name) }
                                                 testing = false
                                             }
                                         },
@@ -1800,13 +1800,13 @@ private fun AddModelProviderSheet(
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Exception) {
-                                                failureWords(e, host.name)
+                                                failureWords(e, host.state.value.name)
                                             }
                                             creating = false
                                             onCreated(created, failure)
                                         }.onFailure { err ->
                                             creating = false
-                                            error = failureWords(err, host.name)
+                                            error = failureWords(err, host.state.value.name)
                                         }
                                     }
                                 },
