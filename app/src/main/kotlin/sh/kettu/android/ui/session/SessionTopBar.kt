@@ -350,9 +350,10 @@ private fun SessionTopBarFrame(
                     swarmChip?.invoke()
                 }
 
-                // Symmetric trailing slot: Workbench panel button (highlighted when tablet Column 3 is open)
+                // Symmetric trailing slot: Workbench button. Three dots where it opens a sheet, the side
+                // panel only where it shows and hides tablet Column 3 (highlighted while that is open).
                 KettuGlassIconButton(
-                    icon = KettuIcon.Panel,
+                    icon = if (tabletWorkbench != null) KettuIcon.Panel else KettuIcon.More,
                     contentDescription = if (workbenchOpen) KettuStrings.t("Close Workbench") else KettuStrings.t("Workbench"),
                     onClick = onPanelsClick,
                     visualSize = 42.dp,

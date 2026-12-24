@@ -923,7 +923,7 @@ fun BotStatusCapsuleButton(
     when (val state = resolveBotStatusCapsule(online, paused, waitingCount, activeCount)) {
         BotStatusCapsuleState.Idle -> {
             KettuGlassIconButton(
-                icon = KettuIcon.Panel,
+                icon = KettuIcon.More,
                 contentDescription = KettuStrings.t("Bot overview"),
                 onClick = onClick,
                 iconSize = 17.dp,
