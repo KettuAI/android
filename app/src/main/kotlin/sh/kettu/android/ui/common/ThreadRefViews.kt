@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuColors
 import sh.kettu.android.theme.KettuIcon
@@ -72,6 +74,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.bots.BotV2Labels
 import sh.kettu.kit.model.BotRequestStatus
+import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.ThreadRefMark
 import sh.kettu.kit.model.ThreadRefRecord
 import sh.kettu.kit.model.ThreadRefTarget
@@ -207,6 +210,15 @@ internal fun ThreadRefMarkView(mark: ThreadRefMark, size: Dp) {
                     else -> drawCircle(color = colors.ink3, radius = unit * 0.2f)
                 }
             }
+    }
+}
+
+/** The three still dots of a session that replied while its background tasks go on. */
+@Composable
+internal fun BackgroundTasksMark(session: SessionSummary?, size: Dp, modifier: Modifier = Modifier) {
+    val words = session?.let(BackgroundWords::of).orEmpty()
+    Box(modifier = modifier.clearAndSetSemantics { contentDescription = words }) {
+        ThreadRefMarkView(ThreadRefMark.BACKGROUND, size)
     }
 }
 

@@ -25,6 +25,8 @@ import sh.kettu.kit.model.KettuNotificationSoundScenario
 import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SessionWork
+import sh.kettu.kit.model.work
 import sh.kettu.kit.push.HostAttention
 import java.util.concurrent.ConcurrentHashMap
 
@@ -108,7 +110,10 @@ class KettuNotificationManager(
             }
     }
 
-    private class Shown(val kind: HostAttention.Kind, var applied: Boolean = false)
+    private class Shown(val kind: HostAttention.Kind, var applied: Boolean = false) {
+        /** Shows it again without its background tasks, once the last one ended. */
+        @Volatile var settle: (() -> Unit)? = null
+    }
 
     private val prefs = context.getSharedPreferences("kettu_notify_prefs", Context.MODE_PRIVATE)
     private val shown = ConcurrentHashMap<String, Shown>()
@@ -509,6 +514,8 @@ class KettuNotificationManager(
         details: Boolean = true,
         agentName: String? = null,
         soundScenario: KettuNotificationSoundScenario = ThemeSoundManager.scenarioFor(kind),
+        backgroundTasks: Int = 0,
+        silent: Boolean = false,
     ) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
@@ -517,7 +524,7 @@ class KettuNotificationManager(
         val showsDetails = details && showLockScreenDetails
         val activity = KettuStrings.t("Activity on your computer")
         val finalTitle = if (showsDetails) title.ifBlank { hostName } else hostName
-        val finalBody = if (showsDetails) body else activity
+        val finalBody = if (showsDetails) BackgroundWords.notification(backgroundTasks, body) else activity
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
         val updatesChannelId = resolveChannelForScenario(
             defaultChannelId = CHANNEL_UPDATES,
@@ -535,9 +542,17 @@ class KettuNotificationManager(
             .setContentIntent(pi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(updatesChannelId, hostName, activity, pi))
+            .setSilent(silent)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
             .build()
         post(hostId, sessionId, kind, notif)
+        if (backgroundTasks > 0) {
+            shown[key(hostId, sessionId)]?.settle = {
+                showSessionNotification(
+                    hostId, hostName, sessionId, title, body, kind, details, agentName, soundScenario, silent = true,
+                )
+            }
+        }
     }
 
     /**
@@ -553,10 +568,20 @@ class KettuNotificationManager(
         }
         if (applies) {
             notice.applied = true
+            val settle = notice.settle
+            if (settle != null && summary.work == SessionWork.Ended) {
+                notice.settle = null
+                // One the user put away does not come back.
+                if (isPosted(notificationId(hostId, summary.id))) settle()
+            }
         } else if (notice.applied) {
             cancelForSession(hostId, summary.id)
         }
     }
+
+    private fun isPosted(id: Int): Boolean = runCatching {
+        NotificationManagerCompat.from(context).activeNotifications.any { it.id == id }
+    }.getOrDefault(false)
 
     /** 撤回指定会话已处理的通知。 */
     fun cancelForSession(hostId: String, sessionId: String) {

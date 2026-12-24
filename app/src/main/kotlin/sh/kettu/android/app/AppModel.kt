@@ -40,6 +40,8 @@ import sh.kettu.android.system.ApkInstallController
 import sh.kettu.android.system.AppIconSwitcher
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
+import sh.kettu.android.system.BackgroundTaskHold
+import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.system.CachedPendingApproval
 import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KeepAlivePolicy
@@ -125,9 +127,12 @@ import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionView
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.SiteIconStore
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.resolvePermissionRisk
+import sh.kettu.kit.model.waitsForTasks
+import sh.kettu.kit.model.work
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.remote.ACCOUNT_ATTACH_FEATURE
 import sh.kettu.kit.remote.AccountComputer
@@ -464,6 +469,8 @@ class AppModel(val context: Context) {
     @Volatile
     private var keepAliveManuallyStoppedInBackground: Boolean = false
     private var keepAliveGraceTimerJob: Job? = null
+    private val backgroundTaskHold = BackgroundTaskHold()
+    private var backgroundHoldTimerJob: Job? = null
     /** True once visible host models have been populated from [knownHostStore] or demo fixtures. */
     @Volatile
     private var visibleHostsInitialized: Boolean = false
@@ -702,6 +709,7 @@ class AppModel(val context: Context) {
                     details = choices.details,
                     agentName = agentName,
                     soundScenario = soundScenario,
+                    backgroundTasks = BackgroundWords.left(attention, summary),
                 )
             }
             if (summary != null) notifications.sessionChanged(host.id, summary)
@@ -2432,7 +2440,7 @@ class AppModel(val context: Context) {
         val shouldReconcileLive = liveUpdates.hasActiveNotification() ||
             liveUpdateReducer.hasActiveTracking ||
             hostModels.values.any { h ->
-                h.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 }
+                h.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks }
             }
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
         syncWidgetsAndLiveNotifications()
@@ -2489,6 +2497,27 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
     }
 
+    /** Lets go of the connection held for background tasks once its time is up. */
+    private fun scheduleBackgroundHoldEnd() {
+        backgroundHoldTimerJob?.cancel()
+        val remainingMs = backgroundTaskHold.remainingMs
+        backgroundHoldTimerJob = if (remainingMs == null) {
+            null
+        } else {
+            val endsAtMs = SystemClock.elapsedRealtime() + remainingMs
+            scope.launch {
+                // A delay stands still while the device sleeps, so look at the clock every minute.
+                while (true) {
+                    val leftMs = endsAtMs - SystemClock.elapsedRealtime()
+                    if (leftMs <= 0L) break
+                    delay(leftMs.coerceAtMost(60_000L))
+                }
+                backgroundHoldTimerJob = null
+                syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
+            }
+        }
+    }
+
     /** Synchronizes Android Live Updates, on-demand keep-alive service, and Glance widgets. */
     fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
         val nowMs = System.currentTimeMillis()
@@ -2514,7 +2543,7 @@ class AppModel(val context: Context) {
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
             hostState.sessions
                 .filter {
-                    it.status.isRunning &&
+                    it.work == SessionWork.Running &&
                         it.prepared == null &&
                         !hostState.isSessionArchived(it.id) &&
                         it.task?.taskId !in archivedTaskIds
@@ -2526,7 +2555,7 @@ class AppModel(val context: Context) {
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
             hostState.sessions
                 .filter {
-                    (it.status.isRunning || it.status == SessionStatus.STARTING) &&
+                    (it.status.isRunning || it.status == SessionStatus.STARTING) && !it.waitsForTasks &&
                         it.prepared == null &&
                         !hostState.isSessionArchived(it.id) &&
                         it.task?.taskId !in archivedTaskIds
@@ -2553,39 +2582,6 @@ class AppModel(val context: Context) {
         for ((h, s) in liveEligibleWaitingSessions) {
             keepAliveWaitingCountByHost[h.id] = (keepAliveWaitingCountByHost[h.id] ?: 0) + s.permissionCount
         }
-        val offlineGraceTimestamps = ArrayList<Long>()
-        for (h in allHosts) {
-            val hostEligible = isHostEligibleForLiveBackground(h)
-            val hostKeepAlive = KeepAlivePolicy.shouldKeepHostConnectedInBackground(
-                featureEnabled = keepAliveEnabled,
-                hostRunningSessions = keepAliveRunningCountByHost[h.id] ?: 0,
-                hostWaitingRequests = keepAliveWaitingCountByHost[h.id] ?: 0,
-                hostEligible = hostEligible,
-                manuallyStopped = manuallyStopped,
-            )
-            h.setBackgroundKeepAlive(hostKeepAlive)
-            if (hostKeepAlive && !h.isOnline) {
-                h.state.value.disconnectedAtMs?.let { offlineGraceTimestamps.add(it) }
-            }
-        }
-        val nextGraceDelayMs = KeepAlivePolicy.nextOfflineGraceExpiryDelayMs(
-            featureEnabled = keepAliveEnabled,
-            manuallyStopped = manuallyStopped,
-            inBackground = !appInForeground,
-            offlineDisconnectedAtMs = offlineGraceTimestamps,
-            nowMs = nowMs,
-        )
-        keepAliveGraceTimerJob?.cancel()
-        keepAliveGraceTimerJob = if (nextGraceDelayMs != null) {
-            scope.launch {
-                delay(nextGraceDelayMs)
-                keepAliveGraceTimerJob = null
-                syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
-            }
-        } else {
-            null
-        }
-
         val snapshots = ArrayList<LiveSessionSnapshot>()
         val presentKeys = LinkedHashSet<String>()
         val waitingKeys = LinkedHashSet<String>()
@@ -2651,6 +2647,7 @@ class AppModel(val context: Context) {
                     hasLiveSnapshot = hostHasLive,
                     hostDisconnectedAtMs = hostDisconnectedAt,
                     hostLastSyncAtMs = hostLastSyncAt,
+                    work = s.work,
                 )
                 snapshots.add(snap)
                 presentKeys.add(snap.key)
@@ -2660,6 +2657,63 @@ class AppModel(val context: Context) {
 
         pruneLiveDigests(presentKeys)
         val liveFeatureEnabled = notifications.enabled && notifications.liveUpdatesEnabled && notifications.hasPermission()
+
+        // Tasks an agent left running may never end, so the connection is held for them only so long.
+        val cardsShown = liveFeatureEnabled && notifications.supportsPromotedLiveUpdates()
+        val eligibleHostIds = allHosts.filter(::isHostEligibleForLiveBackground).mapTo(HashSet()) { it.id }
+        val backgroundHoldHosts = backgroundTaskHold.hosts(
+            waiting = snapshots
+                .filter {
+                    it.work is SessionWork.Background && it.hostId in eligibleHostIds && !it.archived && !it.prepared
+                }
+                .map {
+                    BackgroundTaskHold.Waiting(
+                        hostId = it.hostId,
+                        turnOpen = it.status.isRunning,
+                        hasCard = cardsShown && liveUpdateReducer.hasBackgroundCard(it),
+                    )
+                },
+            allowed = keepAliveEnabled && !manuallyStopped && notifications.enabled && notifications.hasPermission(),
+            inBackground = !appInForeground,
+            nowMs = SystemClock.elapsedRealtime(),
+        )
+        scheduleBackgroundHoldEnd()
+
+        val releasedHosts = HashSet<String>()
+        val offlineGraceTimestamps = ArrayList<Long>()
+        for (h in allHosts) {
+            val hostEligible = isHostEligibleForLiveBackground(h)
+            val hostKeepAlive = KeepAlivePolicy.shouldKeepHostConnectedInBackground(
+                featureEnabled = keepAliveEnabled,
+                hostRunningSessions = keepAliveRunningCountByHost[h.id] ?: 0,
+                hostWaitingRequests = keepAliveWaitingCountByHost[h.id] ?: 0,
+                hostEligible = hostEligible,
+                manuallyStopped = manuallyStopped,
+                holdsForBackgroundTasks = h.id in backgroundHoldHosts,
+            )
+            if (!hostKeepAlive && !appInForeground) releasedHosts += h.id
+            h.setBackgroundKeepAlive(hostKeepAlive)
+            if (hostKeepAlive && !h.isOnline) {
+                h.state.value.disconnectedAtMs?.let { offlineGraceTimestamps.add(it) }
+            }
+        }
+        val nextGraceDelayMs = KeepAlivePolicy.nextOfflineGraceExpiryDelayMs(
+            featureEnabled = keepAliveEnabled,
+            manuallyStopped = manuallyStopped,
+            inBackground = !appInForeground,
+            offlineDisconnectedAtMs = offlineGraceTimestamps,
+            nowMs = nowMs,
+        )
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = if (nextGraceDelayMs != null) {
+            scope.launch {
+                delay(nextGraceDelayMs)
+                keepAliveGraceTimerJob = null
+                syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
+            }
+        } else {
+            null
+        }
 
         if (notifications.supportsPromotedLiveUpdates()) {
             notifications.cancelLegacyLiveWaiting()
@@ -2671,6 +2725,7 @@ class AppModel(val context: Context) {
                     showLockScreenDetails = notifications.showLockScreenDetails,
                     nowMs = nowMs,
                     requireBiometricForAllow = lock.confirmApprovals.value,
+                    releasedHosts = releasedHosts,
                 )
             } else {
                 liveUpdateReducer.reset()
@@ -2719,6 +2774,7 @@ class AppModel(val context: Context) {
             inBackground = !appInForeground,
             allowStart = allowKeepAliveStart,
             runningSessions = liveEligibleKeepAliveRunningSessions.size,
+            holdsForBackgroundTasks = backgroundHoldHosts.isNotEmpty(),
             waitingRequests = liveEligibleTotalWaiting,
             manuallyStopped = manuallyStopped,
         )
@@ -2791,7 +2847,7 @@ class AppModel(val context: Context) {
                     title = s.title.orEmpty().ifBlank { KettuStrings.t("Untitled session") },
                     hostName = h.state.value.name,
                     waiting = s.permissionCount > 0,
-                    running = s.status.isRunning,
+                    running = s.work == SessionWork.Running,
                     hostId = h.id,
                     sessionId = s.id,
                     isTask = false,
@@ -2849,7 +2905,7 @@ class AppModel(val context: Context) {
             hs.sessions.count { s ->
                 s.prepared == null &&
                     !hs.isSessionArchived(s.id) &&
-                    !s.status.isRunning &&
+                    s.work == SessionWork.Ended &&
                     s.permissionCount == 0 &&
                     s.updatedAt.toLong() >= startOfTodayMs
             }
@@ -3020,7 +3076,9 @@ class AppModel(val context: Context) {
      */
     private fun refreshActiveHostsForLiveUpdates() {
         val activeOnlineHosts = hostModels.values.filter { host ->
-            host.isOnline && host.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 }
+            host.isOnline && host.state.value.sessions.any {
+                it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks
+            }
         }
         activeOnlineHosts.forEach { it.scheduleRefresh() }
         // 无论异步刷新是否成功返回，立即同步重算并衔接下一阶段过期检查，防止刷新失败导致定时器悬空

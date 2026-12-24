@@ -1007,29 +1007,6 @@ internal object WaitsOnBackgroundSerializer : KSerializer<Boolean> {
 }
 
 /**
- * Reads a summary's `stillRunning` counts down to whether anything is running. An explicit null
- * means nothing is, unlike a missing field.
- */
-internal object BackgroundWorkSerializer : KSerializer<Boolean?> {
-    private val COUNTS = listOf("commands", "subagents", "monitors", "workflows", "scheduled")
-    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("BackgroundWork").nullable
-
-    override fun serialize(encoder: Encoder, value: Boolean?) {
-        val jsonEncoder = encoder as? JsonEncoder
-            ?: throw SerializationException("BackgroundWork only supports JSON encoding")
-        jsonEncoder.encodeJsonElement(buildJsonObject { put("unnamed", value == true) })
-    }
-
-    override fun deserialize(decoder: Decoder): Boolean? {
-        val jsonDecoder = decoder as? JsonDecoder
-            ?: throw SerializationException("BackgroundWork only supports JSON decoding")
-        val counts = jsonDecoder.decodeJsonElement() as? JsonObject ?: return false
-        return COUNTS.any { ((counts[it] as? JsonPrimitive)?.doubleOrNull ?: 0.0) > 0.0 } ||
-            (counts["unnamed"] as? JsonPrimitive)?.booleanOrNull == true
-    }
-}
-
-/**
  * Backward- and forward-compatible serializer for `interrupted` fields on session models:
  * - `JsonObject` -> decoded into [SessionInterrupted] while tolerating missing, malformed, or unknown future keys;
  * - legacy cached `JsonPrimitive(true)` -> empty [SessionInterrupted];
@@ -1135,10 +1112,9 @@ data class SessionSummary(
     @SerialName("phase")
     @Serializable(with = WaitsOnBackgroundSerializer::class)
     val waitsOnBackground: Boolean = false,
-    /** Whether background work is running; null when the host is too old to tell. */
-    @SerialName("stillRunning")
-    @Serializable(with = BackgroundWorkSerializer::class)
-    val backgroundWork: Boolean? = null,
+    /** What runs in the background; null when the host is too old to tell. */
+    @Serializable(with = StillRunningSerializer::class)
+    val stillRunning: StillRunning? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath

@@ -330,7 +330,7 @@ class LiveUpdatesController(
             builder.setSubText(content.subText)
         }
 
-        val timestamp = if (state.isActive) {
+        val timestamp = if (showsLiveClock(state)) {
             state.startedAtMs.takeIf { it > 0L } ?: nowMs
         } else {
             state.endedAtMs?.takeIf { it > 0L } ?: nowMs
@@ -338,7 +338,7 @@ class LiveUpdatesController(
         builder
             .setWhen(timestamp)
             .setShowWhen(true)
-            .setUsesChronometer(state.isActive)
+            .setUsesChronometer(showsLiveClock(state))
 
         // Use ProgressStyle for single-session active cards, and promotable BigTextStyle for 2+
         // concurrent active sessions so all running/waiting sessions are visible when expanded.
@@ -353,6 +353,9 @@ class LiveUpdatesController(
             }
             if (timeoutAfterMs != null) {
                 builder.setTimeoutAfter(timeoutAfterMs)
+            }
+            if (state.phase == LiveUpdatePhase.BACKGROUND) {
+                builder.setDeleteIntent(buildDismissPendingIntent(state.leadKey))
             }
         } else {
             when (resolveTerminalProgressBarSpec(state)) {
@@ -402,7 +405,7 @@ class LiveUpdatesController(
                 .setContentIntent(contentPi)
                 .setWhen(timestamp)
                 .setShowWhen(true)
-                .setUsesChronometer(state.isActive)
+                .setUsesChronometer(showsLiveClock(state))
                 .build()
             builder
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -694,6 +697,7 @@ internal fun resolveLiveAccentColorArgb(phase: LiveUpdatePhase, palette: KettuCo
     LiveUpdatePhase.RUNNING -> palette.control.toArgb()
     LiveUpdatePhase.DONE -> palette.ok.toArgb()
     LiveUpdatePhase.ERROR -> palette.dangerStrong.toArgb()
+    LiveUpdatePhase.BACKGROUND -> palette.ink3.toArgb()
     LiveUpdatePhase.IDLE -> palette.fox.toArgb()
 }
 
@@ -703,9 +707,16 @@ internal enum class LiveActiveNotificationStyle {
     BIG_TEXT,
 }
 
-/** Selects ProgressStyle for 1 active session and BigTextStyle for 2+ concurrent active sessions. */
+/** Whether the card counts the time up: only while an agent is at work or asks for something. */
+internal fun showsLiveClock(state: LiveUpdateState): Boolean =
+    state.isActive && state.phase != LiveUpdatePhase.BACKGROUND
+
+/**
+ * Selects ProgressStyle for 1 active session and BigTextStyle for 2+ concurrent active sessions, or
+ * for one that only waits on background tasks, where a moving bar would read as work.
+ */
 internal fun resolveLiveActiveNotificationStyle(state: LiveUpdateState): LiveActiveNotificationStyle =
-    if (state.isMultiAgent) LiveActiveNotificationStyle.BIG_TEXT else LiveActiveNotificationStyle.PROGRESS
+    if (state.isMultiAgent || state.phase == LiveUpdatePhase.BACKGROUND) LiveActiveNotificationStyle.BIG_TEXT else LiveActiveNotificationStyle.PROGRESS
 
 /** Returns true when the notification icon should fall back to Kettu's brand mark. */
 internal fun shouldUseBrandIconFallback(state: LiveUpdateState): Boolean =
@@ -748,6 +759,7 @@ internal fun resolveLiveNotificationActions(state: LiveUpdateState): LiveNotific
     }
     LiveUpdatePhase.DONE,
     LiveUpdatePhase.ERROR,
+    LiveUpdatePhase.BACKGROUND,
     -> LiveNotificationActionsSpec.DismissTransient(leadKey = state.leadKey)
     LiveUpdatePhase.RUNNING -> if (!state.redacted && state.isMultiAgent) {
         LiveNotificationActionsSpec.OpenOverview
@@ -994,6 +1006,21 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
             }
         }
 
+        LiveUpdatePhase.BACKGROUND -> {
+            val words = BackgroundWords.card(state)
+            val reply = state.leadReplySummary?.let { LiveUpdateMarkdown.cleanSingleLine(it, 200) }
+                ?.takeIf { it.isNotBlank() }
+            LiveUpdateRenderedContent(
+                title = sessionTitle,
+                body = words,
+                expandedBody = listOfNotNull(words, reply).joinToString("\n"),
+                subText = subText,
+                chipText = chip,
+                redactedTitle = redactedTitle,
+                redactedBody = redactedBody,
+            )
+        }
+
         LiveUpdatePhase.DONE -> {
             val summary = state.leadReplySummary?.takeIf { it.isNotBlank() }
                 ?.let { LiveUpdateMarkdown.cleanSingleLine(it, 200) }
@@ -1139,6 +1166,7 @@ internal fun buildLiveShortCriticalChip(state: LiveUpdateState, nowMs: Long): St
                 null
         }
     }
+    LiveUpdatePhase.BACKGROUND -> KettuStrings.t("Replied (live chip)")
     LiveUpdatePhase.DONE -> KettuStrings.t("Done")
     LiveUpdatePhase.ERROR -> {
         val shortCountdown = LiveUpdateReducer.formatShortLimitCountdown(state.limitResetsAtMs, nowMs)
@@ -1268,6 +1296,7 @@ private fun buildLiveRedactedTitle(state: LiveUpdateState, hostName: String): St
     }
     LiveUpdatePhase.DONE,
     LiveUpdatePhase.ERROR,
+    LiveUpdatePhase.BACKGROUND,
     LiveUpdatePhase.IDLE,
     -> hostName
 }
@@ -1279,6 +1308,7 @@ private fun buildLiveRedactedBody(state: LiveUpdateState, nowMs: Long): String =
     } else {
         KettuStrings.t("Session running")
     }
+    LiveUpdatePhase.BACKGROUND -> BackgroundWords.card(state)
     LiveUpdatePhase.DONE -> KettuStrings.t("Turn finished")
     LiveUpdatePhase.ERROR -> {
         val countdown = LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, nowMs)
