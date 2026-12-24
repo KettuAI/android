@@ -4207,12 +4207,14 @@ class HostModel(
         requestId: String,
         action: BotDeliveryAction,
         inspected: WorktreeInspection? = null,
-    ): Result<BotRequest> = runCatching {
-        val updated = client.botDeliveryAction(requestId, action, inspected)
-        hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
-        publishCache()
-        persistLists()
-        updated
+    ): Result<BotRequest> = answers.givenHere(requestId) {
+        runCatching {
+            val updated = client.botDeliveryAction(requestId, action, inspected)
+            hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
+            publishCache()
+            persistLists()
+            updated
+        }
     }
 
     /**
@@ -4419,12 +4421,14 @@ class HostModel(
         replyId: String,
         sendToChannel: Boolean,
         text: String? = null,
-    ): Result<BotView> = runCatching {
-        val updated = client.answerBotChannelReply(botId, replyId, sendToChannel, text)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
-        publishCache()
-        persistLists()
-        updated
+    ): Result<BotView> = answers.givenHere(replyId) {
+        runCatching {
+            val updated = client.answerBotChannelReply(botId, replyId, sendToChannel, text)
+            hostCache.apply(HostEventMessage.BotChanged(updated))
+            publishCache()
+            persistLists()
+            updated
+        }
     }
 
     /** Answers an in-session Bot target access card (`sessions.answerBotTargetAccess`). */
@@ -4436,16 +4440,18 @@ class HostModel(
         projectPaths: List<String>? = null,
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
-    ): Result<Unit> = runCatching {
-        client.answerBotTargetAccess(
-            sessionId = sessionId,
-            entryId = entryId,
-            decision = decision,
-            projectMode = projectMode,
-            projectPaths = projectPaths,
-            level = level,
-            registerProject = registerProject,
-        )
+    ): Result<Unit> = answers.givenHere(entryId) {
+        runCatching {
+            client.answerBotTargetAccess(
+                sessionId = sessionId,
+                entryId = entryId,
+                decision = decision,
+                projectMode = projectMode,
+                projectPaths = projectPaths,
+                level = level,
+                registerProject = registerProject,
+            )
+        }
     }
 
     /** Creates a Bot webhook and returns its one-time signing secret (`bots.webhookCreate`). */

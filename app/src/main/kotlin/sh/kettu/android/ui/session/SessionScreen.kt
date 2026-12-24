@@ -131,6 +131,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.ThemeBackgroundLayer
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.AnswerPause
 import sh.kettu.android.ui.common.LocalThreadRefs
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.android.ui.bots.BotChangeTimelineCard
@@ -179,6 +180,7 @@ import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.common.routeLinkTap
 import sh.kettu.android.ui.common.routeSessionFileTap
 import sh.kettu.android.ui.common.shareImage
+import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.composer.ComposerTray
 import sh.kettu.android.ui.composer.SessionInfoSheet
@@ -399,6 +401,9 @@ fun SessionScreen(
 
     val pendingRequests = sessionState.pendingRequestsWith(hostState.botRequests)
     val activeRequestIndex = sessionState.activeRequestIndex.coerceIn(0, (pendingRequests.size - 1).coerceAtLeast(0))
+    val cardsPause = remember(sessionRef) { AnswerPause() }
+    cardsPause.watch(answerableCards(pendingRequests, host.answers, sessionRef.sessionId))
+    val cardsPauseView = cardsPause.view()
 
     // Track brief "Back online" transition in the top bar subtitle after reconnecting.
     var prevLinkVisual by remember(sessionRef) { mutableStateOf(hostState.linkVisual) }
@@ -1386,7 +1391,12 @@ fun SessionScreen(
                     ) { item ->
                         val isWaitingHighlighted = highlightedWaitingEntryId != null &&
                             timelineItemMatchesEntryId(item, highlightedWaitingEntryId!!)
-                        WaitingCardHighlightFrame(highlighted = isWaitingHighlighted) {
+                        WaitingCardHighlightFrame(
+                            highlighted = isWaitingHighlighted,
+                            pauseView = cardsPauseView.takeIf {
+                                pendingRequests.any { timelineItemMatchesEntryId(item, it.id) }
+                            },
+                        ) {
                         when (item) {
                             is SessionTimelineItem.WorkGroup -> {
                                 WorkGroupRow(

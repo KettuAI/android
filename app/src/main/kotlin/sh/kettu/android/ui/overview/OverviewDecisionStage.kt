@@ -68,12 +68,16 @@ import sh.kettu.android.ui.bots.BotWorkApprovalRoute
 import sh.kettu.android.ui.bots.findBotWorkRequest
 import sh.kettu.android.ui.bots.resolveBotWorkApprovalRoute
 import sh.kettu.android.ui.bots.resolveBotWorkMainAnswerSession
+import sh.kettu.android.ui.common.AnnounceItemByItself
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.common.LocalAnswerPause
+import sh.kettu.android.ui.common.dropsPausedTaps
+import sh.kettu.android.ui.common.entersByItself
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.requests.RequestInteractiveContent
@@ -364,6 +368,7 @@ internal fun OverviewDecisionStage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .dropsPausedTaps()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -585,6 +590,7 @@ internal fun OverviewDecisionStage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(colors.card)
+                                .dropsPausedTaps()
                                 .navigationBarsPadding(),
                         ) {
                             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -658,7 +664,7 @@ internal fun OverviewDecisionStage(
                     busy = true
                     inlineError = null
                     scope.launch {
-                        val res = app.agentInbox.later(item.host, item.item.id)
+                        val res = item.host.answers.givenHere(item.key) { app.agentInbox.later(item.host, item.item.id) }
                         busy = false
                         res.onSuccess {
                             onShowToast(KettuStrings.t("Moved to the end of the list"), null, null)
@@ -674,10 +680,11 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItemId = item.item.id
+                    val targetKey = item.key
                     val targetActive = itemActive
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
-                        perform = { app.agentInbox.archive(targetHost, targetItemId) },
+                        perform = { targetHost.answers.givenHere(targetKey) { app.agentInbox.archive(targetHost, targetItemId) } },
                         reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
                         successMessage = KettuStrings.t("Archived"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
@@ -694,10 +701,15 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItemId = item.item.id
+                    val targetKey = item.key
                     val targetActive = itemActive
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
-                        perform = { app.agentInbox.answer(targetHost, targetItemId, AgentInboxAnswer.Decline) },
+                        perform = {
+                            targetHost.answers.givenHere(targetKey) {
+                                app.agentInbox.answer(targetHost, targetItemId, AgentInboxAnswer.Decline)
+                            }
+                        },
                         reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
                         successMessage = KettuStrings.t("Declined"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
@@ -724,6 +736,7 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItem = item.item
+                    val targetKey = item.key
                     val targetActive = itemActive
                     val feedback = resolveAgentInboxSentFeedback(targetItem, answer)
                     val toastText = when (feedback) {
@@ -735,10 +748,12 @@ internal fun OverviewDecisionStage(
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
                         perform = {
-                            if (answer is AgentInboxAnswer.Archive) {
-                                app.agentInbox.archive(targetHost, targetItem.id)
-                            } else {
-                                app.agentInbox.answer(targetHost, targetItem.id, answer)
+                            targetHost.answers.givenHere(targetKey) {
+                                if (answer is AgentInboxAnswer.Archive) {
+                                    app.agentInbox.archive(targetHost, targetItem.id)
+                                } else {
+                                    app.agentInbox.answer(targetHost, targetItem.id, answer)
+                                }
                             }
                         },
                         reopen = { app.agentInbox.reopen(targetHost, targetItem.id) },
@@ -899,7 +914,11 @@ private fun StageItemHeader(
         InboxKindTone.Normal -> colors.ink2 to colors.subtle
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LocalAnswerPause.current?.let { AnnounceItemByItself(it, row.title) }
+    Column(
+        modifier = Modifier.entersByItself(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1212,8 +1231,10 @@ private fun BlockingStageBody(
                                             onBusyChange(true)
                                             onError(null)
                                             scope.launch {
-                                                runCatching {
-                                                    item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                item.host.answers.givenHere(entry.id) {
+                                                    runCatching {
+                                                        item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                    }
                                                 }.onSuccess {
                                                     item.host.scheduleRefresh()
                                                     onResolved(KettuStrings.t("Approved"), false, null)
@@ -1242,8 +1263,10 @@ private fun BlockingStageBody(
                                         onBusyChange(true)
                                         onError(null)
                                         scope.launch {
-                                            runCatching {
-                                                item.host.client.retryStep(kind.task.id, need.stepId, note = null)
+                                            item.host.answers.givenHere(entry.id) {
+                                                runCatching {
+                                                    item.host.client.retryStep(kind.task.id, need.stepId, note = null)
+                                                }
                                             }.onSuccess {
                                                 item.host.scheduleRefresh()
                                                 onResolved(KettuStrings.t("Retry step"), false, null)
@@ -1668,6 +1691,7 @@ private fun PermissionStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1752,6 +1776,7 @@ private fun PlanApprovalStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1815,6 +1840,7 @@ private fun BotWorktreeDeliveryStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1898,6 +1924,7 @@ private fun AgentInboxStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)

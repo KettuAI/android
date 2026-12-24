@@ -813,8 +813,8 @@ fun KettuButton(
         if (compact) 8.dp else 12.dp
     }
     val shape = RoundedCornerShape(buttonRadius)
-    val interactive = enabled && !loading
-    val effectiveAlpha = if (enabled) 1f else 0.45f
+    val interactive = enabled && !loading && !answersPaused()
+    val effectiveAlpha = if (enabled) answerPauseAlpha() else 0.45f
     val allowMultiLine = maxLines > 1
 
     Surface(

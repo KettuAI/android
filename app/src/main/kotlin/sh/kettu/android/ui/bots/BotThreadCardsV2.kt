@@ -1089,13 +1089,15 @@ fun BotSshAccessCard(
         busy = true
         error = null
         scope.launch {
-            runCatching {
-                host.client.answerBotSshAccess(
-                    sessionId = sessionId,
-                    entryId = entry.id,
-                    decision = decision,
-                    level = if (decision != BotSshAccessDecision.DECLINE) selectedLevel else null,
-                )
+            host.answers.givenHere(entry.id) {
+                runCatching {
+                    host.client.answerBotSshAccess(
+                        sessionId = sessionId,
+                        entryId = entry.id,
+                        decision = decision,
+                        level = if (decision != BotSshAccessDecision.DECLINE) selectedLevel else null,
+                    )
+                }
             }.onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }.onFailure { err ->
