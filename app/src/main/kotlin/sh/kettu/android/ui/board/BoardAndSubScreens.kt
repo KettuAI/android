@@ -1621,7 +1621,7 @@ fun ModelRequestsPanelScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (rawPayload?.folded == true) {
                                 KettuButton(
-                                    text = KettuStrings.t("Full"),
+                                    text = KettuStrings.t("Full (content)"),
                                     style = KettuButtonStyle.Subtle,
                                     compact = true,
                                     onClick = { openRawDialog(req, full = true) },

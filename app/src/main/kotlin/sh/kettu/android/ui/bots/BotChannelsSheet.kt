@@ -811,6 +811,6 @@ private fun localizedReplyMode(mode: String): String = when (mode) {
     BotChannelReplyModes.AUTO -> KettuStrings.t("Auto")
     BotChannelReplyModes.KETTU_ONLY -> KettuStrings.t("Kettu only")
     BotChannelReplyModes.SUMMARY -> KettuStrings.t("Summary")
-    BotChannelReplyModes.FULL -> KettuStrings.t("Full")
+    BotChannelReplyModes.FULL -> KettuStrings.t("Full (content)")
     else -> mode
 }

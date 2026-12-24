@@ -1,6 +1,10 @@
 // Generates KettuStrings.kt from iOS Localizable.xcstrings and Android's L10n overlay JSON files.
 // Supports instant in-app switching between English and Simplified Chinese without restarting.
-// Usage: node tools/l10n/generate.mjs [ios-repo-path]
+// The iOS texts are those of the commit in tools/l10n/ios-commit, so the result is the same everywhere;
+// to take newer ones, put a newer commit there and run this again.
+// Usage: node tools/l10n/generate.mjs [ios-repo-path] [--check]
+//   --check writes nothing, and fails when KettuStrings.kt is not what the sources give.
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,11 +24,26 @@ function resolveIosRoot(explicitArg) {
   throw new Error(`iOS repository not found. Pass it explicitly: node tools/l10n/generate.mjs <ios-repo-path>`)
 }
 
-const iosRoot = resolveIosRoot(process.argv[2])
+const args = process.argv.slice(2)
+const check = args.includes('--check')
+const iosRoot = resolveIosRoot(args.find((arg) => !arg.startsWith('--')))
+const iosCommit = readFileSync(join(here, 'ios-commit'), 'utf8').trim()
+
+/** Reads a file of the iOS repository as of [iosCommit], whatever is checked out there. */
+function readIos(path) {
+  try {
+    return execFileSync('git', ['-C', iosRoot, 'show', `${iosCommit}:${path}`], {
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+    })
+  } catch {
+    throw new Error(`${iosRoot} has no ${path} at ${iosCommit}. Fetch that commit of the iOS repository first.`)
+  }
+}
 
 const sources = [
-  join(iosRoot, 'Kettu/Resources/Localizable.xcstrings'),
-  join(iosRoot, 'Packages/KettuKit/Sources/KettuKit/Resources/Localizable.xcstrings'),
+  'Kettu/Resources/Localizable.xcstrings',
+  'Packages/KettuKit/Sources/KettuKit/Resources/Localizable.xcstrings',
 ]
 const androidOverlayPath = join(here, 'android-zh-Hans.json')
 const androidOverridesPath = join(here, 'android-overrides.json')
@@ -35,7 +54,7 @@ const zhMap = new Map()
 const enOverridesMap = new Map()
 
 for (const file of sources) {
-  const data = JSON.parse(readFileSync(file, 'utf8'))
+  const data = JSON.parse(readIos(file))
   for (const [key, entry] of Object.entries(data.strings ?? {})) {
     const zhLoc = entry.localizations?.['zh-Hans']
     const zhVal = zhLoc?.stringUnit?.value ?? zhLoc?.variations?.plural?.other?.stringUnit?.value
@@ -275,7 +294,27 @@ for (let c = 0; c < chunks; c++) {
 out += `}\n`
 
 const target = join(root, 'app/src/main/kotlin/sh/kettu/android/app/KettuStrings.kt')
-writeFileSync(target, out)
-console.log(
-  `Generated ${pairs.length} zh-Hans entries and ${enOverridePairs.length} enOverrides in ${target}`
-)
+if (check) {
+  // Compared without the order, which depends on the language data of the Node version. The chunk an
+  // entry falls into follows from the order, so only the entries and what is around them count.
+  const lines = (text) => text.split('\n').sort()
+  const wanted = lines(out)
+  const found = lines(readFileSync(target, 'utf8'))
+  const wantedLines = new Set(wanted)
+  const foundLines = new Set(found)
+  const missing = wanted.filter((line) => !foundLines.has(line))
+  const extra = found.filter((line) => !wantedLines.has(line))
+  if (wanted.join('\n') !== found.join('\n')) {
+    const shown = [...missing.map((line) => `  + ${line.trim()}`), ...extra.map((line) => `  - ${line.trim()}`)]
+    throw new Error(
+      `KettuStrings.kt is not what tools/l10n/generate.mjs gives. Put texts into tools/l10n/android-*.json and run it:\n` +
+        shown.slice(0, 40).join('\n')
+    )
+  }
+  console.log(`KettuStrings.kt matches: ${pairs.length} zh-Hans entries and ${enOverridePairs.length} enOverrides`)
+} else {
+  writeFileSync(target, out)
+  console.log(
+    `Generated ${pairs.length} zh-Hans entries and ${enOverridePairs.length} enOverrides in ${target}`
+  )
+}
