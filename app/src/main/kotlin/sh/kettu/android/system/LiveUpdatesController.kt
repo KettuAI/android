@@ -23,6 +23,8 @@ import sh.kettu.android.app.MainActivity
 import sh.kettu.android.theme.DarkKettuColors
 import sh.kettu.android.theme.KettuColors
 import sh.kettu.android.theme.LightKettuColors
+import sh.kettu.android.ui.requests.saysRequestWhole
+import sh.kettu.android.ui.requests.visibleRequestLine
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
 
@@ -713,10 +715,24 @@ internal fun showsLiveClock(state: LiveUpdateState): Boolean =
 
 /**
  * Selects ProgressStyle for 1 active session and BigTextStyle for 2+ concurrent active sessions, or
- * for one that only waits on background tasks, where a moving bar would read as work.
+ * for one that only waits on background tasks, where a moving bar would read as work. A card with
+ * Allow once is BigTextStyle too: ProgressStyle cuts its text after two lines.
  */
 internal fun resolveLiveActiveNotificationStyle(state: LiveUpdateState): LiveActiveNotificationStyle =
-    if (state.isMultiAgent || state.phase == LiveUpdatePhase.BACKGROUND) LiveActiveNotificationStyle.BIG_TEXT else LiveActiveNotificationStyle.PROGRESS
+    if (state.isMultiAgent || state.phase == LiveUpdatePhase.BACKGROUND || offersLiveAllowOnce(state)) {
+        LiveActiveNotificationStyle.BIG_TEXT
+    } else {
+        LiveActiveNotificationStyle.PROGRESS
+    }
+
+private fun offersLiveAllowOnce(state: LiveUpdateState): Boolean =
+    (resolveLiveNotificationActions(state) as? LiveNotificationActionsSpec.Approval)?.allowOnceEnabled == true
+
+/** Whether the opened card has the whole text of the request its Allow once would answer. */
+private fun showsLeadRequestWhole(state: LiveUpdateState): Boolean {
+    val summary = state.leadApprovalSummary?.trim() ?: return false
+    return saysRequestWhole(summary) && summary in buildLiveUpdateContent(state, nowMs = 0L).expandedBody
+}
 
 /** Returns true when the notification icon should fall back to Kettu's brand mark. */
 internal fun shouldUseBrandIconFallback(state: LiveUpdateState): Boolean =
@@ -750,8 +766,19 @@ internal fun resolveLiveNotificationActions(state: LiveUpdateState): LiveNotific
                 sessionId = state.leadSessionId,
                 requestId = state.leadAllowOnce.requestId,
                 optionId = state.leadAllowOnce.optionId,
-                allowOnceEnabled = !state.requireBiometricForAllow,
-                openActionEnabled = state.requireBiometricForAllow,
+                allowOnceEnabled = !state.requireBiometricForAllow && showsLeadRequestWhole(state),
+                openActionEnabled = state.requireBiometricForAllow || !showsLeadRequestWhole(state),
+                openOverviewEnabled = state.waitingRequestCount > 1,
+            )
+        // Allow once was withheld, or this is a question: the session has the rest.
+        state.leadDenyRequestId != null &&
+            !state.leadHostId.isNullOrBlank() &&
+            !state.leadSessionId.isNullOrBlank() -> LiveNotificationActionsSpec.Approval(
+                hostId = state.leadHostId,
+                sessionId = state.leadSessionId,
+                requestId = "",
+                allowOnceEnabled = false,
+                openActionEnabled = true,
                 openOverviewEnabled = state.waitingRequestCount > 1,
             )
         state.waitingRequestCount > 1 || state.isMultiAgent -> LiveNotificationActionsSpec.OpenOverview
@@ -919,22 +946,18 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
 
     return when (state.phase) {
         LiveUpdatePhase.WAITING -> {
-            val detail = state.leadApprovalSummary?.takeIf { it.isNotBlank() }
-                ?: state.leadDescription?.takeIf { it.isNotBlank() }
+            val request = state.leadApprovalSummary?.takeIf { it.isNotBlank() }?.let(::visibleRequestLine)
+            val detail = state.leadDescription?.takeIf { it.isNotBlank() }
                 ?: state.leadPlan?.current?.text?.takeIf { it.isNotBlank() }
                 ?: state.leadUserPrompt?.takeIf { it.isNotBlank() }
                 ?: KettuStrings.t("Waiting for approval")
-            val cleanDetail = LiveUpdateMarkdown.cleanSingleLine(detail, 140)
+            val cleanDetail = request ?: LiveUpdateMarkdown.cleanSingleLine(detail, 140)
+            // The title gives way so that the request is not the part that gets cut.
+            val shortTitle = LiveUpdateMarkdown.cleanSingleLine(sessionTitle, 56)
             if (state.isMultiAgent) {
                 val title = buildMultiSessionTitle(state)
-                val leadApprovalLine = state.leadApprovalSummary?.takeIf { it.isNotBlank() }?.let { summary ->
-                    LiveUpdateMarkdown.cleanSingleLine(
-                        "$sessionTitle · ${LiveUpdateMarkdown.cleanSingleLine(summary, 100)}",
-                        140,
-                    )
-                }
-                val fallbackBody = LiveUpdateMarkdown.cleanSingleLine("$sessionTitle · $cleanDetail", 140)
-                val body = leadApprovalLine ?: buildMultiSessionCollapsedBody(state, fallbackBody)
+                val fallbackBody = "$shortTitle · $cleanDetail"
+                val body = if (request != null) fallbackBody else buildMultiSessionCollapsedBody(state, fallbackBody)
                 val expandedBody = buildMultiSessionExpandedBody(state, fallbackBody)
                 LiveUpdateRenderedContent(
                     title = title,
@@ -952,7 +975,7 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
                     sessionTitle
                 }
                 val body = if (state.waitingRequestCount > 1) {
-                    LiveUpdateMarkdown.cleanSingleLine("$sessionTitle · $cleanDetail", 140)
+                    "$shortTitle · $cleanDetail"
                 } else {
                     cleanDetail
                 }
@@ -1237,9 +1260,7 @@ private fun formatExpandedActiveItemLine(
     )
     if (item.isWaiting) {
         val leadSummary = if (item.key == state.leadKey) {
-            state.leadApprovalSummary?.takeIf { it.isNotBlank() }?.let {
-                LiveUpdateMarkdown.cleanSingleLine(it, 48)
-            }
+            state.leadApprovalSummary?.takeIf { it.isNotBlank() }?.let(::visibleRequestLine)
         } else {
             null
         }

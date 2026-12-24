@@ -39,6 +39,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -87,6 +88,10 @@ import sh.kettu.android.ui.bots.findBotWorkRequest
 import sh.kettu.android.ui.bots.isBotWorkHostRestricted
 import sh.kettu.android.ui.bots.resolveBotWorkApprovalRoute
 import sh.kettu.android.ui.bots.resolveBotWorkMainAnswerSession
+import sh.kettu.android.ui.common.AnnounceItemByItself
+import sh.kettu.android.ui.common.AnswerPause
+import sh.kettu.android.ui.common.AnswerPauseScope
+import sh.kettu.android.ui.common.AnswerableItem
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
@@ -96,8 +101,11 @@ import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
+import sh.kettu.android.ui.common.dropsPausedTaps
+import sh.kettu.android.ui.common.entersByItself
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.kit.client.retryStep
 import sh.kettu.kit.client.reviewRound
@@ -205,6 +213,14 @@ internal fun rememberGlobalWaitingEntries(app: AppModel): Pair<List<WaitingReque
     }
     return entries to hostStates
 }
+
+/** The entry as a page that can answer it sees it. */
+internal fun WaitingRequestEntry.answerable(id: String = this.id): AnswerableItem = AnswerableItem(
+    id = id,
+    group = needItem.id,
+    loading = isPlaceholder,
+    answeredHere = ::answeredHere,
+)
 
 /** Orders sheet entries according to an optional Inbox order, dropping any entries no longer waiting. */
 internal fun orderSheetEntries(
@@ -473,6 +489,16 @@ internal fun RequestSheetHost(
             }
         }
 
+        // When the list changes the pager finds the shown entry again only once it is laid out.
+        val pause = remember { AnswerPause() }
+        var pagedIds by remember { mutableStateOf(entryIds) }
+        val shownEntry = entries.firstOrNull { it.id == shownId }.takeIf { pagedIds != entryIds }
+            ?: entries[pagerState.currentPage.coerceIn(0, entries.lastIndex)]
+        SideEffect { pagedIds = entryIds }
+        pause.show(shownEntry.answerable(), waiting = entryIds)
+        val pauseView = pause.view()
+        AnnounceItemByItself(pauseView, waitingEntrySummaryLine(shownEntry, requestSnapshot))
+
         ModalBottomSheet(
             onDismissRequest = { app.requests.closeSheet() },
             sheetState = sheetState,
@@ -523,25 +549,27 @@ internal fun RequestSheetHost(
                     modifier = Modifier.fillMaxWidth(),
                 ) { page ->
                     val entry = entries.getOrNull(page) ?: return@HorizontalPager
-                    RequestSheetPage(
-                        app = app,
-                        entry = entry,
-                        hostStates = hostStates,
-                        activeHostFilter = appState.hostFilter,
-                        snapshot = requestSnapshot,
-                        onOpen = {
-                            app.requests.closeSheet()
-                            onNavigate(entry.needItem.openRoute(hostStates))
-                        },
-                        onOpenRoutine = { routineId ->
-                            app.requests.closeSheet()
-                            onNavigate(AppRoute.RoutineDetail(entry.host.id, routineId))
-                        },
-                        onAnswered = {
-                            entry.sessionId?.let { app.requests.invalidateSession(entry.host.id, it) }
-                            entry.host.scheduleRefresh()
-                        },
-                    )
+                    AnswerPauseScope(pauseView) {
+                        RequestSheetPage(
+                            app = app,
+                            entry = entry,
+                            hostStates = hostStates,
+                            activeHostFilter = appState.hostFilter,
+                            snapshot = requestSnapshot,
+                            onOpen = {
+                                app.requests.closeSheet()
+                                onNavigate(entry.needItem.openRoute(hostStates))
+                            },
+                            onOpenRoutine = { routineId ->
+                                app.requests.closeSheet()
+                                onNavigate(AppRoute.RoutineDetail(entry.host.id, routineId))
+                            },
+                            onAnswered = {
+                                entry.sessionId?.let { app.requests.invalidateSession(entry.host.id, it) }
+                                entry.host.scheduleRefresh()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -614,6 +642,7 @@ private fun RequestSheetPage(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .entersByItself()
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -839,6 +868,7 @@ private fun RequestSheetPage(
             border = BorderStroke(0.5.dp, colors.line),
             modifier = Modifier
                 .fillMaxWidth()
+                .dropsPausedTaps()
                 .alpha(if (connected) 1f else 0.6f),
         ) {
             Column(
@@ -998,13 +1028,15 @@ private fun RequestSheetPage(
                                             busy = true
                                             taskError = null
                                             scope.launch {
-                                                runCatching {
-                                                    item.host.client.reviewRound(
-                                                        taskId = kind.task.id,
-                                                        roundId = need.roundId,
-                                                        approve = true,
-                                                        note = null,
-                                                    )
+                                                item.host.answers.givenHere(entry.id) {
+                                                    runCatching {
+                                                        item.host.client.reviewRound(
+                                                            taskId = kind.task.id,
+                                                            roundId = need.roundId,
+                                                            approve = true,
+                                                            note = null,
+                                                        )
+                                                    }
                                                 }.onSuccess {
                                                     item.host.scheduleRefresh()
                                                     onAnswered()
@@ -1037,12 +1069,14 @@ private fun RequestSheetPage(
                                             busy = true
                                             taskError = null
                                             scope.launch {
-                                                runCatching {
-                                                    item.host.client.retryStep(
-                                                        taskId = kind.task.id,
-                                                        stepId = need.stepId,
-                                                        note = null,
-                                                    )
+                                                item.host.answers.givenHere(entry.id) {
+                                                    runCatching {
+                                                        item.host.client.retryStep(
+                                                            taskId = kind.task.id,
+                                                            stepId = need.stepId,
+                                                            note = null,
+                                                        )
+                                                    }
                                                 }.onSuccess {
                                                     item.host.scheduleRefresh()
                                                     onAnswered()

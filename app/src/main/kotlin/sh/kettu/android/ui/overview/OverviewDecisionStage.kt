@@ -68,15 +68,20 @@ import sh.kettu.android.ui.bots.BotWorkApprovalRoute
 import sh.kettu.android.ui.bots.findBotWorkRequest
 import sh.kettu.android.ui.bots.resolveBotWorkApprovalRoute
 import sh.kettu.android.ui.bots.resolveBotWorkMainAnswerSession
+import sh.kettu.android.ui.common.AnnounceItemByItself
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.common.LocalAnswerPause
+import sh.kettu.android.ui.common.dropsPausedTaps
+import sh.kettu.android.ui.common.entersByItself
 import sh.kettu.android.ui.common.topSafeInsetPadding
 import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.requests.RequestInteractiveContent
+import sh.kettu.android.ui.requests.PermissionRequestDetails
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.formatCompactRelativeMs
 import sh.kettu.android.ui.requests.permissionKindLabelKey
@@ -107,6 +112,8 @@ import sh.kettu.kit.model.resolveAgentInboxSentFeedback
 import sh.kettu.kit.model.resolvePermissionRisk
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import sh.kettu.android.ui.requests.AllowStep
+import sh.kettu.android.ui.requests.allowStep
 
 /**
  * Single-layer Decision Desk detail stage covering all review item types:
@@ -364,6 +371,7 @@ internal fun OverviewDecisionStage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .dropsPausedTaps()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -455,6 +463,7 @@ internal fun OverviewDecisionStage(
                 when (req) {
                     is ThreadRequest.Permission -> PermissionStickyDock(
                         request = req,
+                        onOpenSession = openSourceLabelAndAction.second,
                         connected = connected,
                         busy = busy,
                         note = draftNote,
@@ -585,6 +594,7 @@ internal fun OverviewDecisionStage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(colors.card)
+                                .dropsPausedTaps()
                                 .navigationBarsPadding(),
                         ) {
                             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -658,7 +668,7 @@ internal fun OverviewDecisionStage(
                     busy = true
                     inlineError = null
                     scope.launch {
-                        val res = app.agentInbox.later(item.host, item.item.id)
+                        val res = item.host.answers.givenHere(item.key) { app.agentInbox.later(item.host, item.item.id) }
                         busy = false
                         res.onSuccess {
                             onShowToast(KettuStrings.t("Moved to the end of the list"), null, null)
@@ -674,10 +684,11 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItemId = item.item.id
+                    val targetKey = item.key
                     val targetActive = itemActive
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
-                        perform = { app.agentInbox.archive(targetHost, targetItemId) },
+                        perform = { targetHost.answers.givenHere(targetKey) { app.agentInbox.archive(targetHost, targetItemId) } },
                         reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
                         successMessage = KettuStrings.t("Archived"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
@@ -694,10 +705,15 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItemId = item.item.id
+                    val targetKey = item.key
                     val targetActive = itemActive
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
-                        perform = { app.agentInbox.answer(targetHost, targetItemId, AgentInboxAnswer.Decline) },
+                        perform = {
+                            targetHost.answers.givenHere(targetKey) {
+                                app.agentInbox.answer(targetHost, targetItemId, AgentInboxAnswer.Decline)
+                            }
+                        },
                         reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
                         successMessage = KettuStrings.t("Declined"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
@@ -724,6 +740,7 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItem = item.item
+                    val targetKey = item.key
                     val targetActive = itemActive
                     val feedback = resolveAgentInboxSentFeedback(targetItem, answer)
                     val toastText = when (feedback) {
@@ -735,10 +752,12 @@ internal fun OverviewDecisionStage(
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
                         perform = {
-                            if (answer is AgentInboxAnswer.Archive) {
-                                app.agentInbox.archive(targetHost, targetItem.id)
-                            } else {
-                                app.agentInbox.answer(targetHost, targetItem.id, answer)
+                            targetHost.answers.givenHere(targetKey) {
+                                if (answer is AgentInboxAnswer.Archive) {
+                                    app.agentInbox.archive(targetHost, targetItem.id)
+                                } else {
+                                    app.agentInbox.answer(targetHost, targetItem.id, answer)
+                                }
                             }
                         },
                         reopen = { app.agentInbox.reopen(targetHost, targetItem.id) },
@@ -899,7 +918,11 @@ private fun StageItemHeader(
         InboxKindTone.Normal -> colors.ink2 to colors.subtle
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LocalAnswerPause.current?.let { AnnounceItemByItself(it, row.title) }
+    Column(
+        modifier = Modifier.entersByItself(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -986,7 +1009,7 @@ private fun BlockingStageBody(
             val risk = remember(req.permission, req.tool.toolKind) {
                 resolvePermissionRisk(req.permission, req.tool.toolKind)
             }
-            val presentation = remember(req.tool) { buildPermissionRequestPresentation(req.tool) }
+            val presentation = remember(req) { buildPermissionRequestPresentation(req) }
             val lastAgentText = entry.sessionId?.let { sid ->
                 item.host.cachedLastAgentMessage(sid) ?: requestSnapshot.lastAgentTextFor(item.host.id, sid)
             }
@@ -1020,30 +1043,9 @@ private fun BlockingStageBody(
                 }
             }
 
-            // Command / target preview block
-            val rawDetail = req.tool.rawInput?.trim()?.takeIf { it.isNotEmpty() }
-                ?: presentation.targetText?.trim()?.takeIf { it.isNotEmpty() }
-            if (rawDetail != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.codeBlock)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                ) {
-                    Text(
-                        text = rawDetail.take(1200),
-                        style = KettuType.code.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-                        color = colors.ink,
-                    )
-                }
-            }
+            PermissionRequestDetails(presentation = presentation, maxLines = 12)
 
             val facts = buildList {
-                if (presentation.headline.isNotBlank()) {
-                    add(AgentInboxFact(label = KettuStrings.t("Target"), value = presentation.headline))
-                }
                 needItem.folder?.takeIf { it.isNotBlank() }?.let { dir ->
                     add(AgentInboxFact(label = KettuStrings.t("Directory"), value = dir, mono = true))
                 }
@@ -1212,8 +1214,10 @@ private fun BlockingStageBody(
                                             onBusyChange(true)
                                             onError(null)
                                             scope.launch {
-                                                runCatching {
-                                                    item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                item.host.answers.givenHere(entry.id) {
+                                                    runCatching {
+                                                        item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                    }
                                                 }.onSuccess {
                                                     item.host.scheduleRefresh()
                                                     onResolved(KettuStrings.t("Approved"), false, null)
@@ -1242,8 +1246,10 @@ private fun BlockingStageBody(
                                         onBusyChange(true)
                                         onError(null)
                                         scope.launch {
-                                            runCatching {
-                                                item.host.client.retryStep(kind.task.id, need.stepId, note = null)
+                                            item.host.answers.givenHere(entry.id) {
+                                                runCatching {
+                                                    item.host.client.retryStep(kind.task.id, need.stepId, note = null)
+                                                }
                                             }.onSuccess {
                                                 item.host.scheduleRefresh()
                                                 onResolved(KettuStrings.t("Retry step"), false, null)
@@ -1651,6 +1657,7 @@ private fun StageNoteInput(
 @Composable
 private fun PermissionStickyDock(
     request: ThreadRequest.Permission,
+    onOpenSession: () -> Unit,
     connected: Boolean,
     busy: Boolean,
     note: String,
@@ -1661,13 +1668,17 @@ private fun PermissionStickyDock(
     val colors = Palette.colors
     val options = request.permission.options
     val allowOnceOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE } ?: options.firstOrNull { it.kind.allows }
-    val allowAlwaysOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS }
+    val opens = remember(request) {
+        allowStep(buildPermissionRequestPresentation(request), inOwnSession = false) == AllowStep.OPEN
+    }
+    val allowAlwaysOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS }.takeIf { !opens }
     val denyOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE } ?: options.firstOrNull { !it.kind.allows }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1722,11 +1733,15 @@ private fun PermissionStickyDock(
                 }
                 Spacer(Modifier.weight(1f))
                 KettuButton(
-                    text = KettuStrings.t("Allow once"),
+                    text = KettuStrings.t(if (opens) "Open session" else "Allow once"),
                     style = KettuButtonStyle.Primary,
                     compact = true,
-                    enabled = connected && !busy,
+                    enabled = opens || (connected && !busy),
                     onClick = {
+                        if (opens) {
+                            onOpenSession()
+                            return@KettuButton
+                        }
                         val decision = allowOnceOpt?.kind?.rawValue ?: "allow_once"
                         val payload = if (allowOnceOpt != null) mapOf<String, Any?>("optionId" to allowOnceOpt.id) else emptyMap()
                         onAnswerPermission(decision, payload, KettuStrings.t("Allow once"), false)
@@ -1752,6 +1767,7 @@ private fun PlanApprovalStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1815,6 +1831,7 @@ private fun BotWorktreeDeliveryStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1898,6 +1915,7 @@ private fun AgentInboxStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)

@@ -352,6 +352,11 @@ class LiveUpdatesControllerTest {
             )
         }
 
+        // A longer request is not cut in the list, where Allow once stands beside it.
+        val longer = oneWaitTwoRun.copy(leadApprovalSummary = "Wants to run " + "x".repeat(60))
+        assertTrue(longer.leadApprovalSummary!! in buildLiveUpdateContent(longer, nowMs = 5_000L).expandedBody)
+        assertTrue((resolveLiveNotificationActions(longer) as LiveNotificationActionsSpec.Approval).allowOnceEnabled)
+
         // 2 waiting requests + 1 running -> chip escalates to "2待批" / "2 wait" and includes View all requests.
         val twoWaitOneRun = reducer.reduce(
             sessions = listOf(waitingSession.copy(permissionCount = 2), runningA),

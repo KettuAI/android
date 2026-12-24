@@ -29,6 +29,9 @@ import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.work
 import sh.kettu.kit.push.HostAttention
 import java.util.concurrent.ConcurrentHashMap
+import sh.kettu.android.ui.requests.saysRequestWhole
+import sh.kettu.android.ui.requests.visibleRequestLine
+import sh.kettu.android.ui.requests.visibleRequestText
 
 /**
  * Android 原生通知与 Live Updates 管理器（对应 iOS Notifications + Live Activity）。
@@ -272,7 +275,8 @@ class KettuNotificationManager(
     }
 
     /**
-     * A request that waits for the user.
+     * A request that waits for the user. Its text and buttons are the computer's own; [kept] is what
+     * the widgets and the live notification go by.
      * - For permission approvals, buttons follow Android system order: **Deny** first, then
      *   **Allow once** (requiring unlock). Destructive or biometric-gated approvals withhold Allow
      *   once and offer **Deny** + **Open**.
@@ -294,6 +298,7 @@ class KettuNotificationManager(
         agentName: String? = null,
         questionSpec: QuestionNotificationSpec? = null,
         soundScenario: KettuNotificationSoundScenario = KettuNotificationSoundScenario.APPROVAL,
+        kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
     ) {
         val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
         if (resolvedDenyId != null) {
@@ -302,8 +307,8 @@ class KettuNotificationManager(
                     hostId = hostId,
                     sessionId = sessionId,
                     requestId = resolvedDenyId,
-                    allowOptionId = if (isDestructive) null else allowOnce?.optionId,
-                    summary = summary.trim(),
+                    allowOptionId = if (isDestructive) null else kept.allowOnce?.optionId,
+                    summary = kept.summary.orEmpty().trim(),
                     isDestructive = isDestructive,
                     requireBiometricForAllow = requireBiometricForAllow,
                 ),
@@ -317,7 +322,7 @@ class KettuNotificationManager(
         val showsDetails = details && showLockScreenDetails
         val waiting = KettuStrings.t("Waiting for your answer")
         val title = if (showsDetails) sessionTitle.ifBlank { hostName } else hostName
-        val body = if (showsDetails) summary else waiting
+        val body = if (showsDetails) visibleRequestText(summary) else waiting
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
 
         val attentionChannelId = resolveChannelForScenario(
@@ -557,26 +562,34 @@ class KettuNotificationManager(
 
     /**
      * Withdraws a session's notification once the session leaves the state it was shown for: its
-     * requests answered, or its turn seen, elsewhere.
+     * requests answered, or its turn seen, elsewhere. Archiving the session withdraws any.
      */
     fun sessionChanged(hostId: String, summary: SessionSummary) {
-        val notice = shown[key(hostId, summary.id)] ?: return
-        val applies = when (notice.kind) {
-            HostAttention.Kind.PERMISSION -> summary.permissionCount > 0
-            HostAttention.Kind.TURN_ENDED, HostAttention.Kind.ROUTINE_ENDED -> summary.attention == SessionAttention.UNREAD
-            HostAttention.Kind.ERROR -> summary.attention == SessionAttention.ERROR
-        }
-        if (applies) {
-            notice.applied = true
-            val settle = notice.settle
-            if (settle != null && summary.work == SessionWork.Ended) {
-                notice.settle = null
-                // One the user put away does not come back.
-                if (isPosted(notificationId(hostId, summary.id))) settle()
+        val notice = shown[key(hostId, summary.id)]
+        when (noticeStep(notice?.kind, notice?.applied == true, summary)) {
+            NoticeStep.WITHDRAW -> cancelForSession(hostId, summary.id)
+            NoticeStep.WAIT -> Unit
+            NoticeStep.KEEP -> {
+                notice ?: return
+                notice.applied = true
+                val settle = notice.settle
+                if (settle != null && summary.work == SessionWork.Ended) {
+                    notice.settle = null
+                    // One the user put away does not come back.
+                    if (isPosted(notificationId(hostId, summary.id))) settle()
+                }
             }
-        } else if (notice.applied) {
-            cancelForSession(hostId, summary.id)
         }
+    }
+
+    /** Withdraws what is still shown for sessions archived while the app was not connected. */
+    fun sessionsArchived(hostId: String, sessionIds: Collection<String>) {
+        if (sessionIds.isEmpty()) return
+        val posted = runCatching {
+            NotificationManagerCompat.from(context).activeNotifications.mapTo(HashSet()) { it.id }
+        }.getOrDefault(emptySet())
+        if (posted.isEmpty()) return
+        sessionIds.filter { notificationId(hostId, it) in posted }.forEach { cancelForSession(hostId, it) }
     }
 
     private fun isPosted(id: Int): Boolean = runCatching {
@@ -682,7 +695,8 @@ class KettuNotificationManager(
         }
         val detailSummary = cached?.summary?.takeIf { it.isNotBlank() } ?: latestSummary?.takeIf { it.isNotBlank() }
         val body = if (showsDetails && detailSummary != null) {
-            listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, detailSummary).joinToString(" · ")
+            listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, visibleRequestLine(detailSummary))
+                .joinToString(" · ")
         } else {
             tapToAnswer
         }
@@ -690,6 +704,7 @@ class KettuNotificationManager(
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setWhen(waitingSince)
@@ -705,7 +720,9 @@ class KettuNotificationManager(
             }
 
         if (showsDetails && cached != null && latestHostId != null && latestSessionId != null) {
-            val allowOnce = cached.allowOptionId?.let { HostAttention.AllowOnce(cached.requestId, it) }
+            val allowOnce = cached.allowOptionId
+                ?.takeIf { saysRequestWhole(cached.summary) }
+                ?.let { HostAttention.AllowOnce(cached.requestId, it) }
             val effectiveBiometric = requireBiometricForAllow || cached.requireBiometricForAllow
             val permSpec = NotificationReplySupport.resolvePermissionActions(
                 allowOnce = allowOnce,
@@ -713,6 +730,7 @@ class KettuNotificationManager(
                 showsDetails = true,
                 isDestructive = cached.isDestructive,
                 requireBiometricForAllow = effectiveBiometric,
+                opensWithoutAllow = true,
             )
             for (kind in permSpec.orderedActions) {
                 when (kind) {
@@ -1037,5 +1055,27 @@ class NotificationActionReceiver : BroadcastReceiver() {
             answer = answer,
             onAccepted = onAccepted,
         )
+    }
+}
+
+internal enum class NoticeStep { KEEP, WITHDRAW, WAIT }
+
+/**
+ * What a change of its session means for a notification of [kind], null when this run of the app
+ * showed none. One whose session has not reached its state yet ([applied]) waits for it.
+ */
+internal fun noticeStep(kind: HostAttention.Kind?, applied: Boolean, summary: SessionSummary): NoticeStep {
+    // An archived session keeps its attention. One shown before the app was last started goes too.
+    if (summary.archivedAt != null) return NoticeStep.WITHDRAW
+    val applies = when (kind) {
+        null -> return NoticeStep.WAIT
+        HostAttention.Kind.PERMISSION -> summary.permissionCount > 0
+        HostAttention.Kind.TURN_ENDED, HostAttention.Kind.ROUTINE_ENDED -> summary.attention == SessionAttention.UNREAD
+        HostAttention.Kind.ERROR -> summary.attention == SessionAttention.ERROR
+    }
+    return when {
+        applies -> NoticeStep.KEEP
+        applied -> NoticeStep.WITHDRAW
+        else -> NoticeStep.WAIT
     }
 }
