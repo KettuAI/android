@@ -1365,6 +1365,7 @@ object KettuStrings {
         m["1 commit"] = "1 个提交"
         m["1 commit not pushed or merged"] = "1 个提交没推送也没合并"
         m["1 computer"] = "1 台电脑"
+        m["1 file"] = "1 个文件"
         m["1 file changed"] = "改动了 1 个文件"
         m["1 file changed since stays as it is"] = "之后改过的 1 个文件保持原样"
         m["1 file conflicts. Resolve it in the task's worktree, then retry."] = "1 个文件存在冲突。请先在任务的工作树中解决冲突，再重试。"

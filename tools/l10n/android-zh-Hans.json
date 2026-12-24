@@ -266,6 +266,7 @@
   "~%lld tokens": "约 %lld token",
   "1 Bot idle for 30+ days": "1 个 Bot 已闲置超过 30 天",
   "1 Choose": "1 选择",
+  "1 file": "1 个文件",
   "1 file conflicts. Resolve it in the task's worktree, then retry.": "1 个文件存在冲突。请先在任务的工作树中解决冲突，再重试。",
   "1 hour left": "剩余 1 小时",
   "1 needs you · %lld running": "1 个等你 · %lld 运行中",

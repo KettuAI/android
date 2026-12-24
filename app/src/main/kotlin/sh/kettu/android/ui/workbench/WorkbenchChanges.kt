@@ -48,6 +48,7 @@ internal fun rememberChangedFilesCount(host: HostModel, projectPath: String): In
 /** The line under the Changes tile; empty while the number is not known. */
 internal fun changesTileText(changedFiles: Int?): String = when {
     changedFiles == null -> ""
+    changedFiles == 1 -> KettuStrings.t("1 file")
     changedFiles > 0 -> KettuStrings.tf("%lld files", changedFiles)
     else -> KettuStrings.t("Clean (git)")
 }
