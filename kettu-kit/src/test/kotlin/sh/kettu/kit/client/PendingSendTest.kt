@@ -17,7 +17,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.str
+import sh.kettu.kit.model.ArtifactComment
+import sh.kettu.kit.model.ArtifactComments
 import sh.kettu.kit.model.Attachment
+import sh.kettu.kit.model.CommentAnchor
+import sh.kettu.kit.model.CommentThread
 import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.DraftStore
 import sh.kettu.kit.model.ModelJson
@@ -218,5 +222,21 @@ class PendingSendTest {
         val ran = host.ran.size
         once.queue(host, "Continue", untilAnswered = true)
         assertEquals(ran, host.ran.size)
+    }
+
+    @Test
+    fun `comments sent again are the same, though each prompt has a mark of its own`() {
+        fun threads(body: String) = listOf(
+            CommentThread(
+                id = "t1",
+                anchor = CommentAnchor(version = 2, text = "Sign up"),
+                comments = listOf(ArtifactComment(ArtifactComment.Author("Sam"), 1.0, body)),
+            ),
+        )
+        fun prompt() = ArtifactComments.prompt("a1", "Page", 2, threads("Make it blue"))
+        fun sent(body: String) = ArtifactComments.sent("a1", "Page", 2, threads(body))
+        assertNotEquals(prompt(), prompt())
+        assertEquals(sent("Make it blue"), sent("Make it blue"))
+        assertNotEquals(sent("Make it blue"), sent("Make it green"))
     }
 }

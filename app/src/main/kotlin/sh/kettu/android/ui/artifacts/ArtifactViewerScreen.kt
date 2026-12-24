@@ -4249,7 +4249,9 @@ private fun CommentsBottomSheet(
                                     host.sendOnce.send(
                                         place = "comments",
                                         to = selectedSession.id,
-                                        sent = listOf(promptText),
+                                        sent = listOf(
+                                            ArtifactComments.sent(artifactId, title, headVersion, pendingThreads),
+                                        ),
                                         arrived = { runCatching { arrived() } },
                                     ) { requestId ->
                                         host.client.queue(

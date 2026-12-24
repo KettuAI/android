@@ -1476,7 +1476,14 @@ internal fun TaskCommentsModalSheet(
                                     host.sendOnce.send(
                                         place = "comments",
                                         to = targetSession.id,
-                                        sent = listOf(prompt),
+                                        sent = listOf(
+                                            ArtifactComments.sent(
+                                                document.artifactId,
+                                                document.title,
+                                                document.version,
+                                                pendingThreads,
+                                            ),
+                                        ),
                                         arrived = { runCatching { arrived() } },
                                     ) { requestId ->
                                         host.client.queue(
