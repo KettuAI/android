@@ -632,6 +632,7 @@ fun HostsListScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val knownHosts by app.knownHostStore.hostsFlow.collectAsState()
+    val pairingsReadout by app.knownHostStore.readout.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val fleetState by app.fleetUpdates.state.collectAsState()
     val localUpdateState by app.updater.state.collectAsState()
@@ -788,6 +789,11 @@ fun HostsListScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!pairingsReadout.complete) {
+                item(key = "damaged_pairings") {
+                    DamagedPairingsCard(app.knownHostStore, Modifier.padding(horizontal = 16.dp))
+                }
+            }
             if (pairingState.dismissedCards.isNotEmpty()) {
                 item(key = "pending_pairing_banner") {
                     PendingPairingBanner(
@@ -2813,6 +2819,7 @@ internal fun describeAccountPairFailure(
 ): String = when (failure) {
     AccountPairingFailure.REJECTED -> KettuStrings.tf("%@ declined this device.", name)
     AccountPairingFailure.VOID -> KettuStrings.tf("The request ended before %@ added this device.", name)
+    AccountPairingFailure.STORAGE -> pairingNotStoredWords()
     AccountPairingFailure.SIGNED_OUT -> KettuStrings.tf("Sign in to your Kettu account to pair with %@.", name)
     AccountPairingFailure.BUSY, AccountPairingFailure.COOLING_DOWN ->
         KettuStrings.tf("%@ is answering another request. Try again in a moment.", name)
@@ -2919,6 +2926,7 @@ internal fun describePairingError(error: Throwable): String = when (error) {
     is PairingException.CodeNotValid -> KettuStrings.t("This pairing code expired or was replaced. Show a new code on the computer.")
     is PairingException.Unreachable -> KettuStrings.t("Couldn't reach the computer. Check that both devices are on the same network or relay is on.")
     is PairingException.SignedOut -> KettuStrings.t("Sign in to your Kettu account to pair over the Kettu relay.")
+    is PairingException.Storage -> pairingNotStoredWords()
     is PairingException.WrongAccount -> KettuStrings.t("This computer belongs to a different Kettu account.")
     is PairingException.DeviceLimit -> if (error.devices != null && error.maxDevices != null) {
         KettuStrings.tf(

@@ -3198,5 +3198,22 @@
   "Wants to use %@": "想使用 %@",
   "Asks: %@": "在问：%@",
   "Asks for permission": "请求权限",
-  "The agent refused": "智能体拒绝了请求"
+  "The agent refused": "智能体拒绝了请求",
+  "%lld computers have to be paired again": "%lld 台电脑要重新配对",
+  "Damaged entries stay on this device until you pair again or remove them.": "损坏的记录会留在这台设备上，直到你重新配对或移除。",
+  "Nothing was removed: %@": "没有移除任何记录：%@",
+  "Remove the damaged entries?": "移除损坏的记录？",
+  "The computers that are listed stay. To use a removed one, pair it as a new computer.": "列表里的电脑都会保留。要再用被移除的电脑，把它当作新电脑配对即可。",
+  "The list of paired computers can't be opened": "打不开已配对电脑的列表",
+  "Tried again just now, without success.": "刚才又试了一次，还是不行。",
+  "The pairing could not be stored on this device. Computers says more if its list can't be opened.": "配对没能存到这台设备上。如果是列表打不开，“电脑”页会有说明。",
+  "This device doesn't give it out right now. Kettu tries again by itself. The file was not changed.": "这台设备现在不让读取。Kettu 会自动再试，文件没有改动。",
+  "The file is damaged. Kettu did not change it and saved a copy on this device.": "文件已损坏。Kettu 没有改动它，并在这台设备上另存了一份。",
+  "The file is damaged. Kettu did not change it.": "文件已损坏。Kettu 没有改动它。",
+  "You can start over once there is a copy of it. Saving the copy did not work: %@": "存好副本之后才能重新开始。副本没有存成：%@",
+  "The list was not cleared: %@": "列表没有清空：%@",
+  "Start over…": "重新开始…",
+  "Start over with an empty list?": "清空列表，重新开始？",
+  "This clears the list of computers on this device. You have to pair every computer again. The copy of the damaged file is kept.": "会清空这台设备上的电脑列表，每台电脑都要重新配对。损坏文件的副本会保留。",
+  "Clear the list": "清空列表"
 }
