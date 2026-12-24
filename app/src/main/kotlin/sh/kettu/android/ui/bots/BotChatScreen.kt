@@ -645,16 +645,19 @@ fun BotChatScreen(
     }
     val preSessionState by botComposer.state.collectAsState()
 
-    // Apply incoming draftQuote once (e.g. arriving from "Tell <Bot>" on a read-only work session).
-    LaunchedEffect(draftQuote, sessionModel, appliedQuote) {
+    // Put the incoming draftQuote (from "Tell <Bot>" on a read-only work session) in the chat it was
+    // brought to, once. Before that chat's first message the composer is made anew on each visit, so
+    // the quote goes in again.
+    val quoteChatId = (bot.chat(chatId) ?: bot.defaultChat ?: bot.allChats.firstOrNull())?.id ?: chatId
+    LaunchedEffect(draftQuote, sessionModel, botComposer) {
         val quote = draftQuote?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        if (appliedQuote) return@LaunchedEffect
-        appliedQuote = true
-        if (sessionModel != null) {
-            sessionModel.updateDraft(draftWithQuote(sessionModel.state.value.draft, quote))
-        } else {
+        if (activeChatId != quoteChatId) return@LaunchedEffect
+        if (sessionModel == null) {
             botComposer.updateDraft(draftWithQuote(botComposer.state.value.draft, quote))
+        } else if (!appliedQuote) {
+            sessionModel.updateDraft(draftWithQuote(sessionModel.state.value.draft, quote))
         }
+        appliedQuote = true
     }
 
     // Migrate any pre-session draft, attachments, or failed unsent items once a backing session
