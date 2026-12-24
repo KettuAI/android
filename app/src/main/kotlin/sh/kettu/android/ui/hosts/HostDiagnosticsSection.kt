@@ -139,7 +139,7 @@ internal fun HostDiagnosticsSection(
                     needsDivider = true
                     RecordStepsBlock(
                         recording = diagnostics.recording,
-                        nowMs = nowMs.toDouble(),
+                        nowMs = hostUi.hostNow(nowMs),
                         busy = recordingBusy,
                         online = host.isOnline,
                         onStart = {
@@ -191,8 +191,8 @@ internal fun HostDiagnosticsSection(
                 val rawDiagSettings = settings.diagnostics ?: HostSettings.Diagnostics()
                 val effectiveVerboseUntil = verboseOverlay.effectiveOver(rawDiagSettings.verboseUntil)
                 val diagSettings = rawDiagSettings.copy(verboseUntil = effectiveVerboseUntil)
-                val verboseOn = diagSettings.isVerboseActive(nowMs.toDouble())
-                val hoursLeft = diagSettings.verboseHoursLeft(nowMs.toDouble())
+                val verboseOn = diagSettings.isVerboseActive(hostUi.hostNow(nowMs))
+                val hoursLeft = diagSettings.verboseHoursLeft(hostUi.hostNow(nowMs))
                 val canClearVerbose = diagnostics?.canClearVerbose == true
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -220,7 +220,7 @@ internal fun HostDiagnosticsSection(
                             enabled = host.isOnline,
                             onCheckedChange = { enable ->
                                 val until = if (enable) {
-                                    floor(System.currentTimeMillis().toDouble()) + HostSettings.Diagnostics.VERBOSE_DURATION_MS
+                                    floor(hostUi.hostNow()) + HostSettings.Diagnostics.VERBOSE_DURATION_MS
                                 } else {
                                     null
                                 }
@@ -535,7 +535,7 @@ internal fun HostDiagnosticsBanners(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = recording.elapsedText(nowMs.toDouble()),
+                        text = recording.elapsedText(hostUi.hostNow(nowMs)),
                         style = KettuType.code.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.dangerStrong,
                     )

@@ -2580,11 +2580,12 @@ fun SessionInfoSheet(
             agents = hostState.agents,
         )
     }
-    val promptCacheSnapshot = remember(view, summary, agent?.account) {
+    val promptCacheSnapshot = remember(view, summary, agent?.account, hostState.clockOffsetMs) {
         resolvePromptCacheSnapshot(
             session = view,
             summary = summary,
             account = agent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {

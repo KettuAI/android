@@ -85,6 +85,8 @@ import sh.kettu.kit.client.downloadUpdate
 import sh.kettu.kit.client.exportBot
 import sh.kettu.kit.client.gitStatus as rpcGitStatus
 import sh.kettu.kit.client.gitUnwatch as rpcGitUnwatch
+import sh.kettu.kit.client.PendingSend
+import sh.kettu.kit.client.SendOnce
 import sh.kettu.kit.client.handoffToBot
 import sh.kettu.kit.client.moveBotHome
 import sh.kettu.kit.client.moveBotRequest
@@ -368,9 +370,13 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
 ) {
-    /** One of this computer's times by this phone's clock, for counting how long ago it was. */
+    /** One of this computer's times by this phone's clock, for counting how long ago it was or to it. */
     fun phoneTime(hostTimeMs: Double): Double =
         if (hostTimeMs > 0.0) hostTimeMs + clockOffsetMs else hostTimeMs
+
+    /** Now by this computer's clock, to compare with a time it sent. */
+    fun hostNow(phoneNowMs: Long = System.currentTimeMillis()): Double =
+        (phoneNowMs - clockOffsetMs).toDouble()
 
     /** 当前活跃的托管 SSH 租约 ID 集合，供时间轴已授权条目的「撤销」按钮状态判断。 */
     val activeSshLeaseIds: Set<String>
@@ -895,6 +901,8 @@ class HostModel(
     internal val scopeJob: Job?
         get() = scope.coroutineContext[Job]
     val botScreens = BotScreens(client, scope)
+    /** Sends from places that keep no draft, each message once. */
+    val sendOnce = SendOnce(client, scope)
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
     private val hostCache = HostCache()
@@ -2793,15 +2801,46 @@ class HostModel(
      * with the notification; Deny reads the request's own options first, since agents name them
      * differently. An answer that does not get through is said in a notification of its own.
      */
-    /** Sends an inline notification question reply or concise option choice to this computer. */
+    /**
+     * Sends an inline notification question reply or concise option choice to this computer. What
+     * was typed goes to [onTypedUnused] when it was not used, as it is nowhere else.
+     */
     fun answerQuestionFromNotification(
         sessionId: String,
         requestId: String,
         answer: QuestionAnswer,
         onAccepted: () -> Unit = {},
         onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+        onTypedUnused: (TypedAnswer) -> Unit = { app?.onTypedAnswerUnused(this, sessionId, requestId, it) },
     ): Boolean {
         val computerName = _state.value.name
+        val typed = answer.text
+        if (typed != null) {
+            fun unused(why: TypedAnswer.Unused) = onTypedUnused(TypedAnswer(typed, why, computerName))
+            var why = TypedAnswer.Unused.NOT_RECEIVED
+            val accepted = answers.send(
+                sessionId = sessionId,
+                requestId = requestId,
+                allows = false,
+                call = {
+                    try {
+                        it.respondToQuestions(sessionId, requestId, listOf(answer))
+                    } catch (e: Throwable) {
+                        if (PendingSend.mayHaveArrived(e)) why = TypedAnswer.Unused.MAY_HAVE_ARRIVED
+                        throw e
+                    }
+                },
+                onAccepted = onAccepted,
+                onFailed = { unused(why) },
+                onGone = { unused(TypedAnswer.Unused.GONE) },
+            )
+            if (!accepted) {
+                // Another answer is on its way; this one's notification has said all it has to.
+                onAccepted()
+                unused(why)
+            }
+            return accepted
+        }
         val didNotGet = {
             onNotSent(KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName))
         }
@@ -3879,6 +3918,7 @@ class HostModel(
         sessionId: String,
         text: String,
         contextSummary: String? = null,
+        requestId: String? = null,
     ): Result<BotHandoffResult> =
         runCatching {
             client.handoffToBot(
@@ -3886,6 +3926,7 @@ class HostModel(
                 sessionId = sessionId,
                 text = text,
                 contextSummary = contextSummary,
+                requestId = requestId,
             )
         }.onFailure { err ->
             if (err is CancellationException) throw err
@@ -4181,8 +4222,9 @@ class HostModel(
         text: String,
         content: List<UserContent>? = null,
         start: BotChatStart? = null,
+        requestId: String? = null,
     ): Result<BotSendMainResult> = runCatching {
-        val result = client.sendBotChat(botId, chatId, text, content, start)
+        val result = client.sendBotChat(botId, chatId, text, content, start, requestId)
         hostCache.apply(HostEventMessage.BotChanged(result.bot))
         publishCache()
         persistLists()
@@ -4691,6 +4733,18 @@ class HostModel(
                 // Best-effort host cleanup; ignore offline or already-finished login errors.
             }
         }
+    }
+
+    /** What to say of a message that went out and got no answer: neither done nor failed. */
+    val unsureWords: String
+        get() = KettuStrings.tf("%@ didn't answer, so this message may have arrived. It stays here for now.", state.value.name)
+
+    /** What to say of a failed send that keeps no draft; nothing of one the app gave up itself. */
+    fun sendFailureWords(error: Throwable): String? = when {
+        error is CancellationException -> null
+        PendingSend.mayHaveArrived(error) ->
+            KettuStrings.tf("%@ didn't answer, so the message may have arrived.", state.value.name)
+        else -> error.message
     }
 
     fun reportActionError(message: String?) {

@@ -373,7 +373,7 @@ fun SurfacesPanelScreen(
         val gen = if (forceReattach) coord.beginReattach() else coord.tryBeginAttach() ?: return
         try {
             val replay = host.terminals.attach(id)
-            val res = coord.completeAttach(gen, replay)
+            val res = coord.completeAttach(gen, replay.text, replay.place)
             if (res.publishFrame) bumpRevision(id)
             if (res.ackChars > 0) {
                 runCatching { host.terminals.ack(id, res.ackChars) }
@@ -496,12 +496,12 @@ fun SurfacesPanelScreen(
                 type.startsWith("terminal.") -> {
                     when (val ev = runCatching { TerminalEvent.fromJson(obj) }.getOrNull()) {
                         is TerminalEvent.Data -> {
-                            if (coordinatorOf(ev.id).enqueueData(ev.data)) {
+                            if (coordinatorOf(ev.id).enqueueData(ev.data, raw.order)) {
                                 scheduleFlush(ev.id)
                             }
                         }
                         is TerminalEvent.Replay -> {
-                            coordinatorOf(ev.id).applyReplay(ev.replay)
+                            coordinatorOf(ev.id).applyReplay(ev.replay, raw.order)
                             bumpRevision(ev.id)
                         }
                         is TerminalEvent.Info -> {
