@@ -127,6 +127,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.RequestAnswerer
 import sh.kettu.android.app.SessionAnswers
+import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.answerKey
 import sh.kettu.android.app.botEffortPicks
@@ -2940,6 +2941,10 @@ fun BotChatScreen(
             activeCount = activeCapsuleCount,
             onOpenSettings = { onNavigate(AppRoute.BotSettings(host.id, bot.id, BotSettingsTab.Brain)) },
             onOpenPanel = { sec -> onNavigate(AppRoute.BotPanel(host.id, bot.id, sec)) },
+            // Not shown when the computer keeps its terminals from this device, or is too old to say.
+            onOpenTerminal = mainSessionId?.takeIf { hostState.terminalAllowed }?.let { sid ->
+                { onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), SessionPanelKind.Terminal)) }
+            },
             onOpenWorkRecord = { onNavigate(AppRoute.BotWorkRecord(host.id, bot.id)) },
             onOpenTask = { reqId -> onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, reqId)) },
             onOpenChat = { cid -> selectedChatId = cid },

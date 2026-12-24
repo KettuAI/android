@@ -188,6 +188,7 @@ fun SecondaryRouteHost(
                         sessionRef = route.ref,
                         onBack = onBack,
                         initialFocus = SurfaceInitialFocus.Terminal,
+                        initialTerminalId = route.terminalId,
                     )
                     SessionPanelKind.Browser -> BrowserLiveScreen(
                         app = app,

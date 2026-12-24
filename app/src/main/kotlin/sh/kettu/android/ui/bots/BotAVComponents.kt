@@ -258,6 +258,8 @@ fun BotAVSegmentedBar(
     waitingTasksCount: Int,
     memoryProposalsCount: Int,
     modifier: Modifier = Modifier,
+    /** Opens the terminals of the chat on a page of their own; null where there are none to open. */
+    onOpenTerminal: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val containerShape = RoundedCornerShape(12.dp)
@@ -325,6 +327,25 @@ fun BotAVSegmentedBar(
                         )
                     }
                 }
+            }
+        }
+        if (onOpenTerminal != null) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(itemShape)
+                    .clickable(onClick = onOpenTerminal)
+                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = KettuStrings.t("Terminal"),
+                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -1383,6 +1404,7 @@ fun BotColumnSheet(
     activeCount: Int,
     onOpenSettings: () -> Unit,
     onOpenPanel: (BotPanelSection) -> Unit,
+    onOpenTerminal: (() -> Unit)?,
     onOpenWorkRecord: () -> Unit,
     onOpenTask: (String) -> Unit,
     onOpenChat: (String) -> Unit,
@@ -1509,6 +1531,12 @@ fun BotColumnSheet(
                 onSelect = { selectedSegment = it },
                 waitingTasksCount = waitingCount,
                 memoryProposalsCount = memoryProposals.size,
+                onOpenTerminal = onOpenTerminal?.let { open ->
+                    {
+                        onDismiss()
+                        open()
+                    }
+                },
             )
 
             BotAVSegmentPreview(

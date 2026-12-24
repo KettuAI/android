@@ -117,7 +117,12 @@ enum class MarketTabKind {
 @Serializable
 sealed interface AppRoute {
     @Serializable data class Session(val ref: SessionRef) : AppRoute
-    @Serializable data class SessionPanel(val ref: SessionRef, val kind: SessionPanelKind) : AppRoute
+    @Serializable data class SessionPanel(
+        val ref: SessionRef,
+        val kind: SessionPanelKind,
+        /** The terminal to show first, when [kind] is [SessionPanelKind.Terminal]. */
+        val terminalId: String? = null,
+    ) : AppRoute
     @Serializable data class ProjectPanel(
         val hostId: String,
         val projectPath: String,

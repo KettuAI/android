@@ -1484,8 +1484,22 @@ class AppModel(val context: Context) {
         filePreviewPrefs.setPreferPreview(kind, preferPreview)
     }
 
-    fun showToast(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
-        _state.update { it.copy(toast = KettuToast(message = message, actionLabel = actionLabel, onAction = onAction)) }
+    fun showToast(
+        message: String,
+        actionLabel: String? = null,
+        actsOnTap: Boolean = false,
+        onAction: (() -> Unit)? = null,
+    ) {
+        _state.update {
+            it.copy(
+                toast = KettuToast(
+                    message = message,
+                    actionLabel = actionLabel,
+                    onAction = onAction,
+                    actsOnTap = actsOnTap,
+                ),
+            )
+        }
     }
 
     /**

@@ -271,6 +271,8 @@
   "Not in this app’s list. It may be archived or deleted.": "当前列表里没有它，可能已归档或删除。",
   "Not put in a terminal: the command has hidden characters": "没有放进终端：命令里有看不见的字符",
   "Optional. You can change it any time on the provider's page.": "可以不选，之后随时能在它的页面上改。",
+  "A command you run or put in the terminal from a reply opens here. You can also open a terminal yourself.": "你在回复里运行或放进终端的命令会在这里打开。你也可以自己新建一个终端。",
+  "Running in a terminal on %@": "正在 %@ 的终端中运行",
   "Put in terminal, not run": "已放进终端，还没有运行",
   "Put in terminal, not run. Left out if the shell can't paste several lines.": "已放进终端，还没有运行。Shell 不支持粘贴多行时不会放进去。",
   "Still running in background": "后台还在运行",
