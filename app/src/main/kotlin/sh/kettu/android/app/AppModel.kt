@@ -55,6 +55,7 @@ import sh.kettu.android.system.LiveUpdateMarkdown
 import sh.kettu.android.system.LiveUpdateReducer
 import sh.kettu.android.system.LiveUpdateState
 import sh.kettu.android.system.LiveUpdatesController
+import sh.kettu.android.system.NoticeWords
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.system.NotificationReplySupport
 import sh.kettu.android.system.PendingWidgetApprovalCache
@@ -514,6 +515,8 @@ class AppModel(val context: Context) {
     private fun loadInitialState(): AppUiState {
         val welcomeDone = prefs.getBoolean("welcomeFinished", false) ||
             knownHostStore.hosts.isNotEmpty() ||
+            // There were computers, so this is no first start; Home says what became of them.
+            !knownHostStore.readout.value.complete ||
             // An onboarding left midway after signing in comes back to its step.
             (account.status.value is AccountStatus.SignedIn && !prefs.contains(ONBOARDING_STEPS))
         val savedComputerFilter = prefs.getString(KEY_COMPUTER_FILTER, null)
@@ -657,6 +660,7 @@ class AppModel(val context: Context) {
             val hostName = host.state.value.name
             val agentName = summary?.let { host.state.value.agentName(it.agentId) }
             val soundScenario = ThemeSoundManager.scenarioFor(attention, summary)
+            val words = NoticeWords.of(attention)
             if (attention.kind == HostAttention.Kind.PERMISSION) {
                 val waitingReqs = requests.state.value
                     .waitingRequestsFor(host.id, attention.sessionId, host.answers.of(attention.sessionId))
@@ -676,7 +680,7 @@ class AppModel(val context: Context) {
                     ?: cachedQuestionReq?.permission?.requestId
                 val effectiveAllowOnce = if (isDestructive) null else attention.allowOnce
                 val approvalKey = "${host.id}:${attention.sessionId}"
-                val cleanBody = attention.body.trim().takeIf { it.isNotEmpty() }
+                val cleanBody = words.body.trim().takeIf { it.isNotEmpty() }
                 val approval = LivePendingApproval(
                     allowOnce = effectiveAllowOnce,
                     summary = cleanBody,
@@ -691,8 +695,9 @@ class AppModel(val context: Context) {
                     hostId = host.id,
                     hostName = hostName,
                     sessionId = attention.sessionId,
-                    sessionTitle = attention.title,
+                    sessionTitle = words.title,
                     summary = cleanBody.orEmpty(),
+                    sentText = attention.body.trim(),
                     allowOnce = effectiveAllowOnce,
                     details = choices.details,
                     requireBiometricForAllow = lock.confirmApprovals.value,
@@ -708,8 +713,8 @@ class AppModel(val context: Context) {
                     hostId = host.id,
                     hostName = hostName,
                     sessionId = attention.sessionId,
-                    title = attention.title,
-                    body = attention.body,
+                    title = words.title,
+                    body = words.body,
                     kind = attention.kind,
                     details = choices.details,
                     agentName = agentName,
@@ -1532,8 +1537,22 @@ class AppModel(val context: Context) {
         filePreviewPrefs.setPreferPreview(kind, preferPreview)
     }
 
-    fun showToast(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
-        _state.update { it.copy(toast = KettuToast(message = message, actionLabel = actionLabel, onAction = onAction)) }
+    fun showToast(
+        message: String,
+        actionLabel: String? = null,
+        actsOnTap: Boolean = false,
+        onAction: (() -> Unit)? = null,
+    ) {
+        _state.update {
+            it.copy(
+                toast = KettuToast(
+                    message = message,
+                    actionLabel = actionLabel,
+                    onAction = onAction,
+                    actsOnTap = actsOnTap,
+                ),
+            )
+        }
     }
 
     /**
@@ -2194,6 +2213,8 @@ class AppModel(val context: Context) {
         if (parsed.needsAccount(regions.main) && account.status.value !is AccountStatus.SignedIn) {
             return Result.failure(PairingException.SignedOut())
         }
+        // A pairing this device cannot store would only leave the computer with a device too many.
+        if (!knownHostStore.open()) return Result.failure(PairingException.Storage())
         val suggestedName = _state.value.chosenDeviceName ?: (Build.MODEL ?: "Android")
         val pairingDevice = PairingDevice(name = suggestedName, model = Build.MODEL ?: "Android")
         val expectedHostId = KnownHost(name = "", publicKey = parsed.hostKey).id
@@ -2263,7 +2284,7 @@ class AppModel(val context: Context) {
                 hostModels.remove(finalPaired.id)?.stop()
                 hostModels[finalPaired.id] = HostModel(finalPaired, ch, deviceCache, this, drafts = drafts)
             }
-            knownHostStore.save(finalPaired)
+            runCatching { knownHostStore.save(finalPaired) }.onFailure { throw PairingException.Storage() }
             rebuildVisibleHosts()
             Result.success(finalPaired)
         } catch (e: Throwable) {
@@ -2483,6 +2504,7 @@ class AppModel(val context: Context) {
         foregroundState.onEnterForeground()
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
+        knownHostStore.open()
         pairingRequests.expire()
         refreshOwnRelayDiscoveries()
         syncOwnRelays()

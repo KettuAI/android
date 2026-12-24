@@ -50,10 +50,13 @@ internal object CountForms {
 
 /** By the key of the text, in the order of the alphabet. */
 internal val COUNT_FORMS: Map<String, String> = mapOf(
+    "%@ %lld files changed." to "%@ %lld {file|files} changed.",
+    "%@ and %lld more files" to "%@ and %lld more {file|files}",
     "%@ can be restored for %lld days" to "%@ can be restored for %lld {day|days}",
     "%@ stopped on %lld conflicting files" to "%@ stopped on %lld conflicting {file|files}",
     "%@ took over · with %lld earlier turns" to "%@ took over · with %lld earlier {turn|turns}",
     "%@ · %lld records" to "%@ · %lld {record|records}",
+    "%@ … and %lld more lines" to "%@ … and %lld more {line|lines}",
     "%d Bots idle for 30+ days" to "%d {Bot|Bots} idle for 30+ days",
     "%d matches" to "%d {match|matches}",
     "%d need you" to "%d {needs|need} you",
@@ -81,6 +84,7 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "%lld commits" to "%lld {commit|commits}",
     "%lld commits are only on this computer." to "%lld {commit is|commits are} only on this computer.",
     "%lld commits not pushed or merged" to "%lld {commit|commits} not pushed or merged",
+    "%lld computers have to be paired again" to "%lld {computer has|computers have} to be paired again",
     "%lld computers" to "%lld {computer|computers}",
     "%lld computers under other accounts" to "%lld {computer|computers} under other accounts",
     "%lld days" to "%lld {day|days}",
