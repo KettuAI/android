@@ -120,6 +120,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.ShellCommandAction
 import sh.kettu.android.ui.common.SiteIconBadge
 import sh.kettu.android.ui.common.SiteIconRegistry
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -2210,7 +2211,7 @@ internal fun AgentReplyBlock(
     host: HostModel,
     highlightQuery: String,
     onLinkClick: (String) -> Unit,
-    onRunShellCommand: (command: String, notifyAgent: Boolean) -> Unit,
+    onShellCommand: (command: String, action: ShellCommandAction) -> Unit,
     onOpenFile: (String) -> Unit,
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     onAnnotated: () -> Unit,
@@ -2260,9 +2261,7 @@ internal fun AgentReplyBlock(
                     modifier = Modifier.fillMaxWidth(),
                     highlightQuery = highlightQuery,
                     onLinkClick = onLinkClick,
-                    onRunShellCommand = { command, mode ->
-                        onRunShellCommand(command, mode == "agent" || mode == "notify")
-                    },
+                    onShellCommand = onShellCommand,
                     streaming = entry.streaming,
                 )
             }

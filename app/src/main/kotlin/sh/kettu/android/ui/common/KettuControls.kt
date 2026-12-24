@@ -1479,7 +1479,8 @@ fun KettuToastBar(
                     text = toast.message,
                     style = KettuType.buttonSmall,
                     color = colors.toastInk,
-                    maxLines = 2,
+                    // Two at the usual text size; the largest needs the others.
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
