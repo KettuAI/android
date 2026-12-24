@@ -39,6 +39,7 @@ class CountFormsTest {
             Triple("%d need you (swarm)", "1 needs you", "2 need you"),
             Triple("%lld session", "1 session", "2 sessions"),
             Triple("^[%lld running](inflect: true)", "1 running", "2 running"),
+            Triple("^[%lld sub-agent](inflect: true) running", "1 sub-agent running", "2 sub-agents running"),
         ).forEach { (key, one, several) ->
             assertEquals(one, KettuStrings.tf(key, 1), key)
             assertEquals(several, KettuStrings.tf(key, 2), key)

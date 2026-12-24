@@ -1,7 +1,6 @@
 package sh.kettu.android.ui.projects
 import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -162,6 +161,7 @@ import sh.kettu.android.ui.newsession.resolveNewSessionAgentId
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.requestIcon
 import sh.kettu.android.ui.session.SessionBackButton
+import sh.kettu.android.ui.subagents.SubagentCountBadge
 import sh.kettu.android.ui.swarm.SwarmSidebarMemberRows
 import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.client.gitStatus
@@ -1968,6 +1968,10 @@ private fun ProjectTreeNodeItem(
                                         )
                                     }
                                 }
+                            }
+
+                            if (session != null) {
+                                SubagentCountBadge(app = app, host = node.host, sessionId = session.id, onNavigate = onNavigate)
                             }
 
                             if (node.children.isNotEmpty()) {

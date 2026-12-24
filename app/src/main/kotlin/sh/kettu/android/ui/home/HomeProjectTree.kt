@@ -79,6 +79,7 @@ import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.dustAnchor
 import sh.kettu.android.ui.common.rememberKettuHaptics
+import sh.kettu.android.ui.subagents.SubagentCountBadge
 import sh.kettu.android.ui.swarm.SwarmSidebarMemberRows
 import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.model.HOME_TREE_ROWS_SHOWN
@@ -874,7 +875,12 @@ internal fun HomeTreeSessionRow(
                             strokeWidth = 2.2.dp,
                         )
                     } else if (session != null) {
-                        AgentMark(agentId = session.agentId, size = 18.dp)
+                        AgentMark(
+                            agentId = session.agentId,
+                            size = 18.dp,
+                            color = node.hostState.agentColor(session.agentId),
+                            dotRingColor = colors.app,
+                        )
                     }
                 }
 
@@ -937,6 +943,10 @@ internal fun HomeTreeSessionRow(
                                 softWrap = false,
                             )
                         }
+                    }
+
+                    if (session != null) {
+                        SubagentCountBadge(app = app, host = node.host, sessionId = session.id, onNavigate = onNavigate)
                     }
 
                     HomeTreeSessionTrailingStatus(

@@ -79,7 +79,7 @@ object KettuStrings {
         if (lastSpace < 0 || lastSpace == phrase.lastIndex) return phrase
         val prefix = phrase.substring(0, lastSpace + 1)
         val word = phrase.substring(lastSpace + 1)
-        if (word.isEmpty() || !word.all { it.isLetter() }) return phrase
+        if (word.isEmpty() || !word.all { it.isLetter() || it == '-' }) return phrase
         val plural = when {
             word.endsWith("s") || word.endsWith("x") || word.endsWith("z") ||
                 word.endsWith("ch") || word.endsWith("sh") -> "${word}es"

@@ -743,6 +743,18 @@ fun ConcentricLimitRings(
     }
 }
 
+/** The color a context has when [share] of it is used. */
+@Composable
+internal fun contextColor(share: Float): Color {
+    val colors = Palette.colors
+    return when {
+        share >= 0.95f -> colors.usageRed
+        share >= 0.80f -> colors.usageOrange
+        share >= 0.50f -> colors.usageBlue
+        else -> colors.usageGreen
+    }
+}
+
 /** 上下文占用四档色饼图（<50% 绿，<80% 蓝，<95% 橙，≥95% 红）。 */
 @Composable
 fun ContextPie(
@@ -750,14 +762,8 @@ fun ContextPie(
     modifier: Modifier = Modifier,
     size: Dp = 14.dp,
 ) {
-    val colors = Palette.colors
     val clamped = fraction.coerceIn(0f, 1f)
-    val fill = when {
-        clamped >= 0.95f -> colors.usageRed
-        clamped >= 0.80f -> colors.usageOrange
-        clamped >= 0.50f -> colors.usageBlue
-        else -> colors.usageGreen
-    }
+    val fill = contextColor(clamped)
     Canvas(modifier = modifier.size(size)) {
         drawCircle(color = fill.copy(alpha = 0.20f))
         if (clamped > 0f) {

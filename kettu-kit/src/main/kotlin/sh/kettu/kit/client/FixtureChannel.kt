@@ -82,6 +82,10 @@ class FixtureChannel(
         synchronized(handlers) { handlers[method] = block }
     }
 
+    /** What answers [method] now. */
+    internal fun handler(method: String): (suspend (JsonObject) -> JsonElement?)? =
+        synchronized(handlers) { handlers[method] }
+
     /** 为指定方法注册模拟 RPC 错误。 */
     fun fail(method: String, code: String, message: String = code): FixtureChannel = apply {
         handle(method) { throw HostRpcException(code, message) }
@@ -1388,6 +1392,7 @@ class FixtureChannel(
                     sessionId = sessionId,
                     nowMs = nowMs,
                 )
+                registerSubagentDemo(channel, nowMs)
             }
             return channel
         }

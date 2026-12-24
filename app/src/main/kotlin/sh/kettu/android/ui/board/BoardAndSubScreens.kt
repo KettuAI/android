@@ -44,11 +44,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -60,17 +66,16 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.runCatchingActive
-import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
-import sh.kettu.android.ui.common.AttentionDot
-import sh.kettu.android.ui.common.BackgroundTasksMark
+import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.Dialog
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
@@ -86,9 +91,10 @@ import sh.kettu.android.ui.home.isWorking
 import sh.kettu.android.ui.main.RegisterTabletWorkbenchHeader
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.android.ui.main.TabletWorkbenchHeaderAction
-import sh.kettu.android.ui.swarm.SwarmMemberMark
-import sh.kettu.android.ui.swarm.SwarmMemberStatusIndicator
-import sh.kettu.android.ui.swarm.SwarmUiCoordinator
+import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
+import sh.kettu.android.ui.requests.requestHeadline
+import sh.kettu.android.ui.subagents.SubagentRow
+import sh.kettu.android.ui.subagents.rememberSwarmMembers
 import sh.kettu.kit.client.BackgroundTaskOutput
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.modelRequestRaw
@@ -108,10 +114,10 @@ import sh.kettu.kit.model.SessionProviderArg
 import sh.kettu.kit.model.RequestTurn
 import sh.kettu.kit.model.RequestsSystem
 import sh.kettu.kit.model.SessionOrigin
-import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
-import sh.kettu.kit.model.SwarmMemberColorKey
-import sh.kettu.kit.model.deriveSwarmSidebarMembers
+import sh.kettu.kit.model.ThreadEntry
+import sh.kettu.kit.model.ThreadRequest
+import sh.kettu.kit.model.ToolEntry
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.menuAgents
 import sh.kettu.kit.model.startValues
@@ -198,6 +204,9 @@ fun BoardPanelScreen(
                 !hostUi.isSessionArchived(it.id)
         }
     }
+    val swarmMembers = rememberSwarmMembers(host, hostUi.session(sessionRef.sessionId), subAgents)
+    val requestSnapshot by app.requests.state.collectAsState()
+    val answers by host.answers.state.collectAsState()
     val waitingAgents = remember(subAgents) { subAgents.filter { it.permissionCount > 0 } }
     val runningAgents = remember(subAgents) {
         subAgents.filter { it.permissionCount == 0 && (it.isWorking || it.waitsForTasks) }
@@ -307,64 +316,41 @@ fun BoardPanelScreen(
                             var rowIndex = 0
                             waitingAgents.forEach { ag ->
                                 if (rowIndex++ > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.attTint)
-                                        .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    KettuIconView(icon = KettuIcon.Subagent, size = 18.dp, tint = colors.att)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ag.title?.ifBlank { null } ?: KettuStrings.t("Sub-agent"),
-                                            style = KettuType.rowTitle,
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = KettuStrings.t("Waiting for you (board)"),
-                                            style = KettuType.facts,
-                                            color = colors.att,
-                                        )
-                                    }
-                                    KettuButton(
-                                        text = KettuStrings.t("Review"),
-                                        compact = true,
-                                        onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) },
-                                    )
+                                val open = { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
+                                val ask = remember(requestSnapshot, answers, hostUi.botRequests, ag.id) {
+                                    requestSnapshot.waitingRequestsFor(
+                                        host.id,
+                                        ag.id,
+                                        answers[ag.id] ?: SessionAnswers(),
+                                        hostUi.botRequests,
+                                    ).firstOrNull()
                                 }
+                                SubagentRow(
+                                    host = host,
+                                    hostState = hostUi,
+                                    session = ag,
+                                    surface = colors.attTint.compositeOver(colors.card),
+                                    swarmMember = swarmMembers[ag.id],
+                                    asks = ask?.let { requestAskText(it, hostUi.name) }
+                                        ?: AnnotatedString(KettuStrings.t("Waiting for you (board)")),
+                                    trailing = { KettuButton(text = KettuStrings.t("Review"), compact = true, onClick = open) },
+                                    modifier = Modifier
+                                        .background(colors.attTint)
+                                        .clickable(onClick = open)
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                )
                             }
                             runningAgents.forEach { ag ->
                                 if (rowIndex++ > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                Row(
+                                SubagentRow(
+                                    host = host,
+                                    hostState = hostUi,
+                                    session = ag,
+                                    swarmMember = swarmMembers[ag.id],
                                     modifier = Modifier
-                                        .fillMaxWidth()
                                         .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
                                         .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    KettuIconView(icon = KettuIcon.Subagent, size = 18.dp, tint = colors.iconInk)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ag.title?.ifBlank { null } ?: KettuStrings.t("Sub-agent"),
-                                            style = KettuType.rowTitle,
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = formatElapsedSince(hostUi.phoneTime(ag.turnStartedAt ?: ag.createdAt)),
-                                            style = KettuType.facts,
-                                            color = colors.ink3,
-                                        )
-                                    }
-                                    DotMatrix(size = 14.dp, color = colors.fox)
-                                }
+                                )
                             }
                             runningTasks.forEach { task ->
                                 if (rowIndex++ > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -417,7 +403,28 @@ fun BoardPanelScreen(
                             modifier = Modifier.padding(horizontal = 0.dp),
                         )
                     }
+                    if (endedAgents.isNotEmpty()) {
+                        item(key = "earlier_agents_head") {
+                            BoardGroupHeader(KettuIcon.Cells, KettuStrings.t("Sub-agents"), endedAgents.size)
+                        }
+                        items(endedAgents, key = { "ended_${it.id}" }) { ag ->
+                            SubagentRow(
+                                host = host,
+                                hostState = hostUi,
+                                session = ag,
+                                surface = colors.desk,
+                                swarmMember = swarmMembers[ag.id],
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     if (finishedTasks.isNotEmpty()) {
+                        item(key = "earlier_tasks_head") {
+                            BoardGroupHeader(KettuIcon.Terminal, KettuStrings.t("Commands"), finishedTasks.size)
+                        }
                         item(key = "earlier_tasks_card") {
                             KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                                 finishedTasks.forEachIndexed { idx, task ->
@@ -443,44 +450,6 @@ fun BoardPanelScreen(
                                         onStop = {},
                                         onCopyOutput = { app.showToast(KettuStrings.t("Copied")) },
                                     )
-                                }
-                            }
-                        }
-                    }
-                    if (endedAgents.isNotEmpty()) {
-                        item(key = "earlier_agents_card") {
-                            KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-                                endedAgents.forEachIndexed { idx, ag ->
-                                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        KettuIconView(
-                                            icon = if (ag.status == SessionStatus.FAILED) KettuIcon.AlertCircle else KettuIcon.CheckCircle,
-                                            size = 17.dp,
-                                            tint = if (ag.status == SessionStatus.FAILED) colors.dangerStrong else colors.ok,
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = ag.title?.ifBlank { null } ?: KettuStrings.t("Sub-agent"),
-                                                style = KettuType.rowTitle,
-                                                color = colors.ink,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = formatShortClock(ag.updatedAt),
-                                                style = KettuType.facts,
-                                                color = colors.ink3,
-                                            )
-                                        }
-                                        KettuIconView(icon = KettuIcon.ChevronRight, size = 15.dp, tint = colors.faint)
-                                    }
                                 }
                             }
                         }
@@ -533,6 +502,46 @@ fun BoardPanelScreen(
                 item { Spacer(Modifier.height(14.dp)) }
             }
         }
+    }
+}
+
+/** What a request asks for, with the command, file or tool in the letters of code. */
+@Composable
+private fun requestAskText(request: ThreadRequest, computerName: String): AnnotatedString {
+    val asked = (request as? ThreadRequest.Permission)?.let { buildPermissionRequestPresentation(it) }
+    val target = asked?.targetText?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+    val (words, code) = when {
+        asked == null -> return AnnotatedString(requestHeadline(request, computerName))
+        asked.toolKind == ToolEntry.Kind.EXECUTE && target != null -> "Wants to run %@" to target
+        asked.toolKind == ToolEntry.Kind.EDIT && target != null -> "Wants to edit %@" to target
+        asked.toolKind == ToolEntry.Kind.DELETE && target != null -> "Wants to delete %@" to target
+        asked.toolKind == ToolEntry.Kind.MOVE && target != null -> "Wants to move %@" to target
+        asked.toolName != null -> "Wants to use %@" to asked.toolName
+        else -> return AnnotatedString(asked.headline)
+    }
+    val text = KettuStrings.tf(words, code)
+    val at = text.indexOf(code)
+    return buildAnnotatedString {
+        append(text)
+        if (at >= 0) addStyle(SpanStyle(fontFamily = KettuMonoFont, fontSize = 12.5.sp), at, at + code.length)
+    }
+}
+
+/** Names one kind of what ended on the Board. */
+@Composable
+private fun BoardGroupHeader(icon: KettuIcon, title: String, count: Int) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .semantics(mergeDescendants = true) { heading() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        KettuIconView(icon = icon, size = 17.dp, tint = colors.iconInk)
+        Text(text = title, style = KettuType.rowTitle.copy(fontSize = 15.sp), color = colors.ink)
+        Text(text = count.toString(), style = KettuType.facts.tabular, color = colors.ink3)
     }
 }
 
@@ -720,21 +729,22 @@ fun SubSessionsPanelScreen(
                     it.prepared == null &&
                     !hostUi.isSessionArchived(it.id)
             }
-            .sortedByDescending { it.updatedAt }
+            .sortedWith(compareByDescending<SessionSummary> { it.permissionCount > 0 }.thenByDescending { it.updatedAt })
     }
     val userSubs = remember(children) { children.filter { it.origin != SessionOrigin.SUBAGENT } }
     val subAgents = remember(children) { children.filter { it.origin == SessionOrigin.SUBAGENT } }
     val parentSummary = remember(hostUi.sessions, sessionRef.sessionId) {
         hostUi.sessions.firstOrNull { it.id == sessionRef.sessionId }
     }
-    val cachedSwarmSnapshot = SwarmUiCoordinator.cachedSnapshot(host.id, sessionRef.sessionId)
-    val swarmMemberBySessionId = remember(parentSummary, cachedSwarmSnapshot, subAgents) {
-        val hasSwarm = parentSummary?.swarm != null || cachedSwarmSnapshot != null
-        deriveSwarmSidebarMembers(
-            hasSwarm = hasSwarm,
-            snapshot = cachedSwarmSnapshot,
-            subagents = subAgents,
-        ).mapNotNull { member -> member.sessionId?.let { it to member } }.toMap()
+    val swarmMembers = rememberSwarmMembers(host, parentSummary, subAgents)
+    val parentModel = remember(host.id, sessionRef.sessionId) { host.sessionModel(sessionRef.sessionId) }
+    val parentState by parentModel.state.collectAsState()
+    LaunchedEffect(parentModel) {
+        if (parentState.sessionView == null) parentModel.reloadSnapshot()
+    }
+    // Sub-sessions the agent started are in its thread; the host's list does not tell them apart.
+    val startedByAgent = remember(parentState.entries) {
+        parentState.entries.mapNotNullTo(HashSet()) { (it as? ThreadEntry.Subagent)?.entry?.takeIf { e -> e.startedSession }?.sessionId }
     }
     val waitingCount = remember(children) { children.count { it.permissionCount > 0 } }
     val runningCount = remember(children) {
@@ -824,11 +834,16 @@ fun SubSessionsPanelScreen(
                         KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             userSubs.forEachIndexed { idx, s ->
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                SubSessionListRow(
-                                    summary = s,
-                                    startedAtMs = hostUi.phoneTime(s.turnStartedAt ?: s.createdAt),
-                                    isSubAgent = false,
-                                    onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) },
+                                SubagentRow(
+                                    host = host,
+                                    hostState = hostUi,
+                                    session = s,
+                                    surface = if (s.permissionCount > 0) colors.attTint.compositeOver(colors.card) else colors.card,
+                                    startedByYou = s.origin == SessionOrigin.USER && parentState.sessionView != null && s.id !in startedByAgent,
+                                    modifier = Modifier
+                                        .background(if (s.permissionCount > 0) colors.attTint else Color.Transparent)
+                                        .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
                                 )
                             }
                         }
@@ -847,109 +862,21 @@ fun SubSessionsPanelScreen(
                         KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             subAgents.forEachIndexed { idx, s ->
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                val swarmMember = swarmMemberBySessionId[s.id]
-                                SubSessionListRow(
-                                    summary = s,
-                                    startedAtMs = hostUi.phoneTime(s.turnStartedAt ?: s.createdAt),
-                                    isSubAgent = true,
-                                    swarmMemberName = swarmMember?.name,
-                                    swarmMemberColor = swarmMember?.colorKey,
-                                    onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) },
+                                SubagentRow(
+                                    host = host,
+                                    hostState = hostUi,
+                                    session = s,
+                                    surface = if (s.permissionCount > 0) colors.attTint.compositeOver(colors.card) else colors.card,
+                                    swarmMember = swarmMembers[s.id],
+                                    modifier = Modifier
+                                        .background(if (s.permissionCount > 0) colors.attTint else Color.Transparent)
+                                        .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
                                 )
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SubSessionListRow(
-    summary: SessionSummary,
-    startedAtMs: Double,
-    isSubAgent: Boolean,
-    swarmMemberName: String? = null,
-    swarmMemberColor: SwarmMemberColorKey? = null,
-    onClick: () -> Unit,
-) {
-    val colors = Palette.colors
-    val waiting = summary.permissionCount > 0
-    val running = summary.isWorking
-    val background = BackgroundWords.of(summary)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(if (waiting) colors.attTint else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
-    ) {
-        if (swarmMemberName != null && swarmMemberColor != null) {
-            SwarmMemberMark(
-                name = swarmMemberName,
-                colorKey = swarmMemberColor,
-                size = 24.dp,
-            )
-        } else if (isSubAgent) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(colors.subtle),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(icon = KettuIcon.Subagent, size = 17.dp, tint = colors.iconInk)
-            }
-        } else {
-            AgentMark(agentId = summary.agentId, size = 24.dp)
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = swarmMemberName ?: summary.title?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Untitled session"),
-                style = KettuType.rowTitle,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val detail = buildList {
-                if (waiting) {
-                    add(KettuStrings.t("Waiting for you (board)"))
-                } else if (running) {
-                    add(formatElapsedSince(startedAtMs))
-                } else if (background != null) {
-                    add(background)
-                } else {
-                    add(formatShortClock(summary.updatedAt))
-                }
-                summary.branch?.takeIf { it.isNotBlank() }?.let { add(it) }
-                summary.description?.takeIf { it.isNotBlank() }?.let { add(it) }
-            }.joinToString(" · ")
-            Text(
-                text = detail,
-                style = KettuType.facts,
-                color = if (waiting) colors.att else colors.ink3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        if (swarmMemberName != null) {
-            SwarmMemberStatusIndicator(
-                working = running && !waiting,
-                needsYou = waiting,
-            )
-        } else {
-            when {
-                waiting -> AttentionDot()
-                running -> DotMatrix(size = 14.dp, color = colors.fox)
-                background != null -> BackgroundTasksMark(session = summary, size = 14.dp)
-                summary.status == SessionStatus.FAILED -> KettuIconView(icon = KettuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
-                else -> KettuIconView(icon = KettuIcon.CheckCircle, size = 16.dp, tint = colors.ok)
             }
         }
     }

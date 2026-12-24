@@ -200,6 +200,7 @@ import sh.kettu.kit.model.BotWorkspaceFileContent
 import sh.kettu.kit.model.BotWorkspaceList
 import sh.kettu.kit.model.ManagedSshServer
 import sh.kettu.kit.model.SshAccessLease
+import sh.kettu.kit.model.SubagentIndex
 import sh.kettu.kit.model.CachedThread
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
@@ -701,6 +702,12 @@ data class HostUiState(
         sessions.associateBy { it.id }
     }
 
+    /** The sub-agents of each session, for the count that is the same on every page. */
+    val subagents: SubagentIndex by lazy(LazyThreadSafetyMode.PUBLICATION) { SubagentIndex(sessions) }
+
+    /** The dot of an agent that was added more than once; null for any other. */
+    fun agentColor(agentId: String?): String? = agents.firstOrNull { it.id == agentId }?.color
+
     /** 按 ID 以 O(1) 查找当前快照内的会话摘要。 */
     fun session(sessionId: String): SessionSummary? = sessionsById[sessionId]
 
@@ -924,6 +931,13 @@ class HostModel(
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
     private val botComposers = HashMap<String, BotComposerController>()
+    /** What the rows of sub-agents and sub-sessions show beyond the session list. */
+    val subagentReads = SubagentReads(
+        client = client,
+        scope = scope,
+        state = { _state.value },
+        openConfig = { sessionModels[it]?.state?.value?.sessionView?.config },
+    )
     private val shownSessionIds = LinkedHashSet<String>()
     private var lastReportedShownIds: List<String>? = null
     private var isAppForeground = true

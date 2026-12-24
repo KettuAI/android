@@ -731,11 +731,11 @@ private fun RequestSheetPage(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.weight(1f, fill = false),
                                 ) {
-                                    KettuIconView(
-                                        icon = if (kind.summary.origin == SessionOrigin.SUBAGENT) KettuIcon.Subagent else KettuIcon.Subsession,
-                                        size = 12.dp,
-                                        tint = colors.ink3,
-                                    )
+                                    if (kind.summary.origin == SessionOrigin.SUBAGENT) {
+                                        AgentMark(agentId = kind.summary.agentId, size = 12.dp)
+                                    } else {
+                                        KettuIconView(icon = KettuIcon.Subsession, size = 12.dp, tint = colors.ink3)
+                                    }
                                     Text(
                                         text = item.parentTitle,
                                         style = KettuType.facts,
@@ -1331,11 +1331,12 @@ internal fun NeedItemMark(
                         .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (kind.summary.origin == SessionOrigin.SUBAGENT) {
-                        KettuIconView(icon = KettuIcon.Subagent, size = size * 0.56f, tint = colors.iconInk)
-                    } else {
-                        AgentMark(agentId = kind.summary.agentId, size = size * 0.56f)
-                    }
+                    AgentMark(
+                        agentId = kind.summary.agentId,
+                        size = size * 0.56f,
+                        color = item.hostState.agentColor(kind.summary.agentId),
+                        dotRingColor = colors.subtle,
+                    )
                 }
             }
             is NeedItem.Kind.BotMain -> {

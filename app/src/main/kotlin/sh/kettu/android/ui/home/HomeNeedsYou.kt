@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,8 +33,6 @@ import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
 import sh.kettu.android.app.answerKey
 import sh.kettu.android.theme.AgentMark
-import sh.kettu.android.theme.KettuIcon
-import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
@@ -489,6 +488,7 @@ private fun HomeNeedsYouRow(
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val hostState = host?.state?.collectAsState()?.value
     val summaryText = if (several && item.hostName.isNotBlank()) {
         "${item.hostName} · ${item.summary}"
     } else {
@@ -537,11 +537,12 @@ private fun HomeNeedsYouRow(
                             .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (kind.isSubagent) {
-                            KettuIconView(icon = KettuIcon.Subagent, size = 18.dp, tint = colors.iconInk)
-                        } else {
-                            AgentMark(agentId = kind.agentId, size = 20.dp)
-                        }
+                        AgentMark(
+                            agentId = kind.agentId,
+                            size = 20.dp,
+                            color = hostState?.agentColor(kind.agentId),
+                            dotRingColor = colors.subtle,
+                        )
                     }
                 }
             }

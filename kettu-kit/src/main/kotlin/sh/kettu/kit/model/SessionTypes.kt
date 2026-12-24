@@ -1671,6 +1671,8 @@ data class ConfigOption(
         val group: String? = null,
         /** Canonical model identifier this choice represents, when reported by the host. */
         val modelId: String? = null,
+        /** The value of the choice a menu shows in place of this one, when it is another name for it. */
+        val shownAs: String? = null,
     )
 
     /** Selected string value when this option holds a text/select choice. */
@@ -2883,6 +2885,10 @@ data class SubagentInfo(
     val stopReason: String? = null,
     /** Swarm member ownership metadata when this sub-agent belongs to a Swarm. */
     val swarmMember: SwarmMemberInfo? = null,
+    /** The id of the model it runs on; null when its agent does not say, and on older hosts. */
+    val model: String? = null,
+    /** The id of its reasoning effort; null for a model without one, and on older hosts. */
+    val effort: String? = null,
 )
 
 /** 会话错误信息。 */
