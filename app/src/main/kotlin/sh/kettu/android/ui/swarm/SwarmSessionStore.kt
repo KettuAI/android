@@ -664,7 +664,7 @@ fun rememberSwarmContext(
     val waitingRefreshKey = remember(waitingBindings) {
         waitingBindings.joinToString("|") { "${it.sessionId}:${it.summary.permissionCount}:${it.summary.updatedAt}" }
     }
-    LaunchedEffect(host.id, waitingRefreshKey) {
+    LaunchedEffect(host.id, waitingRefreshKey, hostUi.onlineEpoch) {
         if (waitingBindings.isNotEmpty()) {
             app.requests.refreshSessionAsks(
                 waitingBindings.map { binding ->

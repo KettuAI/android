@@ -3,8 +3,6 @@ package sh.kettu.android.app
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -411,10 +409,8 @@ class RequestStore(
     private val _state = MutableStateFlow(Snapshot())
     val state: StateFlow<Snapshot> = _state.asStateFlow()
 
-    private val fetchedAskStamp = ConcurrentHashMap<String, Double>()
-    private val inFlightAsks = ConcurrentHashMap.newKeySet<String>()
-    private val fetchedTaskStamp = ConcurrentHashMap<String, Double>()
-    private val inFlightTasks = ConcurrentHashMap.newKeySet<String>()
+    private val askReads = WaitingReads()
+    private val taskReads = WaitingReads()
     private val fetchedLastAgentStamp = ConcurrentHashMap<String, Double>()
     private val inFlightLastAgent = ConcurrentHashMap.newKeySet<String>()
     private val routineFollowJobs = HashMap<String, Job>()
@@ -488,7 +484,7 @@ class RequestStore(
     /** Clears cached request payload for one session so the next poll reloads fresh asks. */
     fun invalidateSession(hostId: String, sessionId: String) {
         val key = "$hostId/$sessionId"
-        fetchedAskStamp.remove(key)
+        askReads.forget(key)
     }
 
     /**
@@ -501,14 +497,14 @@ class RequestStore(
         if (!task.isActiveWorkflowTask || !task.needsYou) {
             evictTask(hostId, task.id)
         } else {
-            fetchedTaskStamp.remove(key)
+            taskReads.forget(key)
         }
     }
 
     /** Evicts a cached [TaskView] and its fetch stamp (e.g. when a task is archived, closed, or removed). */
     fun evictTask(hostId: String, taskId: String) {
         val key = "$hostId/$taskId"
-        fetchedTaskStamp.remove(key)
+        taskReads.forget(key)
         _state.update { cur ->
             if (!cur.taskViewsByKey.containsKey(key)) cur
             else cur.copy(taskViewsByKey = cur.taskViewsByKey - key)
@@ -527,13 +523,10 @@ class RequestStore(
                 staleKeys.add(key)
             }
         }
-        for (key in fetchedTaskStamp.keys.toList()) {
-            if (!key.startsWith(prefix)) continue
-            val taskId = key.removePrefix(prefix)
-            val live = liveTasks[taskId]
-            if (live == null || !live.isActiveWorkflowTask || !live.needsYou) {
-                fetchedTaskStamp.remove(key)
-            }
+        taskReads.forgetIf { key ->
+            if (!key.startsWith(prefix)) return@forgetIf false
+            val live = liveTasks[key.removePrefix(prefix)]
+            live == null || !live.isActiveWorkflowTask || !live.needsYou
         }
         if (staleKeys.isNotEmpty()) {
             _state.update { cur ->
@@ -542,57 +535,54 @@ class RequestStore(
         }
     }
 
-    /** Fetches `sessions.requests` for waiting sessions that haven't been loaded at [updatedAt]. */
+    /**
+     * Fetches `sessions.requests` for waiting sessions not yet read at their `updatedAt` over the
+     * computer's current connection. Computers that are not online are skipped and keep what they show.
+     */
     fun refreshSessionAsks(targets: List<Triple<HostModel, String, Double>>) {
-        val online = targets.filter { it.first.isOnline }
-        if (online.isEmpty()) return
-        scope.launch {
-            coroutineScope {
-                for ((host, sessionId, stamp) in online) {
-                    val key = "${host.id}/$sessionId"
-                    if (fetchedAskStamp[key] == stamp && _state.value.asksByKey.containsKey(key)) continue
-                    if (!inFlightAsks.add(key)) continue
-                    async {
-                        try {
-                            val open = host.client.requests(sessionId)
-                            fetchedAskStamp[key] = stamp
-                            _state.update { cur -> cur.copy(asksByKey = cur.asksByKey + (key to open)) }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Throwable) {
-                            // Transient network failure; keep previous snapshot and allow retry next cycle.
-                        } finally {
-                            inFlightAsks.remove(key)
-                        }
-                    }
-                }
-            }
+        readWaiting(targets, askReads, hasValue = { it in _state.value.asksByKey }) { host, sessionId, key ->
+            val open = host.client.requests(sessionId)
+            _state.update { cur -> cur.copy(asksByKey = cur.asksByKey + (key to open)) }
         }
     }
 
-    /** Fetches `tasks.get` for workflow tasks waiting on human review/input. */
+    /** Fetches `tasks.get` for workflow tasks waiting on human review/input, by the rules of [refreshSessionAsks]. */
     fun refreshTaskViews(targets: List<Triple<HostModel, String, Double>>) {
-        val online = targets.filter { it.first.isOnline }
-        if (online.isEmpty()) return
-        scope.launch {
-            coroutineScope {
-                for ((host, taskId, stamp) in online) {
-                    val key = "${host.id}/$taskId"
-                    if (fetchedTaskStamp[key] == stamp && _state.value.taskViewsByKey.containsKey(key)) continue
-                    if (!inFlightTasks.add(key)) continue
-                    async {
-                        try {
-                            val view = host.client.task(taskId)
-                            fetchedTaskStamp[key] = stamp
-                            _state.update { cur -> cur.copy(taskViewsByKey = cur.taskViewsByKey + (key to view)) }
+        readWaiting(targets, taskReads, hasValue = { it in _state.value.taskViewsByKey }) { host, taskId, key ->
+            val view = host.client.task(taskId)
+            _state.update { cur -> cur.copy(taskViewsByKey = cur.taskViewsByKey + (key to view)) }
+        }
+    }
+
+    private fun readWaiting(
+        targets: List<Triple<HostModel, String, Double>>,
+        reads: WaitingReads,
+        hasValue: (key: String) -> Boolean,
+        read: suspend (host: HostModel, id: String, key: String) -> Unit,
+    ) {
+        for ((host, id, stamp) in targets) {
+            if (!host.isOnline) continue
+            val key = "${host.id}/$id"
+            val mark = WaitingReads.Mark(stamp, host.state.value.connectionEpoch)
+            if (!reads.begin(key, mark, hasValue(key))) continue
+            scope.launch {
+                var next: WaitingReads.Mark? = mark
+                try {
+                    while (next != null) {
+                        val current: WaitingReads.Mark = next
+                        val ok = try {
+                            read(host, id, key)
+                            true
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Throwable) {
-                            // Ignore transient error; next poll retries.
-                        } finally {
-                            inFlightTasks.remove(key)
+                            // Keep the previous snapshot; a later change or connection reads again.
+                            false
                         }
+                        next = reads.finish(key, current, ok)
                     }
+                } finally {
+                    if (next != null) reads.abandon(key)
                 }
             }
         }
@@ -663,8 +653,8 @@ class RequestStore(
     fun removeHost(hostId: String) {
         routineFollowJobs.remove(hostId)?.cancel()
         val prefix = "$hostId/"
-        fetchedAskStamp.keys.removeAll { it.startsWith(prefix) }
-        fetchedTaskStamp.keys.removeAll { it.startsWith(prefix) }
+        askReads.forgetIf { it.startsWith(prefix) }
+        taskReads.forgetIf { it.startsWith(prefix) }
         fetchedLastAgentStamp.keys.removeAll { it.startsWith(prefix) }
         _state.update { cur ->
             cur.copy(
@@ -881,5 +871,56 @@ class RequestStore(
         }
 
         return out.sortedByDescending { it.askedAt }
+    }
+}
+
+/**
+ * Which waiting items were read, so each is read once per change and once per connection.
+ *
+ * A change or a new connection that arrives while an item is being read makes [finish] return what
+ * to read next, instead of being dropped: a read that dies with its connection would otherwise
+ * swallow the one the new connection asked for.
+ */
+internal class WaitingReads {
+    /** What a read answers for: the item's `updatedAt` and the connection it went over. */
+    data class Mark(val stamp: Double, val connectionEpoch: Long)
+
+    private val done = HashMap<String, Mark>()
+    private val running = HashMap<String, Mark>()
+
+    /** True when the caller has to read [key] now; false when it was read or is being read. */
+    @Synchronized
+    fun begin(key: String, mark: Mark, hasValue: Boolean): Boolean {
+        if (key in running) {
+            running[key] = mark
+            return false
+        }
+        if (hasValue && done[key] == mark) return false
+        running[key] = mark
+        return true
+    }
+
+    /** Ends a read of [mark]. Returns what was asked for meanwhile and must be read next, if anything. */
+    @Synchronized
+    fun finish(key: String, mark: Mark, ok: Boolean): Mark? {
+        if (ok) done[key] = mark
+        val wanted = running[key]?.takeIf { it != mark }
+        if (wanted == null) running.remove(key)
+        return wanted
+    }
+
+    @Synchronized
+    fun abandon(key: String) {
+        running.remove(key)
+    }
+
+    @Synchronized
+    fun forget(key: String) {
+        done.remove(key)
+    }
+
+    @Synchronized
+    fun forgetIf(matches: (key: String) -> Boolean) {
+        done.keys.removeAll { matches(it) }
     }
 }
