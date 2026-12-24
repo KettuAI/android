@@ -8,7 +8,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonArray
@@ -19,6 +18,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.android.app.HostModel
@@ -362,16 +362,18 @@ class WaitingRequestReadsTest {
             computer.become(ConnectionState.Online)
             recompose()
             store.rereadSession(computer.host, session.id)
-            val listed = mutableListOf<List<String?>>()
-            val watching = storeScope.launch { store.state.collect { listed += store.ids(computer) } }
-            computer.asks("second")
+
+            // The second read is held, so that what the first one brought would stay on show.
+            val late = CompletableDeferred<JsonElement>()
+            computer.askReply = { late.await() }
             early.complete(requests("first"))
             recompose()
-
             assertEquals(2, computer.asks)
+            assertNull(store.state.value.asksByKey["${computer.host.id}/${session.id}"])
+
+            late.complete(requests("second"))
+            recompose()
             assertEquals(listOf("second"), store.ids(computer))
-            assertFalse(listOf<String?>("first") in listed)
-            watching.cancel()
         }
     }
 
