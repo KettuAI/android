@@ -43,6 +43,9 @@ import sh.kettu.kit.model.UserContent
  */
 class HostClient(
     val channel: HostChannel,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    /** Told of every session snapshot read, with when it was asked for by [nowMs]. */
+    private val onSnapshot: (snapshot: SessionSnapshot, sentAtMs: Long) -> Unit = { _, _ -> },
 ) {
     /** Sends an RPC request and decodes the strongly typed result; throws if empty/null. */
     internal suspend inline fun <reified T> call(
@@ -183,11 +186,18 @@ class HostClient(
         send("sessions.discard", buildJsonObject { put("sessionId", sessionId) })
     }
 
-    suspend fun open(sessionId: String): SessionSnapshot =
+    suspend fun open(sessionId: String): SessionSnapshot = readingClock {
         call("sessions.open", buildJsonObject { put("sessionId", sessionId) })
+    }
+
+    private inline fun readingClock(read: () -> SessionSnapshot): SessionSnapshot {
+        val sentAtMs = nowMs()
+        return read().also { onSnapshot(it, sentAtMs) }
+    }
 
     /** 在同一往返内先订阅 `sessions.watch` 再紧跟 `sessions.open`，避免漏掉快照后的首条补丁。 */
     suspend fun watchAndOpen(sessionId: String): SessionSnapshot = coroutineScope {
+        val sentAtMs = nowMs()
         val params = buildJsonObject { put("sessionId", sessionId) }
         val watchJob = async(start = CoroutineStart.UNDISPATCHED) {
             channel.request("sessions.watch", params)
@@ -198,10 +208,10 @@ class HostClient(
         watchJob.await()
         val raw = openJob.await()
             ?: throw HostRpcException("internal", "主机对 sessions.open 返回了空响应")
-        ModelJson.decodeFromJsonElement(raw)
+        ModelJson.decodeFromJsonElement<SessionSnapshot>(raw).also { onSnapshot(it, sentAtMs) }
     }
 
-    suspend fun snapshot(sessionId: String, from: Int? = null): SessionSnapshot =
+    suspend fun snapshot(sessionId: String, from: Int? = null): SessionSnapshot = readingClock {
         call(
             "sessions.snapshot",
             buildJsonObject {
@@ -209,6 +219,7 @@ class HostClient(
                 if (from != null) put("from", from)
             },
         )
+    }
 
     /** 读取单条完整条目 JSON（用于展开摘要化的工具调用内容）。 */
     suspend fun entry(sessionId: String, entryId: String): JsonObject =

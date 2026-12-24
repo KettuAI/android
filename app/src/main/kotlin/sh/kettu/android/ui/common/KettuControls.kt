@@ -815,7 +815,8 @@ fun KettuButton(
     val shape = RoundedCornerShape(buttonRadius)
     val interactive = enabled && !loading && !answersPaused()
     val effectiveAlpha = if (enabled) answerPauseAlpha() else 0.45f
-    val allowMultiLine = maxLines > 1
+    val labelLines = if (LocalWholeButtonLabels.current) Int.MAX_VALUE else maxLines
+    val allowMultiLine = labelLines > 1
 
     Surface(
         modifier = modifier
@@ -856,7 +857,7 @@ fun KettuButton(
                 color = fg.copy(alpha = effectiveAlpha),
                 textAlign = textAlign,
                 softWrap = allowMultiLine,
-                maxLines = maxLines,
+                maxLines = labelLines,
                 overflow = if (allowMultiLine) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
         }

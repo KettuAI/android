@@ -65,6 +65,11 @@ internal class AnswerPause(private val now: () -> Long = SystemClock::uptimeMill
         val before = shown
         val ids = waiting.toSet()
         val sameItems = ids == waitingIds
+        if (item == null && ids.isEmpty() && before != null && !before.answeredHere()) {
+            // Handled elsewhere with nothing after it yet: one that comes in its place comes by itself.
+            end()
+            return
+        }
         shown = item
         waitingIds = ids
         if (item == null) {
