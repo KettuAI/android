@@ -1515,9 +1515,7 @@ fun SessionScreen(
                                         host = host,
                                         highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
                                         onLinkClick = { url -> handleMarkdownLink(url) },
-                                        onRunShellCommand = { command, notifyAgent ->
-                                            sessionModel.runShellCommand(command, notifyAgent)
-                                        },
+                                        onShellCommand = sessionModel::shellCommand,
                                         onOpenFile = { path ->
                                             handleSessionFileOpen(path)
                                         },

@@ -1697,7 +1697,7 @@ fun BotChatScreen(
                                             host = host,
                                             highlightQuery = "",
                                             onLinkClick = ::handleBotLink,
-                                            onRunShellCommand = { _, _ -> },
+                                            onShellCommand = sessionModel::shellCommand,
                                             onOpenFile = {},
                                             onOpenImage = openImage,
                                             onAnnotated = { app.showToast(KettuStrings.t("Added to composer")) },
