@@ -4769,10 +4769,12 @@ class RemoteChannel private constructor(
                 sendP2pMessage(msg, expectedConnection = currentConn)
             }
         }
-        val offer = PeerOffer(system = system, label = P2pChannelLabel.DATA) { msg ->
-            outbound.trySend(msg)
+        // The offer starts as it is made; sending takes the lock too, so no answer comes before it is listed.
+        val offer = synchronized(lock) {
+            PeerOffer(system = system, label = P2pChannelLabel.DATA) { msg ->
+                outbound.trySend(msg)
+            }.also { p2pOffers[it.id] = it }
         }
-        synchronized(lock) { p2pOffers[offer.id] = offer }
 
         try {
             val transport = offer.waitForOpen()
