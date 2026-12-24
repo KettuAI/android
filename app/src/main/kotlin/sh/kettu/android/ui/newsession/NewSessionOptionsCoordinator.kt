@@ -61,7 +61,8 @@ internal fun newSessionStartKey(
  *   update immediately after model switches and host model-list refreshes.
  * - Falls back to cached [agentOptions] (`startConfig`) before the prepared session responds or
  *   when offline / talking to an older host without `sessions.prepare`.
- * - While [provider] serves the model, the level is the one its model offers, at the value picked;
+ * - While [provider] serves the model, the levels are the ones the prepared session reported on it, or
+ *   until it has, the ones the provider's model offers, at the value picked;
  *   back on the agent's own account, the models have the agent's own names.
  */
 internal fun resolveNewSessionOptions(
@@ -98,6 +99,7 @@ internal fun resolveNewSessionOptions(
         record = providers.firstOrNull { it.id == provider?.providerId },
         levels = known?.levels,
         picks = picks,
+        reportedOn = prepared?.provider.takeIf { liveConfig != null },
     )
 }
 

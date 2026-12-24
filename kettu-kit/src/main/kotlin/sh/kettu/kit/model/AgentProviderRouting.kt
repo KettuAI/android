@@ -127,6 +127,9 @@ object AgentProviderRouting {
     /** Harnesses that reach every provider through the converter. */
     private val bridgedHarnesses = setOf("glm")
 
+    private val claudeVersion =
+        Regex("""(?:^|[^a-z0-9])(fable|opus|sonnet|haiku)[\s_-]+(\d{1,2})(?:[.-](\d{1,2})(?![0-9]))?(?![0-9])""")
+
     private val codexEffortLevels = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
     private val codexDefaultEffortLevels = listOf("low", "medium", "high", "xhigh")
     private val claudeEffortLevels = listOf("low", "medium", "high", "xhigh", "max")
@@ -324,6 +327,23 @@ object AgentProviderRouting {
         else -> null
     }
 
+    /**
+     * The levels of a relay's model that lists none, by its name. Extra high is there for Fable, for Opus
+     * and Sonnet from 4.7 and for Haiku from 5.5, as the computer reads it.
+     */
+    private fun claudeLevelsByName(modelId: String?): List<String> {
+        val match = modelId?.lowercase()?.let(claudeVersion::find) ?: return claudeDefaultEffortLevels
+        val (family, majorText, minorText) = match.destructured
+        val major = majorText.toInt()
+        val minor = minorText.toIntOrNull() ?: 0
+        val all = when (family) {
+            "fable" -> true
+            "haiku" -> major >= 6 || (major == 5 && minor >= 5)
+            else -> major >= 5 || (major == 4 && minor >= 7)
+        }
+        return if (all) claudeEffortLevels else claudeDefaultEffortLevels
+    }
+
     fun effortLevels(agentOrHarnessId: String, model: ProviderModel?): List<String> {
         if (model?.reasoning == false) return emptyList()
         val harness = harnessId(agentOrHarnessId)
@@ -347,9 +367,9 @@ object AgentProviderRouting {
             "claude-code" -> {
                 val raw = model?.reasoningLevels
                 if (!raw.isNullOrEmpty()) {
-                    normalize(raw, claudeEffortLevels).ifEmpty { claudeDefaultEffortLevels }
+                    normalize(raw, claudeEffortLevels).ifEmpty { claudeLevelsByName(model.id) }
                 } else {
-                    claudeDefaultEffortLevels
+                    claudeLevelsByName(model?.id)
                 }
             }
             "pi" -> {
