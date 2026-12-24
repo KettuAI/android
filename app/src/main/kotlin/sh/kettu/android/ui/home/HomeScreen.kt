@@ -138,6 +138,7 @@ import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
 import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
+import sh.kettu.android.ui.hosts.DamagedPairingsCard
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.ComputerDot
 import sh.kettu.android.ui.main.pickerConnection
@@ -730,6 +731,10 @@ fun HomeScreen(
             item(key = "home_sidebar_sections", contentType = "home_sidebar_sections") {
                 topHeaderContent()
             }
+        }
+
+        item(key = "home_damaged_pairings", contentType = "home_damaged_pairings") {
+            DamagedPairingsCard(app.knownHostStore, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         }
 
         item(key = "home_pairing_banner", contentType = "home_pairing_banner") {
