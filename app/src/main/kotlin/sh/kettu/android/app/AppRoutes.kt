@@ -46,6 +46,8 @@ data class NewSessionTarget(
     val projectPath: String? = null,
     val agentId: String? = null,
     val draft: String = "",
+    /** The user wrote [draft], as with a share's note, so it is kept like what they type on the page. */
+    val draftIsTyped: Boolean = false,
     val sharedFiles: List<SharedFile> = emptyList(),
     val noProject: Boolean = false,
 )
