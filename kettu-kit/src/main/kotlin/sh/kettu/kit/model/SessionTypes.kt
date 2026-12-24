@@ -938,6 +938,10 @@ data class SessionWorktree(
     /** 例如 `ready`、`setup`、`setup-failed`、`missing`、`removed`、`gone`。 */
     val state: String,
     val failure: WorktreeFailure? = null,
+    /** The repositories the last removal left on disk, and why; null when it left none. */
+    val kept: List<WorktreeKeptRepository>? = null,
+    /** The commits its removal left no branch for; null when there are none and from older hosts. */
+    val saved: List<WorktreeSavedCommits>? = null,
 ) {
     /** Worktree 是否仍存活在磁盘上。 */
     val isLive: Boolean get() = path.isNotEmpty() && state != "removed" && state != "gone"
@@ -1962,7 +1966,12 @@ fun orderStartOptionIds(
     return ids.sortedBy(::rank)
 }
 
-/** Overlays pending local picks onto current options and aligns per-model effort levels and cross-form speed picks. */
+/**
+ * Overlays pending local picks onto current options and aligns per-model effort levels and cross-form
+ * speed picks. While another model is picked, the level is the one that model offered when last seen;
+ * for the model in use these options hold the host's own answer, which [levels] and [noLevels], long
+ * out of date as they may be, never replace.
+ */
 fun List<ConfigOption>.showing(
     picks: Map<String, ConfigValue>,
     levels: Map<String, ConfigOption> = emptyMap(),
@@ -1971,12 +1980,11 @@ fun List<ConfigOption>.showing(
     val modelOption = firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     val pickedModel = modelOption?.let { opt ->
         val chosen = picks[opt.id] as? ConfigValue.Text
-        if (chosen != null && opt.takes(chosen)) chosen.value else null
+        chosen?.value?.takeIf { it != opt.stringValue && opt.takes(chosen) }
     }
-    val activeModel = pickedModel ?: modelOption?.stringValue
-    val hidesLevel = activeModel != null && activeModel in noLevels
+    val hidesLevel = pickedModel != null && pickedModel in noLevels
     val hasLevel = any { it.category == ConfigOption.Category.THOUGHT_LEVEL }
-    val addedLevel = if (!hasLevel && !hidesLevel && activeModel != null) levels[activeModel] else null
+    val addedLevel = if (!hasLevel && !hidesLevel && pickedModel != null) levels[pickedModel] else null
 
     fun applyPick(raw: ConfigOption): ConfigOption {
         val directPick = picks[raw.id]
@@ -1997,10 +2005,10 @@ fun List<ConfigOption>.showing(
     for (raw in this) {
         var option = raw
         if (option.category == ConfigOption.Category.THOUGHT_LEVEL) {
-            // Hide thought_level when the active model is known not to offer effort levels.
+            // Hide thought_level when the picked model is known not to offer effort levels.
             if (hidesLevel) continue
-            if (activeModel != null) {
-                levels[activeModel]?.let { option = it }
+            if (pickedModel != null) {
+                levels[pickedModel]?.let { option = it }
             }
         }
         resolved.add(applyPick(option))
@@ -3468,45 +3476,6 @@ data class SessionViewer(
             return sessionId to viewers
         }
     }
-}
-
-/** 移除 Worktree 前的安全性检查结果。 */
-@Serializable
-data class WorktreeInspection(
-    val exists: Boolean,
-    val branchExists: Boolean,
-    val head: String? = null,
-    val uncommitted: Int = 0,
-    val unpushed: Int = 0,
-    val merged: Boolean = false,
-    val others: List<String> = emptyList(),
-) {
-    enum class Choice {
-        /** 移除 Worktree 及其已合并分支，无数据丢失。 */
-        BRANCH,
-        /** 仅移除目录，保留分支，无数据丢失。 */
-        WORKTREE,
-        /** 存在未提交或未推送变更，移除会丢失内容。 */
-        AT_STAKE,
-    }
-
-    /** 根据检查结果判定默认移除选项（与桌面端一致）。 */
-    val choice: Choice
-        get() {
-            val clean = uncommitted == 0 && (unpushed == 0 || merged)
-            if (!clean) return Choice.AT_STAKE
-            return if (merged && branchExists) Choice.BRANCH else Choice.WORKTREE
-        }
-
-    /** 构造 `worktrees.remove` 乐观锁校验的 `expected` 对象。 */
-    fun expectedJson(): JsonObject = jsonObjNullable(
-        "exists" to exists,
-        "branchExists" to branchExists,
-        "head" to head,
-        "uncommitted" to uncommitted,
-        "unpushed" to unpushed,
-        "merged" to merged,
-    )
 }
 
 /** 会话大纲条目（对应一条用户消息）。 */

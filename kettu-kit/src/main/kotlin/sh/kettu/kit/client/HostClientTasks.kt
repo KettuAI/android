@@ -22,11 +22,13 @@ import sh.kettu.kit.model.StepPick
 import sh.kettu.kit.model.TaskStart
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.TaskView
+import sh.kettu.kit.model.TaskWorktreeRemoved
 import sh.kettu.kit.model.WorkflowEntry
 import sh.kettu.kit.model.WorkflowFile
 import sh.kettu.kit.model.WorkflowRefresh
 import sh.kettu.kit.model.WorkflowSettings
 import sh.kettu.kit.model.WorkflowSuggestion
+import sh.kettu.kit.model.WorktreeInspection
 
 // ============================================================================
 // Workflow Tasks、Workflow 库、Workflow Suggestions 与 Routines RPC
@@ -88,6 +90,27 @@ suspend fun HostClient.cancelTask(taskId: String): TaskView =
 suspend fun HostClient.deleteTask(taskId: String) {
     send("tasks.delete", buildJsonObject { put("taskId", taskId) })
 }
+
+/** What removing a worktree an ended task left on disk would lose. */
+suspend fun HostClient.inspectTaskWorktree(taskId: String, lane: String): WorktreeInspection =
+    call("tasks.inspectWorktree", buildJsonObject {
+        put("taskId", taskId)
+        put("lane", lane)
+    })
+
+/**
+ * Removes a worktree an ended task left on disk; refused with `conflict` when it changed since
+ * [inspected] was read.
+ */
+suspend fun HostClient.removeTaskWorktree(
+    taskId: String,
+    lane: String,
+    inspected: WorktreeInspection,
+): TaskWorktreeRemoved = call("tasks.removeWorktree", buildJsonObject {
+    put("taskId", taskId)
+    put("lane", lane)
+    put("expected", inspected.expectedJson())
+})
 
 suspend fun HostClient.addTaskNote(taskId: String, text: String): TaskView =
     call("tasks.note", buildJsonObject {

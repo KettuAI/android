@@ -443,6 +443,10 @@ class AppModel(val context: Context) {
     private var oauthResumeCancelJob: Job? = null
     private var incomingLinkJob: Job? = null
     private val hostModels = LinkedHashMap<String, HostModel>()
+
+    /** The open question about removing a worktree, wherever it was asked. */
+    val worktreeQuestions = WorktreeQuestions(hostById = { hostModels[it] })
+
     /** 正在扫码/粘贴配对且准备由 hostModels 直接接管的通道，避免保存 KnownHost 后触发双连接竞态。 */
     private val pendingAdoptedChannels = java.util.concurrent.ConcurrentHashMap<String, RemoteChannel>()
     private val demoHostIds = LinkedHashSet<String>()

@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -83,6 +84,7 @@ import sh.kettu.kit.model.BotWebhookAnswerStatus
 import sh.kettu.kit.model.BotWebhookAuthMode
 import sh.kettu.kit.model.BotWebhookInput
 import sh.kettu.kit.model.BotWebhookSecretResult
+import sh.kettu.kit.model.PluginSetting
 import sh.kettu.kit.model.PluginText
 import sh.kettu.kit.model.cleanBotWebhookAuthHeader
 import sh.kettu.kit.model.isValidBotWebhookAuthHeaderInput
@@ -665,10 +667,9 @@ private fun BotChannelConnectSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val fields = channel.connection?.fields.orEmpty()
-    val existingValues = channel.connection(bot.id)?.fields.orEmpty()
     val values = remember(channel.channelKey, bot.id) {
         mutableStateMapOf<String, String>().apply {
-            fields.forEach { f -> put(f.key, existingValues[f.key].orEmpty()) }
+            channel.connection?.let { putAll(it.startingValues(channel.connection(bot.id))) }
         }
     }
     var saving by remember { mutableStateOf(false) }
@@ -714,23 +715,32 @@ private fun BotChannelConnectSheet(
                         style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.card)
-                            .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        BasicTextField(
+                    if (field.isSelect) {
+                        ConnectionChoiceField(
+                            field = field,
                             value = values[field.key].orEmpty(),
-                            onValueChange = { values[field.key] = it },
-                            singleLine = true,
-                            visualTransformation = if (field.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
-                            textStyle = KettuType.code.copy(fontSize = 13.sp, color = colors.ink),
-                            cursorBrush = SolidColor(colors.control),
-                            modifier = Modifier.fillMaxWidth(),
+                            locale = locale,
+                            onPick = { values[field.key] = it },
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.card)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            BasicTextField(
+                                value = values[field.key].orEmpty(),
+                                onValueChange = { values[field.key] = it },
+                                singleLine = true,
+                                visualTransformation = if (field.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                                textStyle = KettuType.code.copy(fontSize = 13.sp, color = colors.ink),
+                                cursorBrush = SolidColor(colors.control),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                     if (!desc.isNullOrBlank()) {
                         Text(text = desc, style = KettuType.tag, color = colors.ink3)
@@ -764,6 +774,60 @@ private fun BotChannelConnectSheet(
                     }
                 },
             )
+        }
+    }
+}
+
+/** A field whose plugin lists its values, such as the region a service runs in. */
+@Composable
+private fun ConnectionChoiceField(
+    field: PluginSetting,
+    value: String,
+    locale: String,
+    onPick: (String) -> Unit,
+) {
+    val colors = Palette.colors
+    val options = field.options.orEmpty()
+    val chosen = options.firstOrNull { it.value == value }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.card)
+                .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                .clickable(role = Role.DropdownList) { open = true }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = chosen?.shownTitle(locale) ?: KettuStrings.t("Choose"),
+                style = KettuType.body.copy(fontSize = 13.sp),
+                color = if (chosen == null) colors.ink3 else colors.ink,
+                modifier = Modifier.weight(1f),
+            )
+            KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = colors.raised,
+        ) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(text = option.shownTitle(locale), style = KettuType.body, color = colors.ink) },
+                    trailingIcon = if (option.value == value) {
+                        { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        open = false
+                        onPick(option.value)
+                    },
+                )
+            }
         }
     }
 }

@@ -48,6 +48,7 @@ import sh.kettu.kit.model.BotWorkspaceFileContent
 import sh.kettu.kit.model.BotWorkspaceList
 import sh.kettu.kit.model.ModelJson
 import sh.kettu.kit.model.UserContent
+import sh.kettu.kit.model.WorktreeInspection
 
 // ============================================================================
 // HostClient RPC extensions for Kettu Bots v2, multi-chat, space, webhooks,
@@ -372,12 +373,21 @@ suspend fun HostClient.cancelBotRequest(requestId: String): BotRequest = call(
     buildJsonObject { put("requestId", requestId) },
 )
 
-/** Executes a user delivery action (`push_pr`, `merge`, `discard`, `hold`, `continue`) (`bots.deliveryAction`). */
-suspend fun HostClient.botDeliveryAction(requestId: String, action: BotDeliveryAction): BotRequest = call(
+/**
+ * Executes a user delivery action (`push_pr`, `merge`, `discard`, `hold`, `continue`) (`bots.deliveryAction`).
+ * [inspected] is what the user was shown before a discard that loses work: refused with `conflict`
+ * when it changed since. Without it, a host that knows of such work keeps the worktree.
+ */
+suspend fun HostClient.botDeliveryAction(
+    requestId: String,
+    action: BotDeliveryAction,
+    inspected: WorktreeInspection? = null,
+): BotRequest = call(
     "bots.deliveryAction",
     buildJsonObject {
         put("requestId", requestId)
         put("action", action.rawValue)
+        if (inspected != null) put("expected", inspected.expectedJson())
     },
 )
 
