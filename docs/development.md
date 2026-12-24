@@ -33,6 +33,8 @@ node tools/l10n/generate.mjs
 node tools/page-runtime/generate.mjs
 ```
 
+The texts come from the iOS commit in `tools/l10n/ios-commit` and from `tools/l10n/android-*.json`. A text only Android has goes into `android-zh-Hans.json`. A key iOS has too uses the iOS text; `android-overrides.json` is for one that names something only Android has, and a word that means something else on Android gets a key of its own, with its English in `android-en.json`. To take newer iOS texts, put a newer commit into `ios-commit` and run the script again. CI runs it with `--check` and refuses a `KettuStrings.kt` that was edited by hand.
+
 ## Texts with a Count
 
 Pass the count to `KettuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/sh/kettu/android/app/CountForms.kt`. CI refuses a text without one, and a count put into a text by hand:
