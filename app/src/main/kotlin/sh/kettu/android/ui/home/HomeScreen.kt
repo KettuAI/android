@@ -2204,11 +2204,7 @@ private fun HomeBotsStrip(
 
                 // 30-day idle Bots suggestion banner
                 if (idleBots.isNotEmpty()) {
-                    val idleLabel = if (idleBots.size == 1) {
-                        KettuStrings.t("1 Bot idle for 30+ days")
-                    } else {
-                        KettuStrings.tf("%d Bots idle for 30+ days", idleBots.size)
-                    }
+                    val idleLabel = KettuStrings.tf("%d Bots idle for 30+ days", idleBots.size)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2372,11 +2368,7 @@ private fun IdleBotsCleanupSheet(
             )
 
             val deleteCount = selectedKeys.size
-            val deleteLabel = if (deleteCount == 1) {
-                KettuStrings.t("Delete 1 selected Bot")
-            } else {
-                KettuStrings.tf("Delete %d selected Bots", deleteCount)
-            }
+            val deleteLabel = KettuStrings.tf("Delete %d selected Bots", deleteCount)
             val deleteInteractive = deleteCount > 0 && !working
             Surface(
                 modifier = Modifier

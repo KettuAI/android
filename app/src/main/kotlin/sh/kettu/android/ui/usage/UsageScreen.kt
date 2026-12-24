@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.usage
+import sh.kettu.android.app.CountForms
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -1706,7 +1707,11 @@ private fun PlanLimitCardView(
                         KettuIconView(KettuIcon.Refresh, size = 12.dp, tint = colors.primaryInk)
                         Text(
                             text = if (resets.count > 0) {
-                                trU(isZh, "${resets.count} reset credits", "${resets.count} 次重置额度")
+                                trU(
+                                    isZh,
+                                    CountForms.english("%lld reset {credit|credits}", resets.count),
+                                    "${resets.count} 次重置额度",
+                                )
                             } else {
                                 trU(isZh, "Reset credits", "重置额度")
                             },
@@ -1831,7 +1836,7 @@ internal fun planDetailGroupHeaderTitle(
     hasTimedBasePool: Boolean,
     isZh: Boolean,
 ): String = group.scope?.let {
-    trU(isZh, "$it limits", "$it 专属窗口")
+    trU(isZh, "$it limits", "$it 专属窗口") // not a count: a name
 } ?: if (hasTimedBasePool) {
     trU(isZh, "Usage windows", "限额窗口")
 } else {
@@ -2004,7 +2009,11 @@ private fun OverviewMetricsCard(
                 MetricTile(
                     label = trU(isZh, "Total tokens", "Token 总量"),
                     value = formatCompactNumber(totalTokens.toDouble()),
-                    sub = trU(isZh, "${figures.activeDays}/${max(1, figures.days)} active days", "活跃 ${figures.activeDays}/${max(1, figures.days)} 天"),
+                    sub = trU(
+                        isZh,
+                        CountForms.english("%lld/%lld active {day|days}", figures.activeDays, max(1, figures.days)),
+                        "活跃 ${figures.activeDays}/${max(1, figures.days)} 天",
+                    ),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -2019,7 +2028,11 @@ private fun OverviewMetricsCard(
                     trU(isZh, "Sessions / Turns", "请求 / 轮次")
                 }
                 val activitySub = if (scope == UsageScope.COMPUTER && turnsCount > 0L && reqsCount > 0L) {
-                    trU(isZh, "$turnsCount turns · $reqsCount reqs", "$turnsCount 轮 · $reqsCount 次请求")
+                    trU(
+                        isZh,
+                        CountForms.english("%lld {turn|turns} · %lld {req|reqs}", turnsCount, reqsCount),
+                        "$turnsCount 轮 · $reqsCount 次请求",
+                    )
                 } else {
                     null
                 }
@@ -3214,7 +3227,7 @@ private fun YearActivityHeatmapCard(
                     }
                     Text(
                         text = if (selectedDay.total > 0) {
-                            "${formatCompactNumber(selectedDay.total.toDouble())} tokens$costPart"
+                            "${formatCompactNumber(selectedDay.total.toDouble())} tokens$costPart" // not a count: shortened, such as 1.2M
                         } else {
                             trU(isZh, "No recorded usage on this day", "当日无用量记录")
                         },
@@ -3691,7 +3704,7 @@ fun PlanLimitsDetailScreen(
                                 Text(
                                     text = trU(
                                         isZh,
-                                        "${resets.count} credits available",
+                                        CountForms.english("%lld {credit|credits} available", resets.count),
                                         "当前持有 ${resets.count} 次重置额度",
                                     ),
                                     style = KettuType.rowTitle.tabular,
@@ -4458,7 +4471,11 @@ private fun ResetCreditsSheet(
                     Text(
                         text = trU(
                             isZh,
-                            "${resets.count} credits remaining. Spending one resets your active rate limit window immediately.",
+                            CountForms.english(
+                                "%lld {credit|credits} remaining. " +
+                                    "Spending one resets your active rate limit window immediately.",
+                                resets.count,
+                            ),
                             "剩余 ${resets.count} 次额度。消耗 1 次将立即重置当前已用速率限额窗口。",
                         ),
                         style = KettuType.facts.tabular,
@@ -4631,7 +4648,7 @@ private fun buildUsageSubtitle(
     if (effectiveHostId != null) {
         hosts.firstOrNull { it.id == effectiveHostId }?.state?.value?.name?.let { parts.add(it) }
     } else if (hosts.size > 1) {
-        parts.add(trU(isZh, "${hosts.size} computers", "${hosts.size} 台电脑汇总"))
+        parts.add(trU(isZh, CountForms.english("%lld {computer|computers}", hosts.size), "${hosts.size} 台电脑汇总"))
     }
     if (!agentName.isNullOrBlank()) parts.add(agentName)
     if (scope == UsageScope.KETTU) parts.add(trU(isZh, "Only Kettu", "仅 Kettu"))

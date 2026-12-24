@@ -631,14 +631,10 @@ internal fun TaskReviewDock(
                         }
 
                         is TaskNeed.EndMerge -> {
-                            val msg = need.error?.takeIf { it.isNotBlank() } ?: if (need.conflicts.size == 1) {
-                                KettuStrings.t("1 file conflicts. Resolve it in the task's worktree, then retry.")
-                            } else {
-                                KettuStrings.tf(
-                                    "%lld files conflict. Resolve them in the task's worktree, then retry.",
-                                    need.conflicts.size,
-                                )
-                            }
+                            val msg = need.error?.takeIf { it.isNotBlank() } ?: KettuStrings.tf(
+                                "%lld files conflict. Resolve them in the task's worktree, then retry.",
+                                need.conflicts.size,
+                            )
                             Text(
                                 text = msg,
                                 style = KettuType.facts.copy(fontSize = 14.sp),
@@ -1386,11 +1382,7 @@ internal fun TaskCommentsModalSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = if (pendingThreads.size == 1) {
-                        KettuStrings.t("Send 1 open comment to")
-                    } else {
-                        KettuStrings.tf("Send %lld open comments to", pendingThreads.size)
-                    },
+                    text = KettuStrings.tf("Send %lld open comments to", pendingThreads.size),
                     style = KettuType.tag,
                     color = colors.ink3,
                 )

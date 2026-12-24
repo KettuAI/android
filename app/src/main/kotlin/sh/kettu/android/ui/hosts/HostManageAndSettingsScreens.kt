@@ -4471,11 +4471,7 @@ private fun HostUpdateBaseStateSection(
             if (runningSessionsCount > 0) {
                 Spacer(Modifier.height(10.dp))
                 HostBanner(
-                    title = if (runningSessionsCount == 1) {
-                        KettuStrings.t("1 turn is running")
-                    } else {
-                        KettuStrings.tf("%lld turns are running", runningSessionsCount)
-                    },
+                    title = KettuStrings.tf("%lld turns are running", runningSessionsCount),
                     text = KettuStrings.t("It resumes after the restart; the session keeps its place."),
                     icon = KettuIcon.Alert,
                     tone = "warn",

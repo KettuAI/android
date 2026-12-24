@@ -1829,7 +1829,7 @@ private fun BranchCommitTreeCard(
                     Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(colors.faint))
                 }
                 Text(
-                    text = countText(local.size - shownLocal.size, "1 more local commit", "%lld more local commits"),
+                    text = KettuStrings.tf("%lld more local commits", local.size - shownLocal.size),
                     style = KettuType.facts,
                     color = colors.ink3,
                 )
@@ -1942,7 +1942,7 @@ private fun BranchCommitTreeCard(
                     Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(colors.faint))
                 }
                 Text(
-                    text = countText(pushed.size - shownPushed.size, "1 more pushed commit", "%lld more pushed commits"),
+                    text = KettuStrings.tf("%lld more pushed commits", pushed.size - shownPushed.size),
                     style = KettuType.facts,
                     color = colors.ink3,
                 )
@@ -2834,14 +2834,10 @@ private fun journeyStepLabel(label: GitJourneyStep.Label): String = when (label)
     GitJourneyStep.Label.Merged -> KettuStrings.t("Merged")
 }
 
-/** [one] for a count of one, else [other] with the count. */
-private fun countText(count: Int, one: String, other: String): String =
-    if (count == 1) KettuStrings.t(one) else KettuStrings.tf(other, count)
-
 private fun journeyStepNote(note: GitJourneyStep.Note?): String = when (note) {
     null -> ""
     is GitJourneyStep.Note.Files -> filesText(note.count)
-    is GitJourneyStep.Note.Commits -> countText(note.count, "1 commit", "%lld commits")
+    is GitJourneyStep.Note.Commits -> KettuStrings.tf("%lld commits", note.count)
     GitJourneyStep.Note.Published -> KettuStrings.t("Published")
     GitJourneyStep.Note.NotPublished -> KettuStrings.t("Not published")
     GitJourneyStep.Note.SignIn -> KettuStrings.t("Sign in")
@@ -2874,7 +2870,7 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
                     KettuStrings.tf("%@ stopped on %lld conflicting files", opName, v.count)
                 }
             } else {
-                countText(v.count, "1 file has conflicts", "%lld files have conflicts")
+                KettuStrings.tf("%lld files have conflicts", v.count)
             }
             title to KettuStrings.t("Resolve them and carry on. Kettu doesn't merge changes for you.")
         }
@@ -2891,7 +2887,7 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
             }
             val note = listOf(counts, ctx).filter { it.isNotEmpty() }.joinToString(" · ")
                 .ifEmpty { KettuStrings.t("Not committed yet") }
-            countText(v.count, "Commit 1 changed file", "Commit %lld changed files") to note
+            KettuStrings.tf("Commit %lld changed files", v.count) to note
         }
         GitNextStep.Kind.NO_BRANCH -> {
             if (step.variant == "detached") {
@@ -2917,7 +2913,7 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
                 KettuStrings.t("Pull only fast-forwards and push never forces, so rebase or merge first.")
         }
         GitNextStep.Kind.PULL -> {
-            countText(v.count, "Pull 1 new commit", "Pull %lld new commits") to
+            KettuStrings.tf("Pull %lld new commits", v.count) to
                 KettuStrings.tf("%@ has commits this branch doesn't.", v.upstream)
         }
         GitNextStep.Kind.PUSH -> {
@@ -2939,11 +2935,7 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
         }
         GitNextStep.Kind.PUBLISH_BRANCH -> {
             KettuStrings.tf("Publish the branch to %@", v.remote) to
-                countText(
-                    v.count,
-                    "1 commit is only on this computer.",
-                    "%lld commits are only on this computer.",
-                )
+                KettuStrings.tf("%lld commits are only on this computer.", v.count)
         }
         GitNextStep.Kind.CREATE_PR -> {
             val note = if (step.variant == null) {
@@ -3045,7 +3037,7 @@ private fun nextStepButtonLabel(
     } else {
         KettuStrings.t("Pull")
     }
-    GitNextStep.Action.PUSH -> countText(button.count, "Push 1 commit", "Push %lld commits")
+    GitNextStep.Action.PUSH -> KettuStrings.tf("Push %lld commits", button.count)
     GitNextStep.Action.PUBLISH_BRANCH -> KettuStrings.t("Publish branch")
     GitNextStep.Action.PUBLISH_REPO -> KettuStrings.t("Publish…")
     GitNextStep.Action.CREATE_PR -> KettuStrings.t("Create pull request…")

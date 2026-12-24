@@ -33,6 +33,14 @@ node tools/l10n/generate.mjs
 node tools/page-runtime/generate.mjs
 ```
 
+## Texts with a Count
+
+Pass the count to `KettuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/sh/kettu/android/app/CountForms.kt`. CI refuses a text without one, and a count put into a text by hand:
+
+```sh
+node tools/l10n/check-counts.mjs
+```
+
 ## Release & Signing
 
 Raise `versionCode` and `versionName` in `app/build.gradle.kts` and merge. Pushing a `v<versionName>` tag runs the Release workflow (`.github/workflows/release.yml`), building and signing `Kettu.apk` and `Kettu.aab` via `tools/sign.sh`.

@@ -58,6 +58,7 @@ import sh.kettu.android.theme.KettuMonoFont
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.AnswerRow
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
@@ -521,16 +522,13 @@ fun BotDeliveryDetailBlock(
         val online = host.isOnline
         when {
             delivery.awaitsChoice -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.PUSH_PR),
                         style = KettuButtonStyle.Primary,
                         compact = true,
                         enabled = online && busyAction == null,
-                        modifier = Modifier.weight(1.2f),
+                        modifier = Modifier.mainAnswer().weight(1.2f),
                         onClick = { trigger(BotDeliveryAction.PUSH_PR) },
                     )
                     KettuButton(
@@ -552,16 +550,13 @@ fun BotDeliveryDetailBlock(
             }
 
             delivery.isUnfinished -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.CONTINUE),
                         style = KettuButtonStyle.Primary,
                         compact = true,
                         enabled = online && busyAction == null,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.mainAnswer().weight(1f),
                         onClick = { trigger(BotDeliveryAction.CONTINUE) },
                     )
                     KettuButton(
@@ -576,16 +571,13 @@ fun BotDeliveryDetailBlock(
             }
 
             delivery.isHeld -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.CONTINUE),
                         style = KettuButtonStyle.Primary,
                         compact = true,
                         enabled = online && busyAction == null,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.mainAnswer().weight(1f),
                         onClick = { trigger(BotDeliveryAction.CONTINUE) },
                     )
                     KettuButton(
@@ -967,10 +959,7 @@ fun BotTargetAccessCard(
             }
 
             if (registerOnly) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = KettuStrings.t("Decline"),
                         style = KettuButtonStyle.Ghost,
@@ -989,10 +978,7 @@ fun BotTargetAccessCard(
                     )
                 }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = KettuStrings.t("Decline"),
                         style = KettuButtonStyle.Ghost,
@@ -1005,7 +991,7 @@ fun BotTargetAccessCard(
                         style = KettuButtonStyle.Subtle,
                         compact = true,
                         enabled = host.isOnline && !busy,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.mainAnswer().weight(1f),
                         onClick = { submit(BotTargetAccessDecision.ALLOW_ONCE) },
                     )
                     KettuButton(
@@ -1022,6 +1008,7 @@ fun BotTargetAccessCard(
                         text = KettuStrings.t("Add as project & allow"),
                         icon = KettuIcon.FolderAdd,
                         style = KettuButtonStyle.Subtle,
+                        maxLines = Int.MAX_VALUE,
                         compact = true,
                         enabled = host.isOnline && !busy,
                         modifier = Modifier.fillMaxWidth(),
@@ -1191,10 +1178,7 @@ fun BotSshAccessCard(
                 Text(text = error!!, style = KettuType.tag, color = colors.dangerStrong)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Decline"),
                     style = KettuButtonStyle.Ghost,
@@ -1207,7 +1191,7 @@ fun BotSshAccessCard(
                     style = KettuButtonStyle.Subtle,
                     compact = true,
                     enabled = host.isOnline && !busy,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.mainAnswer().weight(1f),
                     onClick = { submit(BotSshAccessDecision.ALLOW_ONCE) },
                 )
                 KettuButton(
@@ -1368,10 +1352,7 @@ fun BotChannelReplyCard(
                 Text(text = error!!, style = KettuType.tag, color = colors.dangerStrong)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 KettuButton(
                     text = KettuStrings.t("Keep internal"),
                     style = KettuButtonStyle.Ghost,
@@ -1390,7 +1371,6 @@ fun BotChannelReplyCard(
                         editingOpen = true
                     },
                 )
-                Spacer(Modifier.weight(1f))
                 KettuButton(
                     text = KettuStrings.t("Send"),
                     icon = KettuIcon.Send,
@@ -1445,10 +1425,7 @@ fun BotChannelReplyCard(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                AnswerRow {
                     KettuButton(
                         text = KettuStrings.t("Cancel"),
                         style = KettuButtonStyle.Subtle,
@@ -1692,10 +1669,7 @@ fun BotWorkRequestCard(
                 val extraBotMcpOpt = if (otherAllowAlways != null) botMcpOpt else null
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    AnswerRow {
                         if (rejectOpt != null) {
                             KettuButton(
                                 text = localizedPermissionOptionLabel(rejectOpt),
@@ -1739,6 +1713,7 @@ fun BotWorkRequestCard(
                     if (extraBotMcpOpt != null) {
                         KettuButton(
                             text = localizedPermissionOptionLabel(extraBotMcpOpt),
+                            maxLines = Int.MAX_VALUE,
                             icon = KettuIcon.Bot,
                             style = KettuButtonStyle.Subtle,
                             compact = true,
@@ -2135,6 +2110,7 @@ fun BotWorkEscalatedApprovalBar(
             if (canOpenBotMainChat) {
                 KettuButton(
                     text = KettuStrings.tf("Handle in %@", botDisplayName),
+                    maxLines = Int.MAX_VALUE,
                     icon = KettuIcon.Chat,
                     style = KettuButtonStyle.Primary,
                     compact = true,

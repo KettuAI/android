@@ -113,7 +113,12 @@ class KettuNotificationManager(
             }
     }
 
-    private class Shown(val kind: HostAttention.Kind, var applied: Boolean = false) {
+    private class Shown(
+        val kind: HostAttention.Kind,
+        var applied: Boolean = false,
+        /** The request it shows, for one that waits. */
+        val requestId: String? = null,
+    ) {
         /** Shows it again without its background tasks, once the last one ended. */
         @Volatile var settle: (() -> Unit)? = null
     }
@@ -299,6 +304,7 @@ class KettuNotificationManager(
         agentName: String? = null,
         questionSpec: QuestionNotificationSpec? = null,
         soundScenario: KettuNotificationSoundScenario = KettuNotificationSoundScenario.APPROVAL,
+        silent: Boolean = false,
         kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
         sentText: String = summary,
     ) {
@@ -344,6 +350,7 @@ class KettuNotificationManager(
             .setContentIntent(contentPi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(attentionChannelId, hostName, waiting, contentPi))
+            .setSilent(silent)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
         val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
@@ -400,8 +407,12 @@ class KettuNotificationManager(
             }
         }
 
-        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build())
+        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build(), resolvedDenyId)
     }
+
+    /** The request a session's posted notification shows; null when there is none, or it was put away. */
+    fun shownRequestId(hostId: String, sessionId: String): String? =
+        shown[key(hostId, sessionId)]?.requestId?.takeIf { isPosted(notificationId(hostId, sessionId)) }
 
     /**
      * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
@@ -769,8 +780,14 @@ class KettuNotificationManager(
 
     private fun notificationId(hostId: String, sessionId: String) = sessionNotificationId(hostId, sessionId)
 
-    private fun post(hostId: String, sessionId: String, kind: HostAttention.Kind, notification: Notification) {
-        shown[key(hostId, sessionId)] = Shown(kind)
+    private fun post(
+        hostId: String,
+        sessionId: String,
+        kind: HostAttention.Kind,
+        notification: Notification,
+        requestId: String? = null,
+    ) {
+        shown[key(hostId, sessionId)] = Shown(kind, requestId = requestId)
         runCatching { NotificationManagerCompat.from(context).notify(notificationId(hostId, sessionId), notification) }
     }
 

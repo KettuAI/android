@@ -122,6 +122,7 @@ import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.answerKey
 import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.AgentMark
@@ -221,10 +222,9 @@ import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.android.ui.swarm.rememberSwarmContext
 import sh.kettu.kit.model.SessionBranchesResult
 import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.StopReason
 import sh.kettu.kit.model.PermissionScope
-import sh.kettu.kit.model.PlanEntry
-import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SideChatAgent
 import sh.kettu.kit.model.SideChatEntry
@@ -404,6 +404,7 @@ fun SessionScreen(
     val cardsPause = remember(sessionRef) { AnswerPause() }
     cardsPause.watch(answerableCards(pendingRequests, host.answers, sessionRef.sessionId))
     val cardsPauseView = cardsPause.view()
+    val dockPause = remember(sessionRef) { AnswerPause() }
 
     // Track brief "Back online" transition in the top bar subtitle after reconnecting.
     var prevLinkVisual by remember(sessionRef) { mutableStateOf(hostState.linkVisual) }
@@ -1104,10 +1105,7 @@ fun SessionScreen(
 
         // 2. Top banners (PlanStrip now floats inside the conversation viewport below)
         val plan = sessionState.plan
-        val showFloatingPlanStrip = plan != null &&
-            plan.items.isNotEmpty() &&
-            !sessionState.findOpen &&
-            (sessionState.isRunning || plan.items.any { it.status != PlanItem.Status.COMPLETED })
+        val showFloatingPlanStrip = plan != null && !sessionState.findOpen
 
         AnimatedVisibility(
             visible = sessionState.findOpen,
@@ -2094,8 +2092,8 @@ fun SessionScreen(
             // Floating centered glass PlanStrip overlaid over the top of the conversation viewport
             if (showFloatingPlanStrip) {
                 FloatingPlanStrip(
-                    plan = plan,
-                    isRunning = sessionState.isRunning,
+                    plan = plan.plan,
+                    isRunning = plan.running,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 8.dp, start = 16.dp, end = 16.dp),
@@ -2114,6 +2112,15 @@ fun SessionScreen(
             } else {
                 pendingRequests
             }).filterNot { it is ThreadRequest.Questions }
+            val showsRequestDock = directPendingRequests.isNotEmpty() &&
+                (isBotWorkSession || !sessionState.replyInsteadMode)
+            if (!showsRequestDock && sessionState.sessionView != null) {
+                dockPause.composer(
+                    waiting = directPendingRequests.map { it.answerKey },
+                    draft = sessionState.draft,
+                    opening = summary?.status == SessionStatus.AWAITING_PERMISSION,
+                )
+            }
             val firstWaitingTarget = remember(timelineItems, pendingRequests, topHeaderCount) {
                 findFirstWaitingCardTarget(
                     items = timelineItems,
@@ -2253,7 +2260,7 @@ fun SessionScreen(
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                        if (directPendingRequests.isNotEmpty() && (isBotWorkSession || !sessionState.replyInsteadMode)) {
+                        if (showsRequestDock) {
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
                                 surfaceColor = colors.app,
@@ -2261,6 +2268,7 @@ fun SessionScreen(
                             ) {
                                 RequestDock(
                                     requests = directPendingRequests,
+                                    pause = dockPause,
                                     onOpenWorkSession = { thid, sid ->
                                         onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
                                     },

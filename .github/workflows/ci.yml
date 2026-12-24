@@ -33,6 +33,12 @@ jobs:
             echo "gradle=false" >> "$GITHUB_OUTPUT"
             echo "仅包含文档或 issue 自动流转 workflow 改动，跳过 Gradle 校验。"
           fi
+      # 英文里数量为 1 的说法：新文字缺单数形式，或直接拼接数量时失败。
+      - if: steps.changes.outputs.gradle == 'true'
+        name: 数量文案检查
+        run: |
+          node --test tools/l10n/check-counts.test.mjs
+          node tools/l10n/check-counts.mjs
       - if: steps.changes.outputs.gradle == 'true'
         uses: actions/setup-java@v5
         with:
