@@ -85,6 +85,7 @@ import sh.kettu.android.app.HostManagePage
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RelayDisplay
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.agentColorValue
 import sh.kettu.android.theme.KettuIcon
@@ -4745,7 +4746,7 @@ private fun HostMemoryPage(
     suspend fun reloadOverviewAndScope(target: MemoryScope = currentScope, queryText: String = search) {
         loading = true
         error = null
-        runCatching {
+        runCatchingActive {
             val ov = host.client.memoryOverview()
             overview = ov
             fetchScopeEntries(ov, target, queryText)
@@ -4793,9 +4794,13 @@ private fun HostMemoryPage(
         if (search.isNotEmpty()) delay(280)
         loading = true
         error = null
-        runCatching { fetchScopeEntries(ov, currentScope, search) }
-            .onFailure { error = memoryErrorText(it) }
-        loading = false
+        try {
+            runCatchingActive { fetchScopeEntries(ov, currentScope, search) }
+                .onFailure { error = memoryErrorText(it) }
+        } finally {
+            // Going back to the query already shown starts no new load that would clear this.
+            loading = false
+        }
     }
 
     // Refresh when host broadcasts memory or plugin state updates

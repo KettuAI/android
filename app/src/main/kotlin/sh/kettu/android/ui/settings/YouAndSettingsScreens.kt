@@ -118,6 +118,7 @@ import sh.kettu.android.system.BiometricHelper
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.OemLiveUpdates
 import sh.kettu.android.app.MarketTabKind
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.KettuProtectedSurface
@@ -1087,7 +1088,7 @@ fun YouScreen(
         var anyRead = false
         for ((host, st) in hostPairs) {
             if (st.linkVisual != HostLinkVisual.Online) continue
-            runCatching { host.client.routines() }.onSuccess { list ->
+            runCatchingActive { host.client.routines() }.onSuccess { list ->
                 anyRead = true
                 total += list.routines.count { it.state is Routine.State.On }
             }

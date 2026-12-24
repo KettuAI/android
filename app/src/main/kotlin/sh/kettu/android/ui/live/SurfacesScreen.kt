@@ -109,6 +109,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -605,13 +606,13 @@ fun SurfacesPanelScreen(
         frameGate.lost()
         frameAcks.reset()
 
-        runCatching {
+        runCatchingActive {
             val scr = host.devices.watch(devId, sessionRef.sessionId)
             deviceScreen = scr
             if (scr != null) {
                 videoDecoder.updateScreenHint(scr.width, scr.height)
             }
-            deviceAppearance = runCatching { host.devices.appearance(devId, sessionRef.sessionId) }.getOrNull()
+            deviceAppearance = runCatchingActive { host.devices.appearance(devId, sessionRef.sessionId) }.getOrNull()
         }.onFailure { err ->
             deviceStreamState = MobileDeviceStreamState.ERROR
             deviceStreamError = err.message
@@ -622,7 +623,7 @@ fun SurfacesPanelScreen(
             while (isActive) {
                 val recentHw = System.currentTimeMillis() - videoDecoder.lastRenderedTimestampMs() < 2500L
                 if (!recentHw) {
-                    runCatching { host.devices.screenshot(devId, sessionRef.sessionId) }
+                    runCatchingActive { host.devices.screenshot(devId, sessionRef.sessionId) }
                         .onSuccess { png ->
                             val bmp = withContext(Dispatchers.Default) {
                                 BitmapFactory.decodeByteArray(png, 0, png.size)?.asImageBitmap()

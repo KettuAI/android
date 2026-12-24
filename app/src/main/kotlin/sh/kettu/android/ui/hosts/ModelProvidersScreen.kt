@@ -52,6 +52,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.failureWords
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -157,12 +158,12 @@ fun ModelProvidersScreen(
     suspend fun reload() {
         loading = true
         error = null
-        runCatching {
+        runCatchingActive {
             providers = host.client.listProviders()
-            discovered = runCatching { host.client.discoverConfigProviders() }.getOrDefault(emptyList())
-            agentConfigs = runCatching { host.client.listAllAgentProviders() }.getOrDefault(agentConfigs)
+            discovered = runCatchingActive { host.client.discoverConfigProviders() }.getOrDefault(emptyList())
+            agentConfigs = runCatchingActive { host.client.listAllAgentProviders() }.getOrDefault(agentConfigs)
             if (presets == null) {
-                presets = runCatching { host.client.providerPresets(refresh = false) }.getOrNull()
+                presets = runCatchingActive { host.client.providerPresets(refresh = false) }.getOrNull()
             }
         }.onFailure { err ->
             error = failureWords(err, host.state.value.name)
