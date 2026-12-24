@@ -737,11 +737,12 @@ fun ComposerTray(
         hostState.agents.firstOrNull { it.id == effectiveAgentId }
     }
 
-    val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
+    val promptCacheSnapshot = remember(view, summary, currentAgent?.account, hostState.clockOffsetMs) {
         resolvePromptCacheSnapshot(
             session = view,
             summary = summary,
             account = currentAgent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {
@@ -789,7 +790,13 @@ fun ComposerTray(
             if (hasCompact) {
                 scope.launch {
                     runCatching {
-                        host.client.queue(sessionState.ref.sessionId, listOf(UserContent.Text("/compact")))
+                        host.sendOnce.send("compact", sessionState.ref.sessionId, listOf("/compact")) { requestId ->
+                            host.client.queue(
+                                sessionState.ref.sessionId,
+                                listOf(UserContent.Text("/compact")),
+                                requestId = requestId,
+                            )
+                        }
                     }
                     sessionModel.send(runningMode = RunningSendMode.QUEUE)
                 }
@@ -1217,6 +1224,9 @@ fun ComposerTray(
                 onDismissErrors = { sessionModel.dismissAttachmentErrors() },
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+            if (sessionState.pendingSend != null) {
+                UnsureSendNotice(words = host.unsureWords, modifier = Modifier.padding(horizontal = 4.dp))
+            }
 
             // 7.1b Annotations, collapsed long pastes, mentioned files, plugin mentions, browser pages, and GitHub PR/Issue chips
             val hasSecondaryChips = sessionState.hasContextChips || draftGitHubChips.isNotEmpty()
@@ -1706,6 +1716,8 @@ internal fun UnsentMessagesStrip(
     ) {
         messages.forEach { item ->
             val failure = item.failure
+            val unsure = item.send?.unsure == true
+            val failureColor = if (unsure) colors.warning else colors.dangerStrong
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1714,7 +1726,7 @@ internal fun UnsentMessagesStrip(
                 KettuIconView(
                     icon = if (failure == null) KettuIcon.Clock else KettuIcon.AlertCircle,
                     size = 14.dp,
-                    tint = if (failure == null) colors.warning else colors.dangerStrong,
+                    tint = if (failure == null) colors.warning else failureColor,
                 )
                 Column(
                     modifier = Modifier
@@ -1740,8 +1752,8 @@ internal fun UnsentMessagesStrip(
                             Text(
                                 text = failure,
                                 style = KettuType.tag,
-                                color = colors.dangerStrong,
-                                maxLines = 2,
+                                color = failureColor,
+                                maxLines = if (unsure) Int.MAX_VALUE else 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }

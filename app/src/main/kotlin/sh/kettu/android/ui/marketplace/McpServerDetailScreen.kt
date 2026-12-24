@@ -86,9 +86,6 @@ import sh.kettu.kit.client.mcpInsight
 import sh.kettu.kit.client.mcpInstances
 import sh.kettu.kit.client.mcpLogs
 import sh.kettu.kit.client.mcpTerminal
-import sh.kettu.kit.client.mcpTerminalOff
-import sh.kettu.kit.client.mcpTerminalOn
-import sh.kettu.kit.client.mcpTerminalPlan
 import sh.kettu.kit.client.mcpToolChanges
 import sh.kettu.kit.client.mcpToolDiff
 import sh.kettu.kit.client.stopMcp
@@ -1360,10 +1357,12 @@ fun McpServerDetailScreen(
     // Per-target terminal apps & backups sheet
     if (showTerminalAppsSheet) {
         McpTerminalAppsSheet(
-            host = host,
             rows = terminalRows,
             agentNames = agentNames,
-            onChanged = { next -> terminalRows = next },
+            onSwitch = { row, on ->
+                showTerminalAppsSheet = false
+                terminalAction = terminalSwitchAction(row, on)
+            },
             onResolveDrift = { row ->
                 showTerminalAppsSheet = false
                 terminalAction = TerminalSheetAction.ResolveDrift(row)
@@ -2193,19 +2192,15 @@ private fun McpAdvancedSettingsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun McpTerminalAppsSheet(
-    host: HostModel,
     rows: List<McpTerminalRow>,
     agentNames: Map<String, String>,
-    onChanged: (List<McpTerminalRow>) -> Unit,
+    onSwitch: (McpTerminalRow, Boolean) -> Unit,
     onResolveDrift: (McpTerminalRow) -> Unit,
     onOpenBackups: (McpTerminalRow) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -2217,7 +2212,6 @@ private fun McpTerminalAppsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             MarketSheetHeader(title = KettuStrings.t("Terminal apps & backups"), onClose = onDismiss)
-            if (!error.isNullOrBlank()) MarketBanner(text = error!!, tone = "danger")
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2258,23 +2252,9 @@ private fun McpTerminalAppsSheet(
                                 }
                                 KettuSwitch(
                                     checked = row.on,
-                                    enabled = !busy && !row.switchDisabled,
-                                    onCheckedChange = { enable ->
-                                        scope.launch {
-                                            busy = true
-                                            error = null
-                                            runCatching {
-                                                if (enable) {
-                                                    val plan = host.client.mcpTerminalPlan(row.target)
-                                                    host.client.mcpTerminalOn(row.target, plan.id)
-                                                } else {
-                                                    host.client.mcpTerminalOff(row.target)
-                                                }
-                                                onChanged(host.client.mcpTerminal())
-                                            }.onFailure { error = it.message }
-                                            busy = false
-                                        }
-                                    },
+                                    enabled = !row.switchDisabled,
+                                    // It moves once the change was confirmed and done, not here.
+                                    onCheckedChange = { on -> onSwitch(row, on) },
                                 )
                             }
                             if (row.changed > 0 || row.backedUpAt != null) {

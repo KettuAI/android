@@ -650,6 +650,7 @@ fun ArtifactViewerScreen(
         ArtifactViewerTopBar(
             titleText = titleText,
             placeName = placeName,
+            host = host,
             shownVersion = shownVersion,
             headVersion = headVersion,
             viewingEarlier = viewingEarlier,
@@ -1005,6 +1006,7 @@ fun ArtifactViewerScreen(
 private fun ArtifactViewerTopBar(
     titleText: String,
     placeName: String,
+    host: HostModel,
     shownVersion: Int,
     headVersion: Int?,
     viewingEarlier: Boolean,
@@ -1402,7 +1404,7 @@ private fun ArtifactViewerTopBar(
 
         val deletedAt = summary?.deletedAt
         if (deletedAt != null) {
-            val daysLeft = Artifacts.daysLeft(deletedAt, System.currentTimeMillis().toDouble())
+            val daysLeft = Artifacts.daysLeft(deletedAt, host.state.value.hostNow())
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4240,10 +4242,27 @@ private fun CommentsBottomSheet(
                                     version = headVersion,
                                     threads = pendingThreads,
                                 )
-                                runCatching {
-                                    host.client.queue(selectedSession.id, listOf(UserContent.Text(promptText)))
-                                    host.client.markSent(artifactId, pendingThreads.map { it.id }, selectedSession.id)
+                                val sentThreadIds = pendingThreads.map { it.id }
+                                suspend fun arrived() {
+                                    host.client.markSent(artifactId, sentThreadIds, selectedSession.id)
                                     onRefreshComments()
+                                }
+                                runCatching {
+                                    host.sendOnce.send(
+                                        place = "comments",
+                                        to = selectedSession.id,
+                                        sent = listOf(
+                                            ArtifactComments.sent(artifactId, title, headVersion, pendingThreads),
+                                        ),
+                                        arrived = { runCatching { arrived() } },
+                                    ) { requestId ->
+                                        host.client.queue(
+                                            selectedSession.id,
+                                            listOf(UserContent.Text(promptText)),
+                                            requestId = requestId,
+                                        )
+                                    }
+                                    arrived()
                                 }.onSuccess {
                                     app.showToast(
                                         message = KettuStrings.t("Sent to session"),
@@ -4251,7 +4270,7 @@ private fun CommentsBottomSheet(
                                         onAction = { onOpenSession(selectedSession.id) },
                                     )
                                 }.onFailure {
-                                    app.showToast(it.message ?: KettuStrings.t("Failed"))
+                                    app.showToast(host.sendFailureWords(it) ?: KettuStrings.t("Failed"))
                                 }
                                 sending = false
                             }

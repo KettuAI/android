@@ -386,6 +386,14 @@ fun HomeScreen(
                 val connected = allHostStates[hostId]?.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
                 taskNeedSummaryLine(need, view, task, connected)
             },
+            waitingResolver = { hostId, sessionId ->
+                requestSnapshot.waitingRequestsFor(
+                    hostId,
+                    sessionId,
+                    botRequests = allHostStates[hostId]?.botRequests.orEmpty(),
+                )
+            },
+            requestSummary = { hostId, request -> requestHeadline(request, allHostStates[hostId]?.name.orEmpty()) },
         )
     }
 
