@@ -74,6 +74,9 @@ import sh.kettu.kit.model.SshExecOutcome
 import sh.kettu.kit.model.SshExecPhase
 import sh.kettu.kit.model.SshServerTier
 import kotlin.math.roundToInt
+import sh.kettu.android.ui.requests.ExpandableRequestText
+import sh.kettu.android.ui.requests.visibleRequestLine
+import sh.kettu.android.ui.requests.visibleRequestText
 
 // ============================================================================
 // 普通会话托管 SSH（Managed SSH）三类卡片与底部 RequestDock 交互体
@@ -849,7 +852,7 @@ internal fun SshExecDockBody(
         SshCommandCodeBlock(
             command = entry.command,
             cwd = entry.cwd,
-            maxHeightDp = if (compact) 110 else 150,
+            maxLines = if (compact) 6 else 8,
             onCopied = { onToast?.invoke(KettuStrings.t("Command copied.")) },
         )
 
@@ -1066,7 +1069,7 @@ fun SshExecRunningCard(
                     )
                     if (entry.command.isNotBlank()) {
                         Text(
-                            text = entry.command.lineSequence().firstOrNull().orEmpty(),
+                            text = visibleRequestLine(entry.command),
                             style = KettuType.tag.copy(fontFamily = KettuMonoFont),
                             color = colors.threadMuted,
                             maxLines = 1,
@@ -1197,6 +1200,9 @@ internal fun SshRolloutDockBody(
             failed = failed,
             remainingCount = remainingCount,
         )
+
+        // What Continue runs on the remaining servers.
+        SshCommandCodeBlock(command = entry.command, cwd = entry.cwd, maxLines = if (compact) 6 else 8)
 
         SshRolloutOutputPreview(
             canary = canary,
@@ -1451,7 +1457,7 @@ fun SshExecSettledLine(
                 )
                 if (entry.command.isNotBlank()) {
                     Text(
-                        text = entry.command.lineSequence().firstOrNull().orEmpty(),
+                        text = visibleRequestLine(entry.command),
                         style = KettuType.tag.copy(fontFamily = KettuMonoFont),
                         color = colors.ink,
                         maxLines = 1,
@@ -1943,7 +1949,7 @@ private fun SshExecBadgesRow(
 private fun SshCommandCodeBlock(
     command: String,
     cwd: String?,
-    maxHeightDp: Int = 150,
+    maxLines: Int = 8,
     onCopied: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -1966,20 +1972,19 @@ private fun SshCommandCodeBlock(
             .border(0.5.dp, colors.lineSubtle, shape),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
+            // Not a scroll box: one that is cut must say so. The copy button takes the text as sent.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = maxHeightDp.dp)
-                    .verticalScroll(rememberScrollState())
                     .padding(start = 10.dp, top = 9.dp, end = 36.dp, bottom = 9.dp),
             ) {
-                SelectionContainer {
-                    Text(
-                        text = command,
-                        style = KettuType.code.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                        color = colors.ink,
-                    )
-                }
+                ExpandableRequestText(
+                    text = command,
+                    maxLines = maxLines,
+                    style = KettuType.code.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                    color = colors.ink,
+                    offersCopy = false,
+                )
             }
             Box(
                 modifier = Modifier
@@ -2017,11 +2022,9 @@ private fun SshCommandCodeBlock(
                     color = colors.ink3,
                 )
                 Text(
-                    text = cwd,
+                    text = visibleRequestText(cwd),
                     style = KettuType.tag.copy(fontFamily = KettuMonoFont),
                     color = colors.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
