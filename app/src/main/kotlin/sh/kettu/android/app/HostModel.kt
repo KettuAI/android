@@ -2797,15 +2797,46 @@ class HostModel(
      * with the notification; Deny reads the request's own options first, since agents name them
      * differently. An answer that does not get through is said in a notification of its own.
      */
-    /** Sends an inline notification question reply or concise option choice to this computer. */
+    /**
+     * Sends an inline notification question reply or concise option choice to this computer. What
+     * was typed goes to [onTypedUnused] when it was not used, as it is nowhere else.
+     */
     fun answerQuestionFromNotification(
         sessionId: String,
         requestId: String,
         answer: QuestionAnswer,
         onAccepted: () -> Unit = {},
         onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+        onTypedUnused: (TypedAnswer) -> Unit = { app?.onTypedAnswerUnused(this, sessionId, requestId, it) },
     ): Boolean {
         val computerName = _state.value.name
+        val typed = answer.text
+        if (typed != null) {
+            fun unused(why: TypedAnswer.Unused) = onTypedUnused(TypedAnswer(typed, why, computerName))
+            var why = TypedAnswer.Unused.NOT_RECEIVED
+            val accepted = answers.send(
+                sessionId = sessionId,
+                requestId = requestId,
+                allows = false,
+                call = {
+                    try {
+                        it.respondToQuestions(sessionId, requestId, listOf(answer))
+                    } catch (e: Throwable) {
+                        if (PendingSend.mayHaveArrived(e)) why = TypedAnswer.Unused.MAY_HAVE_ARRIVED
+                        throw e
+                    }
+                },
+                onAccepted = onAccepted,
+                onFailed = { unused(why) },
+                onGone = { unused(TypedAnswer.Unused.GONE) },
+            )
+            if (!accepted) {
+                // Another answer is on its way; this one's notification has said all it has to.
+                onAccepted()
+                unused(why)
+            }
+            return accepted
+        }
         val didNotGet = {
             onNotSent(KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName))
         }
