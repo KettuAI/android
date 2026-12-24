@@ -46,6 +46,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.AnswerRow
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
@@ -767,11 +768,7 @@ private fun McpChangeActionButtons(
     onAnswer: (String) -> Unit,
 ) {
     val colors = Palette.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    AnswerRow {
         if (busyDecision == "decline") {
             Box(
                 modifier = Modifier

@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.requests
+import sh.kettu.android.ui.common.AnswerRow
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
@@ -757,10 +758,7 @@ internal fun DecisionDockBody(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("None of these"),
                 icon = KettuIcon.Close,
