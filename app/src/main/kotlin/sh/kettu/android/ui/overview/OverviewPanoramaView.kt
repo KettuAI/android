@@ -776,7 +776,7 @@ private fun PulseLiveCard(
                 color = colors.ink,
             )
             Text(
-                text = KettuStrings.t("jobs (overview)"),
+                text = KettuStrings.t(if (liveJobs.size == 1) "job (overview)" else "jobs (overview)"),
                 style = KettuType.tag,
                 color = colors.ink3,
                 modifier = Modifier.padding(bottom = 2.dp),

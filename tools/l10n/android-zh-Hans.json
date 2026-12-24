@@ -1432,6 +1432,7 @@
   "Its %d sessions leave Kettu.": "其中的 %d 个会话会从 Kettu 移除。",
   "Its cached sessions leave this device, and you will need to pair again to reconnect. Sessions and settings stay safe on %@.": "本机缓存的会话将被清除，重新连接需要再次配对。%@ 上的会话与设置均不受影响。",
   "Its worktree and branch are deleted.": "会删除它的工作树和分支。",
+  "job (overview)": "个作业",
   "jobs (overview)": "个作业",
   "Joined": "已加入",
   "Jump host (optional)": "跳板机（可选）",
