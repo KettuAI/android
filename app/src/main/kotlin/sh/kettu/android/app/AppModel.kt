@@ -584,12 +584,20 @@ class AppModel(val context: Context) {
             )
         }
         NotificationActionReceiver.onQuestionAnswer = { hostId, sessionId, requestId, answer, onAccepted ->
-            hostModels[hostId]?.answerQuestionFromNotification(
-                sessionId = sessionId,
-                requestId = requestId,
-                answer = answer,
-                onAccepted = onAccepted,
-            )
+            val host = hostModels[hostId]
+            val typed = answer.text
+            if (host != null) {
+                host.answerQuestionFromNotification(
+                    sessionId = sessionId,
+                    requestId = requestId,
+                    answer = answer,
+                    onAccepted = onAccepted,
+                )
+            } else if (typed != null) {
+                // The computer is not among the paired ones, or they could not be read yet.
+                onAccepted()
+                notifications.showTypedAnswerUnused(hostId, sessionId, requestId, TypedAnswer(typed))
+            }
         }
     }
 
@@ -732,6 +740,25 @@ class AppModel(val context: Context) {
             showToast(words)
         } else {
             notifications.showAnswerNotSent(host.id, sessionId, words)
+        }
+    }
+
+    /** An answer typed under a notification was not used: a notification of its own keeps the text. */
+    internal fun onTypedAnswerUnused(host: HostModel, sessionId: String, requestId: String, answer: TypedAnswer) {
+        if (answer.why == TypedAnswer.Unused.GONE) requests.rereadSession(host, sessionId)
+        notifications.showTypedAnswerUnused(host.id, sessionId, requestId, answer)
+    }
+
+    /**
+     * Opens the session of a notification that keeps a typed answer. The text goes into an empty
+     * composer, and the notification goes with it; a composer that holds something stays as it is,
+     * and so does the notification. One put in before does not come back with an old intent.
+     */
+    fun openTypedAnswer(hostId: String, sessionId: String, requestId: String, text: String) {
+        openExternalSession(hostId, sessionId)
+        if (!notifications.keepsTypedAnswer(hostId, sessionId, requestId)) return
+        if (hostModels[hostId]?.sessionModel(sessionId)?.fillEmptyDraft(text) == true) {
+            notifications.cancelTypedAnswer(hostId, sessionId, requestId)
         }
     }
 

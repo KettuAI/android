@@ -459,6 +459,8 @@ object KettuStrings {
         m["%@ didn't answer in time. Try again in a moment."] = "%@ 没有及时回应，请稍后再试。"
         m["%@ didn't answer, so the message may have arrived."] = "%@ 没有回应，消息可能已经送到。"
         m["%@ didn't answer, so this message may have arrived. It stays here for now."] = "%@ 没有回应，这条消息可能已经送到，先留在这里。"
+        m["%@ didn't answer. Look in the chat before you send it again. You wrote: %@"] = "%@ 没有回应。再发之前先到对话里看一下。你写的是：%@"
+        m["%@ didn't get it. You wrote: %@"] = "%@ 没有收到。你写的是：%@"
         m["%@ didn't get your answer. Open the request to answer it."] = "%@ 没有收到你的回答。打开这个请求再回答一次。"
         m["%@ do not report limits."] = "%@ 不报告用量限制。"
         m["%@ does not report limits."] = "%@ 不报告用量限制。"
@@ -11819,6 +11821,7 @@ object KettuStrings {
         m["Random"] = "随机生成"
         m["Regenerate"] = "随机生成"
         m["The agent refused"] = "智能体拒绝了请求"
+        m["This question is no longer waiting. You wrote: %@"] = "这个问题已经不在等待了。你写的是：%@"
         m["Use 4–16 letters (A–Z) and numbers (0–9)."] = "请输入 4–16 位英文字母或数字。"
         m["Wants to delete %@"] = "想删除 %@"
         m["Wants to edit %@"] = "想修改 %@"
@@ -11826,5 +11829,7 @@ object KettuStrings {
         m["Wants to run a command"] = "想运行一条命令"
         m["Wants to run a command. The agent says: %@"] = "想运行一条命令。智能体的说明：%@"
         m["Wants to use %@"] = "想使用 %@"
+        m["Your answer may have arrived"] = "你的回答可能已经送到"
+        m["Your answer wasn't used"] = "你的回答没有生效"
     }
 }

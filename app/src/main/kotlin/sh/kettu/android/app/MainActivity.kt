@@ -232,6 +232,12 @@ class MainActivity : AppCompatActivity() {
         }
         val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID)
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
+            val typed = intent.getStringExtra(KettuNotificationManager.EXTRA_TYPED_ANSWER)
+            val requestId = intent.getStringExtra(KettuNotificationManager.EXTRA_REQUEST_ID)
+            if (typed != null && requestId != null) {
+                appModel.openTypedAnswer(hostId, sessionId, requestId, typed)
+                return
+            }
             appModel.openExternalSession(hostId, sessionId)
         }
     }
