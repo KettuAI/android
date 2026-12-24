@@ -567,6 +567,15 @@ internal class MarketplaceStateHolder {
         val job = scope.launch {
             try {
                 val more = fetchPage(request.queryParam, request.kindParam, request.cursor)
+                // A computer that could not reach the Marketplace answers with the reason and no page.
+                if (more.error != null) {
+                    completeLoadMoreCommunityFailure(
+                        request = request,
+                        activeHostId = activeHostId(),
+                        errorMessage = more.error,
+                    )
+                    return@launch
+                }
                 val applied = completeLoadMoreCommunitySuccess(
                     request = request,
                     activeHostId = activeHostId(),

@@ -88,6 +88,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.turnsText
 import sh.kettu.kit.client.branches
 import sh.kettu.kit.client.delegate
 import sh.kettu.kit.client.delegateAgents
@@ -492,7 +493,7 @@ private fun BranchNodeRow(
             }
             val meta = buildList {
                 if (node.turnCount > 0) {
-                    add(KettuStrings.tf("%lld turns", node.turnCount))
+                    add(turnsText(node.turnCount))
                 }
                 node.timestamp?.takeIf { it > 0.0 }?.let { add(formatOutlineClock(it)) }
             }.joinToString(" · ")
