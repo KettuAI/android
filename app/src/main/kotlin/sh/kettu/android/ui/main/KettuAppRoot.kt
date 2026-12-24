@@ -178,6 +178,7 @@ import sh.kettu.android.ui.search.SearchScreen
 import sh.kettu.android.ui.session.LocalSessionActionBridge
 import sh.kettu.android.ui.session.SessionActionBridge
 import sh.kettu.android.ui.session.SessionScreen
+import sh.kettu.android.ui.session.WorktreeRemovalSheetHost
 import sh.kettu.android.ui.settings.YouScreen
 import sh.kettu.android.ui.settings.YouSubPageScreen
 import sh.kettu.android.ui.swarm.SwarmPanelScreen
@@ -530,6 +531,9 @@ fun KettuAppRoot(
 
         // Global same-account discovery pairing approval sheet above all tabs and overlays.
         PairingRequestSheetHost(app = app, activity = activity)
+
+        // The question about removing a worktree, wherever it was asked.
+        WorktreeRemovalSheetHost(app = app)
 
         // Global host action error alert isolated so host streaming updates never recompose KettuAppRoot.
         HostActionErrorDialogHost(hosts = ui.hosts)

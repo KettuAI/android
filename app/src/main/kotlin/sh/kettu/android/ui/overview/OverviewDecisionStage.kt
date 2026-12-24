@@ -57,6 +57,7 @@ import sh.kettu.android.app.RequestStore
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.work
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -625,17 +626,20 @@ internal fun OverviewDecisionStage(
                     busy = true
                     inlineError = null
                     scope.launch {
-                        val res = item.host.botDeliveryAction(item.request.id, action)
-                        busy = false
-                        res.onSuccess {
+                        val targetActive = itemActive
+                        val answered = {
                             recordBlockingResolved(
                                 title = row.title,
                                 answerLabel = label,
                                 declined = action == BotDeliveryAction.DISCARD,
                             )
                             onShowToast(KettuStrings.t("Delivery action submitted"), null, null)
-                            if (!embeddedInSplit && totalCount <= 1) onBack()
-                        }.onFailure { err ->
+                            if (targetActive.get() && !embeddedInSplit && totalCount <= 1) onBack()
+                        }
+                        val res = app.worktreeQuestions.answerDelivery(item.request.work(item.host), action, done = answered)
+                        busy = false
+                        // Null while it asks about what a discard loses.
+                        res.onSuccess { if (it != null) answered() }.onFailure { err ->
                             inlineError = err.message ?: KettuStrings.t("Delivery failed")
                         }
                     }

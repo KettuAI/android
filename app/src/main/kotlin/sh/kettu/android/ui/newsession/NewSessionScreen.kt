@@ -614,9 +614,24 @@ fun NewSessionScreen(
     }
     DisposableEffect(preparedController) { onDispose { preparedController.dispose() } }
 
+    val startProvider = remember(
+        form.draftProvider,
+        effectiveAgentId,
+        selectedHostState?.providers,
+        selectedHostState?.agentProviders,
+    ) {
+        val state = selectedHostState
+        if (state != null && effectiveAgentId != null) {
+            newSessionProvider(form.draftProvider, state, effectiveAgentId)
+        } else {
+            null
+        }
+    }
     val activeOptions = remember(
         selectedHostState?.prepared,
         selectedHostState?.agentOptions,
+        selectedHostState?.providers,
+        startProvider,
         effectiveAgentId,
         preparedState.preparedForKey,
         preparedState.optionPicks,
@@ -629,6 +644,8 @@ fun NewSessionScreen(
             agentId = effectiveAgentId,
             agentOptions = selectedHostState?.agentOptions.orEmpty(),
             picks = preparedState.optionPicks,
+            provider = startProvider,
+            providers = selectedHostState?.providers.orEmpty(),
         )
     }
 
@@ -1137,6 +1154,7 @@ private fun submitNewSession(
         val latestPrep = preparedController.state.value
         val latestHostState = h.state.value
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath)
+        val startProvider = newSessionProvider(form.draftProvider, latestHostState, agentId)
         val latestOptions = resolveNewSessionOptions(
             prepared = latestHostState.prepared,
             preparedForKey = latestPrep.preparedForKey,
@@ -1144,6 +1162,8 @@ private fun submitNewSession(
             agentId = agentId,
             agentOptions = latestHostState.agentOptions,
             picks = latestPrep.optionPicks,
+            provider = startProvider,
+            providers = latestHostState.providers,
         )
         val startOpts = latestOptions.startValues(latestPrep.optionPicks)
         val preparedId = latestPrep.matchedPreparedId(latestKey)
@@ -1778,11 +1798,9 @@ private fun NewSessionComposerBar(
                         }
                         showModelPill -> {
                             val modelPill = pillsState.model
-                            val effectiveDraftProvider = form.draftProvider?.takeUnless {
-                                it is SessionProviderArg.Official && agentOfficialDisabled
+                            val activeNewProv = selectedHostState?.let {
+                                newSessionProvider(form.draftProvider, it, effectiveAgentId!!)
                             }
-                            val activeNewProv = effectiveDraftProvider?.viewOrNull
-                                ?: if (effectiveDraftProvider == null) selectedHostState?.defaultProviderView(effectiveAgentId!!) else null
                             val activeNewProvRecord = activeNewProv?.let { ap ->
                                 selectedHostState?.providers?.firstOrNull { it.id == ap.providerId }
                             }
@@ -2113,11 +2131,7 @@ private fun NewSessionModalSheets(
             if (selectedHost != null && aid != null &&
                 (pillsState.modelSheetOptions.isNotEmpty() || sheetHasBoundProviders || sheetOfficialDisabled)
             ) {
-                val effectiveDraftProvider = form.draftProvider?.takeUnless {
-                    it is SessionProviderArg.Official && sheetOfficialDisabled
-                }
-                val activeNewProv = effectiveDraftProvider?.viewOrNull
-                    ?: if (effectiveDraftProvider == null) selectedHostState?.defaultProviderView(aid) else null
+                val activeNewProv = selectedHostState?.let { newSessionProvider(form.draftProvider, it, aid) }
                 ModelPickerSheet(
                     agentId = aid,
                     host = selectedHost,
@@ -2144,6 +2158,8 @@ private fun NewSessionModalSheets(
                                 SessionProviderArg.Official
                             }
                             form.draftProvider = nextArg
+                            // Ahead of the model: the prepared session lists its account's models only once on it.
+                            preparedController.setProvider(selectedHost, nextArg)
                             val agentCfg = selectedHost.agentProviderConfig(aid)
                             if (selection.provider != null) {
                                 if (agentCfg.bindings.any { it.providerId == selection.provider.id }) {
@@ -2170,7 +2186,6 @@ private fun NewSessionModalSheets(
                                     )
                                 }
                             }
-                            preparedController.setProvider(selectedHost, nextArg)
                         }
                     },
                     onSetOption = { optId, value ->
