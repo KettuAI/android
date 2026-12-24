@@ -103,13 +103,17 @@ private fun WorktreeRemovalSheet(app: AppModel, question: WorktreeQuestion) {
         files = null
         if (inspected != null) files = changedFiles(question, inspected)
     }
-    // Goes away when the delivery was settled elsewhere.
+    // Goes away when the delivery was settled elsewhere, or its session went back to work. Why the
+    // computer refused stays to be read.
     question.delivery?.let { work ->
         val host by work.host.state.collectAsState()
-        val settled = host.botRequests.firstOrNull { it.id == work.requestId }?.delivery?.isSettled == true
-        LaunchedEffect(settled) {
+        val delivery = host.botRequests.firstOrNull { it.id == work.requestId }?.delivery
+        val settled = delivery?.isSettled == true
+        val passed = delivery?.isPassed == true
+        LaunchedEffect(settled, passed) {
             val now = removal.state.value
-            if (settled && !now.removing && now.removed == null) close()
+            val over = settled || (passed && now.failure == null)
+            if (over && !now.removing && now.removed == null) close()
         }
     }
 
@@ -219,7 +223,9 @@ private fun Facts(
         }
         return
     }
-    if (state.changed) {
+    // A delivery's computer says itself why it refused: the session may be back at work.
+    val refusal = state.failure?.message?.takeIf { it.isNotBlank() && (question.delivery != null || !state.changed) }
+    if (state.changed && refusal == null) {
         Fact(KettuIcon.Alert, colors.att, KettuStrings.t("The worktree changed since you looked."))
     }
     if (inspected.others.isNotEmpty()) Others(inspected.others.size, stopOthers, onStopOthers, question.removable)
@@ -238,8 +244,8 @@ private fun Facts(
             KettuStrings.tf("Its changes aren't in %@ yet, so the branch is kept.", question.base.orEmpty()),
         )
     }
-    state.failure?.let { failure ->
-        Fact(KettuIcon.Alert, colors.dangerStrong, failure.message ?: KettuStrings.t("Failed to remove worktree"))
+    if (state.failure != null && (refusal != null || !state.changed)) {
+        Fact(KettuIcon.Alert, colors.dangerStrong, refusal ?: KettuStrings.t("Failed to remove worktree"))
     }
 }
 

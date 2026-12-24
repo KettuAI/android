@@ -4666,7 +4666,8 @@ internal fun ThreadRequestTimelineCard(
             val e = entry.entry
             val d = liveBotRequests.firstOrNull { it.id == e.requestId }?.delivery ?: e.delivery
             val (label, tone) = when {
-                d.awaitsChoice || d.isUnfinished -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
+                d.waits -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
+                d.isPassed -> KettuStrings.t("Continued in chat") to HistoryTone.Neutral
                 d.steps.any { it.state == sh.kettu.kit.model.BotDeliveryStepState.FAILED } ->
                     KettuStrings.t("Failed") to HistoryTone.Negative
                 else -> KettuStrings.t("Done") to HistoryTone.Positive

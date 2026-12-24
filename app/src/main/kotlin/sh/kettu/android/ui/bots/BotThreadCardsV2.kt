@@ -260,7 +260,7 @@ fun BotDeliveryCard(
     val liveDelivery = remember(hostState.botRequests, entry.requestId, entry.delivery) {
         hostState.botRequests.firstOrNull { it.id == entry.requestId }?.delivery ?: entry.delivery
     }
-    val needsAction = liveDelivery.awaitsChoice || liveDelivery.isUnfinished
+    val needsAction = liveDelivery.waits
     val shape = RoundedCornerShape(14.dp)
 
     Surface(
@@ -321,12 +321,14 @@ fun BotDeliveryCard(
                     text = BotV2Labels.deliveryHeadline(liveDelivery),
                     fg = when {
                         needsAction -> colors.att
+                        liveDelivery.isPassed -> colors.ink2
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerStrong
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.fox
                         else -> colors.success
                     },
                     bg = when {
                         needsAction -> colors.attTint
+                        liveDelivery.isPassed -> colors.subtle
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerTint
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.controlTint
                         else -> colors.successTint
@@ -357,7 +359,7 @@ fun BotDeliveryDetailBlock(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     var busyAction by remember(requestId) { mutableStateOf<BotDeliveryAction?>(null) }
-    var actionError by remember(requestId) { mutableStateOf<String?>(null) }
+    var actionError by remember(requestId, delivery.reportedAt) { mutableStateOf<String?>(null) }
 
     fun trigger(action: BotDeliveryAction) {
         if (busyAction != null || requestId.isBlank()) return
@@ -567,7 +569,7 @@ fun BotDeliveryDetailBlock(
                 }
             }
 
-            delivery.held == true -> {
+            delivery.isHeld -> {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

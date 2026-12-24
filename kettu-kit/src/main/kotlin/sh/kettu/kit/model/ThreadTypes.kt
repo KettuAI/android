@@ -129,7 +129,7 @@ abstract class ThreadEntry {
         is BotWorkRequest -> if (entry.waits) ThreadRequest.BotWorkRequest(entry) else null
         is BotDelivery -> {
             val resolved = liveDelivery?.invoke(entry.requestId) ?: entry.delivery
-            if (resolved.awaitsChoice || resolved.isUnfinished) {
+            if (resolved.waits) {
                 ThreadRequest.BotDelivery(if (resolved === entry.delivery) entry else entry.copy(delivery = resolved))
             } else {
                 null

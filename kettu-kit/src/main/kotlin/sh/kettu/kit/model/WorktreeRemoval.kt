@@ -352,7 +352,7 @@ class WorktreeRemoval(
         val unread: Throwable? = null,
         /** The host refused the last answer because this is not what was shown then. */
         val changed: Boolean = false,
-        /** Why the last answer failed otherwise. */
+        /** Why the last answer failed; with [changed], what the host said to that. */
         val failure: Throwable? = null,
         /** The answer is on its way. */
         val removing: Boolean = false,
@@ -390,7 +390,8 @@ class WorktreeRemoval(
         } catch (e: Throwable) {
             if ((e as? HostRpcException)?.code == "conflict") {
                 read()
-                _state.update { it.copy(changed = it.inspected != null) }
+                // A host refuses for other reasons too, such as a session at work in it.
+                _state.update { if (it.inspected == null) it else it.copy(changed = it.inspected != shown, failure = e) }
             } else {
                 _state.update { it.copy(failure = e) }
             }

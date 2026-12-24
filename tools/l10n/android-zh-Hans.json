@@ -768,6 +768,7 @@
   "Continue merge": "继续合入",
   "Continue on remaining ^[%lld server](inflect: true)": "继续执行其余 %lld 台",
   "Continue without an account": "不登录账号继续",
+  "Continued in chat": "已在对话中跟进",
   "Continues %@": "继续 %@",
   "Contrast warning": "对比度提示",
   "Control (remote desktop)": "开始控制",

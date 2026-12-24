@@ -196,6 +196,19 @@ class WorktreeRemovalTest {
     }
 
     @Test
+    fun `keeps why the host refused when nothing in the worktree changed`() = runTest {
+        val channel = FixtureChannel()
+            .respond("worktrees.inspect", state())
+            .script("worktrees.remove", HostRpcException("conflict", "This session is working on it."))
+        val removal = question(HostClient(channel))
+        removal.read()
+        removal.answer(removal.state.value.inspected!!)
+        val refused = removal.state.value
+        assertFalse(refused.changed)
+        assertEquals("This session is working on it.", refused.failure?.message)
+    }
+
+    @Test
     fun `says why when it cannot be read again or removed`() = runTest {
         val gone = HostRpcException("git_error", "no such repository")
         val lost = FixtureChannel()

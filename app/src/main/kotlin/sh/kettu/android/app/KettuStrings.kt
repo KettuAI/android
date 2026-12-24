@@ -3192,6 +3192,7 @@ object KettuStrings {
         m["Continue to models"] = "下一步：选择模型"
         m["Continue with kettu.sh"] = "用 kettu.sh 继续"
         m["Continue without an account"] = "不登录账号继续"
+        m["Continued in chat"] = "已在对话中跟进"
         m["Continued session"] = "已接续的会话"
         m["Continues %@"] = "继续 %@"
         m["Continues %@ · %@"] = "%1\$@ 自动继续 · %2\$@"
