@@ -55,6 +55,7 @@ import sh.kettu.android.system.LiveUpdateMarkdown
 import sh.kettu.android.system.LiveUpdateReducer
 import sh.kettu.android.system.LiveUpdateState
 import sh.kettu.android.system.LiveUpdatesController
+import sh.kettu.android.system.NoticeWords
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.system.NotificationReplySupport
 import sh.kettu.android.system.PendingWidgetApprovalCache
@@ -655,6 +656,7 @@ class AppModel(val context: Context) {
             val hostName = host.state.value.name
             val agentName = summary?.let { host.state.value.agentName(it.agentId) }
             val soundScenario = ThemeSoundManager.scenarioFor(attention, summary)
+            val words = NoticeWords.of(attention)
             if (attention.kind == HostAttention.Kind.PERMISSION) {
                 val waitingReqs = requests.state.value
                     .waitingRequestsFor(host.id, attention.sessionId, host.answers.of(attention.sessionId))
@@ -674,7 +676,7 @@ class AppModel(val context: Context) {
                     ?: cachedQuestionReq?.permission?.requestId
                 val effectiveAllowOnce = if (isDestructive) null else attention.allowOnce
                 val approvalKey = "${host.id}:${attention.sessionId}"
-                val cleanBody = attention.body.trim().takeIf { it.isNotEmpty() }
+                val cleanBody = words.body.trim().takeIf { it.isNotEmpty() }
                 val approval = LivePendingApproval(
                     allowOnce = effectiveAllowOnce,
                     summary = cleanBody,
@@ -689,8 +691,9 @@ class AppModel(val context: Context) {
                     hostId = host.id,
                     hostName = hostName,
                     sessionId = attention.sessionId,
-                    sessionTitle = attention.title,
+                    sessionTitle = words.title,
                     summary = cleanBody.orEmpty(),
+                    sentText = attention.body.trim(),
                     allowOnce = effectiveAllowOnce,
                     details = choices.details,
                     requireBiometricForAllow = lock.confirmApprovals.value,
@@ -706,8 +709,8 @@ class AppModel(val context: Context) {
                     hostId = host.id,
                     hostName = hostName,
                     sessionId = attention.sessionId,
-                    title = attention.title,
-                    body = attention.body,
+                    title = words.title,
+                    body = words.body,
                     kind = attention.kind,
                     details = choices.details,
                     agentName = agentName,

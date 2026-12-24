@@ -3181,5 +3181,21 @@
   "content not sent": "没有发来内容",
   "%@ stopped on 1 conflicting file": "%@停在 1 个冲突的文件上",
   "1 file has conflicts": "1 个文件有冲突",
-  "Commit 1 changed file": "提交 1 个文件的更改"
+  "Commit 1 changed file": "提交 1 个文件的更改",
+  "%@ · done": "%@ · 已完成",
+  "%@ … and 1 more line": "%@ …（后面还有 1 行）",
+  "%@ … and %lld more lines": "%1$@ …（后面还有 %2$lld 行）",
+  "%@ and 1 more file": "%@ 和另外 1 个文件",
+  "%@ and %lld more files": "%1$@ 和另外 %2$lld 个文件",
+  "%@ 1 file changed.": "%@改动了 1 个文件。",
+  "%@ %lld files changed.": "%1$@改动了 %2$lld 个文件。",
+  "Wants to run a command. The agent says: %@": "想运行一条命令。智能体的说明：%@",
+  "Wants to run a command": "想运行一条命令",
+  "Wants to edit %@": "想修改 %@",
+  "Wants to delete %@": "想删除 %@",
+  "Wants to move %@": "想移动 %@",
+  "Wants to use %@": "想使用 %@",
+  "Asks: %@": "在问：%@",
+  "Asks for permission": "请求权限",
+  "The agent refused": "智能体拒绝了请求"
 }
