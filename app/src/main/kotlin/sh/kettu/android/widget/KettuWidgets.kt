@@ -69,6 +69,7 @@ import sh.kettu.kit.model.PlanLimitLevel
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.WidgetWindowResolver
 import sh.kettu.kit.model.WidgetWindowSelection
+import sh.kettu.kit.model.planSummary
 import sh.kettu.kit.model.resolvePermissionRisk
 import sh.kettu.kit.model.widgetBriefLabel
 import java.io.File
@@ -160,6 +161,8 @@ data class WidgetLimitCardPresentation(
     val severity: WidgetLimitSeverity,
     val showsHighBadge: Boolean,
     val isReached: Boolean,
+    /** The fullest of the plan's independent pools, which the primary percentages are of; null otherwise. */
+    val leadPool: String? = null,
 )
 
 /** Resolved quick-action capabilities for a waiting row in [SessionsWidget] or [OverviewWidget]. */
@@ -221,6 +224,42 @@ internal fun resolveWidgetLimitCard(
     }
     val tier = account.plan.trim().takeIf { it.isNotEmpty() }
     val selection = account.selectedWindowId?.let { WidgetWindowSelection.fromId(it) }
+
+    val summary = if (selection == null) account.limits.planSummary(nowMs) else null
+    if (summary != null && summary.pools.size > 1) {
+        // Independent pools get a ring and a row each, by the same rule as the Overview.
+        val rows = summary.pools.map { pool ->
+            val used = if (pool.window.reached) 100 else pool.window.percent.coerceIn(0, 100)
+            WidgetWindowDetailRow(
+                label = pool.name.orEmpty(),
+                usedPercent = used,
+                shownPercent = mode.shownPercent(used),
+                level = pool.window.level,
+                resetText = pool.window.limit.resetsAt
+                    ?.let { formatWidgetResetShort(it.toLong(), nowMs.toLong()) }.orEmpty(),
+            )
+        }
+        val lead = rows.first()
+        return WidgetLimitCardPresentation(
+            title = shortTitle,
+            tier = tier,
+            scopedLabel = null,
+            hostId = account.hostId,
+            isDual = false,
+            rings = rows.map { WidgetRingSpec(it.usedPercent, it.shownPercent, it.level) },
+            detailRows = rows,
+            primaryShownPercent = lead.shownPercent,
+            primaryUsedPercent = lead.usedPercent,
+            severity = when (lead.level) {
+                PlanLimitLevel.BAD -> WidgetLimitSeverity.BAD
+                PlanLimitLevel.WARN -> WidgetLimitSeverity.WARN
+                PlanLimitLevel.OK -> WidgetLimitSeverity.NORMAL
+            },
+            showsHighBadge = lead.usedPercent >= WidgetWindowResolver.HIGH_USAGE_THRESHOLD_PERCENT,
+            isReached = summary.usedUp,
+            leadPool = lead.label,
+        )
+    }
 
     if (account.limits.isNotEmpty()) {
         val resolved = WidgetWindowResolver.resolve(account.limits, selection, nowMs)
@@ -1078,7 +1117,8 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                 ) {
                     Image(
                         provider = ImageProvider(ringBitmap),
-                        contentDescription = "${card.title} ${card.primaryShownPercent}%",
+                        contentDescription = listOfNotNull(card.title, card.leadPool, "${card.primaryShownPercent}%")
+                            .joinToString(" "),
                         modifier = GlanceModifier.size(38.dp),
                     )
                     Spacer(GlanceModifier.width(9.dp))
@@ -1595,7 +1635,7 @@ private fun OverviewWidgetContent(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = card.title,
+                                text = card.leadPool ?: card.title,
                                 style = TextStyle(fontSize = 10.5.sp, color = WidgetPalette.ink2),
                                 maxLines = 1,
                                 modifier = GlanceModifier.defaultWeight(),
@@ -1613,7 +1653,8 @@ private fun OverviewWidgetContent(
                         Spacer(GlanceModifier.height(3.dp))
                         Image(
                             provider = ImageProvider(barBitmap),
-                            contentDescription = "${card.title} ${card.primaryShownPercent}%",
+                            contentDescription = listOfNotNull(card.title, card.leadPool, "${card.primaryShownPercent}%")
+                                .joinToString(" "),
                             modifier = GlanceModifier.fillMaxWidth().height(5.dp),
                         )
                     }

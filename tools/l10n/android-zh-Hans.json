@@ -3215,5 +3215,9 @@
   "Start over…": "重新开始…",
   "Start over with an empty list?": "清空列表，重新开始？",
   "This clears the list of computers on this device. You have to pair every computer again. The copy of the damaged file is kept.": "会清空这台设备上的电脑列表，每台电脑都要重新配对。损坏文件的副本会保留。",
-  "Clear the list": "清空列表"
+  "Clear the list": "清空列表",
+  "%@ 5-hour limit used up": "%@ 5 小时额度已用完",
+  "%@ weekly limit used up": "%@ 周额度已用完",
+  "%@ monthly limit used up": "%@ 月额度已用完",
+  "%@ limit used up": "%@ 额度已用完"
 }

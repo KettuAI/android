@@ -147,8 +147,10 @@ import sh.kettu.kit.model.hasTimedBasePool
 import sh.kettu.kit.model.isStale
 import sh.kettu.kit.model.listedAgents
 import sh.kettu.kit.model.planName
+import sh.kettu.kit.model.planSummary
 import sh.kettu.kit.model.resetsSoon
 import sh.kettu.kit.model.summarizePlanLimitSources
+import sh.kettu.kit.model.scope
 import sh.kettu.kit.model.tightest
 import sh.kettu.kit.model.total
 import sh.kettu.kit.model.usesModelGroupPresentation
@@ -1109,11 +1111,13 @@ private fun UsageHelloHeader(
         )
         if (fullest != null) {
             val (card, window) = fullest
+            val pools = card.limits.planSummary(nowMs)?.pools.orEmpty()
             val shownPct = window.shownPercent(displayMode)
-            val prefix = if (displayMode == PlanLimitDisplayMode.LEFT) {
-                KettuStrings.tf("Plan limit hello left", card.title)
-            } else {
-                KettuStrings.tf("%@ is at", card.title)
+            val subject = window.limit.scope?.let { "${card.title} · $it" } ?: card.title
+            val prefix = when {
+                pools.size > 1 -> card.title
+                displayMode == PlanLimitDisplayMode.LEFT -> KettuStrings.tf("Plan limit hello left", subject)
+                else -> KettuStrings.tf("%@ is at", subject)
             }
             val periodLabel = shortWindowLabel(window.limit, isZh)
             val suffix = if (displayMode == PlanLimitDisplayMode.LEFT) {
@@ -1133,19 +1137,27 @@ private fun UsageHelloHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                ConcentricLimitRings(
-                    ratios = listOf(window.percent / 100f),
-                    size = 15.dp,
-                    strokeWidth = 2.dp,
-                    showRemaining = displayMode.showsRemaining,
-                )
-                Text(
-                    text = suffix,
-                    style = KettuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val shown = if (pools.size > 1) {
+                    pools.map { it.window to "${it.name} ${it.window.formattedPercent(displayMode)}" }
+                } else {
+                    listOf(window to suffix)
+                }
+                shown.forEach { (reading, text) ->
+                    ConcentricLimitRings(
+                        ratios = listOf(reading.percent / 100f),
+                        size = 15.dp,
+                        strokeWidth = 2.dp,
+                        showRemaining = displayMode.showsRemaining,
+                    )
+                    Text(
+                        text = text,
+                        style = KettuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
         }
         offlineHosts.forEach { host ->

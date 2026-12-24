@@ -2,7 +2,6 @@ package sh.kettu.android.ui.overview
 
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,8 +44,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,12 +74,15 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.bots.BotAvatarView
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.ConcentricLimitRings
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.home.formatElapsedSince
 import sh.kettu.android.ui.home.formatShortAgo
+import sh.kettu.android.ui.usage.planPoolSubject
+import sh.kettu.android.ui.usage.planUsedUpText
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.cancelRun
 import sh.kettu.kit.client.cancelTask
@@ -94,8 +94,8 @@ import sh.kettu.kit.model.BotRequestStatus
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.HostPlanSnapshot
 import sh.kettu.kit.model.OverviewDecisionCounts
-import sh.kettu.kit.model.PlanLimitLevel
 import sh.kettu.kit.model.Routine
+import sh.kettu.kit.model.PlanPool
 import sh.kettu.kit.model.pickFullestPlanLimit
 import kotlin.math.roundToInt
 
@@ -919,15 +919,8 @@ private fun PulseQuotaCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val pct = fullest?.window?.percent?.coerceIn(0, 100)
-    val reached = fullest?.window?.reached == true
-    val ringColor = when {
-        fullest == null -> colors.ringTrack
-        reached || fullest.window.level == PlanLimitLevel.BAD || (pct ?: 0) >= 90 -> colors.limitBad
-        fullest.window.level == PlanLimitLevel.WARN || (pct ?: 0) >= 70 -> colors.limitWarn
-        else -> colors.limitOk
-    }
-    val trackColor = colors.ringTrack
+    val pools = fullest?.summary?.pools.orEmpty()
+    val lead = pools.firstOrNull()
 
     PulseCardSurface(onClick = onClick, modifier = modifier) {
         Row(
@@ -941,59 +934,67 @@ private fun PulseQuotaCard(
                 color = colors.ink3,
                 maxLines = 1,
             )
-            if (pct != null) {
-                Canvas(modifier = Modifier.size(16.dp)) {
-                    val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
-                    drawArc(
-                        color = trackColor,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = stroke,
-                    )
-                    drawArc(
-                        color = ringColor,
-                        startAngle = -90f,
-                        sweepAngle = (pct / 100f) * 360f,
-                        useCenter = false,
-                        style = stroke,
-                    )
-                }
-            }
+            if (pools.size == 1) PlanPoolRing(pools.single())
         }
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (fullest != null && pct != null) {
+        when {
+            fullest == null || lead == null -> Text(
+                text = "—",
+                style = KettuType.navTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.ink3,
+            )
+            pools.size == 1 -> Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
-                    text = "$pct%",
+                    text = "${lead.usedPercent}%",
                     style = KettuType.navTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold).tabular,
-                    color = if (reached) colors.danger else colors.ink,
+                    color = if (lead.window.reached) colors.danger else colors.ink,
                 )
                 Text(
-                    text = fullest.label,
+                    text = planPoolSubject(fullest.label, lead),
                     style = KettuType.tag,
                     color = colors.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(bottom = 2.dp),
                 )
-            } else {
-                Text(
-                    text = "—",
-                    style = KettuType.navTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink3,
-                )
+            }
+            else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                pools.forEach { pool ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PlanPoolRing(pool)
+                        Text(
+                            text = pool.name.orEmpty(),
+                            style = KettuType.tag,
+                            color = colors.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${pool.usedPercent}%",
+                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
+                            color = if (pool.window.reached) colors.danger else colors.ink,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
+        val resetText = lead?.window?.limit?.resetsAt
+            ?.let { formatOverviewCountdown(it - nowMs.toDouble()) }
+            ?.takeIf { it.isNotEmpty() }
         val subText = when {
-            fullest == null -> KettuStrings.t("No active plan windows")
-            reached -> KettuStrings.t("Limit reached")
-            fullest.window.limit.resetsAt != null -> {
-                val cd = formatOverviewCountdown(fullest.window.limit.resetsAt!! - nowMs.toDouble())
-                if (cd.isNotEmpty()) KettuStrings.tf("Resets in %@", cd) else KettuStrings.t("View usage")
-            }
+            fullest == null || lead == null -> KettuStrings.t("No active plan windows")
+            fullest.summary.usedUp -> KettuStrings.t("Limit reached")
+            // The rows name the pools, so this line says whose they are.
+            pools.size > 1 -> fullest.label
+            lead.window.reached -> planUsedUpText(fullest)
+            resetText != null -> KettuStrings.tf("Resets in %@", resetText)
             else -> KettuStrings.t("View usage")
         }
         Text(
@@ -1004,6 +1005,14 @@ private fun PulseQuotaCard(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+private val PlanPool.usedPercent: Int
+    get() = if (window.reached) 100 else window.percent.coerceIn(0, 100)
+
+@Composable
+private fun PlanPoolRing(pool: PlanPool) {
+    ConcentricLimitRings(ratios = listOf(pool.usedPercent / 100f), size = 16.dp, strokeWidth = 2.4.dp)
 }
 
 // ============================================================================

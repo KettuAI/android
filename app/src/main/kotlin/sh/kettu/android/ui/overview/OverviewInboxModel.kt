@@ -17,6 +17,8 @@ import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.waitingEntrySummaryLine
+import sh.kettu.android.ui.usage.planPoolSubject
+import sh.kettu.android.ui.usage.planUsedUpText
 import sh.kettu.kit.model.AgentInboxArtifact
 import sh.kettu.kit.model.AgentInboxItem
 import sh.kettu.kit.model.AgentInboxKind
@@ -1273,21 +1275,25 @@ internal fun computeOverviewSystemAlerts(
         hosts = planSnapshots,
         nowMs = nowMs.toDouble(),
     )
-    if (fullest != null && (fullest.window.reached || fullest.window.percent >= OVERVIEW_QUOTA_ALERT_PERCENT)) {
-        val pct = fullest.window.percent
+    val quota = fullest?.summary?.lead?.window
+    if (fullest != null && quota != null && (quota.reached || quota.percent >= OVERVIEW_QUOTA_ALERT_PERCENT)) {
+        val pct = quota.percent
         val bucket = if (pct >= 100) "max" else (pct / 5).toString()
-        val resetText = fullest.window.limit.resetsAt
+        val subject = planPoolSubject(fullest.label, fullest.summary.lead)
+        val resetText = quota.limit.resetsAt
             ?.let { formatResetShort(it, nowMs.toDouble()) }
             ?.takeIf { it.isNotBlank() }
         val text = when {
-            fullest.window.reached -> KettuStrings.tf("%@ plan limit reached", fullest.label)
-            resetText != null -> KettuStrings.tf("%@ plan limit at %lld%% (resets in %@)", fullest.label, pct.toLong(), resetText)
-            else -> KettuStrings.tf("%@ plan limit at %lld%%", fullest.label, pct.toLong())
+            quota.reached -> planUsedUpText(fullest)
+            resetText != null -> KettuStrings.tf("%@ plan limit at %lld%% (resets in %@)", subject, pct.toLong(), resetText)
+            else -> KettuStrings.tf("%@ plan limit at %lld%%", subject, pct.toLong())
         }
+        // A dismissed alert about one pool must not hide the one about the whole plan.
+        val scope = if (fullest.summary.usedUp) "" else ":pool"
         alerts.add(
             OverviewAlertItem(
-                id = "quota:${fullest.label}:${fullest.window.limit.window}:$bucket",
-                tone = if (fullest.window.reached || pct >= 95) OverviewAlertTone.Danger else OverviewAlertTone.Warning,
+                id = "quota:${fullest.label}:${quota.limit.window}:$bucket$scope",
+                tone = if (quota.reached || pct >= 95) OverviewAlertTone.Danger else OverviewAlertTone.Warning,
                 text = text,
                 actionLabel = KettuStrings.t("View usage"),
                 action = OverviewAlertAction.OpenUsage,
