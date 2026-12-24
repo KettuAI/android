@@ -171,8 +171,10 @@ import sh.kettu.android.ui.common.AlertDialog
  * - 完整覆盖全部 15 种 `ThreadRequest` 交互形态
  */
 @Composable
-fun RequestDock(
+internal fun RequestDock(
     requests: List<ThreadRequest>,
+    /** Kept by the page, which tells it while the composer stands here instead. */
+    pause: AnswerPause,
     activeIndex: Int,
     onSelectIndex: (Int) -> Unit,
     replyInstead: Boolean,
@@ -203,20 +205,23 @@ fun RequestDock(
     val safeIndex = activeIndex.coerceIn(0, requests.lastIndex)
     val current = requests[safeIndex]
 
-    val pause = remember { AnswerPause() }
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
         item = AnswerableItem(current.answerKey) {
             host != null && sessionId != null && host.answers.answeredHere(sessionId, current)
         },
         waiting = requests.map { it.answerKey },
+        keyboardUp = imeBottomPx > 0,
     )
+    // The keyboard goes with the composer, and the answers come down with it.
+    pause.settle(moving = pause.whileWriting && imeBottomPx > 0, place = imeBottomPx)
     val pauseView = pause.view()
     AnnounceItemByItself(pauseView, formatRequestHeaderHeadline(requestHeadline(current, hostState?.name)))
 
     val dockShape = RoundedCornerShape(30.dp)
-    val density = LocalDensity.current
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val imeBottomDp = with(density) { imeBottomPx.toDp().value }
     val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(200f)
     val preferredMaxHeight = minOf(
         resolveRequestDockMaxHeightDp(screenHeightDp),

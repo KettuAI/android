@@ -169,6 +169,7 @@ import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.BotPermissionMode
 import sh.kettu.kit.model.BotTargetMode
 import sh.kettu.kit.model.ComposerTrayFoldPolicy
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import java.util.UUID
 import sh.kettu.android.theme.KettuIcon
@@ -439,6 +440,15 @@ fun BotChatScreen(
     val cardsPause = remember(host.id, mainSessionId) { AnswerPause() }
     cardsPause.watch(answerableCards(mainPendingRequests, host.answers, mainSessionId.orEmpty()))
     val cardsPauseView = cardsPause.view()
+    val dockPause = remember(host.id, mainSessionId) { AnswerPause() }
+    val showsRequestDock = dockMainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode == false
+    if (!showsRequestDock && sessionState?.sessionView != null) {
+        dockPause.composer(
+            waiting = dockMainPendingRequests.map { it.answerKey },
+            draft = sessionState.draft,
+            opening = sessionsById[mainSessionId]?.status == SessionStatus.AWAITING_PERMISSION,
+        )
+    }
     val decisionSelections = remember(host.id, botId, mainSessionId) { mutableStateMapOf<String, String>() }
     var comparingDecision by remember(host.id, botId, mainSessionId) { mutableStateOf<DecisionEntry?>(null) }
     val hostOnline = hostState.effectiveLinkVisual() == HostLinkVisual.Online
@@ -524,6 +534,15 @@ fun BotChatScreen(
             replyInsteadMode = sessionState?.replyInsteadMode == true,
             escalatedMainRequests = escalatedWorkRequests,
             botMainAnswers = botMainAnswers,
+        )
+    }
+
+    val workPause = remember(host.id, bot.id, activeChatId) { AnswerPause() }
+    if (dockWorkApprovals.isEmpty()) {
+        workPause.composer(
+            // Those the chat's own dock shows too: "Reply instead" there brings them up here.
+            waiting = waitingWorkApprovals.map { it.key },
+            draft = sessionState?.draft.orEmpty(),
         )
     }
 
@@ -2315,6 +2334,8 @@ fun BotChatScreen(
                         )
                         BotWorkApprovalDock(
                             items = dockWorkApprovals,
+                            pause = workPause,
+                            opening = transition.isRunning,
                             waitingIds = dockWorkApprovals.zip(matchedByItem) { item, request ->
                                 "${item.key}/${request?.answerKey.orEmpty()}"
                             },
@@ -2366,7 +2387,7 @@ fun BotChatScreen(
                 }
 
                 // 4. Main-thread pending RequestDock or Liquid Glass BotComposerBar
-                if (dockMainPendingRequests.isNotEmpty() && sessionModel != null && sessionState != null && !sessionState.replyInsteadMode) {
+                if (showsRequestDock && sessionModel != null && sessionState != null) {
                     ComposerBottomBackdrop(
                         fadeHeight = 14.dp,
                         surfaceColor = colors.app,
@@ -2374,6 +2395,7 @@ fun BotChatScreen(
                     ) {
                         RequestDock(
                             requests = dockMainPendingRequests,
+                            pause = dockPause,
                             activeIndex = sessionState.activeRequestIndex.coerceIn(0, dockMainPendingRequests.lastIndex),
                             onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
                             replyInstead = sessionState.replyInsteadMode,
@@ -3296,6 +3318,9 @@ private fun BotEmptyChatView(
 @Composable
 private fun BotWorkApprovalDock(
     items: List<BotWorkApprovalItem>,
+    pause: AnswerPause,
+    /** Whether the dock is still opening above the composer. */
+    opening: Boolean,
     /** Tells each of [items] apart by the request it waits on as well. */
     waitingIds: List<String>,
     answers: RequestAnswerer,
@@ -3313,20 +3338,22 @@ private fun BotWorkApprovalDock(
     val item = items[activeIndex.coerceIn(0, items.lastIndex)]
 
     val direct = mode as? BotWorkDockMode.DirectAnswer
-    val pause = remember { AnswerPause() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
         item = AnswerableItem(id = waitingIds[activeIndex], group = item.key, loading = direct == null) {
             direct != null && answers.answeredHere(direct.mainSessionId, direct.request)
         },
         waiting = waitingIds,
+        keyboardUp = imeBottomPx > 0,
     )
+    pause.settle(moving = opening, place = imeBottomPx)
     val pauseView = pause.view()
     AnnounceItemByItself(pauseView, item.title)
 
     val dockShape = RoundedCornerShape(30.dp)
-    val density = androidx.compose.ui.platform.LocalDensity.current
     val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
-    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val imeBottomDp = with(density) { imeBottomPx.toDp().value }
     val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(200f)
     val preferredMaxHeight = minOf(
         sh.kettu.android.ui.requests.resolveRequestDockMaxHeightDp(screenHeightDp),
