@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
+import sh.kettu.android.app.AskTarget
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
@@ -126,6 +127,7 @@ internal fun RequestStoreObserver(
     app: AppModel,
     isMainPhase: Boolean,
     readingRequests: Boolean,
+    overviewShown: Boolean = false,
 ) {
     val appState by app.state.collectAsState()
     val requestSnapshot by app.requests.state.collectAsState()
@@ -138,12 +140,20 @@ internal fun RequestStoreObserver(
         app.requests.syncRoutineHosts(hosts)
     }
 
-    WaitingRequestReads(app.requests, hosts, hostStates, reading = effectiveReadingRequests)
+    WaitingRequestReads(
+        requests = app.requests,
+        hosts = hosts,
+        hostStates = hostStates,
+        reading = effectiveReadingRequests,
+        overviewShown = isMainPhase && overviewShown,
+        sheetShown = isMainPhase && requestSnapshot.sheetOpen,
+    )
 }
 
 /**
  * Reads what each waiting session and task asks for while [reading], when it changes and when its
  * computer comes online. After a cold start the items come from the cache before any connection.
+ * Overview and "Needs you" have it all read again as they come up.
  */
 @Composable
 internal fun WaitingRequestReads(
@@ -151,6 +161,8 @@ internal fun WaitingRequestReads(
     hosts: List<HostModel>,
     hostStates: Map<String, HostUiState>,
     reading: Boolean,
+    overviewShown: Boolean = false,
+    sheetShown: Boolean = false,
 ) {
     val requestSnapshot by requests.state.collectAsState()
     val askTargets = remember(reading, hosts, hostStates, requestSnapshot.routinesByHost) {
@@ -160,20 +172,26 @@ internal fun WaitingRequestReads(
         if (reading) requests.collectTaskTargets(hosts, hostStates) else emptyList()
     }
 
+    LaunchedEffect(overviewShown) {
+        if (overviewShown) requests.rereadSessionAsks(askTargets)
+    }
+    LaunchedEffect(sheetShown) {
+        if (sheetShown) requests.rereadSessionAsks(askTargets)
+    }
     LaunchedEffect(reading, waitingReadKey(askTargets, hostStates)) {
         requests.refreshSessionAsks(askTargets)
     }
-    LaunchedEffect(reading, waitingReadKey(taskTargets, hostStates)) {
+    LaunchedEffect(reading, waitingReadKey(taskTargets.map { (host, id, stamp) -> AskTarget(host, id, stamp) }, hostStates)) {
         requests.refreshTaskViews(taskTargets)
     }
 }
 
 /** Changes when a target on an online computer changes, and when a computer with targets comes online. */
 private fun waitingReadKey(
-    targets: List<Triple<HostModel, String, Double>>,
+    targets: List<AskTarget>,
     hostStates: Map<String, HostUiState>,
-): String = targets.mapNotNull { (host, id, stamp) ->
-    hostStates[host.id]?.onlineEpoch?.let { epoch -> "${host.id}#$epoch/$id@$stamp" }
+): String = targets.mapNotNull { (host, id, stamp, waiting) ->
+    hostStates[host.id]?.onlineEpoch?.let { epoch -> "${host.id}#$epoch/$id@$stamp*$waiting" }
 }.joinToString("|")
 
 /** Collects the global live [NeedItem] list across every paired host (ignoring hostFilter). */

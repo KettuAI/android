@@ -90,7 +90,7 @@ data class SessionAnswers(
 /**
  * Sends the answers to one computer's requests, wherever they are given: a session's dock, Home's
  * Needs you card or a notification. A request hides as soon as its answer goes and comes back,
- * with why, if the answer fails; one answered first on another device stays gone without a word.
+ * with why, if the answer fails; one that was gone already stays gone, and [gone] says so.
  * The computer never asks twice under one request id, so a request answered here stays hidden.
  */
 class RequestAnswerer(
@@ -103,6 +103,8 @@ class RequestAnswerer(
     /** Whenever what the session's requests look like changes. */
     private val changed: (sessionId: String, answers: SessionAnswers) -> Unit = { _, _ -> },
     private val now: () -> Long = System::currentTimeMillis,
+    /** When the computer said that a request of the session no longer waits, so the answer did nothing. */
+    private val gone: (sessionId: String) -> Unit = {},
 ) {
     private val _state = MutableStateFlow<Map<String, SessionAnswers>>(emptyMap())
 
@@ -251,7 +253,10 @@ class RequestAnswerer(
                     throw e
                 } catch (e: Throwable) {
                     // Answered first on another device, or ended: nothing waits for this answer any more.
-                    if (e is HostRpcException && e.code == "not_found") return@launch
+                    if (e is HostRpcException && e.code == "not_found") {
+                        gone(sessionId)
+                        return@launch
+                    }
                     if (e is HostRpcException && e.code == "restricted") {
                         if (fallbackOnRestricted != null) {
                             try {
@@ -263,7 +268,10 @@ class RequestAnswerer(
                                 edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
                                 throw fe
                             } catch (fe: Throwable) {
-                                if (fe is HostRpcException && fe.code == "not_found") return@launch
+                                if (fe is HostRpcException && fe.code == "not_found") {
+                                    gone(sessionId)
+                                    return@launch
+                                }
                                 onRestrictedFailure?.invoke()
                                 val words = failureWords(fe, computerName())
                                 edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }

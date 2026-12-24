@@ -71,6 +71,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
+import sh.kettu.android.app.AskTarget
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
@@ -330,10 +331,10 @@ fun ProjectPageScreen(
         if (!online) emptyList()
         else allNodes.mapNotNull { node ->
             val asker = node.askerSession() ?: return@mapNotNull null
-            Triple(host, asker.id, asker.updatedAt)
+            AskTarget(host, asker.id, asker.updatedAt, asker.permissionCount)
         }
     }
-    val waitingKey = waitingAskTargets.joinToString("|") { "${it.second}@${it.third}" }
+    val waitingKey = waitingAskTargets.joinToString("|") { "${it.sessionId}@${it.updatedAt}*${it.waiting}" }
     LaunchedEffect(waitingKey, hostState.onlineEpoch) {
         if (waitingAskTargets.isNotEmpty()) {
             app.requests.refreshSessionAsks(waitingAskTargets)
