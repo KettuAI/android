@@ -1,6 +1,8 @@
 package sh.kettu.android.system
 
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.ui.bots.botWorkPermission
+import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
@@ -8,6 +10,7 @@ import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionWork
+import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 
@@ -34,7 +37,38 @@ data class LivePendingApproval(
     val summary: String? = null,
     val isDestructive: Boolean = false,
     val denyRequestId: String? = allowOnce?.requestId,
-)
+) {
+    val requestId: String?
+        get() = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
+
+    /**
+     * This notice held to the request itself once it is loaded: the line is the request's own, and
+     * Allow once stays only where that line says all it allows.
+     */
+    internal fun heldTo(waiting: List<ThreadRequest>): LivePendingApproval {
+        val permissions = loadedPermissions(waiting)
+        val request = when (val id = requestId) {
+            null -> permissions.singleOrNull()?.takeIf { waiting.size == 1 }
+            else -> permissions.firstOrNull { it.permission.requestId == id }
+        } ?: return this
+        val presentation = buildPermissionRequestPresentation(request)
+        return copy(
+            allowOnce = allowOnce.takeIf { presentation.offersAllowOnce },
+            summary = presentation.headline,
+            denyRequestId = requestId,
+        )
+    }
+}
+
+/** The permission requests in [waiting], those of a Bot's work sessions among them. */
+internal fun loadedPermissions(waiting: List<ThreadRequest>): List<ThreadRequest.Permission> =
+    waiting.mapNotNull { request ->
+        when (request) {
+            is ThreadRequest.Permission -> request
+            is ThreadRequest.BotWorkRequest -> botWorkPermission(request.entry)
+            else -> null
+        }
+    }
 
 /** Pure JVM snapshot of a single session used as input to [LiveUpdateReducer]. */
 data class LiveSessionSnapshot(

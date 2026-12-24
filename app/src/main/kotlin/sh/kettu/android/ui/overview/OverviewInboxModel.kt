@@ -508,7 +508,8 @@ internal fun buildOverviewReviewGroups(
 
 /**
  * Returns true when a blocking row can be checked in batch Select mode:
- * only safe permissions belonging to a non-Bot session that offer an allow action.
+ * only safe permissions belonging to a non-Bot session that offer an allow action, and whose row
+ * says all they would do. The others are opened and answered one by one.
  */
 internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
     if (entry.sessionId == null) return false
@@ -516,6 +517,7 @@ internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
     if ((entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.let { it.isBotWork || it.isBotMain } == true) return false
     val req = entry.request as? ThreadRequest.Permission ?: return false
     if (!isBatchSelectablePermission(req.permission, req.tool.toolKind)) return false
+    if (!buildPermissionRequestPresentation(req).fitsOneLine) return false
     val options = req.permission.options
     return options.isEmpty() || options.any { it.kind.allows }
 }
@@ -644,29 +646,13 @@ internal fun buildReviewRowPresentation(
     }
 }
 
-private fun resolveInboxRowTitle(
+internal fun resolveInboxRowTitle(
     entry: WaitingRequestEntry,
     snapshot: RequestStore.Snapshot,
 ): Pair<String, Boolean> {
     return when (val req = entry.request) {
         is ThreadRequest.Permission -> {
-            val tool = req.tool
-            if (tool.toolKind == ToolEntry.Kind.EXECUTE) {
-                val cmd = tool.rawInput
-                    ?.lineSequence()
-                    ?.map { it.trim() }
-                    ?.firstOrNull { it.isNotEmpty() }
-                    ?: tool.title.trim().takeIf { it.isNotEmpty() }
-                    ?: requestHeadline(req, entry.hostState.name)
-                cmd to true
-            } else {
-                val presentation = buildPermissionRequestPresentation(tool)
-                val targetLine = presentation.targetText
-                    ?.lineSequence()
-                    ?.map { it.trim() }
-                    ?.firstOrNull { it.isNotEmpty() }
-                (targetLine ?: presentation.headline) to false
-            }
+            buildPermissionRequestPresentation(req).line to (req.tool.toolKind == ToolEntry.Kind.EXECUTE)
         }
         is ThreadRequest.Questions -> {
             val text = req.questions.firstOrNull()?.question?.trim()?.takeIf { it.isNotEmpty() }
