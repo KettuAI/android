@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -901,6 +903,7 @@ private fun StepIconChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StageItemHeader(
     item: OverviewReviewItem,
@@ -921,36 +924,50 @@ private fun StageItemHeader(
         modifier = Modifier.entersByItself(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // The computer goes on to a row of its own where large text leaves it no room.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ReviewItemLeadMark(item = item, allHostStates = allHostStates)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(tagBg)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            Row(
+                modifier = Modifier.align(Alignment.CenterVertically),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                ReviewItemLeadMark(item = item, allHostStates = allHostStates)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tagBg)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = row.kindLabel,
+                        style = KettuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = tagFg,
+                    )
+                }
                 Text(
-                    text = row.kindLabel,
-                    style = KettuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = tagFg,
+                    text = formatCompactRelativeMs(row.timestampMs, nowMs),
+                    style = KettuType.tag.tabular,
+                    color = colors.ink3,
                 )
             }
-            Text(
-                text = formatCompactRelativeMs(row.timestampMs, nowMs),
-                style = KettuType.tag.tabular,
-                color = colors.ink3,
-            )
-            Spacer(Modifier.weight(1f))
             if (row.showHost) {
                 Row(
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     HostSystemIcon(system = row.hostPlatform, size = 11.dp, tint = colors.faint)
-                    Text(row.hostName, style = KettuType.tag, color = colors.ink3)
+                    Text(
+                        row.hostName,
+                        style = KettuType.tag,
+                        color = colors.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
