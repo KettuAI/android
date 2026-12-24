@@ -50,6 +50,7 @@ import sh.kettu.kit.model.RemoteDesktopVideoPacket
 import sh.kettu.kit.model.RemoteDesktopViewerToHostControl
 import sh.kettu.kit.model.UNKNOWN_REMOTE_DESKTOP_NOTICE_MS
 import sh.kettu.kit.model.remoteDesktopNoticeEffect
+import sh.kettu.kit.model.remoteDesktopNoticeEndsWithPicture
 import sh.kettu.kit.remote.ClientDataLane
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.P2pFailureReason
@@ -121,6 +122,18 @@ internal data class RemoteDesktopSessionUiState(
             is Failed,
             -> false
         }
+    }
+
+    /** With a picture on screen, which ends a notice whose own end may never come. */
+    fun withPicture(jpeg: Bitmap? = null): RemoteDesktopSessionUiState {
+        val ends = remoteDesktopNoticeEndsWithPicture(noticeCode)
+        if (hasRenderedVideo && fallbackBitmap === jpeg && !ends) return this
+        return copy(
+            hasRenderedVideo = true,
+            fallbackBitmap = jpeg,
+            noticeCode = noticeCode.takeUnless { ends },
+            noticeMessage = noticeMessage.takeUnless { ends },
+        )
     }
 
     /** With what the computer says now, or without what it says is over. */
@@ -293,25 +306,14 @@ internal class RemoteDesktopSessionController(
         val onHardwareFrameRendered: () -> Unit = {
             postToMain {
                 if (stopped) return@postToMain
-                _uiState.update { cur ->
-                    if (cur.hasRenderedVideo && cur.fallbackBitmap == null) {
-                        cur
-                    } else {
-                        cur.copy(hasRenderedVideo = true, fallbackBitmap = null)
-                    }
-                }
+                _uiState.update { it.withPicture() }
             }
         }
         val onJpegFrameDecoded: (Bitmap, Int, Int) -> Unit = { bitmap, w, h ->
             postToMain {
                 if (stopped) return@postToMain
                 _uiState.update {
-                    it.copy(
-                        videoWidth = w,
-                        videoHeight = h,
-                        fallbackBitmap = bitmap,
-                        hasRenderedVideo = true,
-                    )
+                    it.withPicture(bitmap).copy(videoWidth = w, videoHeight = h)
                 }
             }
         }

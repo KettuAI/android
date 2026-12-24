@@ -24,6 +24,9 @@ enum class RemoteDesktopNoticeEffect {
 /** How long a notice this version does not know stays: it cannot tell which later one ends it. */
 const val UNKNOWN_REMOTE_DESKTOP_NOTICE_MS = 10_000L
 
+/** Whether a picture shown after it ends the notice too, as the one that ends it may never come. */
+fun remoteDesktopNoticeEndsWithPicture(code: String?): Boolean = code == "display_waiting"
+
 fun remoteDesktopNoticeEffect(shown: String?, code: String, message: String): RemoteDesktopNoticeEffect {
     NOTICE_ENDS[code]?.let { ended ->
         return if (shown in ended) RemoteDesktopNoticeEffect.CLEAR else RemoteDesktopNoticeEffect.KEEP

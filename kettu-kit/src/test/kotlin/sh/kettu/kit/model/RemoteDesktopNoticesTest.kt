@@ -28,6 +28,14 @@ class RemoteDesktopNoticesTest {
     }
 
     @Test
+    fun `a picture ends only the wait for one`() {
+        assertEquals(true, remoteDesktopNoticeEndsWithPicture("display_waiting"))
+        for (code in listOf("screen_locked", "screen_saver_protected", "permission_lost", "from_a_newer_host", null)) {
+            assertEquals(false, remoteDesktopNoticeEndsWithPicture(code))
+        }
+    }
+
+    @Test
     fun `an unknown notice is shown for a while and never over a known one`() {
         assertEquals(SHOW_BRIEFLY, remoteDesktopNoticeEffect(null, "from_a_newer_host", "Something new."))
         assertEquals(SHOW_BRIEFLY, remoteDesktopNoticeEffect("from_a_newer_host", "another_new_one", "More."))

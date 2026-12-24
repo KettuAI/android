@@ -1095,6 +1095,36 @@ class RemoteDesktopSessionControllerTest {
         }
     }
 
+    @Test
+    fun `a picture takes away the wait for it and nothing else`() {
+        val live = RemoteDesktopSessionUiState(hasRenderedVideo = true)
+        // The computer says no end of the wait, and the picture was there before it.
+        val shown = live.copy(noticeCode = "display_waiting", noticeMessage = "Waiting").withPicture()
+        assertNull(shown.noticeCode)
+        assertNull(shown.noticeMessage)
+        val locked = live.copy(noticeCode = "screen_locked", noticeMessage = "Locked")
+        assertEquals(locked, locked.withPicture())
+        // A computer that sends no notices: a picture changes nothing.
+        assertEquals(live, live.withPicture())
+        assertEquals(live, RemoteDesktopSessionUiState().withPicture())
+    }
+
+    @Test
+    fun `a computer that sends no notice of a wait shows none`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
+            advanceTimeBy(30_000L)
+            runCurrent()
+            assertNull(h.controller.uiState.value.noticeCode)
+            assertNull(h.controller.uiState.value.noticeMessage)
+        } finally {
+            h.tearDown()
+        }
+    }
+
     // ==================== Legacy RPC Lifecycle Parity ====================
 
     @Test
