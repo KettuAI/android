@@ -1,7 +1,9 @@
 {
   "%@ is locked. Unlock it at the computer itself.": "%@ 已锁屏，请到那台电脑前解锁。",
   "Allow at the computer": "需在电脑上授权",
+  "Always deny": "始终拒绝",
   "Its system has to allow this first": "需要先在电脑的系统设置里允许",
+  "None (value)": "无",
   "The screen saver on %@ is on. This phone only watches, so Kettu leaves it on. The picture appears by itself when it ends.": "%@ 正在运行屏幕保护程序。这部手机只是观看，所以 Kettu 不会关掉它。它结束后，画面会自动出现。",
   "“%@” and all of its versions will be permanently deleted. This can't be undone.": "“%@”及其所有版本将被永久删除，且无法撤销。",
   "“%@” has %lld sub-sessions. You can archive only this session or archive all of them together.": "“%1$@”包含 %2$lld 个子会话。你可以仅归档此会话，或将其全部一并归档。",
@@ -266,6 +268,7 @@
   "~%lld tokens": "约 %lld token",
   "1 Bot idle for 30+ days": "1 个 Bot 已闲置超过 30 天",
   "1 Choose": "1 选择",
+  "1 file": "1 个文件",
   "1 file conflicts. Resolve it in the task's worktree, then retry.": "1 个文件存在冲突。请先在任务的工作树中解决冲突，再重试。",
   "1 hour left": "剩余 1 小时",
   "1 needs you · %lld running": "1 个等你 · %lld 运行中",
@@ -3143,5 +3146,10 @@
   "Your turn (overview)": "交给你",
   "Your turn to complete this step": "轮到你完成此步骤",
   "The text you copied is too long to carry over. The limit is a million characters.": "复制的文字太长，带不过去，最多一百万字。",
-  "The text you copied there is too long for this phone’s clipboard.": "那边复制的文字太长，这部手机的剪贴板放不下。"
+  "The text you copied there is too long for this phone’s clipboard.": "那边复制的文字太长，这部手机的剪贴板放不下。",
+  "Nothing was saved, because the provider couldn't be read from the computer: %@": "没有保存：没能从电脑上读到这个供应商。%@",
+  "Couldn't save the change: %@": "没能保存这次修改：%@",
+  "Nothing was saved. %@ is no longer on this provider.": "没有保存：这个供应商里已经没有 %@。",
+  "Nothing was added. %@ is already on this provider.": "没有添加：这个供应商里已经有 %@。",
+  "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。"
 }

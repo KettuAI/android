@@ -2689,36 +2689,42 @@ private fun PermissionActionCardButton(
         PermissionActionRole.Primary -> colors.primaryBg
         PermissionActionRole.Secondary -> colors.subtle
         PermissionActionRole.Destructive -> colors.dangerTint
+        PermissionActionRole.DestructiveAlways -> colors.card
         PermissionActionRole.DestructiveAllow -> if (pressed) colors.dangerTint else colors.card
     }
     val border = when (role) {
         PermissionActionRole.Primary -> BorderStroke(1.dp, colors.control.copy(alpha = 0.28f))
         PermissionActionRole.Secondary -> BorderStroke(0.75.dp, colors.lineStrong)
         PermissionActionRole.Destructive -> BorderStroke(0.85.dp, colors.dangerBorder)
+        PermissionActionRole.DestructiveAlways -> BorderStroke(0.85.dp, colors.dangerBorder)
         PermissionActionRole.DestructiveAllow -> BorderStroke(0.75.dp, colors.line)
     }
     val titleColor = when (role) {
         PermissionActionRole.Primary -> colors.primaryInk
         PermissionActionRole.Secondary -> colors.ink
         PermissionActionRole.Destructive -> colors.dangerStrong
+        PermissionActionRole.DestructiveAlways -> colors.dangerStrong
         PermissionActionRole.DestructiveAllow -> colors.dangerStrong
     }
     val descColor = when (role) {
         PermissionActionRole.Primary -> colors.primaryInk.copy(alpha = 0.85f)
         PermissionActionRole.Secondary -> colors.ink2
         PermissionActionRole.Destructive -> colors.danger.copy(alpha = 0.9f)
+        PermissionActionRole.DestructiveAlways -> colors.danger.copy(alpha = 0.9f)
         PermissionActionRole.DestructiveAllow -> colors.danger.copy(alpha = 0.9f)
     }
     val icon = iconOverride ?: when (role) {
         PermissionActionRole.Primary -> KettuIcon.Check
         PermissionActionRole.Secondary -> KettuIcon.CheckDouble
         PermissionActionRole.Destructive -> KettuIcon.Close
+        PermissionActionRole.DestructiveAlways -> KettuIcon.MinusCircle
         PermissionActionRole.DestructiveAllow -> KettuIcon.Check
     }
     val iconTint = when (role) {
         PermissionActionRole.Primary -> colors.primaryInk
         PermissionActionRole.Secondary -> colors.ok
         PermissionActionRole.Destructive -> colors.dangerStrong
+        PermissionActionRole.DestructiveAlways -> colors.dangerStrong
         PermissionActionRole.DestructiveAllow -> colors.dangerStrong
     }
 
@@ -3626,20 +3632,26 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
     }
     val trimmed = option.name.trim()
     val canonical = when (trimmed.lowercase()) {
-        "" -> when (option.kind) {
-            PermissionKind.ALLOW_ONCE -> "Allow once"
-            PermissionKind.ALLOW_ALWAYS -> "Always allow"
-            PermissionKind.REJECT_ONCE -> "Deny"
-            PermissionKind.REJECT_ALWAYS -> "Deny"
-        }
-        "allow", "approve", "yes" -> "Allow"
+        // A name that does not say how long the answer lasts gets the words of its kind.
+        "",
+        "allow", "approve", "yes",
+        "deny", "reject", "decline", "no",
+        -> permissionKindLabelKey(option.kind)
         "allow once", "approve once", "allow this time" -> "Allow once"
         "always allow", "allow always" -> "Always allow"
-        "deny", "reject", "decline", "no", "reject once", "deny once" -> "Deny"
-        "always deny", "always reject", "reject always", "deny always" -> "Deny"
+        "reject once", "deny once" -> "Deny"
+        "always deny", "always reject", "reject always", "deny always" -> "Always deny"
         else -> null
     }
     return if (canonical != null) KettuStrings.t(canonical) else trimmed
+}
+
+/** The desktop app's words for each kind of answer. */
+internal fun permissionKindLabelKey(kind: PermissionKind): String = when (kind) {
+    PermissionKind.ALLOW_ONCE -> "Allow once"
+    PermissionKind.ALLOW_ALWAYS -> "Always allow"
+    PermissionKind.REJECT_ONCE -> "Deny"
+    PermissionKind.REJECT_ALWAYS -> "Always deny"
 }
 
 @Composable

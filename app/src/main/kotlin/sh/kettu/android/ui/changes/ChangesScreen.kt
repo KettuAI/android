@@ -71,6 +71,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -1008,7 +1009,7 @@ fun DiffViewerScreen(
     suspend fun loadDiff(path: String) {
         loading = true
         errorText = null
-        runCatching {
+        runCatchingActive {
             val raw = host.client.fileDiff(projectPath, path, oldPath = null)
             fileDiff = raw
             if (!raw.binary && !raw.tooLarge) {

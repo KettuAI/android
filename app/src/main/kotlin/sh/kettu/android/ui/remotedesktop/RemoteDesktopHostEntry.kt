@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -34,6 +35,12 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.hosts.HostNavRow
 import sh.kettu.kit.model.RemoteDesktopEvent
 import sh.kettu.kit.model.RemoteDesktopHostStatus
+
+/** How Remote Desktop reaches the computer, or null while that computer does not allow remote control. */
+internal fun remoteDesktopPathText(
+    route: RelayDisplay.HostDetailRouteStatus,
+    status: RemoteDesktopHostStatus?,
+): String? = route.rdStatusText.takeIf { status?.isOffered == true }
 
 /**
  * Queries `remoteDesktop.status` when the host is online and stays subscribed to live

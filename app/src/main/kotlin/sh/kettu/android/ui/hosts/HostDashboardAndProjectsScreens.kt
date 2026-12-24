@@ -69,6 +69,7 @@ import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -97,6 +98,7 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.remotedesktop.RemoteDesktopHostNavEntry
 import sh.kettu.android.ui.remotedesktop.rememberRemoteDesktopStatus
+import sh.kettu.android.ui.remotedesktop.remoteDesktopPathText
 import sh.kettu.kit.client.addProject
 import sh.kettu.kit.client.completePath
 import sh.kettu.kit.client.diagnosticsStatus
@@ -627,12 +629,14 @@ fun HostDashboardScreen(
                                 value = routeStatus.normalPreviewText,
                             )
                         }
-                        HostCardDivider()
-                        HostConnectionDetailRow(
-                            label = KettuStrings.t("Remote Desktop path"),
-                            value = routeStatus.rdStatusText,
-                            muted = !routeStatus.rdAllowed,
-                        )
+                        remoteDesktopPathText(routeStatus, remoteDesktopStatus)?.let { path ->
+                            HostCardDivider()
+                            HostConnectionDetailRow(
+                                label = KettuStrings.t("Remote Desktop path"),
+                                value = path,
+                                muted = !routeStatus.rdAllowed,
+                            )
+                        }
                         if (directAddr != null) {
                             HostCardDivider()
                             HostConnectionDetailRow(
@@ -903,7 +907,7 @@ fun HostDashboardScreen(
                         title = KettuStrings.t("Routines"),
                         icon = KettuIcon.Routines,
                         value = activeRoutinesCount?.let {
-                            if (it == 0) KettuStrings.t("None") else KettuStrings.tf("%lld on", it)
+                            if (it == 0) KettuStrings.t("None (value)") else KettuStrings.tf("%lld on", it)
                         },
                         enabled = online,
                         onClick = { onNavigate(AppRoute.Routines(host.id)) },
@@ -2019,7 +2023,7 @@ private fun AddProjectPathBrowserSheet(
     LaunchedEffect(typed) {
         delay(180)
         loading = true
-        runCatching { host.client.completePath(typed.ifBlank { "~/" }) }
+        runCatchingActive { host.client.completePath(typed.ifBlank { "~/" }) }
             .onSuccess {
                 completion = it
                 errorText = null

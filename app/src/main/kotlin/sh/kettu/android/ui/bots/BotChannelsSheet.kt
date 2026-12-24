@@ -540,7 +540,7 @@ private fun BotPluginChannelCard(
                         text = when {
                             isDefaultForBot -> KettuStrings.t("This Bot receives unaddressed messages")
                             !defaultBotName.isNullOrBlank() -> KettuStrings.tf("Currently %@", defaultBotName)
-                            else -> KettuStrings.t("None")
+                            else -> KettuStrings.t("None (value)")
                         },
                         style = KettuType.tag,
                         color = colors.ink3,

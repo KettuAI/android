@@ -77,6 +77,8 @@ import sh.kettu.android.widget.WidgetSessionItem
 import sh.kettu.android.widget.WidgetSessionsSnapshot
 import sh.kettu.android.widget.WidgetSnapshotStore
 import sh.kettu.android.widget.buildWidgetPlanHostInput
+import sh.kettu.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import sh.kettu.android.ui.newsession.NewSessionDrafts
 import sh.kettu.kit.account.AccountAvatarStore
 import sh.kettu.kit.account.AccountClientInfo
 import sh.kettu.kit.account.AccountService
@@ -98,6 +100,7 @@ import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.model.ComposerPreferences
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
+import sh.kettu.kit.model.NewSessionDraftStore
 import sh.kettu.kit.model.ExternalNavRoute
 import sh.kettu.kit.model.ExternalNavTab
 import sh.kettu.kit.model.ExternalNavigationAction
@@ -318,6 +321,9 @@ class AppModel(val context: Context) {
     val knownHostStore = KnownHostStore(File(context.filesDir, "known_hosts.json"))
     val deviceCache = DeviceCache(File(context.cacheDir, "kettu_device_cache"))
     val drafts = DraftStore(File(context.filesDir, "drafts"))
+    internal val newSessionDrafts = NewSessionDraftStore(File(context.filesDir, "new-session")).let { store ->
+        NewSessionDrafts(store, AndroidNewSessionAttachmentStorage(context, store.filesFolder), scope)
+    }
     val siteIcons: SiteIconStore = run {
         val validator: (ByteArray) -> Boolean = { bytes ->
             runCatching {
@@ -485,6 +491,7 @@ class AppModel(val context: Context) {
         AccountAvatarRegistry.attach(accountAvatars)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
+        newSessionDrafts.store.warmUpAsync()
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
@@ -832,11 +839,10 @@ class AppModel(val context: Context) {
                     // Use elapsedRealtime() so Doze sleep counts toward host silence detection.
                     nowMonotonicMs = { SystemClock.elapsedRealtime() },
                     peers = peerSystem,
-                ).apply {
-                    setCellularOnly(lastCellularOnly)
-                    start()
-                }
+                ).apply { setCellularOnly(lastCellularOnly) }
                 hostModels[known.id] = HostModel(known, ch, deviceCache, this, drafts = drafts)
+                // After the model listens: a computer on the same network is online within milliseconds.
+                if (adopted == null) ch.start()
             }
         }
 
@@ -2387,6 +2393,7 @@ class AppModel(val context: Context) {
         knownHostStore.remove(hostId)
         deviceCache.remove(hostId)
         drafts.remove(hostId)
+        newSessionDrafts.store.removeHost(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
@@ -2475,6 +2482,7 @@ class AppModel(val context: Context) {
         // 退入后台前立即将防抖队列中的最新项目/会话变更刷入磁盘，防止进程被系统回收后复活旧缓存
         deviceCache.flush()
         drafts.flush()
+        newSessionDrafts.store.flush()
         // ProcessLifecycleOwner.onStop 约延迟 700ms 才回调，此时已处深后台：仅维持/更新已启动的保活，不再新起服务
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
     }

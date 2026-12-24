@@ -1663,7 +1663,8 @@ fun BotWorkRequestCard(
                 }
             } else {
                 val options = perm.options
-                val rejectOpt = options.firstOrNull { !it.kind.allows }
+                val rejectOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
+                    ?: options.firstOrNull { !it.kind.allows }
                 val allowOnce = options.firstOrNull {
                     it.kind == PermissionKind.ALLOW_ONCE
                 } ?: options.firstOrNull { it != rejectOpt }
@@ -1681,7 +1682,7 @@ fun BotWorkRequestCard(
                     ) {
                         if (rejectOpt != null) {
                             KettuButton(
-                                text = rejectOpt.name.ifBlank { KettuStrings.t("Deny") },
+                                text = localizedPermissionOptionLabel(rejectOpt),
                                 style = KettuButtonStyle.Ghost,
                                 compact = true,
                                 enabled = host.isOnline && !busy,

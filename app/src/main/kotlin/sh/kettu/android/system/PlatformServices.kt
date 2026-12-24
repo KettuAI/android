@@ -355,8 +355,9 @@ internal fun KettuAppIcon.splashThemeRes(): Int = when (this) {
  *
  * The system reads the splash theme from the activity an alias targets, never from the alias, so
  * the chosen theme is handed to the platform, which keeps it for every later cold start of the app:
- * from the launcher, a notification, a shortcut, a widget or a link. Android 11 and earlier have no
- * such call and keep the manifest theme.
+ * from the launcher, a notification, a shortcut, a widget or a link. It is not used for a task that
+ * outlived its process; `Theme.Kettu.Splash.Launch` covers that. Android 11 and earlier have no such
+ * call and keep the manifest theme.
  */
 object SplashThemeSync {
     private const val PREFS = "kettu_splash_prefs"

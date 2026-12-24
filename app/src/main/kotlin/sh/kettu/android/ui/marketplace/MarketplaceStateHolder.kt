@@ -3,6 +3,7 @@ package sh.kettu.android.ui.marketplace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -271,6 +272,12 @@ internal class MarketplaceStateHolder {
 
     fun update(transform: (MarketplaceUiSnapshot) -> MarketplaceUiSnapshot) {
         _state.update(transform)
+    }
+
+    /** Shows why something the user started failed. Leaving the page while it runs is not a failure. */
+    fun showFailure(err: Throwable, fallback: String? = null) {
+        if (err is CancellationException && err !is TimeoutCancellationException) return
+        _state.update { it.copy(error = err.message ?: fallback) }
     }
 
     fun setSelectedTab(tab: MarketTabKind) {

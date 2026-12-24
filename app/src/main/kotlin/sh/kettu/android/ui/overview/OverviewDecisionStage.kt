@@ -79,6 +79,7 @@ import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.requests.RequestInteractiveContent
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.formatCompactRelativeMs
+import sh.kettu.android.ui.requests.permissionKindLabelKey
 import sh.kettu.kit.client.retryStep
 import sh.kettu.kit.client.reviewRound
 import sh.kettu.kit.model.AgentInboxAnswer
@@ -149,7 +150,9 @@ internal fun OverviewDecisionStage(
     }
 
     // Mark unread non-blocking inbox messages as read once opened in the stage.
-    LaunchedEffect(item.key) {
+    val itemOnline = (item as? OverviewReviewItem.Blocking)
+        ?.let { allHostStates[it.host.id]?.linkVisual == HostLinkVisual.Online }
+    LaunchedEffect(item.key, itemOnline) {
         if (item is OverviewReviewItem.InboxMessage && item.item.unread) {
             app.agentInbox.markRead(item.host, item.item.id, unread = false)
         }
@@ -1691,7 +1694,7 @@ private fun PermissionStickyDock(
                     onClick = onLater,
                 )
                 KettuButton(
-                    text = KettuStrings.t("Deny"),
+                    text = KettuStrings.t(permissionKindLabelKey(denyOpt?.kind ?: PermissionKind.REJECT_ONCE)),
                     style = KettuButtonStyle.Danger,
                     compact = true,
                     enabled = connected && !busy,

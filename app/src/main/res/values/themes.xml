@@ -14,6 +14,9 @@
         <item name="android:windowSplashScreenBehavior" tools:targetApi="33">icon_preferred</item>
     </style>
 
+    <!-- The manifest's theme. Android 12 and later take the icon from the activity: see values-v31. -->
+    <style name="Theme.Kettu.Splash.Launch" />
+
     <!--
         One splash theme per selectable launcher icon; the default icon uses Theme.Kettu.Splash.
         An activity-alias cannot name a theme, so SplashThemeSync picks the one in use.
