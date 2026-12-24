@@ -1139,7 +1139,8 @@ private fun UsageHelloHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val shown = if (pools.size > 1) {
-                    pools.map { it.window to "${it.name} ${it.window.formattedPercent(displayMode)}" }
+                    // The number first: with large text the end of each is cut off.
+                    pools.map { it.window to "${it.window.formattedPercent(displayMode)} ${it.name}" }
                 } else {
                     listOf(window to suffix)
                 }
