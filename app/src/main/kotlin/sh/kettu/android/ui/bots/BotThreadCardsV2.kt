@@ -69,7 +69,10 @@ import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.filesText
 import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.requests.PermissionRequestDetails
+import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.localizedPermissionOptionLabel
+import sh.kettu.android.ui.requests.visibleRequestText
 import sh.kettu.kit.client.answerBotSshAccess
 import sh.kettu.kit.model.BotChannelReplyEntry
 import sh.kettu.kit.model.BotDelivery
@@ -102,6 +105,8 @@ import sh.kettu.kit.model.PermissionKind
 import sh.kettu.kit.model.PermissionResult
 import sh.kettu.kit.model.ThreadRequest
 import java.util.Locale
+import sh.kettu.android.ui.requests.AllowStep
+import sh.kettu.android.ui.requests.allowStep
 
 // ============================================================================
 // 1. BotReceiptCard (`bot_receipt`)
@@ -1090,13 +1095,15 @@ fun BotSshAccessCard(
         busy = true
         error = null
         scope.launch {
-            runCatching {
-                host.client.answerBotSshAccess(
-                    sessionId = sessionId,
-                    entryId = entry.id,
-                    decision = decision,
-                    level = if (decision != BotSshAccessDecision.DECLINE) selectedLevel else null,
-                )
+            host.answers.givenHere(entry.id) {
+                runCatching {
+                    host.client.answerBotSshAccess(
+                        sessionId = sessionId,
+                        entryId = entry.id,
+                        decision = decision,
+                        level = if (decision != BotSshAccessDecision.DECLINE) selectedLevel else null,
+                    )
+                }
             }.onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }.onFailure { err ->
@@ -1165,7 +1172,7 @@ fun BotSshAccessCard(
             }
 
             if (entry.reason.isNotBlank()) {
-                Text(text = entry.reason, style = KettuType.facts, color = colors.ink2)
+                Text(text = visibleRequestText(entry.reason), style = KettuType.facts, color = colors.ink2)
             }
 
             if (entry.level == BotSshGrantLevel.EXEC) {
@@ -1574,6 +1581,7 @@ fun BotWorkRequestCard(
         }
     }
 
+    val presentation = remember(entry) { botWorkPermission(entry)?.let(::buildPermissionRequestPresentation) }
     val shape = RoundedCornerShape(14.dp)
     Surface(
         modifier = modifier
@@ -1597,7 +1605,7 @@ fun BotWorkRequestCard(
                 AgentMark(agentId = entry.workAgentId, size = 18.dp)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = title,
+                        text = presentation?.let { KettuStrings.t(it.actionTagKey) } ?: title,
                         style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
                         maxLines = 2,
@@ -1631,8 +1639,10 @@ fun BotWorkRequestCard(
                 }
             }
 
-            val detail = entry.reason?.takeIf { it.isNotBlank() } ?: entry.rawInput?.takeIf { it.isNotBlank() }
-            if (detail != null) {
+            val detail = entry.reason?.takeIf { it.isNotBlank() }
+            if (presentation != null) {
+                PermissionRequestDetails(presentation = presentation, maxLines = 4)
+            } else if (detail != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1642,7 +1652,7 @@ fun BotWorkRequestCard(
                 ) {
                     Text(
                         text = detail,
-                        style = KettuType.code.copy(fontSize = 12.sp),
+                        style = KettuType.facts,
                         color = colors.ink2,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
@@ -1668,11 +1678,14 @@ fun BotWorkRequestCard(
                 val options = perm.options
                 val rejectOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
                     ?: options.firstOrNull { !it.kind.allows }
-                val allowOnce = options.firstOrNull {
+                // With no text to decide on, the work session's own card is where it can be allowed.
+                val opens = presentation != null && allowStep(presentation, inOwnSession = false) == AllowStep.OPEN
+                val allowable = if (opens) emptyList() else options
+                val allowOnce = allowable.firstOrNull {
                     it.kind == PermissionKind.ALLOW_ONCE
-                } ?: options.firstOrNull { it != rejectOpt }
-                val botMcpOpt = options.firstOrNull { it.id == KETTU_ALLOW_BOT_MCP_OPTION_ID }
-                val otherAllowAlways = options.firstOrNull {
+                } ?: allowable.firstOrNull { it != rejectOpt }
+                val botMcpOpt = allowable.firstOrNull { it.id == KETTU_ALLOW_BOT_MCP_OPTION_ID }
+                val otherAllowAlways = allowable.firstOrNull {
                     it != rejectOpt && it != allowOnce && it != botMcpOpt && it.kind == PermissionKind.ALLOW_ALWAYS
                 }
                 val inlineAlways = otherAllowAlways ?: botMcpOpt
@@ -1701,6 +1714,15 @@ fun BotWorkRequestCard(
                                 enabled = host.isOnline && !busy,
                                 modifier = Modifier.weight(1f),
                                 onClick = { answerOption(inlineAlways.kind, inlineAlways.id) },
+                            )
+                        }
+                        if (opens && entry.workSessionId.isNotBlank()) {
+                            KettuButton(
+                                text = KettuStrings.t("Open session"),
+                                style = KettuButtonStyle.Primary,
+                                compact = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onOpenWorkSession(entry.workHostId, entry.workSessionId) },
                             )
                         }
                         if (allowOnce != null) {

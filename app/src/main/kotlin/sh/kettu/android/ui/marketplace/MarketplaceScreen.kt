@@ -241,8 +241,7 @@ fun MarketplaceScreen(
     val community = marketState.community
     val communityItems = marketState.communityItems
     val communityYours = marketState.communityYours
-    val communityNext = marketState.communityNext
-    val loadingMoreCommunity = marketState.loadingMoreCommunity
+    val communityFooter = marketState.communityFooter
     val communityInstalledState = marketState.communityInstalledState
 
     val settings = marketState.settings
@@ -313,7 +312,14 @@ fun MarketplaceScreen(
     }
 
     // Live search and kind filtering — skips refetch when returning to already-cached query state.
-    LaunchedEffect(activeHost.id, searchQuery, discoverFilter, marketState.hasLoadedOnce, loading) {
+    LaunchedEffect(
+        activeHost.id,
+        searchQuery,
+        discoverFilter,
+        marketState.hasLoadedOnce,
+        loading,
+        marketState.communityRetry,
+    ) {
         if (!marketStore.shouldFetchDiscoverQuery(searchQuery, discoverFilter)) return@LaunchedEffect
         val q = searchQuery.trim()
         val expectedQuery = marketStore.desiredCommunityQuery(q, discoverFilter)
@@ -337,25 +343,10 @@ fun MarketplaceScreen(
                 lastFetchedSearchQuery = q.ifEmpty { null },
             )
         }
-        val res = try {
-            activeHost.client.marketCommunity(
-                query = q.ifBlank { null },
-                // Keep all kinds fetched during search so per-kind chip counts are accurate.
-                kind = expectedQuery.kind,
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            null
+        val res = marketStore.loadCommunityFirstPage(expectedQuery) { query, kind ->
+            activeHost.client.marketCommunity(query = query, kind = kind)
         }
-        if (
-            res != null &&
-            marketStore.applyCommunityPrimaryPage(
-                query = expectedQuery,
-                searchQuery = q.ifEmpty { null },
-                page = res,
-            )
-        ) {
+        if (res != null) {
             val latest = marketStore.state.value
             MarketRouteCache.seedFromCatalog(
                 hostId = activeHost.id,
@@ -892,8 +883,7 @@ fun MarketplaceScreen(
                                 community = community,
                                 communityItems = communityItems,
                                 communityYours = communityYours,
-                                communityNext = communityNext,
-                                loadingMoreCommunity = loadingMoreCommunity,
+                                communityFooter = communityFooter,
                                 communityInstalled = communityInstalledState,
                                 settings = settings,
                                 installedPlugins = installedPlugins,
@@ -948,7 +938,8 @@ fun MarketplaceScreen(
                                     }
                                 },
                                 onAddManually = { modals.addSheetMode = "mcp" },
-                                onLoadMoreCommunity = {
+                                onLoadMoreCommunity = load@{
+                                    if (marketStore.retryCommunityFirstPage()) return@load
                                     val requestHost = activeHost
                                     marketStore.loadMoreCommunity(
                                         scope = scope,

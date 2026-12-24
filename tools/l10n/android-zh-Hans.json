@@ -261,7 +261,10 @@
   "Interrupted by restart": "因重启中断",
   "Needs a %@ address": "需要 %@ 格式的地址",
   "Not in this app’s list. It may be archived or deleted.": "当前列表里没有它，可能已归档或删除。",
+  "Not put in a terminal: the command has hidden characters": "没有放进终端：命令里有看不见的字符",
   "Optional. You can change it any time on the provider's page.": "可以不选，之后随时能在它的页面上改。",
+  "Put in terminal, not run": "已放进终端，还没有运行",
+  "Put in terminal, not run. Left out if the shell can't paste several lines.": "已放进终端，还没有运行。Shell 不支持粘贴多行时不会放进去。",
   "Still running in background": "后台还在运行",
   "Turn off for all": "全部关闭",
   "Turn on for all": "全部打开",
@@ -3154,5 +3157,16 @@
   "Couldn't save the change: %@": "没能保存这次修改：%@",
   "Nothing was saved. %@ is no longer on this provider.": "没有保存：这个服务商里已经没有 %@。",
   "Nothing was added. %@ is already on this provider.": "没有添加：这个服务商里已经有 %@。",
-  "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。"
+  "Nothing was saved. %@ is no longer on this computer.": "没有保存：这台电脑上已经没有「%@」。",
+  "Agent’s words": "智能体的说明",
+  "The computer didn’t send the command": "电脑没有发来命令内容",
+  "The computer didn’t send the command itself.": "电脑没有发来命令内容。",
+  "The computer didn’t send the command itself, only its size: %lld lines, %@.": "电脑没有发来命令内容，只发了大小：%lld 行，%@。",
+  "The computer didn’t send what this request would do.": "电脑没有发来这条请求的内容。",
+  "The computer didn’t send what this request would do, only its size: %lld lines, %@.": "电脑没有发来这条请求的内容，只发了大小：%lld 行，%@。",
+  "Allow anyway": "仍然允许",
+  "Allow without seeing it?": "看不到内容，仍要允许？",
+  "The computer didn’t send the command, so you can’t see what will run.": "电脑没有发来命令内容，你看不到会执行什么。",
+  "The computer didn’t send what this request would do, so you can’t see it here.": "电脑没有发来这条请求的内容，你看不到它会做什么。",
+  "content not sent": "没有发来内容"
 }

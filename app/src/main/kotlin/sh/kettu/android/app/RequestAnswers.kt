@@ -66,6 +66,10 @@ import sh.kettu.kit.model.SurfaceAccessEntry
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.WorkflowSuggestion
+import java.util.concurrent.ConcurrentHashMap
+
+/** How long the computer may take to drop what [RequestAnswerer.givenHere] answered. */
+private const val GIVEN_HERE_MS = 10_000L
 
 /** What one session's requests look like after the answers given on this device. */
 data class SessionAnswers(
@@ -98,6 +102,7 @@ class RequestAnswerer(
     private val answered: (sessionId: String) -> Unit = {},
     /** Whenever what the session's requests look like changes. */
     private val changed: (sessionId: String, answers: SessionAnswers) -> Unit = { _, _ -> },
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val _state = MutableStateFlow<Map<String, SessionAnswers>>(emptyMap())
 
@@ -109,6 +114,33 @@ class RequestAnswerer(
 
     /** Returns true while an answer for [requestId] in [sessionId] is already in flight. */
     fun isSending(sessionId: String, requestId: String): Boolean = (sessionId to requestId) in sending
+
+    /** Until when an answer given outside [answer] counts as given here, by what it answers. */
+    private val givenHere = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Runs [send], which answers what [key] names by its own call rather than through [answer], so
+     * that a page which sees it go knows it was not handled elsewhere. A failed one does not count.
+     */
+    suspend fun <T> givenHere(key: String, send: suspend () -> Result<T>): Result<T> {
+        givenHere[key] = Long.MAX_VALUE
+        var sent = false
+        try {
+            return send().also { sent = it.isSuccess }
+        } finally {
+            if (sent) givenHere[key] = now() + GIVEN_HERE_MS else givenHere.remove(key)
+        }
+    }
+
+    /** Whether what [key] names has just been answered through [givenHere]. */
+    fun wasGivenHere(key: String): Boolean = givenHere[key]?.let { now() < it } == true
+
+    /** Whether this device answered [request], now that it no longer waits. */
+    fun answeredHere(sessionId: String, request: ThreadRequest): Boolean =
+        of(sessionId).hides(request) ||
+            wasGivenHere(request.answerKey) ||
+            (request is ThreadRequest.BotDelivery && wasGivenHere(request.entry.requestId)) ||
+            (request is ThreadRequest.BotChannelReply && wasGivenHere(request.entry.replyId))
 
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
