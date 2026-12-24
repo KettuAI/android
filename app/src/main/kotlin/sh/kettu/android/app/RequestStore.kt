@@ -590,6 +590,18 @@ class RequestStore(
         )
     }
 
+    /** Reads what one session waits for, for a page that needs it now and says when that fails. */
+    suspend fun readSession(host: HostModel, sessionId: String) {
+        val key = "${host.id}/$sessionId"
+        val before = _state.value.asksByKey[key]
+        val open = host.client.requests(sessionId)
+        // What another read stored meanwhile is newer than this one may be.
+        _state.update { cur ->
+            if (cur.asksByKey[key] !== before) cur else cur.copy(asksByKey = cur.asksByKey + (key to open))
+        }
+        onAsksRead(host.id, sessionId)
+    }
+
     /**
      * Follows each `session.summary` event, before events that come together become one state: a
      * request replaced by another takes the count to none and back, and leaves `updatedAt` alone.

@@ -305,10 +305,10 @@ internal fun RequestDock(
                             },
                         )
                     } else {
-                        val expires = requestExpiresAt(current)
+                        val expires = requestEndsAt(current, hostState)
                         if (expires != null) {
                             RequestCountdownChip(
-                                expiresAtMs = expires,
+                                endsAtMs = expires,
                                 isSettings = current is ThreadRequest.SettingsChange ||
                                     current is ThreadRequest.RoutineChange ||
                                     current is ThreadRequest.BotChange ||
@@ -340,7 +340,7 @@ internal fun RequestDock(
 
                 // Secondary row for countdown / Reply instead when pager occupies the header's trailing slot.
                 if (requests.size > 1) {
-                    val expires = requestExpiresAt(current)
+                    val expires = requestEndsAt(current, hostState)
                     val showReplyToggle = allowReplyInstead && supportsReplyInstead(current)
                     if (expires != null || showReplyToggle) {
                         Row(
@@ -350,7 +350,7 @@ internal fun RequestDock(
                         ) {
                             if (expires != null) {
                                 RequestCountdownChip(
-                                    expiresAtMs = expires,
+                                    endsAtMs = expires,
                                     isSettings = current is ThreadRequest.SettingsChange ||
                                         current is ThreadRequest.RoutineChange ||
                                         current is ThreadRequest.BotChange ||
@@ -2589,16 +2589,16 @@ internal fun RequestPagerBar(
 }
 
 @Composable
-private fun RequestCountdownChip(expiresAtMs: Double, isSettings: Boolean) {
+private fun RequestCountdownChip(endsAtMs: Double, isSettings: Boolean) {
     val colors = Palette.colors
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(expiresAtMs) {
-        while (nowMs < expiresAtMs) {
+    LaunchedEffect(endsAtMs) {
+        while (nowMs < endsAtMs) {
             delay(1000L)
             nowMs = System.currentTimeMillis()
         }
     }
-    val remainSec = ceil(((expiresAtMs - nowMs) / 1000.0).coerceAtLeast(0.0)).toInt()
+    val remainSec = requestSecondsLeft(endsAtMs, nowMs)
     val formatted = String.format("%d:%02d", remainSec / 60, remainSec % 60)
     Text(
         text = if (isSettings) {
@@ -3600,7 +3600,15 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     -> false
 }
 
-internal fun requestExpiresAt(request: ThreadRequest): Double? = when (request) {
+/** When [request] ends by this phone's clock, for one of [hostState]'s computer. */
+internal fun requestEndsAt(request: ThreadRequest, hostState: HostUiState?): Double? =
+    requestExpiresAt(request)?.let { hostState?.phoneTime(it) ?: it }
+
+/** Whole seconds until [endsAtMs], and none once it is over. */
+internal fun requestSecondsLeft(endsAtMs: Double, nowMs: Long): Int =
+    ceil(((endsAtMs - nowMs) / 1000.0).coerceAtLeast(0.0)).toInt()
+
+private fun requestExpiresAt(request: ThreadRequest): Double? = when (request) {
     is ThreadRequest.DeviceAccess -> request.entry.expiresAt
     is ThreadRequest.HostAccess -> request.entry.expiresAt
     is ThreadRequest.SettingsChange -> request.entry.expiresAt
