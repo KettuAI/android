@@ -331,7 +331,7 @@ class LiveUpdatesController(
         }
 
         val timestamp = if (showsLiveClock(state)) {
-            state.startedAtMs.takeIf { it > 0L } ?: nowMs
+            state.startedAtMs.takeIf { it > 0L }?.coerceAtMost(nowMs) ?: nowMs
         } else {
             state.endedAtMs?.takeIf { it > 0L } ?: nowMs
         }

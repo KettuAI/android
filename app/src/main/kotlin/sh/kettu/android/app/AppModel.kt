@@ -2638,6 +2638,7 @@ class AppModel(val context: Context) {
                     prepared = s.prepared != null,
                     updatedAtMs = s.updatedAt.toLong(),
                     turnStartedAtMs = s.turnStartedAt?.toLong(),
+                    clockOffsetMs = hostState.clockOffsetMs,
                     plan = s.plan,
                     lastTurn = s.lastTurn,
                     isShowingInForeground = h.isShowing(s.id),

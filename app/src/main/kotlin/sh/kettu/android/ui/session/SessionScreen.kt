@@ -221,8 +221,6 @@ import sh.kettu.kit.model.SessionBranchesResult
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.StopReason
 import sh.kettu.kit.model.PermissionScope
-import sh.kettu.kit.model.PlanEntry
-import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SideChatAgent
 import sh.kettu.kit.model.SideChatEntry
@@ -1099,10 +1097,7 @@ fun SessionScreen(
 
         // 2. Top banners (PlanStrip now floats inside the conversation viewport below)
         val plan = sessionState.plan
-        val showFloatingPlanStrip = plan != null &&
-            plan.items.isNotEmpty() &&
-            !sessionState.findOpen &&
-            (sessionState.isRunning || plan.items.any { it.status != PlanItem.Status.COMPLETED })
+        val showFloatingPlanStrip = plan != null && !sessionState.findOpen
 
         AnimatedVisibility(
             visible = sessionState.findOpen,
@@ -2086,8 +2081,8 @@ fun SessionScreen(
             // Floating centered glass PlanStrip overlaid over the top of the conversation viewport
             if (showFloatingPlanStrip) {
                 FloatingPlanStrip(
-                    plan = plan,
-                    isRunning = sessionState.isRunning,
+                    plan = plan.plan,
+                    isRunning = plan.running,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 8.dp, start = 16.dp, end = 16.dp),

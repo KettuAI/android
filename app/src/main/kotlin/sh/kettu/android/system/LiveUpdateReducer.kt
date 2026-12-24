@@ -54,6 +54,8 @@ data class LiveSessionSnapshot(
     val prepared: Boolean = false,
     val updatedAtMs: Long = 0L,
     val turnStartedAtMs: Long? = null,
+    /** How far this phone's clock is ahead of the computer's, for the time shown as running. */
+    val clockOffsetMs: Long = 0L,
     val plan: PlanProgress? = null,
     val lastTurn: LastTurn? = null,
     val isShowingInForeground: Boolean = false,
@@ -1141,7 +1143,7 @@ class LiveUpdateReducer {
         nowMs: Long,
     ): Long {
         val turnStart = session.turnStartedAtMs?.takeIf { it > 0L }
-        if (turnStart != null) return turnStart
+        if (turnStart != null) return turnStart + session.clockOffsetMs
         if (existing != null && existing.startedAtMs > 0L) return existing.startedAtMs
         return nowMs
     }
