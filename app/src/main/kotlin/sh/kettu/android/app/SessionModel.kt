@@ -3210,10 +3210,26 @@ class SessionModel(
     private fun runInTerminal(command: String) {
         scope.launch {
             runCatching {
-                host.client.runCommand(ref.sessionId, command, notify = false)
-                host.app?.showToast(KettuStrings.t("Running in terminal"))
+                val run = host.client.runCommand(ref.sessionId, command, notify = false)
+                showTerminalToast(KettuStrings.t("Running in terminal"), run.terminalId)
             }.onFailure { host.reportActionError(it.message) }
         }
+    }
+
+    /** Says that [terminalId] is there now, and opens it when tapped. */
+    private fun showTerminalToast(message: String, terminalId: String) {
+        val app = host.app ?: return
+        if (!host.state.value.terminalAllowed) {
+            // Also a computer too old to say so.
+            app.showToast(KettuStrings.tf("Running in a terminal on %@", host.state.value.name))
+            return
+        }
+        app.showToast(
+            message = message,
+            actionLabel = KettuStrings.t("Open"),
+            actsOnTap = true,
+            onAction = { app.navigateTo(AppRoute.SessionPanel(ref, SessionPanelKind.Terminal, terminalId)) },
+        )
     }
 
     /**
@@ -3235,19 +3251,20 @@ class SessionModel(
         }
         scope.launch {
             runCatching {
-                host.terminals.create(
+                val terminal = host.terminals.create(
                     projectPath = folder,
                     cols = TerminalEmulator.DEFAULT_COLS,
                     rows = TerminalEmulator.DEFAULT_ROWS,
                     command = TerminalCommand(text = command, run = false),
                     sessionId = ref.sessionId,
                 )
-                host.app?.showToast(
+                showTerminalToast(
                     if ('\n' in command) {
                         KettuStrings.t("Put in terminal, not run. Left out if the shell can't paste several lines.")
                     } else {
                         KettuStrings.t("Put in terminal, not run")
                     },
+                    terminal.id,
                 )
             }.onFailure { host.reportActionError(it.message) }
         }

@@ -271,6 +271,8 @@
   "Not in this app’s list. It may be archived or deleted.": "当前列表里没有它，可能已归档或删除。",
   "Not put in a terminal: the command has hidden characters": "没有放进终端：命令里有看不见的字符",
   "Optional. You can change it any time on the provider's page.": "可以不选，之后随时能在它的页面上改。",
+  "A command you run or put in the terminal from a reply opens here. You can also open a terminal yourself.": "你在回复里运行或放进终端的命令会在这里打开。你也可以自己新建一个终端。",
+  "Running in a terminal on %@": "正在 %@ 的终端中运行",
   "Put in terminal, not run": "已放进终端，还没有运行",
   "Put in terminal, not run. Left out if the shell can't paste several lines.": "已放进终端，还没有运行。Shell 不支持粘贴多行时不会放进去。",
   "Still running in background": "后台还在运行",
@@ -3186,5 +3188,18 @@
   "Commit 1 changed file": "提交 1 个文件的更改",
   "Not sure it arrived": "还不知道有没有送到",
   "%@ didn't answer, so this message may have arrived. It stays here for now.": "%@ 没有回应，这条消息可能已经送到，先留在这里。",
-  "%@ didn't answer, so the message may have arrived.": "%@ 没有回应，消息可能已经送到。"
+  "%@ didn't answer, so the message may have arrived.": "%@ 没有回应，消息可能已经送到。",
+  "%@ · done": "%@ · 已完成",
+  "%@ … and %lld more lines": "%1$@ …（后面还有 %2$lld 行）",
+  "%@ and %lld more files": "%1$@ 和另外 %2$lld 个文件",
+  "%@ %lld files changed.": "%1$@改动了 %2$lld 个文件。",
+  "Wants to run a command. The agent says: %@": "想运行一条命令。智能体的说明：%@",
+  "Wants to run a command": "想运行一条命令",
+  "Wants to edit %@": "想修改 %@",
+  "Wants to delete %@": "想删除 %@",
+  "Wants to move %@": "想移动 %@",
+  "Wants to use %@": "想使用 %@",
+  "Asks: %@": "在问：%@",
+  "Asks for permission": "请求权限",
+  "The agent refused": "智能体拒绝了请求"
 }

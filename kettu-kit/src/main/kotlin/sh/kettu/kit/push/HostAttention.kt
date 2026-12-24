@@ -27,6 +27,8 @@ data class HostAttention(
     val soundScenario: KettuNotificationSoundScenario? = null,
     /** How many background tasks still run after the turn that ended. */
     val backgroundTasks: Int = 0,
+    /** What [title] and [body] are made of; null where only they are known. */
+    val parts: AttentionParts? = null,
 ) {
     val isDestructive: Boolean
         get() = risk == PermissionRisk.DESTRUCTIVE
@@ -72,6 +74,12 @@ data class HostAttention(
                 ?: reqObj.str("id")?.takeIf(::isId)
                 ?: attention.str("requestId")?.takeIf(::isId)
             val parsedSoundScenario = KettuNotificationSoundScenario.fromWire(attention.str("soundScenario"))
+            val parsedParts = AttentionParts.fromJson(attention["parts"])?.takeIf {
+                when (it) {
+                    is AttentionParts.Request -> kind == Kind.PERMISSION
+                    is AttentionParts.TurnEnded -> kind == Kind.TURN_ENDED
+                }
+            }
             return HostAttention(
                 kind = kind,
                 sessionId = sessionId,
@@ -82,10 +90,13 @@ data class HostAttention(
                 denyRequestId = resolvedDenyId,
                 soundScenario = parsedSoundScenario,
                 backgroundTasks = if (kind == Kind.TURN_ENDED) {
-                    attention.int("backgroundTasks")?.coerceAtLeast(0) ?: 0
+                    attention.int("backgroundTasks")?.coerceAtLeast(0)
+                        ?: (parsedParts as? AttentionParts.TurnEnded)?.backgroundTasks
+                        ?: 0
                 } else {
                     0
                 },
+                parts = parsedParts,
             )
         }
 

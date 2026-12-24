@@ -280,8 +280,9 @@ class KettuNotificationManager(
     }
 
     /**
-     * A request that waits for the user. Its text and buttons are the computer's own; [kept] is what
-     * the widgets and the live notification go by.
+     * A request that waits for the user. The computer decides which answers it offers, so what they
+     * go by is [sentText], the text as the computer sent it, and not [summary], its words in the
+     * app's language. [kept] is what the widgets and the live notification go by.
      * - For permission approvals, buttons follow Android system order: **Deny** first, then
      *   **Allow once** (requiring unlock). Destructive or biometric-gated approvals withhold Allow
      *   once and offer **Deny** + **Open**.
@@ -305,6 +306,7 @@ class KettuNotificationManager(
         soundScenario: KettuNotificationSoundScenario = KettuNotificationSoundScenario.APPROVAL,
         silent: Boolean = false,
         kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
+        sentText: String = summary,
     ) {
         val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
         if (resolvedDenyId != null) {
@@ -352,7 +354,7 @@ class KettuNotificationManager(
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
         val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
-            NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, summary)
+            NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, sentText)
         } else {
             null
         }
