@@ -62,6 +62,7 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.BackgroundTasksMark
 import sh.kettu.android.ui.common.DashedFolderMark
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
@@ -1049,12 +1050,13 @@ private fun HomeTreeSessionTrailingStatus(
             }
         }
 
-        node.showsUnreadIndicator(expanded = false) -> {
+        node.waitsOnBackground || node.showsUnreadIndicator(expanded = false) -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(
+                if (node.waitsOnBackground) BackgroundTasksMark(session = node.session, size = 13.dp)
+                if (node.showsUnreadIndicator(expanded = false)) Box(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)

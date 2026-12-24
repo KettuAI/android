@@ -7,12 +7,15 @@ import sh.kettu.kit.model.PlanProgress
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 
-/** Live Update lifecycle phases ordered by display priority: WAITING > RUNNING > ERROR > DONE > IDLE. */
+/** Live Update lifecycle phases ordered by display priority: WAITING > RUNNING > ERROR > DONE > BACKGROUND > IDLE. */
 enum class LiveUpdatePhase {
     IDLE,
+    /** Replied, while background tasks it started go on: neither running nor done. */
+    BACKGROUND,
     WAITING,
     RUNNING,
     DONE,
@@ -63,6 +66,8 @@ data class LiveSessionSnapshot(
     val hostDisconnectedAtMs: Long? = null,
     /** 所属主机最近一次收到实时同步或事件的时间戳（毫秒）；0 表示未指定。 */
     val hostLastSyncAtMs: Long = 0L,
+    /** Whether it works, waits on background tasks or has ended; by its status alone when not told. */
+    val work: SessionWork = if (status.isRunning) SessionWork.Running else SessionWork.Ended,
 ) {
     val key: String get() = "$hostId:$sessionId"
 
@@ -84,7 +89,19 @@ data class LiveSessionSnapshot(
         }
 
     val isActiveRunning: Boolean
-        get() = status == SessionStatus.RUNNING && !isWaiting && !hasStaleEndedTurn
+        get() = status == SessionStatus.RUNNING && work == SessionWork.Running && !isWaiting && !hasStaleEndedTurn
+
+    /**
+     * Whether its card says that background tasks go on: for a reply not read yet, or a turn kept
+     * open meanwhile. A reply that was read, stopped or is not wanted needs no card.
+     */
+    val showsBackground: Boolean
+        get() = work is SessionWork.Background && !isWaiting && choices.turnEnded &&
+            if (lastTurn == null) {
+                status == SessionStatus.RUNNING
+            } else {
+                attention == SessionAttention.UNREAD && lastTurn.reason != LastTurn.Reason.CANCELLED
+            }
 }
 
 /** On-demand fetched digest data for a single lead session. */
@@ -138,6 +155,10 @@ data class LiveUpdateState(
     val waitingRequestCount: Int = 0,
     val runningSessionCount: Int = 0,
     val totalActiveCount: Int = 0,
+    /** How many background tasks go on in [LiveUpdatePhase.BACKGROUND]; null when nobody can count them. */
+    val backgroundTasks: Int? = null,
+    /** Whether [backgroundTasks] is only what the computer said last, as the app is not connected to it now. */
+    val lastKnown: Boolean = false,
     val activeItems: List<LiveActiveSessionItem> = emptyList(),
     val isHeterogeneous: Boolean = false,
     val tapTarget: LiveTapTarget? = null,
@@ -153,7 +174,8 @@ data class LiveUpdateState(
     val digestTerminalKey: String? = null,
 ) {
     val isActive: Boolean
-        get() = phase == LiveUpdatePhase.WAITING || phase == LiveUpdatePhase.RUNNING
+        get() = phase == LiveUpdatePhase.WAITING || phase == LiveUpdatePhase.RUNNING ||
+            (phase == LiveUpdatePhase.BACKGROUND && !lastKnown)
 
     val isTransient: Boolean
         get() = phase == LiveUpdatePhase.DONE || phase == LiveUpdatePhase.ERROR
@@ -217,7 +239,8 @@ object LiveUpdateMarkdown {
  * Pure JVM state machine reducing all hosts' sessions into a single Android 16+ Live Update state.
  *
  * Enforces:
- * - Priority preemption: WAITING > RUNNING > ERROR > DONE > IDLE.
+ * - Priority preemption: WAITING > RUNNING > ERROR > DONE > BACKGROUND > IDLE.
+ * - A session that replied is done only once its last background task ended.
  * - Sticky lead selection when >= 2 sessions are active to prevent thrashing on streaming updates.
  * - Per-host [NotificationChoices] (muted, permission, turnEnded, errors, details, host-level off)
  *   and global Lock Screen redaction.
@@ -362,13 +385,17 @@ class LiveUpdateReducer {
         val allowMissingSession: Boolean = false,
         /** 曾活跃会话因归档离场生成的 DONE/ERROR 瞬态，允许在 TTL 内跳过 archived 过滤。 */
         val allowArchivedSession: Boolean = false,
-    )
+    ) {
+        val terminalId: String get() = terminalKey.removePrefix("$key:")
+    }
 
     private val trackedActive = LinkedHashMap<String, TrackedActive>()
     private val dismissedTerminals = LinkedHashMap<String, String>()
     private val completedPlansByKey = LinkedHashMap<String, CompletedPlanRecord>()
     private var stickyLeadKey: String? = null
     private var transient: TransientRecord? = null
+    /** The reply whose background card was shown last, by session key and terminal id. */
+    private var shownBackground: Pair<String, String>? = null
 
     /** 当前状态机内部是否仍持有活跃跟踪或未过期瞬态卡片（供回前台触发校正）。 */
     val hasActiveTracking: Boolean
@@ -382,6 +409,8 @@ class LiveUpdateReducer {
         showLockScreenDetails: Boolean,
         nowMs: Long,
         requireBiometricForAllow: Boolean = false,
+        /** Computers the app no longer stays connected to, whose background tasks are only last known. */
+        releasedHosts: Set<String> = emptySet(),
     ): LiveUpdateState {
         val byKey = LinkedHashMap<String, LiveSessionSnapshot>(sessions.size)
         for (s in sessions) {
@@ -427,8 +456,13 @@ class LiveUpdateReducer {
                 }
                 continue
             }
-            if (current.isWaiting || current.isActiveRunning) {
+            if (current.isWaiting || current.isActiveRunning || current.showsBackground) {
                 // 仍标记活跃的会话交由第 2 步统一校验心跳与断线宽限期。
+                continue
+            }
+            if (current.work is SessionWork.Background) {
+                // Its reply was read or is not wanted, so its tasks end without a card.
+                trackedActive.remove(key)
                 continue
             }
 
@@ -457,6 +491,7 @@ class LiveUpdateReducer {
         // 2. 收集当前全部有效且新鲜未超时的活跃会话（WAITING + RUNNING）。
         val waitingList = ArrayList<LiveSessionSnapshot>()
         val runningList = ArrayList<LiveSessionSnapshot>()
+        val backgroundList = ArrayList<LiveSessionSnapshot>()
         val activeDeadlines = HashMap<String, Long>()
         for (session in sessions) {
             if (!session.hasLiveSnapshot) {
@@ -465,14 +500,21 @@ class LiveUpdateReducer {
             }
             if (isExcludedSession(session)) continue
             if (!hostAllowsAnyAlerts(session.choices)) continue
-            if (!session.isWaiting && !session.isActiveRunning) continue
+            if (!session.isWaiting && !session.isActiveRunning && !session.showsBackground) continue
 
             // 即使当前正在前台查看也纳入跟踪，便于切后台或结束时平滑衔接（但权限提醒关闭的等待态除外）。
             val isWaitingEligible = session.isWaiting && session.choices.permission
             val isRunningEligible = session.isActiveRunning
-            if (!isWaitingEligible && !isRunningEligible) continue
+            val isBackgroundEligible = hasBackgroundCard(session)
+            if (!isWaitingEligible && !isRunningEligible && !isBackgroundEligible) {
+                if (session.showsBackground) trackedActive.remove(session.key)
+                continue
+            }
 
             val existing = trackedActive[session.key]
+            // Its tasks go on for the turn that started them.
+            val turnStartedAtMs = session.turnStartedAtMs
+                ?: if (isBackgroundEligible) existing?.turnStartedAtMs else null
             val digestItems = digests[session.key]?.planItems.orEmpty()
             val sig = planSignature(session.plan, digestItems)
 
@@ -485,7 +527,7 @@ class LiveUpdateReducer {
                     session.status != existing.lastObservedStatus ||
                     session.permissionCount != existing.lastObservedPermissionCount ||
                     sig != existing.planSignature ||
-                    session.turnStartedAtMs != existing.turnStartedAtMs ||
+                    turnStartedAtMs != existing.turnStartedAtMs ||
                     (session.hostOnline && !existing.hostOnline)
                 )
             val lastFreshAtMs = when {
@@ -522,7 +564,8 @@ class LiveUpdateReducer {
                 staleDeadlineMs
             }
 
-            if (nowMs >= activeDeadlineMs) {
+            // A reply stays true without news; its card then says that the tasks are only last known.
+            if (nowMs >= activeDeadlineMs && !isBackgroundEligible) {
                 trackedActive.remove(session.key)
                 if (transient?.key == session.key) {
                     transient = null
@@ -565,7 +608,7 @@ class LiveUpdateReducer {
                 title = session.title,
                 description = session.description,
                 startedAtMs = startedAt,
-                turnStartedAtMs = session.turnStartedAtMs,
+                turnStartedAtMs = turnStartedAtMs,
                 plan = session.plan,
                 planSignature = sig,
                 planCompleted = completed,
@@ -591,11 +634,17 @@ class LiveUpdateReducer {
             // Keep active WAITING / RUNNING sessions counted even while viewed in foreground so the
             // Live Update shade matches Overview and iOS; foreground suppression applies only to
             // transient DONE / ERROR celebrations.
-            activeDeadlines[session.key] = activeDeadlineMs
+            if (!isBackgroundEligible) {
+                activeDeadlines[session.key] = activeDeadlineMs
+            } else if (offlineDeadlineMs != null) {
+                activeDeadlines[session.key] = offlineDeadlineMs
+            }
             if (isWaitingEligible) {
                 waitingList.add(session)
-            } else {
+            } else if (isRunningEligible) {
                 runningList.add(session)
+            } else {
+                backgroundList.add(session)
             }
         }
 
@@ -732,10 +781,20 @@ class LiveUpdateReducer {
         stickyLeadKey = null
 
         // 4. Evaluate transient DONE / ERROR state if still valid and unexpired.
-        val currentTransient = transient ?: return LiveUpdateState.Idle
+        fun background(): LiveUpdateState =
+            backgroundState(
+                sessions = backgroundList,
+                digests = digests,
+                offlineDeadlines = activeDeadlines,
+                releasedHosts = releasedHosts,
+                appInForeground = appInForeground,
+                showLockScreenDetails = showLockScreenDetails,
+                nowMs = nowMs,
+            )
+        val currentTransient = transient ?: return background()
         if (nowMs >= currentTransient.expiresAtMs) {
             transient = null
-            return LiveUpdateState.Idle
+            return background()
         }
 
         val liveSession = byKey[currentTransient.key]
@@ -753,9 +812,9 @@ class LiveUpdateReducer {
                     liveSession.choices.turnEnded
                 }
             if (!stillAllowed || (appInForeground && liveSession.isShowingInForeground)) {
-                dismissedTerminals[currentTransient.key] = currentTransient.terminalKey.substringAfterLast(':')
+                dismissedTerminals[currentTransient.key] = currentTransient.terminalId
                 transient = null
-                return LiveUpdateState.Idle
+                return background()
             }
         }
 
@@ -808,12 +867,78 @@ class LiveUpdateReducer {
         )
     }
 
-    /** Records manual dismissal of the current transient DONE/ERROR notification so it does not re-appear. */
+    /** Whether [session] has a card that says its background tasks go on: one not read or put away. */
+    fun hasBackgroundCard(session: LiveSessionSnapshot): Boolean =
+        session.hasLiveSnapshot &&
+            session.showsBackground &&
+            !isExcludedSession(session) &&
+            dismissedTerminals[session.key] != backgroundTerminalId(session)
+
+    /** The latest reply whose background tasks go on, for as long as they do. */
+    private fun backgroundState(
+        sessions: List<LiveSessionSnapshot>,
+        digests: Map<String, LiveSessionDigest>,
+        offlineDeadlines: Map<String, Long>,
+        releasedHosts: Set<String>,
+        appInForeground: Boolean,
+        showLockScreenDetails: Boolean,
+        nowMs: Long,
+    ): LiveUpdateState {
+        val lead = sessions
+            .filterNot { appInForeground && it.isShowingInForeground }
+            .maxWithOrNull(compareBy({ it.lastTurn?.endedAt?.toLong() ?: it.updatedAtMs }, { it.key }))
+            ?: return LiveUpdateState.Idle
+        val terminalId = backgroundTerminalId(lead)
+        shownBackground = lead.key to terminalId
+        val redacted = !showLockScreenDetails || !lead.choices.details
+        val terminalKey = "${lead.key}:$terminalId"
+        // An open turn has not replied yet.
+        val canFetchDigest = !redacted && lead.hostOnline && lead.lastTurn != null
+        val tracked = trackedActive[lead.key]
+        val offlineDeadlineMs = offlineDeadlines[lead.key]
+        val lastKnown = lead.hostId in releasedHosts || (offlineDeadlineMs != null && nowMs >= offlineDeadlineMs)
+        return LiveUpdateState(
+            phase = LiveUpdatePhase.BACKGROUND,
+            leadKey = lead.key,
+            leadHostId = lead.hostId,
+            leadHostName = lead.hostName,
+            leadSessionId = lead.sessionId,
+            leadAgentId = if (redacted) null else lead.agentId,
+            leadAgentName = if (redacted) null else lead.agentName,
+            leadTitle = if (redacted) null else lead.title,
+            leadDescription = if (redacted) null else lead.description,
+            leadReplySummary = digests[lead.key]
+                ?.takeIf { !redacted && it.replyTurnKey == terminalKey }
+                ?.replySummary?.takeIf { it.isNotBlank() },
+            startedAtMs = tracked?.startedAtMs ?: 0L,
+            endedAtMs = lead.lastTurn?.endedAt?.toLong()?.takeIf { it > 0L },
+            expiresAtMs = offlineDeadlineMs.takeIf { !lastKnown },
+            backgroundTasks = (lead.work as? SessionWork.Background)?.tasks,
+            lastKnown = lastKnown,
+            tapTarget = LiveTapTarget.Session(lead.hostId, lead.sessionId),
+            redacted = redacted,
+            canFetchDigest = canFetchDigest,
+            digestTerminalKey = if (canFetchDigest) terminalKey else null,
+        )
+    }
+
+    /**
+     * Records that the DONE, ERROR or background card was put away. A reply keeps its id while its
+     * background tasks run and once they are done, so it stays away for both.
+     */
     fun dismissTransient(key: String? = null) {
-        val current = transient ?: return
-        if (key != null && current.key != key) return
-        dismissedTerminals[current.key] = current.terminalKey.substringAfterLast(':')
-        transient = null
+        val current = transient
+        if (current != null) {
+            if (key != null && current.key != key) return
+            dismissedTerminals[current.key] = current.terminalId
+            transient = null
+            return
+        }
+        val (shownKey, terminalId) = shownBackground ?: return
+        if (key != null && shownKey != key) return
+        dismissedTerminals[shownKey] = terminalId
+        trackedActive.remove(shownKey)
+        shownBackground = null
     }
 
     /** 遗忘单个已被用户主动删除的会话，避免误弹完成态瞬态卡片。 */
@@ -868,6 +993,7 @@ class LiveUpdateReducer {
         completedPlansByKey.clear()
         stickyLeadKey = null
         transient = null
+        shownBackground = null
     }
 
     /** 为正常转入终态或归档离场的会话构造瞬态 DONE / ERROR 记录。 */
@@ -1103,6 +1229,11 @@ class LiveUpdateReducer {
 
     private fun buildActiveTurnKey(turnStartedAtMs: Long?): String =
         "turn:${turnStartedAtMs ?: 0L}"
+
+    private fun backgroundTerminalId(session: LiveSessionSnapshot): String {
+        val last = session.lastTurn ?: return "open:${session.turnStartedAtMs ?: 0L}"
+        return terminalId(last.endedAt.toLong(), last.reason)
+    }
 
     private fun terminalId(endedAtMs: Long, reason: LastTurn.Reason?): String =
         "$endedAtMs:${reason?.rawValue ?: "done"}"

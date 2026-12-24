@@ -211,6 +211,7 @@ fun OverviewScreen(
     val liveJobs = remember(scopedHostPairs, requestSnapshot.routinesByHost) {
         buildOverviewLiveJobs(scopedHostPairs, requestSnapshot.routinesByHost)
     }
+    val runningJobsCount = remember(liveJobs) { runningLiveJobs(liveJobs).size }
     val resolvedEntries = remember(scopedHostPairs, inboxState, recentDoneBlocking, effectiveHostFilter) {
         buildOverviewResolvedEntries(scopedHostPairs, inboxState, recentDoneBlocking, effectiveHostFilter)
     }
@@ -379,17 +380,17 @@ fun OverviewScreen(
     // Dynamic subtitle status summary for the left-aligned App Bar
     val subtitleText = remember(
         allReviewGroups.counts.total,
-        liveJobs.size,
+        runningJobsCount,
         effectiveHostFilter,
         scopedHostPairs,
     ) {
         val status = when {
-            allReviewGroups.counts.total > 0 && liveJobs.isNotEmpty() ->
-                KettuStrings.tf("%lld to review · %lld running", allReviewGroups.counts.total.toLong(), liveJobs.size.toLong())
+            allReviewGroups.counts.total > 0 && runningJobsCount > 0 ->
+                KettuStrings.tf("%lld to review · %lld running", allReviewGroups.counts.total.toLong(), runningJobsCount.toLong())
             allReviewGroups.counts.total > 0 ->
                 KettuStrings.tf("%lld to review", allReviewGroups.counts.total.toLong())
-            liveJobs.isNotEmpty() ->
-                KettuStrings.tf("%lld running (overview)", liveJobs.size.toLong())
+            runningJobsCount > 0 ->
+                KettuStrings.tf("%lld running (overview)", runningJobsCount.toLong())
             else -> KettuStrings.t("All clear and quiet")
         }
         val scopedHostName = if (effectiveHostFilter != null) scopedHostPairs.firstOrNull()?.second?.name else null
@@ -581,7 +582,7 @@ fun OverviewScreen(
                                         requestSnapshot = requestSnapshot,
                                         showHostInRows = showHostInRows,
                                         nowMs = nowMs,
-                                        runningJobsCount = liveJobs.size,
+                                        runningJobsCount = runningJobsCount,
                                         showFloatingPanoramaFooter = false,
                                         onGoToPanorama = {
                                             tab = OverviewTab.PANORAMA
@@ -660,7 +661,7 @@ fun OverviewScreen(
                                     requestSnapshot = requestSnapshot,
                                     showHostInRows = showHostInRows,
                                     nowMs = nowMs,
-                                    runningJobsCount = liveJobs.size,
+                                    runningJobsCount = runningJobsCount,
                                     showFloatingPanoramaFooter = true,
                                     onGoToPanorama = {
                                         tab = OverviewTab.PANORAMA
