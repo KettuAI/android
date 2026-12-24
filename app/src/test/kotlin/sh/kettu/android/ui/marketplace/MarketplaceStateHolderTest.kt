@@ -594,6 +594,25 @@ class MarketplaceStateHolderTest {
     }
 
     @Test
+    fun `a next page the computer could not read shows why and can be asked for again`() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder)
+        val before = holder.state.value.communityItems
+
+        holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { _, _, _ -> CommunityDirectory(error = "Could not reach the Marketplace") },
+        )
+        advanceUntilIdle()
+
+        assertEquals(CommunityFooter.Failed("Could not reach the Marketplace"), holder.state.value.communityFooter)
+        assertEquals(before, holder.state.value.communityItems)
+        assertEquals("cursor-page-2", holder.beginLoadMoreCommunity("host-1")?.cursor)
+    }
+
+    @Test
     fun `load more reads the category again when its first page did not come`() = runTest {
         val holder = MarketplaceStateHolder()
         seedLoadedState(holder)
