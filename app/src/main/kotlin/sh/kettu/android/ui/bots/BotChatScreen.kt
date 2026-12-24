@@ -123,6 +123,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.botEffortPicks
 import sh.kettu.android.app.failureWords
 import sh.kettu.android.app.resolveBotActiveModelLabel
 import sh.kettu.android.app.resolveBotComposerOptions
@@ -721,7 +722,7 @@ fun BotChatScreen(
             emptyList()
         }
     }
-    val resolvedModelOptions = remember(
+    val ownModelOptions = remember(
         bot,
         switchTargetId,
         pendingSwitchConfig,
@@ -789,6 +790,35 @@ fun BotChatScreen(
     val activeBotProviderRecord = remember(activeBotProvider, hostState.providers) {
         activeBotProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
     }
+    val resolvedModelOptions = remember(
+        ownModelOptions,
+        activeBotProvider,
+        composerAgentId,
+        switchTargetId,
+        hasMainSession,
+        bot,
+        preSessionState.preSessionPicks,
+        sessionState?.pendingSwitchOptions,
+        hostState.providers,
+        hostState.agentOptions,
+    ) {
+        when {
+            switchTargetId != null -> hostState.served(
+                options = ownModelOptions,
+                provider = activeBotProvider,
+                agentId = composerAgentId,
+                picks = sessionState?.pendingSwitchOptions.orEmpty(),
+            )
+            // A session resolves its own.
+            hasMainSession -> ownModelOptions
+            else -> hostState.served(
+                options = ownModelOptions,
+                provider = activeBotProvider,
+                agentId = composerAgentId,
+                picks = botEffortPicks(bot, composerAgentId, preSessionState.preSessionPicks),
+            )
+        }
+    }
     val activeBotProviderName = remember(activeBotProvider, activeBotProviderRecord) {
         activeBotProvider?.let { activeBotProviderRecord?.name ?: it.providerId }
     }
@@ -826,30 +856,11 @@ fun BotChatScreen(
     val activeSpeed = remember(resolvedModelOptions, activeBotProviderName, hideOfficialBotModelLabel) {
         if (activeBotProviderName != null || hideOfficialBotModelLabel) null else resolvedModelOptions.activeSpeed()
     }
-    val rawEffortOption = remember(resolvedModelOptions) {
-        resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
-    }
-    val effortOption = remember(
-        rawEffortOption,
-        activeBotProvider,
-        activeBotProviderRecord,
-        composerAgentId,
-        hostState.agentOptions,
-        hideOfficialBotModelLabel,
-    ) {
-        when {
-            hideOfficialBotModelLabel -> null
-            activeBotProvider == null -> rawEffortOption
-            else -> {
-                val knownLevels = hostState.agentOptions.firstOrNull { it.agentId == composerAgentId }?.levels
-                AgentProviderRouting.resolveEffortOption(
-                    agentId = composerAgentId,
-                    providerView = activeBotProvider,
-                    providerRecord = activeBotProviderRecord,
-                    knownLevels = knownLevels,
-                    fallbackOption = rawEffortOption,
-                )
-            }
+    val effortOption = remember(resolvedModelOptions, hideOfficialBotModelLabel) {
+        if (hideOfficialBotModelLabel) {
+            null
+        } else {
+            resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
         }
     }
     val ultracodeOn = remember(resolvedModelOptions, hideOfficialBotModelLabel) {

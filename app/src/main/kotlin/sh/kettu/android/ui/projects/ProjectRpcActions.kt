@@ -18,6 +18,7 @@ import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.WorktreeSavedCommits
 import sh.kettu.kit.push.NotificationsUpdate
 
 /**
@@ -38,7 +39,7 @@ object ProjectRpcActions {
         val acpId = summary.acpSessionId?.takeIf { it.isNotBlank() } ?: return null
         if ('~' in summary.agentId) return null
         val folder = summary.folder
-        val isWindows = WINDOWS_DRIVE_PREFIX.containsMatchIn(folder) || folder.startsWith("\\\\")
+        val isWindows = isWindowsPath(folder)
         val quote: (String) -> String = if (isWindows) ::quoteWindows else ::quotePosix
         val cd = "${if (isWindows) "pushd" else "cd"} ${quote(folder)} && "
         return when (summary.agentId) {
@@ -47,6 +48,17 @@ object ProjectRpcActions {
             else -> null
         }
     }
+
+    /** Tells the computer's shell by the form of a [folder] on it. */
+    private fun isWindowsPath(folder: String): Boolean =
+        WINDOWS_DRIVE_PREFIX.containsMatchIn(folder) || folder.startsWith("\\\\")
+
+    /** What brings the commits a removal saved back on a branch, run in a terminal on the computer. */
+    fun restoreCommand(saved: List<WorktreeSavedCommits>): String = saved.mapIndexed { index, entry ->
+        val name = if (index == 0) "recovered" else "recovered-${index + 1}"
+        val repo = if (isWindowsPath(entry.repo)) quoteWindows(entry.repo) else quotePosix(entry.repo)
+        "git -C $repo branch $name ${entry.ref}"
+    }.joinToString("\n")
 
     private fun quotePosix(arg: String): String =
         if (POSIX_SAFE_ARG.matches(arg)) arg else "'${arg.replace("'", "'\\''")}'"
