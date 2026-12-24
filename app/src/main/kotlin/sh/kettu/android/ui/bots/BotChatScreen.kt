@@ -220,6 +220,7 @@ import sh.kettu.android.ui.composer.ModelPickerSheet
 import sh.kettu.android.ui.composer.PlusSheetActionRow
 import sh.kettu.android.ui.composer.QueuedPromptsStrip
 import sh.kettu.android.ui.composer.UnsentMessagesStrip
+import sh.kettu.android.ui.composer.UnsureSendNotice
 import sh.kettu.android.ui.composer.readUriAttachment
 import sh.kettu.android.ui.composer.rememberMultiAttachmentPickers
 import sh.kettu.android.ui.genui.GenUiTimelineCard
@@ -672,7 +673,10 @@ fun BotChatScreen(
     // Pre-session composer controller (used before the chat has a backing sessionId).
     // It belongs to the computer's model, so what it holds is still there on the next visit.
     val botComposer = remember(host, bot.id, activeChatId) { host.botComposer(bot.id, activeChatId) }
-    LaunchedEffect(botComposer, host.isOnline) { botComposer.checkRestoredAttachments() }
+    LaunchedEffect(botComposer, host.isOnline) {
+        botComposer.checkRestoredAttachments()
+        botComposer.checkPendingSends()
+    }
     val preSessionState by botComposer.state.collectAsState()
 
     // Put the incoming draftQuote (from "Tell <Bot>" on a read-only work session) in the chat it was
@@ -717,6 +721,7 @@ fun BotChatScreen(
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
     val activeUploading = if (hasMainSession) sessionState!!.uploading + preSessionState.uploading else preSessionState.uploading
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
+    val activePendingSend = if (hasMainSession) sessionState!!.pendingSend else preSessionState.pendingSend
     val activeUnsent = if (hasMainSession) sessionState!!.unsent else preSessionState.unsent
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
 
@@ -1275,11 +1280,17 @@ fun BotChatScreen(
     val activeModelOption = remember(resolvedModelOptions) {
         resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     }
-    val promptCacheSnapshot = remember(sessionState?.sessionView, sessionState?.summary, activeAgent?.account) {
+    val promptCacheSnapshot = remember(
+        sessionState?.sessionView,
+        sessionState?.summary,
+        activeAgent?.account,
+        hostState.clockOffsetMs,
+    ) {
         resolvePromptCacheSnapshot(
             session = sessionState?.sessionView,
             summary = sessionState?.summary,
             account = activeAgent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {
@@ -2512,6 +2523,7 @@ fun BotChatScreen(
                         },
                         uploadingCount = activeUploading,
                         attachmentErrors = activeAttachmentErrors,
+                        unsureSendWords = if (activePendingSend != null) host.unsureWords else null,
                         onRemoveAttachment = { attId ->
                             if (sessionModel != null) {
                                 sessionModel.removeAttachment(attId)
@@ -3636,6 +3648,7 @@ private fun BotComposerBar(
     contextChips: (@Composable () -> Unit)?,
     uploadingCount: Int,
     attachmentErrors: List<String>,
+    unsureSendWords: String?,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
     hasMainSession: Boolean,
@@ -3877,6 +3890,9 @@ private fun BotComposerBar(
                 onDismissErrors = onDismissAttachmentErrors,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+            if (unsureSendWords != null) {
+                UnsureSendNotice(words = unsureSendWords, modifier = Modifier.padding(horizontal = 4.dp))
+            }
 
             // 4.1b Notes on replies, long pastes, files, mentions and pages the draft holds
             contextChips?.invoke()

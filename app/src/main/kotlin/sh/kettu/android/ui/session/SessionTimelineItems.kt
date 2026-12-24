@@ -3600,7 +3600,7 @@ internal fun ArtifactRow(
         if (deletedAt == null) null
         else {
             val retentionMs = 30.0 * 86_400_000.0
-            val remain = ((deletedAt + retentionMs) - System.currentTimeMillis()).coerceAtLeast(0.0)
+            val remain = ((deletedAt + retentionMs) - host.state.value.hostNow()).coerceAtLeast(0.0)
             (remain / 86_400_000.0).toInt().coerceAtLeast(1)
         }
     }
