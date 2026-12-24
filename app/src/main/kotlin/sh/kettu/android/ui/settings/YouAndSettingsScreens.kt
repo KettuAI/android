@@ -171,6 +171,7 @@ import sh.kettu.android.ui.main.TabletSidebarToggleButton
 import sh.kettu.android.ui.hosts.OwnRelayDiscoverySetupSheet
 import sh.kettu.android.ui.hosts.formatOwnRelayDiscoverySummary
 import sh.kettu.android.ui.hosts.routePillColors
+import sh.kettu.android.ui.usage.planPoolSubject
 import sh.kettu.kit.account.AccountClient
 import sh.kettu.kit.account.AccountStatus
 import sh.kettu.kit.account.SignInFailure
@@ -1384,26 +1385,28 @@ fun YouScreen(
                         SettingsItemRow(
                             title = KettuStrings.t("Usage"),
                             icon = KettuIcon.Usage,
-                            trailing = fullestLimit?.let { info ->
+                            trailing = fullestLimit.takeIf { it.isNotEmpty() }?.let { pools ->
                                 {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        ConcentricLimitRings(
-                                            ratios = listOf(info.ratio),
-                                            size = 16.dp,
-                                            strokeWidth = 2.4.dp,
-                                            showRemaining = info.showRemaining,
-                                        )
-                                        Text(
-                                            text = info.label,
-                                            style = KettuType.facts,
-                                            color = colors.ink2,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
+                                        pools.forEach { info ->
+                                            ConcentricLimitRings(
+                                                ratios = listOf(info.ratio),
+                                                size = 16.dp,
+                                                strokeWidth = 2.4.dp,
+                                                showRemaining = info.showRemaining,
+                                            )
+                                            Text(
+                                                text = info.label,
+                                                style = KettuType.facts,
+                                                color = colors.ink2,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
                                     }
                                 }
                             },
@@ -1991,33 +1994,35 @@ internal data class FullestLimitInfo(
 )
 
 /**
- * 复用 `kettu-kit` 共享的限额汇总函数计算设置页「用量」行尾预览：
- * 与用量详情页共用 `hostFilter`、`listedAgents()`、`PlanReadings`、供应商限额及 `cardWindows(nowMs)` 过期归零逻辑。
+ * The preview at the end of the Usage row, by the same rule as the Overview: one entry for the
+ * plan closest to its limit, or one for each of its independent pools.
  */
 internal fun pickFullestPlanLimit(
     hosts: List<HostPlanSnapshot>,
     displayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
     nowMs: Double = System.currentTimeMillis().toDouble(),
     hostFilter: String? = null,
-): FullestLimitInfo? {
+): List<FullestLimitInfo> {
     val fullest = pickKitFullestPlanLimit(
         hosts = hosts,
         nowMs = nowMs,
         hostFilter = hostFilter,
-    ) ?: return null
-    val window = fullest.window
-    val effectiveUsed = if (window.reached) 100 else window.percent.coerceIn(0, 100)
-    val shownInt = window.shownPercent(displayMode)
-    val label = if (displayMode == PlanLimitDisplayMode.LEFT) {
-        KettuStrings.tf("%lld%% left · %@", shownInt, fullest.label)
-    } else {
-        "$shownInt% · ${fullest.label}"
+    ) ?: return emptyList()
+    val pools = fullest.summary.pools
+    return pools.map { pool ->
+        val window = pool.window
+        // Two pools leave no room for the plan's name; theirs say more.
+        val name = pool.name?.takeIf { pools.size > 1 } ?: planPoolSubject(fullest.label, pool)
+        FullestLimitInfo(
+            ratio = (if (window.reached) 100 else window.percent.coerceIn(0, 100)) / 100f,
+            label = if (displayMode == PlanLimitDisplayMode.LEFT) {
+                KettuStrings.tf("%lld%% left · %@", window.shownPercent(displayMode), name)
+            } else {
+                "${window.formattedPercent(displayMode)} · $name"
+            },
+            showRemaining = displayMode.showsRemaining,
+        )
     }
-    return FullestLimitInfo(
-        ratio = effectiveUsed / 100f,
-        label = label,
-        showRemaining = displayMode.showsRemaining,
-    )
 }
 
 internal fun RunningSendMode.localizedLabel(): String = when (this) {

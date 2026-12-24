@@ -2329,7 +2329,7 @@ fun RoutineDetailScreen(
                                         )
                                     }
                                     Text(
-                                        text = formatRelativeFuture(nextScheduledAt, nowMs, isZh),
+                                        text = formatRelativeFuture(hState.phoneTime(nextScheduledAt), nowMs, isZh),
                                         style = KettuType.facts,
                                         color = colors.ink3,
                                     )

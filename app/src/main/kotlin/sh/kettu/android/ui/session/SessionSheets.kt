@@ -1097,12 +1097,21 @@ internal fun SessionDelegateSheet(
         scope.launch {
             try {
                 val created = if (sameHostDirect) {
-                    originHost.client.delegate(
-                        sessionId = sessionId,
-                        agentId = selectedAgentId,
-                        content = content,
-                        title = sessionTitleStr,
-                    )
+                    // The same work handed over again after a lost answer gets the session the first try made.
+                    originHost.sendOnce.send(
+                        place = "delegate",
+                        to = sessionId,
+                        sent = listOf(selectedAgentId, sessionTitleStr, promptText),
+                        untilAnswered = true,
+                    ) { requestId ->
+                        originHost.client.delegate(
+                            sessionId = sessionId,
+                            agentId = selectedAgentId,
+                            content = content,
+                            title = sessionTitleStr,
+                            requestId = requestId,
+                        )
+                    }
                 } else {
                     val worktreeSpec = if (separateWorktree && !selectedProjectPath.isNullOrBlank()) {
                         NewWorktree(base = "HEAD")
@@ -1149,7 +1158,8 @@ internal fun SessionDelegateSheet(
                 onDismiss()
                 onOpened(SessionRef(destHost.id, created.id))
             } catch (e: Throwable) {
-                errorText = e.message ?: KettuStrings.t("Couldn't continue on target computer")
+                errorText = (if (sameHostDirect) originHost.sendFailureWords(e) else e.message)
+                    ?: KettuStrings.t("Couldn't continue on target computer")
             } finally {
                 submitting = false
             }

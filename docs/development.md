@@ -41,6 +41,14 @@ Pass the count to `KettuStrings.tf`, and give a text that reads differently for 
 node tools/l10n/check-counts.mjs
 ```
 
+## A Computer's Times
+
+The times a computer sends are its own clock's, which may be minutes off the phone's. `HostUiState.clockOffsetMs` is the difference, read from session snapshots. Read such a time with `phoneTime()` before it is compared with now, or compare it with `hostNow()`. A request to confirm a device says how long it has left instead (`DiscoveryConfirm.endsAt`).
+
+## Terminals
+
+[terminals.md](./terminals.md) has the rule for joining a terminal's replay with the output that follows it.
+
 ## Release & Signing
 
 Raise `versionCode` and `versionName` in `app/build.gradle.kts` and merge. Pushing a `v<versionName>` tag runs the Release workflow (`.github/workflows/release.yml`), building and signing `Kettu.apk` and `Kettu.aab` via `tools/sign.sh`.
