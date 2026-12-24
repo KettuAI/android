@@ -195,6 +195,7 @@ object NotificationReplySupport {
     /**
      * Resolves permission approval notification buttons in Android system order:
      * **Deny** first, then **Allow once** (or **Open** for destructive / biometric-gated approvals).
+     * With [opensWithoutAllow] any other approval without Allow once has **Open** too.
      */
     fun resolvePermissionActions(
         allowOnce: HostAttention.AllowOnce?,
@@ -202,6 +203,7 @@ object NotificationReplySupport {
         showsDetails: Boolean,
         isDestructive: Boolean,
         requireBiometricForAllow: Boolean,
+        opensWithoutAllow: Boolean = false,
     ): PermissionNotificationActionsSpec {
         val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId?.takeIf { it.isNotBlank() }
         val actions = ArrayList<PermissionActionKind>(2)
@@ -225,6 +227,8 @@ object NotificationReplySupport {
             } else {
                 actions += PermissionActionKind.ALLOW_ONCE
             }
+        } else if (opensWithoutAllow) {
+            actions += PermissionActionKind.OPEN
         }
         return PermissionNotificationActionsSpec(
             orderedActions = actions,

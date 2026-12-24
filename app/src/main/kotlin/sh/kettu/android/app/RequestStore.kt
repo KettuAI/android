@@ -207,6 +207,16 @@ internal data class WaitingRequestEntry(
     val host: HostModel get() = needItem.host
     val hostState: HostUiState get() = needItem.hostState
     val sessionId: String? get() = needItem.sessionId
+
+    /** Whether this only stands in for a request that has not been read yet. */
+    val isPlaceholder: Boolean get() = id.endsWith("::pending") || id.endsWith("::bot")
+
+    /** Whether this device gave the answer, now that the entry no longer waits. */
+    fun answeredHere(): Boolean {
+        val answers = host.answers
+        val sid = sessionId
+        return answers.wasGivenHere(id) || (sid != null && request != null && answers.answeredHere(sid, request))
+    }
 }
 
 /**

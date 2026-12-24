@@ -15,6 +15,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.changes.rememberChangesGitWatch
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.filesText
 import sh.kettu.kit.client.gitChanges
 
 /**
@@ -48,7 +49,6 @@ internal fun rememberChangedFilesCount(host: HostModel, projectPath: String): In
 /** The line under the Changes tile; empty while the number is not known. */
 internal fun changesTileText(changedFiles: Int?): String = when {
     changedFiles == null -> ""
-    changedFiles == 1 -> KettuStrings.t("1 file")
-    changedFiles > 0 -> KettuStrings.tf("%lld files", changedFiles)
+    changedFiles > 0 -> filesText(changedFiles)
     else -> KettuStrings.t("Clean (git)")
 }

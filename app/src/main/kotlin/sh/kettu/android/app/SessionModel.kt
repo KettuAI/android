@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 import sh.kettu.android.system.Traces
 import sh.kettu.android.ui.composer.formatAttachmentBatchError
 import sh.kettu.android.ui.composer.planAttachmentBatch
+import sh.kettu.android.ui.common.ShellCommandAction
 import sh.kettu.android.ui.session.ComposeSessionDisclosures
 import sh.kettu.android.ui.session.createImageThumbnailDataUrl
 import sh.kettu.kit.client.addAttachment
@@ -83,6 +84,7 @@ import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SideChatView
+import sh.kettu.kit.model.TerminalCommand
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ThreadState
@@ -98,6 +100,7 @@ import sh.kettu.kit.model.formatBotHandoffResources
 import sh.kettu.kit.model.matchLeadingBotHandoff
 import sh.kettu.kit.model.served
 import sh.kettu.kit.model.showing
+import sh.kettu.kit.terminal.TerminalEmulator
 
 /** Selection emitted when the user picks a custom provider model or official model in the picker. */
 data class ModelPickerProviderSelection(
@@ -588,6 +591,9 @@ class SessionModel(
         internal const val ATTACH_EARLY_THROTTLE_MS = 60_000L
         /** Maximum live patch batches buffered while a snapshot is in flight before forcing a resync. */
         internal const val MAX_EARLY_PATCHES = 256
+        /** Characters that show as nothing or reorder what is shown, as the desktop refuses them. */
+        private val HIDDEN_COMMAND_CHARACTERS =
+            Regex("[\\u00ad\\u061c\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]")
     }
 
     private val scope = CoroutineScope(SupervisorJob(host.scopeJob) + host.dispatcher)
@@ -3024,12 +3030,56 @@ class SessionModel(
         _state.update { it.copy(answers = answers) }
     }
 
-    /** 在会话终端中执行回复中的 Shell 命令条。 */
-    fun runShellCommand(command: String, notifyAgent: Boolean) {
+    /** Does what a button of a reply's command bar says: runs the command, or only types it. */
+    fun shellCommand(command: String, action: ShellCommandAction) {
+        when (action) {
+            ShellCommandAction.RUN -> runInTerminal(command)
+            ShellCommandAction.PUT_IN_TERMINAL -> putInTerminal(command)
+        }
+    }
+
+    private fun runInTerminal(command: String) {
         scope.launch {
             runCatching {
-                host.client.runCommand(ref.sessionId, command, notifyAgent)
+                host.client.runCommand(ref.sessionId, command, notify = false)
                 host.app?.showToast(KettuStrings.t("Running in terminal"))
+            }.onFailure { host.reportActionError(it.message) }
+        }
+    }
+
+    /**
+     * Types [command] into a new terminal of the session without Enter, as the desktop does. The
+     * computer pastes several lines as one block, and leaves them out when the shell cannot take
+     * them so, as each line end would start a command. It does not say when it did.
+     */
+    private fun putInTerminal(command: String) {
+        // The computer checks this for a command it runs, but not for one it types.
+        if (HIDDEN_COMMAND_CHARACTERS.containsMatchIn(command)) {
+            host.reportActionError(KettuStrings.t("Not put in a terminal: the command has hidden characters"))
+            return
+        }
+        val folder = host.sessionSummary(ref.sessionId)?.folder?.takeIf { it.isNotBlank() }
+            ?: _state.value.sessionView?.projectPath?.takeIf { it.isNotBlank() }
+        if (folder == null) {
+            host.reportActionError(KettuStrings.t("Couldn't open terminal"))
+            return
+        }
+        scope.launch {
+            runCatching {
+                host.terminals.create(
+                    projectPath = folder,
+                    cols = TerminalEmulator.DEFAULT_COLS,
+                    rows = TerminalEmulator.DEFAULT_ROWS,
+                    command = TerminalCommand(text = command, run = false),
+                    sessionId = ref.sessionId,
+                )
+                host.app?.showToast(
+                    if ('\n' in command) {
+                        KettuStrings.t("Put in terminal, not run. Left out if the shell can't paste several lines.")
+                    } else {
+                        KettuStrings.t("Put in terminal, not run")
+                    },
+                )
             }.onFailure { host.reportActionError(it.message) }
         }
     }
