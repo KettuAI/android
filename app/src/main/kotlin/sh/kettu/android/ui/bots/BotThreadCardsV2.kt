@@ -44,10 +44,12 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
+import sh.kettu.android.app.DeliveryWork
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.work
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -71,6 +73,7 @@ import sh.kettu.kit.client.answerBotSshAccess
 import sh.kettu.kit.model.BotChannelReplyEntry
 import sh.kettu.kit.model.BotDelivery
 import sh.kettu.kit.model.BotDeliveryAction
+import sh.kettu.kit.model.BotDeliveryChoice
 import sh.kettu.kit.model.BotDeliveryEntry
 import sh.kettu.kit.model.BotDeliveryStepKind
 import sh.kettu.kit.model.BotDeliveryStepState
@@ -333,9 +336,7 @@ fun BotDeliveryCard(
 
             BotDeliveryDetailBlock(
                 delivery = liveDelivery,
-                requestId = entry.requestId,
-                branch = entry.branch,
-                host = host,
+                work = entry.work(host),
             )
         }
     }
@@ -346,11 +347,12 @@ fun BotDeliveryCard(
 @Composable
 fun BotDeliveryDetailBlock(
     delivery: BotDelivery,
-    requestId: String,
-    branch: String?,
-    host: HostModel,
+    work: DeliveryWork,
     modifier: Modifier = Modifier,
 ) {
+    val host = work.host
+    val requestId = work.requestId
+    val branch = work.branch
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -362,7 +364,9 @@ fun BotDeliveryDetailBlock(
         busyAction = action
         actionError = null
         scope.launch {
-            host.botDeliveryAction(requestId, action)
+            val questions = host.app?.worktreeQuestions
+            val sent = questions?.answerDelivery(work, action) ?: host.botDeliveryAction(requestId, action)
+            sent
                 .onSuccess {
                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                 }
@@ -493,6 +497,16 @@ fun BotDeliveryDetailBlock(
 
         if (!actionError.isNullOrBlank()) {
             Text(text = actionError!!, style = KettuType.tag, color = colors.dangerStrong)
+        }
+
+        if (delivery.choice == BotDeliveryChoice.DISCARD) {
+            Text(
+                text = KettuStrings.t(
+                    if (delivery.cleanedAt == null) "Discarded · worktree kept" else "Discarded · worktree cleaned up",
+                ),
+                style = KettuType.tag,
+                color = colors.ink3,
+            )
         }
 
         // Interactive action controls
@@ -1649,7 +1663,8 @@ fun BotWorkRequestCard(
                 }
             } else {
                 val options = perm.options
-                val rejectOpt = options.firstOrNull { !it.kind.allows }
+                val rejectOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
+                    ?: options.firstOrNull { !it.kind.allows }
                 val allowOnce = options.firstOrNull {
                     it.kind == PermissionKind.ALLOW_ONCE
                 } ?: options.firstOrNull { it != rejectOpt }
@@ -1667,7 +1682,7 @@ fun BotWorkRequestCard(
                     ) {
                         if (rejectOpt != null) {
                             KettuButton(
-                                text = rejectOpt.name.ifBlank { KettuStrings.t("Deny") },
+                                text = localizedPermissionOptionLabel(rejectOpt),
                                 style = KettuButtonStyle.Ghost,
                                 compact = true,
                                 enabled = host.isOnline && !busy,

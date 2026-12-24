@@ -853,6 +853,7 @@ private fun ShareSheetScreen(
                                     projectPath = selectedProjectPath,
                                     agentId = if (agentUserSelected) selectedAgentId else null,
                                     draft = finalDraft,
+                                    draftIsTyped = true,
                                     sharedFiles = files,
                                     noProject = selectedProjectPath == null,
                                 ),

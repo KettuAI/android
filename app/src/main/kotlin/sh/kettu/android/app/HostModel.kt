@@ -36,6 +36,7 @@ import sh.kettu.android.ui.marketplace.MarketplaceStateHolder
 import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.BotScreens
 import sh.kettu.kit.client.HostClient
+import sh.kettu.kit.client.ProviderSaves
 import sh.kettu.kit.client.MobileDeviceClient
 import sh.kettu.kit.client.MobileDeviceListWatcher
 import sh.kettu.kit.client.RemoteDesktopClient
@@ -148,6 +149,7 @@ import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.ConfigOption
+import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderModel
 import sh.kettu.kit.model.ProviderModelSource
@@ -226,10 +228,12 @@ import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ThreadState
 import sh.kettu.kit.model.UpdateConfirmationAction
 import sh.kettu.kit.model.UserContent
+import sh.kettu.kit.model.WorktreeInspection
 import sh.kettu.kit.model.filterActiveUserSessions
 import sh.kettu.kit.model.filterArchivedSessions
 import sh.kettu.kit.model.filterVisibleSessions
 import sh.kettu.kit.model.isSessionArchived
+import sh.kettu.kit.model.served
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.kit.remote.ChannelMessage
@@ -466,6 +470,20 @@ data class HostUiState(
         }
         return null
     }
+
+    /** An agent's options as they show while [provider] serves its model. */
+    fun served(
+        options: List<ConfigOption>,
+        provider: SessionProviderView?,
+        agentId: String,
+        picks: Map<String, ConfigValue>,
+    ): List<ConfigOption> = options.served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = agentOptions.firstOrNull { it.agentId == agentId }?.levels,
+        picks = picks,
+    )
 
     /**
      * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
@@ -727,6 +745,10 @@ data class HostUiState(
         main = main,
     )
 
+    /** [connectionEpoch] while online, else null: changes each time the computer comes online. */
+    val onlineEpoch: Long?
+        get() = connectionEpoch.takeIf { linkVisual == HostLinkVisual.Online }
+
     /** Whether tapping Retry can attempt a reconnection (false while online or permanently forgotten). */
     val canRetry: Boolean
         get() = linkVisual != HostLinkVisual.Online && closingReason?.forgetsDevice != true
@@ -842,6 +864,9 @@ class HostModel(
     val sessionOutputs: StateFlow<Map<String, SessionOutputs>> get() = sessionOutputsCache.outputs
     val remote: RemoteChannel? = channel as? RemoteChannel
     val client = HostClient(channel)
+
+    /** Every change to a model provider goes through here, from whichever page. */
+    val providerSaves = ProviderSaves(client)
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
@@ -1439,6 +1464,15 @@ class HostModel(
     }
 
     private fun observeRemote(ch: RemoteChannel) {
+        // 统一消费非合流的 ChannelMessage 流（1:1 对齐 iOS HostModel.handle）：
+        // 避免 StateFlow 合流吞掉静默断线未恢复重连时的 Reconnecting -> Online 过渡导致永远不刷新
+        // Undispatched, so that it listens before this returns: a message nobody hears is lost, and the
+        // computer would show as connecting until the connection dropped.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ch.messages.collect { msg ->
+                handleChannelMessage(msg)
+            }
+        }
         // 先对齐订阅前的当前连接态（例如刚配对完接管的已在线通道，其首个 State(Online) 已在订阅前发出）
         val initialState = ch.connectionState.value
         applyConnectionState(initialState, shouldRefreshIfOnline = initialState is ConnectionState.Online)
@@ -1497,13 +1531,6 @@ class HostModel(
                     daemonBackfillAttempts = 0
                     maybeBackfillDaemonAccount()
                 }
-            }
-        }
-        // 统一消费非合流的 ChannelMessage 流（1:1 对齐 iOS HostModel.handle）：
-        // 避免 StateFlow 合流吞掉静默断线未恢复重连时的 Reconnecting -> Online 过渡导致永远不刷新
-        scope.launch {
-            ch.messages.collect { msg ->
-                handleChannelMessage(msg)
             }
         }
     }
@@ -4164,16 +4191,41 @@ class HostModel(
         created
     }
 
-    /** Runs a code delivery action on a Bot request (`bots.deliveryAction`). */
+    /**
+     * Runs a code delivery action on a Bot request (`bots.deliveryAction`). [inspected] is what the
+     * user was shown before a discard, only when that loses work.
+     */
     suspend fun botDeliveryAction(
         requestId: String,
         action: BotDeliveryAction,
+        inspected: WorktreeInspection? = null,
     ): Result<BotRequest> = runCatching {
-        val updated = client.botDeliveryAction(requestId, action)
+        val updated = client.botDeliveryAction(requestId, action, inspected)
         hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
         publishCache()
         persistLists()
         updated
+    }
+
+    /**
+     * Ends the terminals open in a folder and those of the [sessions] working in it, as the desktop
+     * does before it removes the folder.
+     */
+    internal suspend fun endTerminals(path: String, sessions: Set<String> = emptySet()) {
+        if (!_state.value.terminalAllowed || path.isEmpty()) return
+        val open = runCatching { terminals.list() }.getOrDefault(emptyList())
+        for (terminal in open) {
+            if (terminal.exitCode != null) continue
+            if (terminal.projectPath == path || terminal.sessionId in sessions) runCatching { terminals.kill(terminal.id) }
+        }
+    }
+
+    /** These sessions and their sub-sessions at any depth. */
+    internal fun sessionsWorkingFor(ids: List<String>): Set<String> {
+        val users = ids.toMutableSet()
+        val all = _state.value.sessions
+        while (all.any { it.parentId in users && users.add(it.id) }) Unit
+        return users
     }
 
     /** Reassigns an offline-waiting Bot request to another computer (`bots.moveRequest`). */

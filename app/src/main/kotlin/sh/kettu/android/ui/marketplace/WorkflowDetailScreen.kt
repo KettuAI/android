@@ -58,6 +58,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -939,7 +940,7 @@ private fun WorkflowFileSheet(
         if (attempt == 0 && loaded != null) return@LaunchedEffect
         loading = true
         failure = null
-        runCatching { host.client.workflow(entry.id) }
+        runCatchingActive { host.client.workflow(entry.id) }
             .onSuccess { loaded = it }
             .onFailure { failure = it.message ?: KettuStrings.t("Couldn't read the file") }
         loading = false

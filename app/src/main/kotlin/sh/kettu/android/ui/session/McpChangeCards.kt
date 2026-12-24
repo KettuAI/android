@@ -596,7 +596,7 @@ private fun McpChangeFactsContent(
                                 true -> KettuStrings.t("Kettu signs in with OAuth")
                                 null -> KettuStrings.t("Not known until it is checked")
                                 false -> if (server.values.isEmpty()) {
-                                    KettuStrings.t("None")
+                                    KettuStrings.t("None (value)")
                                 } else {
                                     KettuStrings.t("With the headers below")
                                 }

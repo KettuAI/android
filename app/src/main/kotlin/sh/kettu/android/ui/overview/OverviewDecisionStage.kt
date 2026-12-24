@@ -57,6 +57,7 @@ import sh.kettu.android.app.RequestStore
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.work
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -78,6 +79,7 @@ import sh.kettu.android.ui.hosts.HostBanner
 import sh.kettu.android.ui.requests.RequestInteractiveContent
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.formatCompactRelativeMs
+import sh.kettu.android.ui.requests.permissionKindLabelKey
 import sh.kettu.kit.client.retryStep
 import sh.kettu.kit.client.reviewRound
 import sh.kettu.kit.model.AgentInboxAnswer
@@ -148,7 +150,9 @@ internal fun OverviewDecisionStage(
     }
 
     // Mark unread non-blocking inbox messages as read once opened in the stage.
-    LaunchedEffect(item.key) {
+    val itemOnline = (item as? OverviewReviewItem.Blocking)
+        ?.let { allHostStates[it.host.id]?.linkVisual == HostLinkVisual.Online }
+    LaunchedEffect(item.key, itemOnline) {
         if (item is OverviewReviewItem.InboxMessage && item.item.unread) {
             app.agentInbox.markRead(item.host, item.item.id, unread = false)
         }
@@ -623,17 +627,20 @@ internal fun OverviewDecisionStage(
                     busy = true
                     inlineError = null
                     scope.launch {
-                        val res = item.host.botDeliveryAction(item.request.id, action)
-                        busy = false
-                        res.onSuccess {
+                        val targetActive = itemActive
+                        val answered = {
                             recordBlockingResolved(
                                 title = row.title,
                                 answerLabel = label,
                                 declined = action == BotDeliveryAction.DISCARD,
                             )
                             onShowToast(KettuStrings.t("Delivery action submitted"), null, null)
-                            if (!embeddedInSplit && totalCount <= 1) onBack()
-                        }.onFailure { err ->
+                            if (targetActive.get() && !embeddedInSplit && totalCount <= 1) onBack()
+                        }
+                        val res = app.worktreeQuestions.answerDelivery(item.request.work(item.host), action, done = answered)
+                        busy = false
+                        // Null while it asks about what a discard loses.
+                        res.onSuccess { if (it != null) answered() }.onFailure { err ->
                             inlineError = err.message ?: KettuStrings.t("Delivery failed")
                         }
                     }
@@ -1687,7 +1694,7 @@ private fun PermissionStickyDock(
                     onClick = onLater,
                 )
                 KettuButton(
-                    text = KettuStrings.t("Deny"),
+                    text = KettuStrings.t(permissionKindLabelKey(denyOpt?.kind ?: PermissionKind.REJECT_ONCE)),
                     style = KettuButtonStyle.Danger,
                     compact = true,
                     enabled = connected && !busy,

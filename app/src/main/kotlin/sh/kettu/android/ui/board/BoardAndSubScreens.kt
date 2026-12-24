@@ -61,6 +61,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -986,7 +987,17 @@ fun NewSubSessionScreen(
     val agentOptions = remember(hostUi.agentOptions, selectedAgentId) {
         hostUi.agentOptions.firstOrNull { it.agentId == selectedAgentId }
     }
-    val startConfig = remember(agentOptions) { agentOptions?.startConfig().orEmpty() }
+    val startProvider = remember(hostUi.providers, hostUi.agentProviders, selectedAgentId) {
+        hostUi.defaultProviderView(selectedAgentId)
+    }
+    val startConfig = remember(agentOptions, startProvider, hostUi.providers) {
+        hostUi.served(
+            options = agentOptions?.startConfig().orEmpty(),
+            provider = startProvider,
+            agentId = selectedAgentId,
+            picks = emptyMap(),
+        )
+    }
     val modeOption = remember(startConfig) {
         startConfig.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
     }
@@ -1239,7 +1250,6 @@ fun NewSubSessionScreen(
                         } else {
                             chosenProjectPath
                         }
-                        val defaultProv = host.defaultProviderView(selectedAgentId)?.let { SessionProviderArg.Provider(it) }
                         runCatching {
                             val created = host.client.createSession(
                                 agentId = selectedAgentId,
@@ -1247,7 +1257,7 @@ fun NewSubSessionScreen(
                                 options = options,
                                 prompt = listOf(UserContent.Text(promptText)),
                                 parentId = parentRef.sessionId,
-                                provider = defaultProv,
+                                provider = startProvider?.let { SessionProviderArg.Provider(it) },
                             )
                             host.refreshAll()
                             onNavigate(AppRoute.Session(SessionRef(host.id, created.id)))
@@ -1329,7 +1339,7 @@ fun ModelRequestsPanelScreen(
         val cursor = beforeCursor ?: return
         if (loadingOlder) return
         loadingOlder = true
-        runCatching {
+        runCatchingActive {
             val page = host.client.modelRequests(sessionRef.sessionId, before = cursor)
             if (page != null) {
                 val existingIds = turns.map { it.id }.toSet()

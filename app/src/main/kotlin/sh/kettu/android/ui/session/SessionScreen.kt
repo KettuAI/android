@@ -122,6 +122,7 @@ import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
@@ -156,7 +157,6 @@ import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuMarkdown
-import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.LinkTapDecision
@@ -199,9 +199,7 @@ import sh.kettu.kit.client.cancelContinue
 import sh.kettu.kit.client.dismissFileAccessFallback
 import sh.kettu.kit.client.downloadMediaToDir
 import sh.kettu.kit.client.find
-import sh.kettu.kit.client.inspectWorktree
 import sh.kettu.kit.client.outline
-import sh.kettu.kit.client.removeWorktree
 import sh.kettu.kit.client.retryWorktreeSetup
 import sh.kettu.kit.client.sessionContinuesAt
 import sh.kettu.kit.client.sideAgents
@@ -226,7 +224,6 @@ import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.SessionSummary
-import sh.kettu.kit.model.SessionWorktree
 import sh.kettu.kit.model.SideChatAgent
 import sh.kettu.kit.model.SideChatEntry
 import sh.kettu.kit.model.SideChatView
@@ -235,7 +232,6 @@ import sh.kettu.kit.model.SshExecPhase
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
-import sh.kettu.kit.model.WorktreeInspection
 import sh.kettu.kit.model.computeEditFromFacts
 import sh.kettu.kit.model.editableUserEntryIds
 import sh.kettu.kit.model.knownPromptCacheExpiry
@@ -790,7 +786,7 @@ fun SessionScreen(
         delay(220)
         findingRemote = true
         val remoteIds = if (isOnline) {
-            runCatching { host.client.find(sessionRef.sessionId, q).matches.map { it.entryId } }
+            runCatchingActive { host.client.find(sessionRef.sessionId, q).matches.map { it.entryId } }
                 .getOrDefault(emptyList())
         } else {
             emptyList()
@@ -859,7 +855,6 @@ fun SessionScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showSessionInfo by remember { mutableStateOf(false) }
-    var showWorktreeSheet by remember { mutableStateOf(false) }
     var worktreeLogText by remember { mutableStateOf<String?>(null) }
     var worktreeBusy by remember { mutableStateOf(false) }
     var showSideChat by remember { mutableStateOf(false) }
@@ -2511,7 +2506,12 @@ fun SessionScreen(
             },
             onManageWorktree = {
                 showTitleMenu = false
-                showWorktreeSheet = true
+                summary?.let { current ->
+                    app.worktreeQuestions.askAboutSession(host, current, title) { said ->
+                        said?.let { app.showToast(it) }
+                        host.scheduleRefresh()
+                    }
+                }
             },
             onCopySessionId = {
                 showTitleMenu = false
@@ -2757,21 +2757,6 @@ fun SessionScreen(
             host = host,
             onNavigate = onNavigate,
             onDismiss = { showSessionInfo = false },
-        )
-    }
-
-    if (showWorktreeSheet && summary?.worktree != null) {
-        WorktreeInspectRemoveSheet(
-            worktree = summary.worktree!!,
-            sessionId = sessionRef.sessionId,
-            host = host,
-            onRemoved = {
-                showWorktreeSheet = false
-                app.showToast(KettuStrings.t("Worktree removed"))
-                scope.launch { host.refreshAll() }
-            },
-            onError = { msg -> app.showToast(msg) },
-            onDismiss = { showWorktreeSheet = false },
         )
     }
 
@@ -3607,154 +3592,6 @@ private fun SessionPanelsGridSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun WorktreeInspectRemoveSheet(
-    worktree: SessionWorktree,
-    sessionId: String,
-    host: HostModel,
-    onRemoved: () -> Unit,
-    onError: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    var inspection by remember { mutableStateOf<WorktreeInspection?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var removing by remember { mutableStateOf(false) }
-    var deleteBranch by remember { mutableStateOf(false) }
-
-    LaunchedEffect(sessionId) {
-        loading = true
-        runCatching { host.client.inspectWorktree(sessionId) }
-            .onSuccess { res ->
-                inspection = res
-                deleteBranch = res.choice == WorktreeInspection.Choice.BRANCH
-            }
-            .onFailure { err -> onError(err.message ?: KettuStrings.t("Failed to inspect worktree")) }
-        loading = false
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.raised,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KettuIconView(icon = KettuIcon.Branch, size = 18.dp, tint = colors.control)
-                Text(KettuStrings.t("Session worktree"), style = KettuType.navTitle, color = colors.ink)
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.subtle)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(worktree.branch, style = KettuType.code.copy(fontWeight = FontWeight.SemiBold), color = colors.ink)
-                Text(worktree.path, style = KettuType.code.copy(fontSize = 11.5.sp), color = colors.ink3)
-                Text(
-                    text = KettuStrings.tf("Base: %@ · State: %@", worktree.base, worktree.state),
-                    style = KettuType.tag,
-                    color = colors.ink3,
-                )
-            }
-
-            if (loading) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DotMatrix(size = 12.dp, color = colors.fox, animated = true)
-                    Text(KettuStrings.t("Checking worktree status…"), style = KettuType.facts, color = colors.ink3)
-                }
-            } else {
-                val info = inspection
-                if (info != null) {
-                    val atStake = info.choice == WorktreeInspection.Choice.AT_STAKE
-                    SelectionContainer {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (atStake) colors.dangerTint else colors.successTint)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = if (atStake) KettuStrings.t("Uncommitted or unpushed work") else KettuStrings.t("Clean to remove"),
-                                style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (atStake) colors.dangerStrong else colors.success,
-                            )
-                            Text(
-                                text = KettuStrings.tf(
-                                    "Uncommitted: %lld · Unpushed: %lld · Merged: %@",
-                                    info.uncommitted,
-                                    info.unpushed,
-                                    if (info.merged) KettuStrings.t("Yes") else KettuStrings.t("No"),
-                                ),
-                                style = KettuType.tag,
-                                color = colors.ink2,
-                            )
-                        }
-                    }
-
-                    if (info.branchExists) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = KettuStrings.t("Also delete local branch"),
-                                style = KettuType.body,
-                                color = colors.ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                            KettuSwitch(checked = deleteBranch, onCheckedChange = { deleteBranch = it })
-                        }
-                    }
-
-                    if (worktree.canRemove) {
-                        KettuButton(
-                            text = if (removing) KettuStrings.t("Removing…") else KettuStrings.t("Remove worktree"),
-                            onClick = {
-                                removing = true
-                                scope.launch {
-                                    runCatching {
-                                        host.client.removeWorktree(
-                                            sessionId = sessionId,
-                                            deleteBranch = deleteBranch,
-                                            inspected = info,
-                                        )
-                                    }.onSuccess {
-                                        onRemoved()
-                                    }.onFailure { err ->
-                                        onError(err.message ?: KettuStrings.t("Failed to remove worktree"))
-                                    }
-                                    removing = false
-                                }
-                            },
-                            style = KettuButtonStyle.Danger,
-                            icon = KettuIcon.Trash,
-                            enabled = !removing,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
                 }
             }
