@@ -368,9 +368,13 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
 ) {
-    /** One of this computer's times by this phone's clock, for counting how long ago it was. */
+    /** One of this computer's times by this phone's clock, for counting how long ago it was or to it. */
     fun phoneTime(hostTimeMs: Double): Double =
         if (hostTimeMs > 0.0) hostTimeMs + clockOffsetMs else hostTimeMs
+
+    /** Now by this computer's clock, to compare with a time it sent. */
+    fun hostNow(phoneNowMs: Long = System.currentTimeMillis()): Double =
+        (phoneNowMs - clockOffsetMs).toDouble()
 
     /** 当前活跃的托管 SSH 租约 ID 集合，供时间轴已授权条目的「撤销」按钮状态判断。 */
     val activeSshLeaseIds: Set<String>

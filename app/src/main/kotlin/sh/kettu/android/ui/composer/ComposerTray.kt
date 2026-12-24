@@ -737,11 +737,12 @@ fun ComposerTray(
         hostState.agents.firstOrNull { it.id == effectiveAgentId }
     }
 
-    val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
+    val promptCacheSnapshot = remember(view, summary, currentAgent?.account, hostState.clockOffsetMs) {
         resolvePromptCacheSnapshot(
             session = view,
             summary = summary,
             account = currentAgent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {

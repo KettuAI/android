@@ -2800,7 +2800,7 @@ internal fun MarketMcpInstallFlowSheet(
                                     nowMs = System.currentTimeMillis().toDouble()
                                 }
                             }
-                            val remainingMin = kotlin.math.ceil((stage.device.expiresAt - nowMs) / 60_000.0).toInt()
+                            val remainingMin = kotlin.math.ceil((hostUi.phoneTime(stage.device.expiresAt) - nowMs) / 60_000.0).toInt()
                             Text(
                                 text = if (remainingMin > 0) {
                                     if (KettuStrings.isChinese()) {
