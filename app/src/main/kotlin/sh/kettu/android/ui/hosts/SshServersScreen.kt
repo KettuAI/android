@@ -53,6 +53,7 @@ import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -148,10 +149,10 @@ fun SshServersScreen(
     suspend fun reload() {
         loading = snapshot == null
         error = null
-        runCatching {
+        runCatchingActive {
             snapshot = host.client.sshVaultDetails()
-            leases = runCatching { host.client.listSshLeases() }.getOrDefault(emptyList())
-            forwards = runCatching { host.client.listSshForwards() }.getOrDefault(emptyList())
+            leases = runCatchingActive { host.client.listSshLeases() }.getOrDefault(emptyList())
+            forwards = runCatchingActive { host.client.listSshForwards() }.getOrDefault(emptyList())
         }.onFailure { err ->
             error = err.message ?: KettuStrings.t("SSH Servers are not supported by this computer.")
         }
@@ -757,7 +758,7 @@ fun SshServerDetailScreen(
                             KettuStrings.t("Tier"),
                             if (server.tier == SshServerTier.PRODUCTION) KettuStrings.t("Production") else KettuStrings.t("Standard"),
                         )
-                        HostFactLine(KettuStrings.t("Credential"), credName ?: KettuStrings.t("None"))
+                        HostFactLine(KettuStrings.t("Credential"), credName ?: KettuStrings.t("None (value)"))
                         if (!jumpName.isNullOrBlank()) {
                             HostFactLine(KettuStrings.t("Jump host"), jumpName)
                         }
@@ -1142,7 +1143,7 @@ private fun SshServerEditorSheet(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val options: List<Pair<String?, String>> = listOf(null to KettuStrings.t("None")) +
+                    val options: List<Pair<String?, String>> = listOf(null to KettuStrings.t("None (value)")) +
                         credentials.map { it.id to it.name }
                     options.forEach { (id, label) ->
                         val picked = credentialId == id

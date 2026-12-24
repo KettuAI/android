@@ -78,6 +78,7 @@ import sh.kettu.android.app.RequestStore
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -2336,7 +2337,7 @@ fun ProjectWorktreeSettingsScreen(
 
     LaunchedEffect(projectPath, attempt) {
         loadError = null
-        runCatching { host.client.worktreeSettings(projectPath) }
+        runCatchingActive { host.client.worktreeSettings(projectPath) }
             .onSuccess { settings ->
                 loaded = settings
                 branchTemplate = settings.branchTemplate

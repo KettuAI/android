@@ -57,6 +57,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -1675,7 +1676,7 @@ private fun McpActivitySheet(
         loading = true
         error = null
         val since = System.currentTimeMillis() - days.toLong() * 86_400_000L
-        runCatching {
+        runCatchingActive {
             calls = host.client.mcpCalls(
                 serverId = serverId,
                 failed = failedOnly,

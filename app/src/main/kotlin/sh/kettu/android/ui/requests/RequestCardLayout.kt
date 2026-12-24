@@ -14,6 +14,8 @@ internal enum class PermissionActionRole {
     Primary,
     Secondary,
     Destructive,
+    /** Rejects this request and every later one like it. */
+    DestructiveAlways,
     DestructiveAllow,
 }
 
@@ -33,7 +35,8 @@ internal data class PermissionRequestPresentation(
 
 /**
  * Orders protocol-provided permission options so the preferred/primary allow action comes first,
- * followed by any additional allow scopes, and finally reject options.
+ * followed by any additional allow scopes, and finally reject options, with the ones that reject
+ * for good last and in a role of their own so they do not look like a single rejection.
  * For destructive permissions, Always allow options are removed and Allow once uses the
  * subdued hairline danger style ([PermissionActionRole.DestructiveAllow]).
  */
@@ -70,11 +73,11 @@ internal fun orderPermissionOptions(
             ordered += OrderedPermissionOption(opt, role)
         }
     }
-    filtered.forEach { opt ->
-        if (opt.id != primary?.id && !opt.kind.allows) {
-            ordered += OrderedPermissionOption(opt, PermissionActionRole.Destructive)
-        }
-    }
+    val rejects = filtered.filter { it.id != primary?.id && !it.kind.allows }
+    rejects.filter { it.kind != PermissionKind.REJECT_ALWAYS }
+        .mapTo(ordered) { OrderedPermissionOption(it, PermissionActionRole.Destructive) }
+    rejects.filter { it.kind == PermissionKind.REJECT_ALWAYS }
+        .mapTo(ordered) { OrderedPermissionOption(it, PermissionActionRole.DestructiveAlways) }
     return ordered
 }
 
