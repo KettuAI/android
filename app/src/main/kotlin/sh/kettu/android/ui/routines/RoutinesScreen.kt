@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.routines
+import sh.kettu.android.app.CountForms
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
@@ -2614,7 +2615,11 @@ private fun RoutineRunRowCard(
             }
             if (run.changedFiles.isNotEmpty()) {
                 Text(
-                    text = tr(isZh, "${run.changedFiles.size} files", "${run.changedFiles.size} 个文件改动"),
+                    text = tr(
+                        isZh,
+                        CountForms.english("%lld {file|files}", run.changedFiles.size),
+                        "${run.changedFiles.size} 个文件改动",
+                    ),
                     style = KettuType.facts,
                     color = colors.ink3,
                 )
@@ -3405,7 +3410,7 @@ private fun ScheduleEditorCard(
                                 everyChoices.forEach { mins ->
                                     val label = if (mins >= 60 && mins % 60 == 0) {
                                         val h = mins / 60
-                                        if (isZh) "${h}小时" else if (h == 1) "1 hour" else "$h hours"
+                                        if (isZh) "${h}小时" else CountForms.english("%lld {hour|hours}", h)
                                     } else {
                                         if (isZh) "${mins}分钟" else "$mins min"
                                     }

@@ -299,11 +299,7 @@ fun SessionWorkbenchContent(
                 val activity = swarmCtx.activity
                 val working = activity.workingCount
                 val needsYou = activity.needsYouCount
-                val needsText = if (needsYou == 1) {
-                    KettuStrings.tf("%d needs you (swarm)", needsYou)
-                } else {
-                    KettuStrings.tf("%d need you (swarm)", needsYou)
-                }
+                val needsText = KettuStrings.tf("%d need you (swarm)", needsYou)
                 val subtitle = when {
                     working > 0 && needsYou > 0 ->
                         "${KettuStrings.tf("%d working", working)} · $needsText"

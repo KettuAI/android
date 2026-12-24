@@ -1386,11 +1386,7 @@ internal fun TaskCommentsModalSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = if (pendingThreads.size == 1) {
-                        KettuStrings.t("Send 1 open comment to")
-                    } else {
-                        KettuStrings.tf("Send %lld open comments to", pendingThreads.size)
-                    },
+                    text = KettuStrings.tf("Send %lld open comments to", pendingThreads.size),
                     style = KettuType.tag,
                     color = colors.ink3,
                 )

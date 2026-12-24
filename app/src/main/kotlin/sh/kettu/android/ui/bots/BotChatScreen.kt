@@ -3537,7 +3537,7 @@ internal fun botProjectsChipText(bot: BotView): String {
             return KettuStrings.t("This computer")
         }
         if (auth.any { it.projectMode == BotHostProjectMode.ALL_PROJECTS }) {
-            return if (auth.size == 1) KettuStrings.t("1 computer") else KettuStrings.tf("%lld computers", auth.size)
+            return KettuStrings.tf("%lld computers", auth.size)
         }
         val totalProjects = auth.sumOf { it.projects.size }
         return when (totalProjects) {

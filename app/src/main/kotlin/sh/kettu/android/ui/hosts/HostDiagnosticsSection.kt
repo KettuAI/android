@@ -248,11 +248,7 @@ internal fun HostDiagnosticsSection(
 
                     if (verboseOn && hoursLeft != null) {
                         Text(
-                            text = if (hoursLeft == 1) {
-                                KettuStrings.t("1 hour left")
-                            } else {
-                                KettuStrings.tf("%lld hours left", hoursLeft)
-                            },
+                            text = KettuStrings.tf("%lld hours left", hoursLeft),
                             style = KettuType.facts,
                             color = colors.ink2,
                         )

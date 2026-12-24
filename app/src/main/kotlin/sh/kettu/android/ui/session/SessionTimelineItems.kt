@@ -3726,11 +3726,7 @@ internal fun TaskDeliveryCard(
         TaskDeliveryEntry.Status.CANCELLED -> KettuStrings.t("Task cancelled")
     }
     val taskSummary = remember(hostUi.tasks, entry.taskId) { hostUi.tasks.firstOrNull { it.id == entry.taskId } }
-    val factsText = if (entry.steps == 1) {
-        KettuStrings.tf("1 step · %@", formatShortDuration(entry.durationMs))
-    } else {
-        KettuStrings.tf("%lld steps · %@", entry.steps, formatShortDuration(entry.durationMs))
-    }
+    val factsText = KettuStrings.tf("%lld steps · %@", entry.steps, formatShortDuration(entry.durationMs))
 
     KettuCard(
         modifier = Modifier
