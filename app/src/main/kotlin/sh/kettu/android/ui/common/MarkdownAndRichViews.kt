@@ -126,6 +126,7 @@ import sh.kettu.android.ui.files.highlightCodeBlock
 import sh.kettu.kit.highlight.CodeLanguage
 import sh.kettu.kit.model.ThreadRefMark
 import sh.kettu.kit.model.isBareThreadRefLabel
+import sh.kettu.kit.terminal.ShellBlock
 import java.io.File
 import java.util.UUID
 import kotlin.math.abs
@@ -1219,10 +1220,9 @@ fun MarkdownCodeCard(
     var copied by remember(code) { mutableStateOf(false) }
     var expanded by remember(code) { mutableStateOf(false) }
     val headerLabel = title?.takeIf { it.isNotBlank() } ?: language
-    val isShell = language.lowercase() in setOf("sh", "bash", "zsh", "shell", "console")
     val trimmedCode = remember(code) { if (code.endsWith("\n")) code.dropLast(1) else code }
     val lineCount = remember(trimmedCode) { if (trimmedCode.isEmpty()) 0 else trimmedCode.count { it == '\n' } + 1 }
-    val isCommandBar = isShell && title.isNullOrBlank() && onShellCommand != null
+    val isCommandBar = ShellBlock.isCommand(language) && title.isNullOrBlank() && onShellCommand != null
     val isCompact = !isCommandBar && headerLabel.isBlank() && lineCount <= 3
     val canCollapse = !isCommandBar && closed && lineCount > CODE_COLLAPSE_THRESHOLD
     val isCollapsed = canCollapse && !expanded
@@ -1241,6 +1241,8 @@ fun MarkdownCodeCard(
 
     if (isCommandBar) {
         val lines = remember(trimmedCode) { trimmedCode.split('\n') }
+        val command = remember(code, language) { ShellBlock.of(code, language) }
+        val transcript = ShellBlock.isTranscript(language)
         Row(
             modifier = modifier
                 .fillMaxWidth()
@@ -1259,6 +1261,20 @@ fun MarkdownCodeCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 lines.forEach { line ->
+                    if (transcript) {
+                        // A transcript writes its own prompts, and its output has none.
+                        Text(
+                            text = buildAnnotatedString {
+                                append(line)
+                                if (line == "$" || line.startsWith("$ ")) {
+                                    addStyle(SpanStyle(color = colors.threadFaint), 0, 1)
+                                }
+                            },
+                            style = KettuType.code.copy(lineHeight = 19.sp),
+                            color = colors.ink,
+                        )
+                        return@forEach
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "$",
@@ -1282,26 +1298,28 @@ fun MarkdownCodeCard(
                     contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
                     tint = if (copied) colors.ok else colors.threadMuted,
                     onClick = {
-                        clipboard.setText(AnnotatedString(code))
+                        clipboard.setText(AnnotatedString(command.copy))
                         copied = true
                     },
                 )
-                Text(
-                    text = KettuStrings.t("Run"),
-                    style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                    color = colors.primaryInk,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.primaryBg)
-                        .clickable { onShellCommand?.invoke(code.trim(), ShellCommandAction.RUN) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-                BareIconAction(
-                    icon = KettuIcon.Terminal,
-                    contentDescription = KettuStrings.t("Put in terminal"),
-                    tint = colors.threadMuted,
-                    onClick = { onShellCommand?.invoke(code.trim(), ShellCommandAction.PUT_IN_TERMINAL) },
-                )
+                command.run?.let { run ->
+                    Text(
+                        text = KettuStrings.t("Run"),
+                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                        color = colors.primaryInk,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.primaryBg)
+                            .clickable { onShellCommand?.invoke(run, ShellCommandAction.RUN) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    BareIconAction(
+                        icon = KettuIcon.Terminal,
+                        contentDescription = KettuStrings.t("Put in terminal"),
+                        tint = colors.threadMuted,
+                        onClick = { onShellCommand?.invoke(run, ShellCommandAction.PUT_IN_TERMINAL) },
+                    )
+                }
             }
         }
         return
