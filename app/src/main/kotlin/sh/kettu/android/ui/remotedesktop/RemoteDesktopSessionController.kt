@@ -48,7 +48,9 @@ import sh.kettu.kit.model.RemoteDesktopRouteKind
 import sh.kettu.kit.model.RemoteDesktopSessionStats
 import sh.kettu.kit.model.RemoteDesktopVideoPacket
 import sh.kettu.kit.model.RemoteDesktopViewerToHostControl
+import sh.kettu.kit.model.UNKNOWN_REMOTE_DESKTOP_NOTICE_MS
 import sh.kettu.kit.model.remoteDesktopNoticeEffect
+import sh.kettu.kit.model.remoteDesktopNoticeEndsWithPicture
 import sh.kettu.kit.remote.ClientDataLane
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.P2pFailureReason
@@ -122,11 +124,23 @@ internal data class RemoteDesktopSessionUiState(
         }
     }
 
+    /** With a picture on screen, which ends a notice whose own end may never come. */
+    fun withPicture(jpeg: Bitmap? = null): RemoteDesktopSessionUiState {
+        val ends = remoteDesktopNoticeEndsWithPicture(noticeCode)
+        if (hasRenderedVideo && fallbackBitmap === jpeg && !ends) return this
+        return copy(
+            hasRenderedVideo = true,
+            fallbackBitmap = jpeg,
+            noticeCode = noticeCode.takeUnless { ends },
+            noticeMessage = noticeMessage.takeUnless { ends },
+        )
+    }
+
     /** With what the computer says now, or without what it says is over. */
-    fun withNotice(code: String, message: String, hostName: String): RemoteDesktopSessionUiState =
-        when (remoteDesktopNoticeEffect(shown = noticeCode, code = code, message = message)) {
-            RemoteDesktopNoticeEffect.SHOW ->
-                copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, message, hostName))
+    fun withNotice(code: String, effect: RemoteDesktopNoticeEffect, hostName: String): RemoteDesktopSessionUiState =
+        when (effect) {
+            RemoteDesktopNoticeEffect.SHOW, RemoteDesktopNoticeEffect.SHOW_BRIEFLY ->
+                copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, hostName))
             RemoteDesktopNoticeEffect.CLEAR -> copy(noticeCode = null, noticeMessage = null)
             RemoteDesktopNoticeEffect.KEEP -> this
         }
@@ -249,6 +263,7 @@ internal class RemoteDesktopSessionController(
     private var ackDrainJob: Job? = null
     private var inputFlushJob: Job? = null
     private var p2pReconnectJob: Job? = null
+    private var briefNoticeJob: Job? = null
     private var p2pReconnectAttempt: Int = 0
     private var nextPingId: Int = 1
 
@@ -291,25 +306,14 @@ internal class RemoteDesktopSessionController(
         val onHardwareFrameRendered: () -> Unit = {
             postToMain {
                 if (stopped) return@postToMain
-                _uiState.update { cur ->
-                    if (cur.hasRenderedVideo && cur.fallbackBitmap == null) {
-                        cur
-                    } else {
-                        cur.copy(hasRenderedVideo = true, fallbackBitmap = null)
-                    }
-                }
+                _uiState.update { it.withPicture() }
             }
         }
         val onJpegFrameDecoded: (Bitmap, Int, Int) -> Unit = { bitmap, w, h ->
             postToMain {
                 if (stopped) return@postToMain
                 _uiState.update {
-                    it.copy(
-                        videoWidth = w,
-                        videoHeight = h,
-                        fallbackBitmap = bitmap,
-                        hasRenderedVideo = true,
-                    )
+                    it.withPicture(bitmap).copy(videoWidth = w, videoHeight = h)
                 }
             }
         }
@@ -619,7 +623,21 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    private fun takeNotice(code: String, message: String) {
+        val effect = remoteDesktopNoticeEffect(shown = _uiState.value.noticeCode, code = code, message = message)
+        if (effect == RemoteDesktopNoticeEffect.KEEP) return
+        briefNoticeJob?.cancel()
+        _uiState.update { it.withNotice(code, effect, host.state.value.name) }
+        if (effect == RemoteDesktopNoticeEffect.SHOW_BRIEFLY) {
+            briefNoticeJob = scope.launch {
+                delay(UNKNOWN_REMOTE_DESKTOP_NOTICE_MS)
+                dismissNotice()
+            }
+        }
+    }
+
     fun dismissNotice() {
+        briefNoticeJob?.cancel()
         _uiState.update { it.copy(noticeCode = null, noticeMessage = null) }
     }
 
@@ -922,9 +940,7 @@ internal class RemoteDesktopSessionController(
             }
 
             is RemoteDesktopHostToViewerControl.Notice -> {
-                _uiState.update { cur ->
-                    cur.withNotice(message.code, message.message, host.state.value.name)
-                }
+                takeNotice(message.code, message.message)
             }
 
             is RemoteDesktopHostToViewerControl.SessionStats -> {
@@ -1123,9 +1139,7 @@ internal class RemoteDesktopSessionController(
 
                     is RemoteDesktopEvent.Notice -> {
                         if (ev.viewerId != currentId) return
-                        _uiState.update {
-                            it.withNotice(ev.code, ev.message, host.state.value.name)
-                        }
+                        takeNotice(ev.code, ev.message)
                     }
 
                     is RemoteDesktopEvent.Stats -> {
