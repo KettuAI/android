@@ -170,6 +170,7 @@ import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.StuckReason
 import sh.kettu.kit.model.TaskDeliveryEntry
 import sh.kettu.kit.model.TaskEnd
+import sh.kettu.kit.model.TaskKeptWorktree
 import sh.kettu.kit.model.TaskNeed
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskView
@@ -519,6 +520,20 @@ fun TaskScreen(
                                 host.client.answerStep(currentView.id, roundId, outcome, note.trim().ifEmpty { null })
                             }
                         },
+                        onRemoveWorktree = { kept ->
+                            app.worktreeQuestions.askAboutTask(
+                                host = host,
+                                task = currentView,
+                                kept = kept,
+                                updated = { updated ->
+                                    taskView = updated
+                                    if (!removed && !taskDeleted) {
+                                        app.taskScreenState.saveSnapshot(taskRef, updated, sessions)
+                                    }
+                                },
+                                done = { said -> said?.let { app.showToast(it) } },
+                            )
+                        },
                         modifier = Modifier.weight(1f),
                     )
                 } else {
@@ -571,6 +586,10 @@ fun TaskScreen(
                             runTaskAction(successToast = KettuStrings.t("Retrying step")) {
                                 host.client.retryStep(currentView.id, stepId, note.trim().ifEmpty { null })
                             }
+                        },
+                        onShowKept = {
+                            savedViewModeRaw = TaskViewMode.Timeline.rawValue
+                            app.taskScreenState.setViewMode(taskRef, TaskViewMode.Timeline)
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -1544,6 +1563,7 @@ private fun TaskTimelineContent(
     onRetryStep: (stepId: String, note: String) -> Unit,
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
+    onRemoveWorktree: (TaskKeptWorktree) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -1718,6 +1738,14 @@ private fun TaskTimelineContent(
                             color = colors.ink3,
                         )
                     }
+                }
+            }
+
+            // Worktrees of parallel branches the ended task left on disk
+            val kept = view.keptWorktrees.orEmpty()
+            if (kept.isNotEmpty()) {
+                item(key = TaskTimelineKeys.KEPT_WORKTREES) {
+                    TaskKeptWorktrees(kept = kept, connected = host.isOnline, onRemove = onRemoveWorktree)
                 }
             }
 
@@ -2862,6 +2890,7 @@ private fun TaskFlowchartContent(
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
     onRetryStep: (stepId: String, note: String) -> Unit,
+    onShowKept: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -3224,6 +3253,12 @@ private fun TaskFlowchartContent(
                             onDockNeedKeyChange(taskNeedKey(firstNeed))
                             onSetDockExpanded(true)
                         },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                } else if (!view.keptWorktrees.isNullOrEmpty()) {
+                    TaskKeptPill(
+                        count = view.keptWorktrees!!.size,
+                        onOpen = onShowKept,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }

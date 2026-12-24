@@ -14,6 +14,7 @@ import sh.kettu.kit.model.RoundView
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.StuckReason
 import sh.kettu.kit.model.TaskDeliveryEntry
+import sh.kettu.kit.model.TaskKeptWorktree
 import sh.kettu.kit.model.TaskEnd
 import sh.kettu.kit.model.TaskNeed
 import sh.kettu.kit.model.TaskNote
@@ -465,6 +466,12 @@ class TaskScreenStateTest {
         val targetWithDeliv = resolveInitialTimelineScrollTarget(withDeliverables) as TimelineInitialScrollTarget.Item
         val keysWithDeliv = TaskTimelineKeys.allKeysFor(withDeliverables)
         assertEquals("step:design", keysWithDeliv[targetWithDeliv.index])
+
+        val withKept = withDeliverables.copy(
+            keptWorktrees = listOf(TaskKeptWorktree(lane = "l2", path = "/w/2", branch = "kettu/x-2")),
+        )
+        val targetWithKept = resolveInitialTimelineScrollTarget(withKept) as TimelineInitialScrollTarget.Item
+        assertEquals("step:design", TaskTimelineKeys.allKeysFor(withKept)[targetWithKept.index])
 
         val briefRunning = buildTaskView(
             status = TaskStatus.RUNNING,
