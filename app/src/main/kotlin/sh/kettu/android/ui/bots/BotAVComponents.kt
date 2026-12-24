@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -251,6 +253,7 @@ fun BotAVProfileHeader(
  * 3-segment Bot A·V switcher (`Tasks | Memory | Files`) with fox-soft attention count badges
  * shown ONLY when Tasks are waiting for you or Memory proposals need approval.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BotAVSegmentedBar(
     selected: BotPanelSection,
@@ -265,7 +268,8 @@ fun BotAVSegmentedBar(
     val containerShape = RoundedCornerShape(12.dp)
     val itemShape = RoundedCornerShape(9.5.dp)
 
-    Row(
+    // Goes on to a second row where large text leaves a name no room.
+    FlowRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(containerShape)
@@ -273,6 +277,7 @@ fun BotAVSegmentedBar(
             .border(0.5.dp, colors.lineSubtle, containerShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         BotPanelSection.entries.forEach { section ->
             val isSelected = selected == section
