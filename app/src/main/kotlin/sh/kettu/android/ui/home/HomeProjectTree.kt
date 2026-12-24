@@ -70,6 +70,8 @@ import sh.kettu.android.ui.common.DustKey
 import sh.kettu.android.ui.common.DustPart
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.LazyListKeyUtils
+import sh.kettu.android.ui.common.PinMenuDropdownEntry
+import sh.kettu.android.ui.common.PinPlacesDropdownMenu
 import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SwipeRevealRow
@@ -81,10 +83,14 @@ import sh.kettu.android.ui.swarm.SwarmSidebarMemberRows
 import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.model.HOME_TREE_ROWS_SHOWN
 import sh.kettu.kit.model.LastTurn
+import sh.kettu.kit.model.PinMenuSpec
+import sh.kettu.kit.model.PinPlace
+import sh.kettu.kit.model.PinTargetKind
 import sh.kettu.kit.model.ProjectSessionOrder
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.buildPinMenuSpec
 import sh.kettu.kit.model.deriveSwarmSidebarMembers
 import sh.kettu.kit.model.limitHomeTreeRows
 
@@ -108,6 +114,11 @@ internal fun LazyListScope.homeTreeProjectItems(
     treeExpandedMap: Map<String, Boolean>,
     foldKeyOf: (HomeProject) -> String,
     showHostPill: Boolean,
+    showHostSecondLine: Boolean = false,
+    showPinMark: Boolean = true,
+    preserveInputOrder: Boolean = false,
+    showComputerPlace: Boolean,
+    animationsEnabled: Boolean = true,
     nowMs: Long,
     dragScopePrefix: String,
     allowDragReorder: Boolean,
@@ -120,7 +131,7 @@ internal fun LazyListScope.homeTreeProjectItems(
     onOpenProject: (HomeProject) -> Unit,
     onNewSession: (HomeProject) -> Unit,
     onMarkAllRead: (HomeProject) -> Unit,
-    onPinProjectToggle: (HomeProject) -> Unit,
+    onPinProject: (HomeProject, PinPlace?) -> Unit,
     onChangeProjectSessionSort: (HomeProject, SessionSort) -> Unit,
     onEditProject: (HomeProject) -> Unit,
     onWorktreeSettings: (HomeProject) -> Unit,
@@ -133,27 +144,38 @@ internal fun LazyListScope.homeTreeProjectItems(
     onNavigate: (AppRoute) -> Unit,
     onOpenSession: (HomeProject, String) -> Unit,
     onOpenTask: (HomeProject, String) -> Unit,
-    onPinSession: (HomeProject, SessionSummary) -> Unit,
+    onPinSession: (HomeProject, SessionSummary, PinPlace?) -> Unit,
+    onOpenPinSessionSheet: (HomeProject, SessionSummary) -> Unit,
     onMarkSessionReadToggle: (HomeProject, SessionSummary) -> Unit,
     onRenameSession: (HomeProject, SessionSummary) -> Unit,
     onArchiveSessionAll: (HomeProject, SessionSummary) -> Unit,
     onArchiveSessionOnly: (HomeProject, SessionSummary) -> Unit,
     onDeleteSession: (HomeProject, SessionSummary) -> Unit,
-    onPinTask: (HomeProject, TaskSummary) -> Unit,
+    onPinTask: (HomeProject, TaskSummary, PinPlace?) -> Unit,
+    onOpenPinTaskSheet: (HomeProject, TaskSummary) -> Unit,
     onArchiveTask: (HomeProject, TaskSummary) -> Unit,
     onDeleteTask: (HomeProject, TaskSummary) -> Unit,
 ) {
-    val noProjects = items.filter { it.project == null }
-    val pinnedBase = items.filter { it.project != null && it.isPinned }
-    val unpinnedBase = items.filter { it.project != null && !it.isPinned }
-
     val pinnedGroupKey = "${dragScopePrefix}:pin"
     val unpinnedGroupKey = "${dragScopePrefix}:unpin"
-    val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, pinnedBase) { "tree_hdr_${it.id}" }
-    val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, unpinnedBase) { "tree_hdr_${it.id}" }
-    val pinnedKeys = orderedPinned.map { "tree_hdr_${it.id}" }
-    val unpinnedKeys = orderedUnpinned.map { "tree_hdr_${it.id}" }
-    val combined = LazyListKeyUtils.deduplicateByKey(noProjects + orderedPinned + orderedUnpinned) { it.id }
+    val pinnedKeys: List<String>
+    val unpinnedKeys: List<String>
+    val combined: List<HomeProject>
+
+    if (preserveInputOrder) {
+        pinnedKeys = emptyList()
+        unpinnedKeys = emptyList()
+        combined = LazyListKeyUtils.deduplicateByKey(items) { it.id }
+    } else {
+        val noProjects = items.filter { it.project == null }
+        val pinnedBase = items.filter { it.project != null && it.isPinned }
+        val unpinnedBase = items.filter { it.project != null && !it.isPinned }
+        val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, pinnedBase) { "tree_hdr_${it.id}" }
+        val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, unpinnedBase) { "tree_hdr_${it.id}" }
+        pinnedKeys = orderedPinned.map { "tree_hdr_${it.id}" }
+        unpinnedKeys = orderedUnpinned.map { "tree_hdr_${it.id}" }
+        combined = LazyListKeyUtils.deduplicateByKey(noProjects + orderedPinned + orderedUnpinned) { it.id }
+    }
 
     for (item in combined) {
         val projectFoldKey = foldKeyOf(item)
@@ -168,6 +190,7 @@ internal fun LazyListScope.homeTreeProjectItems(
         val bucketKey = if (item.isPinned) pinnedGroupKey else unpinnedGroupKey
         val bucketKeys = if (item.isPinned) pinnedKeys else unpinnedKeys
         val canDragRow = allowDragReorder &&
+            !preserveInputOrder &&
             item.project != null &&
             bucketKeys.size > 1 &&
             (allowOfflineDrag || (online && item.project.canMove))
@@ -176,6 +199,7 @@ internal fun LazyListScope.homeTreeProjectItems(
             key = headerKey,
             contentType = "home_tree_project_header",
         ) {
+            val isDragging = reorderState.draggingItemKey == headerKey
             HomeTreeProjectRow(
                 item = item,
                 itemKey = headerKey,
@@ -195,6 +219,9 @@ internal fun LazyListScope.homeTreeProjectItems(
                 hasSessions = hasSessions,
                 expanded = isShowingChildren,
                 showHostPill = showHostPill,
+                showHostSecondLine = showHostSecondLine,
+                showPinMark = showPinMark,
+                showComputerPlace = showComputerPlace,
                 online = online,
                 offline = offline,
                 openedSwipeKey = openedSwipeKey,
@@ -203,7 +230,7 @@ internal fun LazyListScope.homeTreeProjectItems(
                 onOpenProject = { onOpenProject(item) },
                 onNewSession = { onNewSession(item) },
                 onMarkAllRead = { onMarkAllRead(item) },
-                onPinProjectToggle = { onPinProjectToggle(item) },
+                onPinProject = { place -> onPinProject(item, place) },
                 onChangeProjectSessionSort = { sort -> onChangeProjectSessionSort(item, sort) },
                 onEditProject = { onEditProject(item) },
                 onWorktreeSettings = { onWorktreeSettings(item) },
@@ -214,7 +241,8 @@ internal fun LazyListScope.homeTreeProjectItems(
                 onArchiveProject = { onArchiveProject(item) },
                 onRemoveProject = { onRemoveProject(item) },
                 modifier = Modifier
-                    .zIndex(if (reorderState.draggingItemKey == headerKey) 10f else 0f)
+                    .zIndex(if (isDragging) 10f else 0f)
+                    .then(if (animationsEnabled && !isDragging) Modifier.animateItem() else Modifier)
                     .then(if (isShowingChildren) Modifier else Modifier.padding(bottom = 2.dp)),
             )
         }
@@ -223,7 +251,7 @@ internal fun LazyListScope.homeTreeProjectItems(
             val visibleNodes = LazyListKeyUtils.deduplicateByKey(item.visibleTreeNodes) { it.stableListKey }
             items(
                 items = visibleNodes,
-                key = { node -> "tree_node_${item.id}_${node.stableListKey}" },
+                key = { node -> homePinnedNodeItemKey(node) },
                 contentType = { node -> if (node.isTask) "home_tree_task_row" else "home_tree_session_row" },
             ) { node ->
                 HomeTreeSessionRow(
@@ -231,22 +259,25 @@ internal fun LazyListScope.homeTreeProjectItems(
                     node = node,
                     online = online,
                     offline = offline,
+                    showComputerPlace = showComputerPlace,
                     nowMs = nowMs,
                     openedSwipeKey = openedSwipeKey,
                     onOpenedSwipeKeyChange = onOpenedSwipeKeyChange,
                     onNavigate = onNavigate,
                     onOpenSession = { sid -> onOpenSession(item, sid) },
                     onOpenTask = { tid -> onOpenTask(item, tid) },
-                    onPinSession = { s -> onPinSession(item, s) },
+                    onPinSession = { s, place -> onPinSession(item, s, place) },
+                    onOpenPinSessionSheet = { s -> onOpenPinSessionSheet(item, s) },
                     onMarkSessionReadToggle = { s -> onMarkSessionReadToggle(item, s) },
                     onRenameSession = { s -> onRenameSession(item, s) },
                     onArchiveSessionAll = { s -> onArchiveSessionAll(item, s) },
                     onArchiveSessionOnly = { s -> onArchiveSessionOnly(item, s) },
                     onDeleteSession = { s -> onDeleteSession(item, s) },
-                    onPinTask = { t -> onPinTask(item, t) },
+                    onPinTask = { t, place -> onPinTask(item, t, place) },
+                    onOpenPinTaskSheet = { t -> onOpenPinTaskSheet(item, t) },
                     onArchiveTask = { t -> onArchiveTask(item, t) },
                     onDeleteTask = { t -> onDeleteTask(item, t) },
-                    modifier = Modifier.animateItem(),
+                    modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
                 )
             }
 
@@ -260,8 +291,7 @@ internal fun LazyListScope.homeTreeProjectItems(
                     offline = offline,
                     onNewSession = { onNewSession(item) },
                     onOpenProject = { onOpenProject(item) },
-                    modifier = Modifier
-                        .animateItem()
+                    modifier = (if (animationsEnabled) Modifier.animateItem() else Modifier)
                         .padding(bottom = 2.dp),
                 )
             }
@@ -288,6 +318,9 @@ internal fun HomeTreeProjectRow(
     hasSessions: Boolean,
     expanded: Boolean,
     showHostPill: Boolean,
+    showHostSecondLine: Boolean = false,
+    showPinMark: Boolean = true,
+    showComputerPlace: Boolean,
     online: Boolean,
     offline: Boolean,
     openedSwipeKey: String?,
@@ -296,7 +329,7 @@ internal fun HomeTreeProjectRow(
     onOpenProject: () -> Unit,
     onNewSession: () -> Unit,
     onMarkAllRead: () -> Unit,
-    onPinProjectToggle: () -> Unit,
+    onPinProject: (PinPlace?) -> Unit,
     onChangeProjectSessionSort: (SessionSort) -> Unit,
     onEditProject: () -> Unit,
     onWorktreeSettings: () -> Unit,
@@ -417,40 +450,48 @@ internal fun HomeTreeProjectRow(
                     }
                 }
 
-                Row(
+                Column(
                     modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = item.displayName,
-                        style = KettuType.rowTitle.copy(
-                            fontSize = 16.sp,
-                            fontWeight = if (!expanded && hasSessions && item.hasUnread) {
-                                FontWeight.SemiBold
-                            } else {
-                                FontWeight.Medium
-                            },
-                        ),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (item.isPinned) {
-                        KettuIconView(icon = KettuIcon.Pin, size = 11.dp, tint = colors.faint)
-                    }
-                    if (hasSessions) {
-                        KettuIconView(
-                            icon = KettuIcon.ChevronDown,
-                            size = 13.dp,
-                            tint = colors.faint,
-                            modifier = Modifier.graphicsLayer { rotationZ = chevronRotation },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = item.displayName,
+                            style = KettuType.rowTitle.copy(
+                                fontSize = 16.sp,
+                                fontWeight = if (!expanded && hasSessions && item.hasUnread) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Medium
+                                },
+                            ),
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (showPinMark && item.isPinned) {
+                            KettuIconView(icon = KettuIcon.Pin, size = 11.dp, tint = colors.faint)
+                        }
+                        if (hasSessions) {
+                            KettuIconView(
+                                icon = KettuIcon.ChevronDown,
+                                size = 13.dp,
+                                tint = colors.faint,
+                                modifier = Modifier.graphicsLayer { rotationZ = chevronRotation },
+                            )
+                        }
+                    }
+                    if (showHostSecondLine) {
+                        FaintHostSecondLineTag(hostState = item.hostState, compact = true)
                     }
                 }
 
-                val hasTrailing = !hasSessions || !expanded || showHostPill
+                val hasTrailing = !hasSessions || !expanded || (showHostPill && !showHostSecondLine)
                 if (hasTrailing) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -471,7 +512,7 @@ internal fun HomeTreeProjectRow(
                             )
                         }
 
-                        if (showHostPill) {
+                        if (showHostPill && !showHostSecondLine) {
                             HomeTreeHostPill(hostState = item.hostState)
                         }
                     }
@@ -484,11 +525,12 @@ internal fun HomeTreeProjectRow(
                     expanded = contextMenuOpen,
                     showOpenProject = true,
                     online = online,
+                    showComputerPlace = showComputerPlace,
                     onDismiss = { contextMenuOpen = false },
                     onOpenProject = onOpenProject,
                     onNewSession = onNewSession,
                     onMarkAllRead = onMarkAllRead,
-                    onPinToggle = onPinProjectToggle,
+                    onPinPlace = onPinProject,
                     onChangeSessionSort = onChangeProjectSessionSort,
                     onEditProject = onEditProject,
                     onWorktreeSettings = onWorktreeSettings,
@@ -630,19 +672,22 @@ internal fun HomeTreeSessionRow(
     node: HomeNode,
     online: Boolean,
     offline: Boolean,
+    showComputerPlace: Boolean,
     nowMs: Long,
     openedSwipeKey: String?,
     onOpenedSwipeKeyChange: (String?) -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenTask: (String) -> Unit,
-    onPinSession: (SessionSummary) -> Unit,
+    onPinSession: (SessionSummary, PinPlace?) -> Unit,
+    onOpenPinSessionSheet: (SessionSummary) -> Unit,
     onMarkSessionReadToggle: (SessionSummary) -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
     onArchiveSessionAll: (SessionSummary) -> Unit,
     onArchiveSessionOnly: (SessionSummary) -> Unit,
     onDeleteSession: (SessionSummary) -> Unit,
-    onPinTask: (TaskSummary) -> Unit,
+    onPinTask: (TaskSummary, PinPlace?) -> Unit,
+    onOpenPinTaskSheet: (TaskSummary) -> Unit,
     onArchiveTask: (TaskSummary) -> Unit,
     onDeleteTask: (TaskSummary) -> Unit,
     modifier: Modifier = Modifier,
@@ -653,6 +698,7 @@ internal fun HomeTreeSessionRow(
     val task = node.task
     var menuOpen by remember(node.id) { mutableStateOf(false) }
     var menuEverOpened by remember(node.id) { mutableStateOf(false) }
+    var pinSubmenuOpen by remember(node.id) { mutableStateOf(false) }
     val isWorktree = session?.worktree?.isLive == true
     val isMuted = session != null && session.id in node.host.cachedNotificationChoices.muted
 
@@ -662,47 +708,82 @@ internal fun HomeTreeSessionRow(
         else -> node.id
     }
 
-    val latestOnPinSession by rememberUpdatedState(onPinSession)
+    val pinSpec = remember(
+        session?.pinnedAt,
+        session?.pinScope,
+        session?.scratch,
+        session?.parentId,
+        session?.isBotWork,
+        session?.isBotMain,
+        task?.pinnedAt,
+        task?.pinScope,
+        showComputerPlace,
+        node.hostState.supportsSidebarPins,
+    ) {
+        when {
+            session != null && session.parentId == null && !session.isBotWork && !session.isBotMain -> buildPinMenuSpec(
+                kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+                isPinned = session.isPinned,
+                rawScope = session.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = node.hostState.supportsSidebarPins,
+            )
+            task != null -> buildPinMenuSpec(
+                kind = PinTargetKind.TASK,
+                isPinned = task.isPinned,
+                rawScope = task.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = node.hostState.supportsSidebarPins,
+            )
+            else -> null
+        }
+    }
+
+    val latestOnOpenPinSessionSheet by rememberUpdatedState(onOpenPinSessionSheet)
     val latestOnMarkSessionReadToggle by rememberUpdatedState(onMarkSessionReadToggle)
     val latestOnArchiveSessionAll by rememberUpdatedState(onArchiveSessionAll)
     val latestOnDeleteSession by rememberUpdatedState(onDeleteSession)
-    val latestOnPinTask by rememberUpdatedState(onPinTask)
+    val latestOnOpenPinTaskSheet by rememberUpdatedState(onOpenPinTaskSheet)
     val latestOnArchiveTask by rememberUpdatedState(onArchiveTask)
     val latestOnDeleteTask by rememberUpdatedState(onDeleteTask)
 
-    val pinLabel = when {
-        session != null -> if (session.isPinned) KettuStrings.t("Unpin") else KettuStrings.t("Pin")
-        task != null -> if (task.pinnedAt != null) KettuStrings.t("Unpin") else KettuStrings.t("Pin")
-        else -> ""
-    }
+    val pinLabel = KettuStrings.t("Pin")
     val readLabel = if (session != null) {
         if (session.isUnread) KettuStrings.t("Read (mark read)") else KettuStrings.t("Unread")
     } else {
         ""
     }
-    val leadingActions = remember(session, task, pinLabel, readLabel, colors.usageOrange, colors.control) {
-        if (session != null) {
-            listOf(
-                SwipeRowAction(
-                    icon = if (session.isPinned) KettuIcon.Unpin else KettuIcon.Pin,
-                    label = pinLabel,
-                    backgroundColor = colors.usageOrange,
-                    onClick = { latestOnPinSession(session) },
-                ),
-                SwipeRowAction(
-                    icon = KettuIcon.CheckDouble,
-                    label = readLabel,
-                    backgroundColor = colors.control,
-                    onClick = { latestOnMarkSessionReadToggle(session) },
-                ),
-            )
+    val leadingActions = remember(session, task, pinSpec, online, pinLabel, readLabel, colors.usageOrange, colors.control) {
+        if (!online) {
+            emptyList()
+        } else if (session != null) {
+            buildList {
+                if (pinSpec != null) {
+                    add(
+                        SwipeRowAction(
+                            icon = KettuIcon.Pin,
+                            label = pinLabel,
+                            backgroundColor = colors.usageOrange,
+                            onClick = { latestOnOpenPinSessionSheet(session) },
+                        ),
+                    )
+                }
+                add(
+                    SwipeRowAction(
+                        icon = KettuIcon.CheckDouble,
+                        label = readLabel,
+                        backgroundColor = colors.control,
+                        onClick = { latestOnMarkSessionReadToggle(session) },
+                    ),
+                )
+            }
         } else if (task != null) {
             listOf(
                 SwipeRowAction(
-                    icon = if (task.pinnedAt != null) KettuIcon.Unpin else KettuIcon.Pin,
+                    icon = KettuIcon.Pin,
                     label = pinLabel,
                     backgroundColor = colors.usageOrange,
-                    onClick = { latestOnPinTask(task) },
+                    onClick = { latestOnOpenPinTaskSheet(task) },
                 ),
             )
         } else {
@@ -884,9 +965,11 @@ internal fun HomeTreeSessionRow(
                             session = session,
                             hasKids = node.children.isNotEmpty(),
                             online = online,
+                            showComputerPlace = showComputerPlace,
                             onDismiss = { menuOpen = false },
                             onNavigate = onNavigate,
-                            onPinToggle = { onPinSession(session) },
+                            onOpenPinPlaces = { pinSubmenuOpen = true },
+                            onPinDirect = { place -> onPinSession(session, place) },
                             onMarkReadToggle = { onMarkSessionReadToggle(session) },
                             onRename = { onRenameSession(session) },
                             onArchiveAll = { onArchiveSessionAll(session) },
@@ -894,26 +977,16 @@ internal fun HomeTreeSessionRow(
                             onDelete = { onDeleteSession(session) },
                         )
                     } else if (task != null) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (task.pinnedAt != null) KettuStrings.t("Unpin") else KettuStrings.t("Pin"),
-                                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                                    color = colors.ink,
-                                )
-                            },
-                            leadingIcon = {
-                                KettuIconView(
-                                    icon = if (task.pinnedAt != null) KettuIcon.Unpin else KettuIcon.Pin,
-                                    size = 16.dp,
-                                    tint = colors.ink,
-                                )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                onPinTask(task)
-                            },
-                        )
+                        if (pinSpec != null) {
+                            PinMenuDropdownEntry(
+                                spec = pinSpec,
+                                enabled = online,
+                                onDismissParent = { menuOpen = false },
+                                onOpenPlaces = { pinSubmenuOpen = true },
+                                onPickPlace = { place -> onPinTask(task, place) },
+                                onUnpin = { onPinTask(task, null) },
+                            )
+                        }
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -923,6 +996,7 @@ internal fun HomeTreeSessionRow(
                                 )
                             },
                             leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
+                            enabled = online,
                             onClick = {
                                 menuOpen = false
                                 onArchiveTask(task)
@@ -938,6 +1012,7 @@ internal fun HomeTreeSessionRow(
                                 )
                             },
                             leadingIcon = { KettuIconView(icon = KettuIcon.Trash, size = 16.dp, tint = colors.danger) },
+                            enabled = online,
                             onClick = {
                                 menuOpen = false
                                 onDeleteTask(task)
@@ -945,6 +1020,23 @@ internal fun HomeTreeSessionRow(
                         )
                     }
                 }
+            }
+
+            if (pinSubmenuOpen && pinSpec is PinMenuSpec.Places) {
+                PinPlacesDropdownMenu(
+                    expanded = pinSubmenuOpen,
+                    spec = pinSpec,
+                    hostName = node.hostState.name,
+                    onDismiss = { pinSubmenuOpen = false },
+                    onPickPlace = { place ->
+                        if (session != null) onPinSession(session, place)
+                        else if (task != null) onPinTask(task, place)
+                    },
+                    onUnpin = {
+                        if (session != null) onPinSession(session, null)
+                        else if (task != null) onPinTask(task, null)
+                    },
+                )
             }
         }
     }
@@ -968,7 +1060,7 @@ internal fun HomeTreeSessionRow(
 
 /** 展开树子会话行尾主状态：Waiting > Running（可选 Plan 迷你环 + 九点阵）> Limit/Failed 红标 > Unread 蓝点 + 时间 > 相对时间。 */
 @Composable
-private fun HomeTreeSessionTrailingStatus(
+internal fun HomeTreeSessionTrailingStatus(
     node: HomeNode,
     online: Boolean,
     nowMs: Long,

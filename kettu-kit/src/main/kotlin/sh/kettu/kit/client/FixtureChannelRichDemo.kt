@@ -1,12 +1,16 @@
 package sh.kettu.kit.client
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.core.str
 import java.util.concurrent.ConcurrentHashMap
@@ -140,6 +144,40 @@ internal fun registerRichDemoFixtures(
     channel.handle("bots.get") { params ->
         val bid = params.str("botId")
         if (bid == "bot-ci-oncall") botCi else botRelease
+    }
+    val demoBotPins = ConcurrentHashMap<String, Pair<Double, String?>>().apply {
+        put("bot-release-pilot", (nowMs - 3_600_000.0) to "sidebar")
+    }
+    fun currentBotGroupsJson(): JsonObject = buildJsonObject {
+        put("groups", JsonArray(emptyList()))
+        put(
+            "pins",
+            buildJsonObject {
+                for ((bid, pin) in demoBotPins) {
+                    put(
+                        bid,
+                        buildJsonObject {
+                            put("pinnedAt", pin.first)
+                            pin.second?.let { put("pinScope", it) }
+                        },
+                    )
+                }
+            },
+        )
+    }
+    channel.handle("bots.groups") { currentBotGroupsJson() }
+    channel.handle("bots.pin") { params ->
+        val bid = params.str("botId") ?: ""
+        val pinned = params["pinned"]?.jsonPrimitive?.booleanOrNull == true
+        val scope = params.str("scope")?.takeIf { it == "sidebar" }
+        if (pinned) {
+            demoBotPins[bid] = System.currentTimeMillis().toDouble() to scope
+        } else {
+            demoBotPins.remove(bid)
+        }
+        val state = currentBotGroupsJson()
+        channel.tryEmitEvent("bot.groupsChanged", state)
+        state
     }
     channel.respondOk("bots.show")
     channel.respondJson("bots.channelsList", "[]")
@@ -1129,37 +1167,111 @@ internal fun createDemoLinuxChannel(nowMs: Double): FixtureChannel {
         """.trimIndent(),
     )
     channel.respondJson("agents.options", "[]")
-    channel.respondJson(
-        "projects.list",
-        """
-        [
-          { "path": "$projectPath", "name": "kettu-relay", "missing": false, "lastOpenedAt": ${nowMs - 600_000.0} }
-        ]
-        """.trimIndent(),
-    )
-    channel.respondJson(
-        "sessions.list",
-        """
-        [
-          {
-            "id": "$sessionId",
-            "agentId": "codex",
-            "projectPath": "$projectPath",
-            "scratch": false,
-            "title": "Benchmark QUIC relay throughput",
-            "status": "ready",
-            "attention": "none",
-            "permissionCount": 0,
-            "createdAt": ${nowMs - 7_200_000.0},
-            "updatedAt": ${nowMs - 900_000.0},
-            "origin": "user",
-            "branch": "perf/quic-zero-copy",
-            "model": "gpt-5.3-codex",
-            "lastTurn": { "reason": "end_turn", "endedAt": ${nowMs - 900_000.0} }
-          }
-        ]
-        """.trimIndent(),
-    )
+    val projectPinLock = Any()
+    var linuxProjectPinnedAt: Double? = null
+    val linuxSessionPins = LinkedHashMap<String, Pair<Double?, String?>>().apply {
+        put(sessionId, (nowMs - 1_500_000.0) to null)
+    }
+    fun linuxProjectsJson(): JsonArray = synchronized(projectPinLock) {
+        JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("path", projectPath)
+                    put("name", "kettu-relay")
+                    put("missing", false)
+                    put("lastOpenedAt", nowMs - 600_000.0)
+                    linuxProjectPinnedAt?.let { put("pinnedAt", it) }
+                },
+            ),
+        )
+    }
+    fun linuxSessionsJson(): JsonArray = synchronized(projectPinLock) {
+        fun buildSession(
+            id: String,
+            title: String,
+            branch: String,
+            createdAt: Double,
+            updatedAt: Double,
+        ): JsonObject = buildJsonObject {
+            put("id", id)
+            put("agentId", "codex")
+            put("projectPath", projectPath)
+            put("scratch", false)
+            put("title", title)
+            put("status", "ready")
+            put("attention", "none")
+            put("permissionCount", 0)
+            put("createdAt", createdAt)
+            put("updatedAt", updatedAt)
+            put("origin", "user")
+            put("branch", branch)
+            put("model", "gpt-5.3-codex")
+            put("lastTurn", buildJsonObject {
+                put("reason", "end_turn")
+                put("endedAt", updatedAt)
+            })
+            linuxSessionPins[id]?.let { (pinnedAt, scope) ->
+                if (pinnedAt != null) {
+                    put("pinnedAt", pinnedAt)
+                    scope?.let { put("pinScope", it) }
+                }
+            }
+        }
+        JsonArray(
+            listOf(
+                buildSession(
+                    id = sessionId,
+                    title = "Benchmark QUIC relay throughput",
+                    branch = "perf/quic-zero-copy",
+                    createdAt = nowMs - 7_200_000.0,
+                    updatedAt = nowMs - 900_000.0,
+                ),
+                buildSession(
+                    id = "sess-linux-2",
+                    title = "Audit TLS cipher suites",
+                    branch = "security/tls-13",
+                    createdAt = nowMs - 14_400_000.0,
+                    updatedAt = nowMs - 2_400_000.0,
+                ),
+            ),
+        )
+    }
+    channel.handle("projects.list") { linuxProjectsJson() }
+    // Older host fixture: omits `sidebarPins` so clients disable Pin globally with "Update Ubuntu Workstation first".
+    channel.respondJson("projects.noProject", "{}")
+    channel.handle("projects.pin") { params ->
+        if (params.containsKey("scope")) {
+            throw HostRpcException("invalid_params", "Older host does not accept project pin scope")
+        }
+        val pinned = params["pinned"]?.jsonPrimitive?.booleanOrNull == true
+        synchronized(projectPinLock) {
+            linuxProjectPinnedAt = if (pinned) System.currentTimeMillis().toDouble() else null
+        }
+        channel.tryEmitEvent("projects.changed", buildJsonObject { put("projects", linuxProjectsJson()) })
+        JsonNull
+    }
+    channel.handle("sessions.list") { linuxSessionsJson() }
+    channel.handle("sessions.pin") { params ->
+        val sid = params.str("sessionId") ?: ""
+        val pinned = params["pinned"]?.jsonPrimitive?.booleanOrNull == true
+        val scope = params.str("scope")
+        if (scope == "sidebar") {
+            throw HostRpcException("invalid_params", "Older host does not support sidebar pin scope")
+        }
+        var updated: JsonObject? = null
+        synchronized(projectPinLock) {
+            linuxSessionPins[sid] = if (pinned) {
+                System.currentTimeMillis().toDouble() to scope
+            } else {
+                null to null
+            }
+            updated = linuxSessionsJson().firstOrNull { (it as? JsonObject)?.str("id") == sid } as? JsonObject
+        }
+        updated?.let { summaryObj ->
+            channel.tryEmitEvent("session.summary", buildJsonObject { put("summary", summaryObj) })
+        }
+        JsonNull
+    }
     val snap = KettuJson.parseToJsonElement(
         """
         {

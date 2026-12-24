@@ -286,7 +286,12 @@ internal fun NewSessionProjectSheet(
     val recentProjects = remember(hostState.projects) {
         hostState.projects
             .filterNot { it.missing || it.archivedAt != null }
-            .sortedByDescending { it.lastOpenedAt }
+            .sortedWith(
+                compareByDescending<Project> { it.isPinnedGlobally }
+                    .thenByDescending { it.isPinned }
+                    .thenBy { it.pinnedAt ?: Double.MAX_VALUE }
+                    .thenByDescending { it.lastOpenedAt },
+            )
     }
     val trimmed = query.trim()
     val matching = remember(recentProjects, trimmed) {

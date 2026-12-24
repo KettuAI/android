@@ -135,6 +135,11 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AnswerPause
 import sh.kettu.android.ui.common.LocalThreadRefs
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
+import sh.kettu.kit.model.PinMenuSpec
+import sh.kettu.kit.model.PinPlace
+import sh.kettu.kit.model.PinPlaceOption
+import sh.kettu.kit.model.PinTargetKind
+import sh.kettu.kit.model.buildPinMenuSpec
 import sh.kettu.android.ui.bots.BotChangeTimelineCard
 import sh.kettu.android.ui.bots.BotDispatchCard
 import sh.kettu.android.ui.bots.BotHandoffRow
@@ -166,7 +171,11 @@ import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.collectSessionProjectRoots
 import sh.kettu.android.ui.common.collectSliceAsState
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.PinActionRunner
+import sh.kettu.android.ui.common.PinPlacesBottomSheet
+import sh.kettu.android.ui.common.PinSheetRequest
 import sh.kettu.android.ui.common.PlanProgressRing
+import sh.kettu.android.ui.common.showsComputerPinPlace
 import sh.kettu.android.ui.common.SessionIdCopyActions
 import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
@@ -846,7 +855,9 @@ fun SessionScreen(
     }
 
     // 各类菜单、弹窗与状态
+    val showComputerPlace by app.state.collectSliceAsState { it.showsComputerPinPlace() }
     var showTitleMenu by remember { mutableStateOf(false) }
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
     var showPanelsSheet by remember { mutableStateOf(false) }
     var showOutlineSheet by remember { mutableStateOf(false) }
     var showBranchesSheet by remember { mutableStateOf(false) }
@@ -2461,6 +2472,18 @@ fun SessionScreen(
 
     if (showTitleMenu) {
         val isUnread = summary?.isUnread == true
+        val isSubSession = (summary?.parentId ?: view?.parentId) != null
+        val canPinSession = !isSubSession &&
+            !isSubagent &&
+            summary?.isBotWork != true &&
+            summary?.isBotMain != true
+        val sessionPinSpec = buildPinMenuSpec(
+            kind = if (summary?.scratch == true) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+            isPinned = summary?.isPinned == true,
+            rawScope = summary?.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = hostState.supportsSidebarPins,
+        )
         SessionTitleMenuSheet(
             title = title,
             summary = summary,
@@ -2470,9 +2493,11 @@ fun SessionScreen(
             isRunning = sessionState.isRunning,
             lastTurnFailed = lastTurnFailed,
             archived = isArchived,
-            subSession = (summary?.parentId ?: view?.parentId) != null,
+            subSession = isSubSession,
             isSubagent = isSubagent,
             isUnread = isUnread,
+            canPin = canPinSession,
+            pinSpec = sessionPinSpec,
             hasOutline = outlineEntries.isNotEmpty(),
             hasBranches = branchesResult?.hasBranches == true,
             branchCount = branchesResult?.branchCount ?: 0,
@@ -2570,9 +2595,58 @@ fun SessionScreen(
                 showTitleMenu = false
                 showSessionInfo = true
             },
-            onTogglePin = {
+            onOpenPinPlaces = {
                 showTitleMenu = false
-                host.togglePinSession(sessionRef.sessionId, summary?.isPinned != true)
+                val placesSpec = when (sessionPinSpec) {
+                    is PinMenuSpec.Places -> sessionPinSpec
+                    is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                        options = listOf(
+                            PinPlaceOption(
+                                place = sessionPinSpec.targetPlace,
+                                selected = sessionPinSpec.isPinned,
+                                enabled = true,
+                            ),
+                        ),
+                        showUnpin = sessionPinSpec.isPinned,
+                        currentPlace = if (sessionPinSpec.isPinned) sessionPinSpec.targetPlace else null,
+                    )
+                }
+                pinSheetRequest = PinSheetRequest(
+                    title = title,
+                    hostName = hostState.name,
+                    spec = placesSpec,
+                    onPickPlace = { place ->
+                        PinActionRunner.pinSession(
+                            app = app,
+                            host = host,
+                            sessionId = sessionRef.sessionId,
+                            place = place,
+                            showComputerPlace = showComputerPlace,
+                            alwaysShowToast = true,
+                        )
+                    },
+                    onUnpin = {
+                        PinActionRunner.pinSession(
+                            app = app,
+                            host = host,
+                            sessionId = sessionRef.sessionId,
+                            place = null,
+                            showComputerPlace = showComputerPlace,
+                            alwaysShowToast = true,
+                        )
+                    },
+                )
+            },
+            onPinDirect = { place ->
+                showTitleMenu = false
+                PinActionRunner.pinSession(
+                    app = app,
+                    host = host,
+                    sessionId = sessionRef.sessionId,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
             },
             onToggleArchive = {
                 showTitleMenu = false
@@ -2598,6 +2672,13 @@ fun SessionScreen(
                 showDeleteConfirm = true
             },
             onDismiss = { showTitleMenu = false },
+        )
+    }
+
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
         )
     }
 
@@ -3291,6 +3372,8 @@ private fun SessionTitleMenuSheet(
     subSession: Boolean,
     isSubagent: Boolean,
     isUnread: Boolean,
+    canPin: Boolean,
+    pinSpec: PinMenuSpec,
     hasOutline: Boolean,
     hasBranches: Boolean,
     branchCount: Int,
@@ -3311,7 +3394,8 @@ private fun SessionTitleMenuSheet(
     onFind: () -> Unit,
     onOpenSideChat: () -> Unit,
     onSessionInfo: () -> Unit,
-    onTogglePin: () -> Unit,
+    onOpenPinPlaces: () -> Unit,
+    onPinDirect: (PinPlace?) -> Unit,
     onToggleArchive: () -> Unit,
     onDetachFromBot: (() -> Unit)? = null,
     onDelete: () -> Unit,
@@ -3377,13 +3461,26 @@ private fun SessionTitleMenuSheet(
                 MenuSheetRow(KettuIcon.Refresh, KettuStrings.t("Retry"), enabled = isOnline, onClick = onRetry)
             }
             MenuSheetRow(KettuIcon.Rename, KettuStrings.t("Rename session"), enabled = isOnline, onClick = onRename)
-            if (!subSession) {
-                MenuSheetRow(
-                    icon = if (summary?.isPinned == true) KettuIcon.Unpin else KettuIcon.Pin,
-                    label = if (summary?.isPinned == true) KettuStrings.t("Unpin session") else KettuStrings.t("Pin session"),
-                    enabled = isOnline,
-                    onClick = onTogglePin,
-                )
+            if (canPin) {
+                when (pinSpec) {
+                    is PinMenuSpec.PlainToggle -> {
+                        MenuSheetRow(
+                            icon = if (pinSpec.isPinned) KettuIcon.Unpin else KettuIcon.Pin,
+                            label = if (pinSpec.isPinned) KettuStrings.t("Unpin") else KettuStrings.t("Pin"),
+                            enabled = isOnline,
+                            onClick = { onPinDirect(if (pinSpec.isPinned) null else pinSpec.targetPlace) },
+                        )
+                    }
+                    is PinMenuSpec.Places -> {
+                        MenuSheetRow(
+                            icon = KettuIcon.Pin,
+                            label = KettuStrings.t("Pin"),
+                            enabled = isOnline,
+                            trailingIcon = KettuIcon.ChevronRight,
+                            onClick = onOpenPinPlaces,
+                        )
+                    }
+                }
             }
             MenuSheetRow(
                 icon = if (isUnread) KettuIcon.MailOpen else KettuIcon.Mail,
@@ -3523,6 +3620,7 @@ private fun MenuSheetRow(
     label: String,
     tint: Color = Palette.colors.ink,
     enabled: Boolean = true,
+    trailingIcon: KettuIcon? = null,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -3546,6 +3644,13 @@ private fun MenuSheetRow(
             color = if (enabled) tint else colors.disabled,
             modifier = Modifier.weight(1f),
         )
+        if (trailingIcon != null) {
+            KettuIconView(
+                icon = trailingIcon,
+                size = 14.dp,
+                tint = if (enabled) colors.faint else colors.disabled,
+            )
+        }
     }
 }
 

@@ -3230,5 +3230,13 @@
   "%@ 5-hour limit used up": "%@ 5 小时额度已用完",
   "%@ weekly limit used up": "%@ 周额度已用完",
   "%@ monthly limit used up": "%@ 月额度已用完",
-  "%@ limit used up": "%@ 额度已用完"
+  "%@ limit used up": "%@ 额度已用完",
+  "Pin in project": "项目内置顶",
+  "Pin on this computer": "电脑内置顶",
+  "Pin globally": "全局置顶",
+  "Pinned (section)": "置顶",
+  "Pinned in project": "已项目内置顶",
+  "Pinned on this computer": "已电脑内置顶",
+  "Pinned globally": "已全局置顶",
+  "Update %@ first": "要先更新 %@"
 }

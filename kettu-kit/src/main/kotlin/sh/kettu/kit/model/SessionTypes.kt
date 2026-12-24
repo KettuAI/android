@@ -451,6 +451,8 @@ data class Project(
     val lastOpenedAt: Double = 0.0,
     /** Project pin timestamp (ms); null when unpinned or on older hosts. */
     val pinnedAt: Double? = null,
+    /** Where this project is pinned (`"sidebar"` for global Pinned; absent/other means on its computer). */
+    val pinScope: PinScope? = null,
     /** Desktop manual order position; null until moved (when host orders by latest opened). */
     val order: Double? = null,
     /** True when the project uses a user-defined display name instead of the folder basename. */
@@ -477,6 +479,15 @@ data class Project(
 
     /** True when this project can be reordered on its host. */
     val canMove: Boolean get() = movable || order != null
+
+    /** True when pinned on its computer or globally. */
+    val isPinned: Boolean get() = pinnedAt != null
+
+    /** True when pinned globally in the top Pinned section (`pinScope == "sidebar"`). */
+    val isPinnedGlobally: Boolean get() = pinnedAt != null && pinScope == PinScope.SIDEBAR
+
+    /** True when pinned on its computer (absent or `"global"`). */
+    val isPinnedOnComputer: Boolean get() = pinnedAt != null && pinScope != PinScope.SIDEBAR
 }
 
 private object ProjectSerializer : KSerializer<Project> {
@@ -494,6 +505,7 @@ private object ProjectSerializer : KSerializer<Project> {
             put("missing", value.missing)
             put("lastOpenedAt", value.lastOpenedAt)
             value.pinnedAt?.let { put("pinnedAt", it) }
+            value.pinScope?.let { put("pinScope", it.rawValue) }
             value.archivedAt?.let { put("archivedAt", it) }
             if (value.order != null) {
                 put("order", value.order)
@@ -521,6 +533,7 @@ private object ProjectSerializer : KSerializer<Project> {
         val missing = obj.bool("missing") ?: false
         val lastOpenedAt = obj.double("lastOpenedAt") ?: 0.0
         val pinnedAt = obj.double("pinnedAt")
+        val pinScope = PinScope.fromWire(obj.str("pinScope"))
         val archivedAt = obj.double("archivedAt")
         val order = obj.double("order")
         val movable = obj.containsKey("order")
@@ -535,6 +548,7 @@ private object ProjectSerializer : KSerializer<Project> {
             missing = missing,
             lastOpenedAt = lastOpenedAt,
             pinnedAt = pinnedAt,
+            pinScope = pinScope,
             order = order,
             customName = customName,
             icon = icon,
@@ -555,12 +569,25 @@ private object ProjectSerializer : KSerializer<Project> {
 @Serializable(with = NoProjectSerializer::class)
 data class NoProject(
     val pinnedAt: Double? = null,
+    val pinScope: PinScope? = null,
+    val sidebarPins: Boolean = false,
     val sessionSort: SessionSort? = null,
     val sessionOrder: List<String>? = null,
     val pinnedSessionSort: SessionSort? = null,
     val pinnedSessionOrder: List<String>? = null,
     val pinnedProjectOrder: List<String>? = null,
-)
+    val pinnedBotOrder: List<String>? = null,
+    val pinnedProjectSort: String? = null,
+) {
+    /** True when No project is pinned on its computer or globally. */
+    val isPinned: Boolean get() = pinnedAt != null
+
+    /** True when No project is pinned globally (`pinScope == "sidebar"`). */
+    val isPinnedGlobally: Boolean get() = pinnedAt != null && pinScope == PinScope.SIDEBAR
+
+    /** True when No project is pinned on its computer (absent or `"global"`). */
+    val isPinnedOnComputer: Boolean get() = pinnedAt != null && pinScope != PinScope.SIDEBAR
+}
 
 private object NoProjectSerializer : KSerializer<NoProject> {
     override val descriptor: SerialDescriptor = buildClassSerialDescriptor("NoProject")
@@ -570,11 +597,15 @@ private object NoProjectSerializer : KSerializer<NoProject> {
             ?: throw SerializationException("NoProject only supports JSON encoding")
         val obj = buildJsonObject {
             value.pinnedAt?.let { put("pinnedAt", it) }
+            value.pinScope?.let { put("pinScope", it.rawValue) }
+            if (value.sidebarPins) put("sidebarPins", true)
             value.sessionSort?.let { put("sessionSort", it.rawValue) }
             value.sessionOrder?.let { put("sessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
             value.pinnedSessionSort?.let { put("pinnedSessionSort", it.rawValue) }
             value.pinnedSessionOrder?.let { put("pinnedSessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
             value.pinnedProjectOrder?.let { put("pinnedProjectOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+            value.pinnedBotOrder?.let { put("pinnedBotOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
+            value.pinnedProjectSort?.let { put("pinnedProjectSort", it) }
         }
         jsonEncoder.encodeJsonElement(obj)
     }
@@ -586,6 +617,8 @@ private object NoProjectSerializer : KSerializer<NoProject> {
             ?: throw SerializationException("NoProject must be a JSON object")
         return NoProject(
             pinnedAt = obj.double("pinnedAt"),
+            pinScope = PinScope.fromWire(obj.str("pinScope")),
+            sidebarPins = obj.bool("sidebarPins") == true,
             sessionSort = obj.str("sessionSort")?.let { SessionSort.fromRaw(it) },
             sessionOrder = obj["sessionOrder"]?.takeIf { it !is JsonNull }
                 ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
@@ -594,6 +627,9 @@ private object NoProjectSerializer : KSerializer<NoProject> {
                 ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
             pinnedProjectOrder = obj["pinnedProjectOrder"]?.takeIf { it !is JsonNull }
                 ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
+            pinnedBotOrder = obj["pinnedBotOrder"]?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<List<String>>(it) }.getOrNull() },
+            pinnedProjectSort = obj.str("pinnedProjectSort"),
         )
     }
 }
@@ -1083,6 +1119,8 @@ data class SessionSummary(
     val model: String? = null,
     val provider: SessionProviderView? = null,
     val pinnedAt: Double? = null,
+    @Serializable(with = PinScopeNullableSerializer::class)
+    val pinScope: PinScope? = null,
     val archivedAt: Double? = null,
     /** 预热会话信息（首条消息发送前不展示在普通列表中）。 */
     val prepared: PreparedInfo? = null,
@@ -1121,6 +1159,18 @@ data class SessionSummary(
 
     /** 是否已置顶。 */
     val isPinned: Boolean get() = pinnedAt != null
+
+    /** Effective pin place when pinned (absent or unknown reads as on its computer). */
+    val effectivePinScope: PinScope? get() = if (pinnedAt != null) (pinScope ?: PinScope.GLOBAL) else null
+
+    /** True when pinned globally in the top Pinned section. */
+    val isPinnedGlobally: Boolean get() = pinnedAt != null && pinScope == PinScope.SIDEBAR
+
+    /** True when pinned on its computer (absent or `"global"`). */
+    val isPinnedOnComputer: Boolean get() = pinnedAt != null && (pinScope == null || pinScope == PinScope.GLOBAL)
+
+    /** True when pinned at the top of its project (or No project). */
+    val isPinnedInProject: Boolean get() = pinnedAt != null && pinScope == PinScope.PROJECT
 
     /** 是否处于未读状态。 */
     val isUnread: Boolean get() = attention == SessionAttention.UNREAD
@@ -3831,6 +3881,8 @@ sealed class HostEventMessage {
     data class BotRequestUpdated(val request: BotRequest) : HostEventMessage()
     /** Plugin-provided Bot channel states or host-level configuration changed. */
     data class BotChannelsChanged(val channels: List<BotChannelView>) : HostEventMessage()
+    /** Host-side Bot groups or Bot pin state changed (`bot.groupsChanged`). */
+    data class BotGroupsChanged(val state: BotGroupsState) : HostEventMessage()
     /** Pending external-channel Bot memory write proposals updated for a Bot. */
     data class BotMemoryProposals(val botId: String, val proposals: List<BotMemoryProposal>) : HostEventMessage()
     /** Available cross-computer Bot targets changed (paired host came online, projects changed, etc.). */
@@ -3908,6 +3960,13 @@ sealed class HostEventMessage {
                         obj?.get("channels") ?: JsonArray(emptyList()),
                     ),
                 )
+                "bot.groupsChanged" -> {
+                    val stateObj = (obj?.get("state") as? JsonObject)
+                        ?: (obj?.get("botGroups") as? JsonObject)
+                        ?: obj
+                        ?: JsonObject(emptyMap())
+                    BotGroupsChanged(BotGroupsState.fromJson(stateObj))
+                }
                 "bot.memoryProposals" -> BotMemoryProposals(
                     botId = obj.str("botId") ?: "",
                     proposals = ModelJson.decodeFromJsonElement<List<BotMemoryProposal>>(
