@@ -1280,11 +1280,17 @@ fun BotChatScreen(
     val activeModelOption = remember(resolvedModelOptions) {
         resolvedModelOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     }
-    val promptCacheSnapshot = remember(sessionState?.sessionView, sessionState?.summary, activeAgent?.account) {
+    val promptCacheSnapshot = remember(
+        sessionState?.sessionView,
+        sessionState?.summary,
+        activeAgent?.account,
+        hostState.clockOffsetMs,
+    ) {
         resolvePromptCacheSnapshot(
             session = sessionState?.sessionView,
             summary = sessionState?.summary,
             account = activeAgent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {
