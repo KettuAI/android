@@ -2388,6 +2388,7 @@ fun BotChatScreen(
                             selectedDecisionOptionId = { entryId -> decisionSelections[entryId] },
                             onSelectDecisionOption = { entryId, optId -> decisionSelections[entryId] = optId },
                             onOpenDecisionCompare = { entry -> comparingDecision = entry },
+                            onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
                         )
                     }
                 } else {
@@ -3416,7 +3417,7 @@ private fun BotWorkApprovalDock(
                                 onAnswer = { decision, payload ->
                                     onAnswer(mode.mainSessionId, mode.request, decision, payload)
                                 },
-                                onOpenSession = null,
+                                onOpenSession = onOpenWorkSession.takeIf { botWorkPermission(mode.request.entry) != null },
                                 hostState = hostState,
                             )
                             if (!failure.isNullOrBlank()) {
