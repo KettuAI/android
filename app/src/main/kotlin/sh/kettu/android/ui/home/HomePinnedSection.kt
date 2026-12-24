@@ -433,7 +433,6 @@ internal fun HomePinnedNodeRow(
     node: HomeNode,
     isTreeStyle: Boolean,
     showHostName: Boolean,
-    showPinMark: Boolean = false,
     showComputerPlace: Boolean,
     nowMs: Long,
     openedSwipeKey: String?,
@@ -629,7 +628,6 @@ internal fun HomePinnedNodeRow(
                         isWorktree = isWorktree,
                         isMuted = isMuted,
                         showHostName = showHostName,
-                        showPinMark = showPinMark,
                         online = online,
                         offline = offline,
                         nowMs = nowMs,
@@ -644,7 +642,6 @@ internal fun HomePinnedNodeRow(
                         isWorktree = isWorktree,
                         isMuted = isMuted,
                         showHostName = showHostName,
-                        showPinMark = showPinMark,
                         offline = offline,
                         nowMs = nowMs,
                         onClick = onRowTap,
@@ -767,7 +764,6 @@ private fun HomePinnedTreeNodeContent(
     isWorktree: Boolean,
     isMuted: Boolean,
     showHostName: Boolean,
-    showPinMark: Boolean,
     online: Boolean,
     offline: Boolean,
     nowMs: Long,
@@ -835,9 +831,6 @@ private fun HomePinnedTreeNodeContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (showPinMark) {
-                        KettuIconView(icon = KettuIcon.Pin, size = 11.dp, tint = colors.faint)
-                    }
                     if (isMuted) {
                         KettuIconView(icon = KettuIcon.BellOff, size = 12.dp, tint = colors.faint)
                     }
@@ -909,7 +902,6 @@ private fun HomePinnedDrilldownNodeContent(
     isWorktree: Boolean,
     isMuted: Boolean,
     showHostName: Boolean,
-    showPinMark: Boolean,
     offline: Boolean,
     nowMs: Long,
     onClick: () -> Unit,
@@ -984,9 +976,6 @@ private fun HomePinnedDrilldownNodeContent(
                 )
                 if (isWorktree) {
                     KettuIconView(icon = KettuIcon.GitFork, size = 12.dp, tint = colors.faint)
-                }
-                if (showPinMark) {
-                    KettuIconView(icon = KettuIcon.Pin, size = 12.dp, tint = colors.faint)
                 }
                 if (isMuted) {
                     KettuIconView(icon = KettuIcon.BellOff, size = 12.dp, tint = colors.faint)

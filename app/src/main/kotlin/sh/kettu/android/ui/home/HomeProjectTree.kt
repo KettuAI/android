@@ -115,7 +115,6 @@ internal fun LazyListScope.homeTreeProjectItems(
     foldKeyOf: (HomeProject) -> String,
     showHostPill: Boolean,
     showHostSecondLine: Boolean = false,
-    showPinMark: Boolean = true,
     preserveInputOrder: Boolean = false,
     showComputerPlace: Boolean,
     animationsEnabled: Boolean = true,
@@ -220,7 +219,6 @@ internal fun LazyListScope.homeTreeProjectItems(
                 expanded = isShowingChildren,
                 showHostPill = showHostPill,
                 showHostSecondLine = showHostSecondLine,
-                showPinMark = showPinMark,
                 showComputerPlace = showComputerPlace,
                 online = online,
                 offline = offline,
@@ -319,7 +317,6 @@ internal fun HomeTreeProjectRow(
     expanded: Boolean,
     showHostPill: Boolean,
     showHostSecondLine: Boolean = false,
-    showPinMark: Boolean = true,
     showComputerPlace: Boolean,
     online: Boolean,
     offline: Boolean,
@@ -474,9 +471,6 @@ internal fun HomeTreeProjectRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (showPinMark && item.isPinned) {
-                            KettuIconView(icon = KettuIcon.Pin, size = 11.dp, tint = colors.faint)
-                        }
                         if (hasSessions) {
                             KettuIconView(
                                 icon = KettuIcon.ChevronDown,

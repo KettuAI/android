@@ -997,7 +997,6 @@ fun HomeScreen(
                             foldKeyOf = foldKeyOf,
                             showHostPill = false,
                             showHostSecondLine = several,
-                            showPinMark = false,
                             preserveInputOrder = true,
                             showComputerPlace = showComputerPlace,
                             animationsEnabled = animationsEnabled,
@@ -1058,7 +1057,6 @@ fun HomeScreen(
                             items = snapshot.pinned.projects,
                             several = several,
                             showHostPill = several,
-                            showPinMark = false,
                             preserveInputOrder = true,
                             showComputerPlace = showComputerPlace,
                             animationsEnabled = animationsEnabled,
@@ -1288,7 +1286,6 @@ fun HomeScreen(
                                     treeExpandedMap = treeExpandedMap,
                                     foldKeyOf = foldKeyOf,
                                     showHostPill = false,
-                                    showPinMark = true,
                                     showComputerPlace = showComputerPlace,
                                     animationsEnabled = animationsEnabled,
                                     nowMs = nowMs,
@@ -1358,7 +1355,6 @@ fun HomeScreen(
                                     items = group.computerPinned.projects,
                                     several = several,
                                     showHostPill = false,
-                                    showPinMark = true,
                                     showComputerPlace = showComputerPlace,
                                     animationsEnabled = animationsEnabled,
                                     nowMs = nowMs,
@@ -1409,7 +1405,6 @@ fun HomeScreen(
                                 node = node,
                                 isTreeStyle = isTreeStyle,
                                 showHostName = false,
-                                showPinMark = true,
                                 showComputerPlace = showComputerPlace,
                                 nowMs = nowMs,
                                 openedSwipeKey = openedSwipeKey,
@@ -3042,7 +3037,6 @@ private fun LazyListScope.homeDrilldownProjectItems(
     items: List<HomeProject>,
     several: Boolean,
     showHostPill: Boolean,
-    showPinMark: Boolean = true,
     preserveInputOrder: Boolean = false,
     showComputerPlace: Boolean,
     animationsEnabled: Boolean = true,
@@ -3117,7 +3111,6 @@ private fun LazyListScope.homeDrilldownProjectItems(
             },
             several = several,
             showHostPill = showHostPill,
-            showPinMark = showPinMark,
             showComputerPlace = showComputerPlace,
             nowMs = nowMs,
             openedSwipeKey = openedSwipeKey,
@@ -3153,7 +3146,6 @@ private fun HomeProjectRowItem(
     onCommitReorder: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     several: Boolean,
     showHostPill: Boolean,
-    showPinMark: Boolean,
     showComputerPlace: Boolean,
     nowMs: Long,
     openedSwipeKey: String?,
@@ -3298,9 +3290,6 @@ private fun HomeProjectRowItem(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (showPinMark && item.isPinned) {
-                            KettuIconView(icon = KettuIcon.Pin, size = 12.dp, tint = colors.faint)
-                        }
                         if (item.updatedAt > 0.0) {
                             val clockText = if (waits || runs) {
                                 formatShortAgo(item.updatedAt, nowMs)
