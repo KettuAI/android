@@ -1167,21 +1167,29 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                                 modifier = GlanceModifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = detail.label,
-                                    style = TextStyle(fontSize = 11.sp, color = WidgetPalette.ink3),
-                                    maxLines = 1,
-                                )
+                                val label = @Composable {
+                                    Text(
+                                        text = detail.label,
+                                        style = TextStyle(fontSize = 11.sp, color = WidgetPalette.ink3),
+                                        maxLines = 1,
+                                    )
+                                }
+                                val percent = @Composable {
+                                    Text(
+                                        text = "${detail.shownPercent}%",
+                                        style = TextStyle(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = levelColorProvider(detail.level),
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                                // A pool's name can fill the small size, so its percentage comes first.
+                                val percentFirst = card.leadPool != null
+                                if (percentFirst) percent() else label()
                                 Spacer(GlanceModifier.width(5.dp))
-                                Text(
-                                    text = "${detail.shownPercent}%",
-                                    style = TextStyle(
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = levelColorProvider(detail.level),
-                                    ),
-                                    maxLines = 1,
-                                )
+                                if (percentFirst) label() else percent()
                                 if (detail.resetText.isNotBlank()) {
                                     Spacer(GlanceModifier.width(6.dp))
                                     Text(
