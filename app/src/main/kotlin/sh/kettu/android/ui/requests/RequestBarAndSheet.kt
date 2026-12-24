@@ -67,6 +67,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
+import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NeedBot
@@ -129,26 +130,43 @@ internal fun RequestStoreObserver(
         app.requests.syncRoutineHosts(hosts)
     }
 
-    val askTargets = remember(effectiveReadingRequests, hosts, hostStates, requestSnapshot.routinesByHost) {
-        if (effectiveReadingRequests) app.requests.collectAskTargets(hosts, hostStates, requestSnapshot) else emptyList()
-    }
-    val taskTargets = remember(effectiveReadingRequests, hosts, hostStates) {
-        if (effectiveReadingRequests) app.requests.collectTaskTargets(hosts, hostStates) else emptyList()
-    }
-    val askKey = askTargets.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
-    val taskKey = taskTargets.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
+    WaitingRequestReads(app.requests, hosts, hostStates, reading = effectiveReadingRequests)
+}
 
-    LaunchedEffect(effectiveReadingRequests, askKey) {
-        if (effectiveReadingRequests && askTargets.isNotEmpty()) {
-            app.requests.refreshSessionAsks(askTargets)
-        }
+/**
+ * Reads what each waiting session and task asks for while [reading], when it changes and when its
+ * computer comes online. After a cold start the items come from the cache before any connection.
+ */
+@Composable
+internal fun WaitingRequestReads(
+    requests: RequestStore,
+    hosts: List<HostModel>,
+    hostStates: Map<String, HostUiState>,
+    reading: Boolean,
+) {
+    val requestSnapshot by requests.state.collectAsState()
+    val askTargets = remember(reading, hosts, hostStates, requestSnapshot.routinesByHost) {
+        if (reading) requests.collectAskTargets(hosts, hostStates, requestSnapshot) else emptyList()
     }
-    LaunchedEffect(effectiveReadingRequests, taskKey) {
-        if (effectiveReadingRequests && taskTargets.isNotEmpty()) {
-            app.requests.refreshTaskViews(taskTargets)
-        }
+    val taskTargets = remember(reading, hosts, hostStates) {
+        if (reading) requests.collectTaskTargets(hosts, hostStates) else emptyList()
+    }
+
+    LaunchedEffect(reading, waitingReadKey(askTargets, hostStates)) {
+        requests.refreshSessionAsks(askTargets)
+    }
+    LaunchedEffect(reading, waitingReadKey(taskTargets, hostStates)) {
+        requests.refreshTaskViews(taskTargets)
     }
 }
+
+/** Changes when a target on an online computer changes, and when a computer with targets comes online. */
+private fun waitingReadKey(
+    targets: List<Triple<HostModel, String, Double>>,
+    hostStates: Map<String, HostUiState>,
+): String = targets.mapNotNull { (host, id, stamp) ->
+    hostStates[host.id]?.onlineEpoch?.let { epoch -> "${host.id}#$epoch/$id@$stamp" }
+}.joinToString("|")
 
 /** Collects the global live [NeedItem] list across every paired host (ignoring hostFilter). */
 @Composable
@@ -553,7 +571,7 @@ private fun RequestSheetPage(
     // Load last agent message on demand when showing a permission request.
     val isPermissionRequest = entry.request is ThreadRequest.Permission
     val permissionSessionId = entry.sessionId
-    LaunchedEffect(isPermissionRequest, item.host.id, permissionSessionId, entry.askedAt) {
+    LaunchedEffect(isPermissionRequest, item.host.id, permissionSessionId, entry.askedAt, connected) {
         if (isPermissionRequest && permissionSessionId != null) {
             app.requests.ensureLastAgentText(item.host, permissionSessionId, entry.askedAt)
         }

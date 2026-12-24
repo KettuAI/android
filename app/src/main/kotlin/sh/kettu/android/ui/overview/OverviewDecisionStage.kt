@@ -150,7 +150,9 @@ internal fun OverviewDecisionStage(
     }
 
     // Mark unread non-blocking inbox messages as read once opened in the stage.
-    LaunchedEffect(item.key) {
+    val itemOnline = (item as? OverviewReviewItem.Blocking)
+        ?.let { allHostStates[it.host.id]?.linkVisual == HostLinkVisual.Online }
+    LaunchedEffect(item.key, itemOnline) {
         if (item is OverviewReviewItem.InboxMessage && item.item.unread) {
             app.agentInbox.markRead(item.host, item.item.id, unread = false)
         }
