@@ -66,6 +66,7 @@ import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.dustAnchor
 import sh.kettu.android.ui.common.rememberKettuHaptics
+import sh.kettu.android.ui.subagents.SubagentCountBadge
 import sh.kettu.android.ui.swarm.SwarmSidebarMemberRows
 import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.model.BotStatus
@@ -622,6 +623,7 @@ internal fun HomePinnedNodeRow(
 
                 if (isTreeStyle) {
                     HomePinnedTreeNodeContent(
+                        app = app,
                         node = node,
                         session = session,
                         task = task,
@@ -633,9 +635,11 @@ internal fun HomePinnedNodeRow(
                         nowMs = nowMs,
                         onClick = onRowTap,
                         onLongClick = onRowLongClick,
+                        onNavigate = onNavigate,
                     )
                 } else {
                     HomePinnedDrilldownNodeContent(
+                        app = app,
                         node = node,
                         session = session,
                         task = task,
@@ -646,6 +650,7 @@ internal fun HomePinnedNodeRow(
                         nowMs = nowMs,
                         onClick = onRowTap,
                         onLongClick = onRowLongClick,
+                        onNavigate = onNavigate,
                     )
                 }
 
@@ -758,6 +763,7 @@ internal fun HomePinnedNodeRow(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomePinnedTreeNodeContent(
+    app: AppModel,
     node: HomeNode,
     session: SessionSummary?,
     task: TaskSummary?,
@@ -769,6 +775,7 @@ private fun HomePinnedTreeNodeContent(
     nowMs: Long,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
     val showUnread = node.showsUnreadIndicator(expanded = false)
@@ -793,7 +800,12 @@ private fun HomePinnedTreeNodeContent(
                     strokeWidth = 2.2.dp,
                 )
             } else if (session != null) {
-                AgentMark(agentId = session.agentId, size = 18.dp)
+                AgentMark(
+                    agentId = session.agentId,
+                    size = 18.dp,
+                    color = node.hostState.agentColor(session.agentId),
+                    dotRingColor = colors.app,
+                )
             }
         }
 
@@ -854,6 +866,9 @@ private fun HomePinnedTreeNodeContent(
                             )
                         }
                     }
+                    if (session != null) {
+                        SubagentCountBadge(app = app, host = node.host, sessionId = session.id, onNavigate = onNavigate)
+                    }
                     HomeTreeSessionTrailingStatus(
                         node = node,
                         online = online,
@@ -896,6 +911,7 @@ private fun HomePinnedTreeNodeContent(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomePinnedDrilldownNodeContent(
+    app: AppModel,
     node: HomeNode,
     session: SessionSummary?,
     task: TaskSummary?,
@@ -906,6 +922,7 @@ private fun HomePinnedDrilldownNodeContent(
     nowMs: Long,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
     val showUnread = node.showsUnreadIndicator(expanded = false)
@@ -1039,6 +1056,9 @@ private fun HomePinnedDrilldownNodeContent(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (session != null) {
+                    SubagentCountBadge(app = app, host = node.host, sessionId = session.id, onNavigate = onNavigate)
+                }
                 if (showHostName) {
                     FaintHostSecondLineTag(hostState = node.hostState)
                 }
