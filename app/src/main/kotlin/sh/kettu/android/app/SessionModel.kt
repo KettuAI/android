@@ -76,6 +76,7 @@ import sh.kettu.kit.model.ReplyAnnotation
 import sh.kettu.kit.model.RewoundView
 import sh.kettu.kit.model.RunningSendMode
 import sh.kettu.kit.model.SessionBrowserTab
+import sh.kettu.kit.model.TurnPlan
 import sh.kettu.kit.model.extractContentDraftPayload
 import sh.kettu.kit.model.extractDraftPayload
 import sh.kettu.kit.model.SessionDraft
@@ -98,6 +99,7 @@ import sh.kettu.kit.model.WorkflowSessionSync
 import sh.kettu.kit.model.WorkflowSuggestion
 import sh.kettu.kit.model.applyConfigOptionPick
 import sh.kettu.kit.model.formatBotHandoffResources
+import sh.kettu.kit.model.latestTurnPlan
 import sh.kettu.kit.model.matchLeadingBotHandoff
 import sh.kettu.kit.model.served
 import sh.kettu.kit.model.showing
@@ -491,10 +493,9 @@ data class SessionUiState(
     val sideChat: SideChatView?
         get() = sessionView?.sideChat
 
-    /** 最新 Plan 进度条目（优先对话流末尾 Plan，否则快照头自带 planEntry）。 */
-    val plan: PlanEntry?
-        get() = entries.asReversed().firstNotNullOfOrNull { (it as? ThreadEntry.Plan)?.entry }
-            ?: snapshotPlanEntry
+    /** The plan of the latest turn, for the top of the session; null when that turn has none. */
+    val plan: TurnPlan?
+        get() = latestTurnPlan(entries, snapshotPlanEntry, turnRuns = isRunning)
 
     /** 是否还可以向上加载更早历史页。 */
     val hasOlder: Boolean

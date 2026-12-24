@@ -58,6 +58,7 @@ import sh.kettu.android.theme.KettuMonoFont
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.AnswerRow
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
@@ -666,7 +667,7 @@ fun BotAVSegmentPreview(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AnswerRow {
                                         val busy = answeringProposalId == prop.id
                                         KettuButton(
                                             text = KettuStrings.t("Remember"),
@@ -682,6 +683,7 @@ fun BotAVSegmentPreview(
                                                     answeringProposalId = null
                                                 }
                                             },
+                                            modifier = Modifier.mainAnswer(),
                                         )
                                         KettuButton(
                                             text = KettuStrings.t("Don’t"),

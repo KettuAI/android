@@ -583,8 +583,7 @@ fun McpServerDetailScreen(
                             else KettuStrings.t("Needs sign-in")
                         ) to "warn"
                         changeCount > 0 -> (
-                            if (changeCount == 1) KettuStrings.t("1 tool changed")
-                            else KettuStrings.tf("%lld tools changed", changeCount)
+                            KettuStrings.tf("%lld tools changed", changeCount)
                         ) to "warn"
                         missingKeys.isNotEmpty() -> KettuStrings.t("Needs keys") to "warn"
                         shownCheck is McpCheck.Error -> KettuStrings.t("Could not reach") to "danger"
@@ -650,11 +649,7 @@ fun McpServerDetailScreen(
                         }
                         changeCount > 0 -> {
                             MarketPillButton(
-                                text = if (changeCount == 1) {
-                                    KettuStrings.t("Review 1 tool change")
-                                } else {
-                                    KettuStrings.tf("Review %lld tool changes", changeCount)
-                                },
+                                text = KettuStrings.tf("Review %lld tool changes", changeCount),
                                 variant = MarketPillButtonVariant.Primary,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { showDiffSheet = true },
@@ -918,11 +913,7 @@ fun McpServerDetailScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     MarketWarningInline(
-                                        text = if (changeCount == 1) {
-                                            KettuStrings.t("1 tool changed")
-                                        } else {
-                                            KettuStrings.tf("%lld tools changed", changeCount)
-                                        },
+                                        text = KettuStrings.tf("%lld tools changed", changeCount),
                                     )
                                     Text(
                                         text = KettuStrings.t("Agents won't see them until you review"),

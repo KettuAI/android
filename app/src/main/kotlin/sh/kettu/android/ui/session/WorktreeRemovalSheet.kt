@@ -286,11 +286,7 @@ private fun AtStake(question: WorktreeQuestion, inspected: WorktreeInspection, f
     val colors = Palette.colors
     val commits = remember(inspected) { inspected.commitsAfterRemoval(droppingBranch = question.dropsBranch) }
     if (inspected.uncommitted > 0) {
-        val lost = if (inspected.uncommitted == 1) {
-            KettuStrings.t("1 uncommitted file")
-        } else {
-            KettuStrings.tf("%lld uncommitted files", inspected.uncommitted)
-        }
+        val lost = KettuStrings.tf("%lld uncommitted files", inspected.uncommitted)
         Fact(KettuIcon.Alert, colors.dangerStrong, strong("%@ will be lost.", lost))
         if (!files.isNullOrEmpty()) {
             Column(modifier = Modifier.padding(start = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -380,7 +376,7 @@ private fun AtStake(question: WorktreeQuestion, inspected: WorktreeInspection, f
 }
 
 private fun counted(commits: Int): String =
-    if (commits == 1) KettuStrings.t("1 commit") else KettuStrings.tf("%lld commits", commits)
+    KettuStrings.tf("%lld commits", commits)
 
 /** [template] filled in, with [subject] set in bold. */
 @Composable
