@@ -157,6 +157,8 @@ data class LiveUpdateState(
     val totalActiveCount: Int = 0,
     /** How many background tasks go on in [LiveUpdatePhase.BACKGROUND]; null when nobody can count them. */
     val backgroundTasks: Int? = null,
+    /** Whether [backgroundTasks] is only what the computer said last, as the app is not connected to it now. */
+    val lastKnown: Boolean = false,
     val activeItems: List<LiveActiveSessionItem> = emptyList(),
     val isHeterogeneous: Boolean = false,
     val tapTarget: LiveTapTarget? = null,
@@ -173,7 +175,7 @@ data class LiveUpdateState(
 ) {
     val isActive: Boolean
         get() = phase == LiveUpdatePhase.WAITING || phase == LiveUpdatePhase.RUNNING ||
-            phase == LiveUpdatePhase.BACKGROUND
+            (phase == LiveUpdatePhase.BACKGROUND && !lastKnown)
 
     val isTransient: Boolean
         get() = phase == LiveUpdatePhase.DONE || phase == LiveUpdatePhase.ERROR
@@ -407,6 +409,8 @@ class LiveUpdateReducer {
         showLockScreenDetails: Boolean,
         nowMs: Long,
         requireBiometricForAllow: Boolean = false,
+        /** Computers the app no longer stays connected to, whose background tasks are only last known. */
+        releasedHosts: Set<String> = emptySet(),
     ): LiveUpdateState {
         val byKey = LinkedHashMap<String, LiveSessionSnapshot>(sessions.size)
         for (s in sessions) {
@@ -501,8 +505,7 @@ class LiveUpdateReducer {
             // 即使当前正在前台查看也纳入跟踪，便于切后台或结束时平滑衔接（但权限提醒关闭的等待态除外）。
             val isWaitingEligible = session.isWaiting && session.choices.permission
             val isRunningEligible = session.isActiveRunning
-            val isBackgroundEligible = session.showsBackground &&
-                dismissedTerminals[session.key] != backgroundTerminalId(session)
+            val isBackgroundEligible = hasBackgroundCard(session)
             if (!isWaitingEligible && !isRunningEligible && !isBackgroundEligible) {
                 if (session.showsBackground) trackedActive.remove(session.key)
                 continue
@@ -561,7 +564,8 @@ class LiveUpdateReducer {
                 staleDeadlineMs
             }
 
-            if (nowMs >= activeDeadlineMs) {
+            // A reply stays true without news; its card then says that the tasks are only last known.
+            if (nowMs >= activeDeadlineMs && !isBackgroundEligible) {
                 trackedActive.remove(session.key)
                 if (transient?.key == session.key) {
                     transient = null
@@ -630,7 +634,11 @@ class LiveUpdateReducer {
             // Keep active WAITING / RUNNING sessions counted even while viewed in foreground so the
             // Live Update shade matches Overview and iOS; foreground suppression applies only to
             // transient DONE / ERROR celebrations.
-            activeDeadlines[session.key] = activeDeadlineMs
+            if (!isBackgroundEligible) {
+                activeDeadlines[session.key] = activeDeadlineMs
+            } else if (offlineDeadlineMs != null) {
+                activeDeadlines[session.key] = offlineDeadlineMs
+            }
             if (isWaitingEligible) {
                 waitingList.add(session)
             } else if (isRunningEligible) {
@@ -774,7 +782,15 @@ class LiveUpdateReducer {
 
         // 4. Evaluate transient DONE / ERROR state if still valid and unexpired.
         fun background(): LiveUpdateState =
-            backgroundState(backgroundList, digests, activeDeadlines, appInForeground, showLockScreenDetails)
+            backgroundState(
+                sessions = backgroundList,
+                digests = digests,
+                offlineDeadlines = activeDeadlines,
+                releasedHosts = releasedHosts,
+                appInForeground = appInForeground,
+                showLockScreenDetails = showLockScreenDetails,
+                nowMs = nowMs,
+            )
         val currentTransient = transient ?: return background()
         if (nowMs >= currentTransient.expiresAtMs) {
             transient = null
@@ -851,13 +867,22 @@ class LiveUpdateReducer {
         )
     }
 
+    /** Whether [session] has a card that says its background tasks go on: one not read or put away. */
+    fun hasBackgroundCard(session: LiveSessionSnapshot): Boolean =
+        session.hasLiveSnapshot &&
+            session.showsBackground &&
+            !isExcludedSession(session) &&
+            dismissedTerminals[session.key] != backgroundTerminalId(session)
+
     /** The latest reply whose background tasks go on, for as long as they do. */
     private fun backgroundState(
         sessions: List<LiveSessionSnapshot>,
         digests: Map<String, LiveSessionDigest>,
-        deadlines: Map<String, Long>,
+        offlineDeadlines: Map<String, Long>,
+        releasedHosts: Set<String>,
         appInForeground: Boolean,
         showLockScreenDetails: Boolean,
+        nowMs: Long,
     ): LiveUpdateState {
         val lead = sessions
             .filterNot { appInForeground && it.isShowingInForeground }
@@ -870,6 +895,8 @@ class LiveUpdateReducer {
         // An open turn has not replied yet.
         val canFetchDigest = !redacted && lead.hostOnline && lead.lastTurn != null
         val tracked = trackedActive[lead.key]
+        val offlineDeadlineMs = offlineDeadlines[lead.key]
+        val lastKnown = lead.hostId in releasedHosts || (offlineDeadlineMs != null && nowMs >= offlineDeadlineMs)
         return LiveUpdateState(
             phase = LiveUpdatePhase.BACKGROUND,
             leadKey = lead.key,
@@ -885,8 +912,9 @@ class LiveUpdateReducer {
                 ?.replySummary?.takeIf { it.isNotBlank() },
             startedAtMs = tracked?.startedAtMs ?: 0L,
             endedAtMs = lead.lastTurn?.endedAt?.toLong()?.takeIf { it > 0L },
-            expiresAtMs = deadlines[lead.key],
+            expiresAtMs = offlineDeadlineMs.takeIf { !lastKnown },
             backgroundTasks = (lead.work as? SessionWork.Background)?.tasks,
+            lastKnown = lastKnown,
             tapTarget = LiveTapTarget.Session(lead.hostId, lead.sessionId),
             redacted = redacted,
             canFetchDigest = canFetchDigest,

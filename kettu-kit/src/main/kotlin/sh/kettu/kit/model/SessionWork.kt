@@ -111,6 +111,3 @@ val SessionSummary.work: SessionWork
 
 /** Replied, or keeping its turn open, while background tasks go on. */
 val SessionSummary.waitsForTasks: Boolean get() = work is SessionWork.Background
-
-/** Whether a card may say so: for a reply not read yet, or a turn kept open meanwhile. */
-val SessionSummary.keepsBackgroundCard: Boolean get() = waitsForTasks && (status.isRunning || isUnread)

@@ -31,12 +31,18 @@ class BackgroundTasksCardTest {
         work = if (tasks > 0) SessionWork.Background(tasks) else SessionWork.Ended,
     )
 
-    private fun reduce(vararg sessions: LiveSessionSnapshot, at: Long, foreground: Boolean = false) =
+    private fun reduce(
+        vararg sessions: LiveSessionSnapshot,
+        at: Long,
+        foreground: Boolean = false,
+        released: Set<String> = emptySet(),
+    ) =
         reducer.reduce(
             sessions = sessions.toList(),
             appInForeground = foreground,
             showLockScreenDetails = true,
             nowMs = at,
+            releasedHosts = released,
         )
 
     @Test
@@ -102,6 +108,47 @@ class BackgroundTasksCardTest {
         assertEquals(LiveUpdatePhase.IDLE, reduce(next, at = 9_600L).phase)
         assertEquals(LiveUpdatePhase.IDLE, reduce(replied(tasks = 0, endedAt = 9_000.0), at = 9_700L).phase)
         assertEquals(LiveUpdatePhase.BACKGROUND, reduce(replied(tasks = 1, endedAt = 12_000.0), at = 12_500L).phase)
+    }
+
+    @Test
+    fun `a done card that was put away stays away when its reply is told again`() {
+        reduce(running, at = 2_000L)
+        assertEquals(LiveUpdatePhase.DONE, reduce(replied(tasks = 0), at = 6_000L).phase)
+        reducer.dismissTransient("h:s")
+        assertEquals(LiveUpdatePhase.IDLE, reduce(replied(tasks = 1), at = 7_000L).phase)
+        assertFalse(reducer.hasBackgroundCard(replied(tasks = 1)))
+        assertTrue(reducer.hasBackgroundCard(replied(tasks = 1, endedAt = 9_000.0)))
+    }
+
+    @Test
+    fun `a card says what was last known once the app let go of the computer`() {
+        reduce(running, at = 2_000L)
+        val held = reduce(replied(tasks = 2), at = 6_000L)
+        assertTrue(held.isActive)
+
+        val released = reduce(replied(tasks = 2), at = 1_806_000L, released = setOf("h"))
+        assertEquals(LiveUpdatePhase.BACKGROUND, released.phase)
+        assertTrue(released.lastKnown)
+        assertEquals(BackgroundWords.lastKnown(2), buildLiveUpdateContent(released, 1_806_000L).body)
+        // It can be swiped away, holds no service and stays until there is news.
+        assertFalse(released.isActive)
+        assertNull(released.expiresAtMs)
+
+        // Much later it still does not claim to be done, until the computer says so.
+        assertTrue(reduce(replied(tasks = 2), at = 90_000_000L, released = setOf("h")).lastKnown)
+        assertEquals(LiveUpdatePhase.DONE, reduce(replied(tasks = 0), at = 90_001_000L, foreground = true).phase)
+    }
+
+    @Test
+    fun `a card says what was last known when the computer went offline`() {
+        reduce(running, at = 2_000L)
+        reduce(replied(tasks = 1), at = 6_000L)
+        val offline = replied(tasks = 1).copy(hostOnline = false, hostDisconnectedAtMs = 10_000L)
+        val waiting = reduce(offline, at = 20_000L)
+        assertFalse(waiting.lastKnown)
+        assertEquals(10_000L + LiveUpdateReducer.OFFLINE_GRACE_MS, waiting.expiresAtMs)
+        assertTrue(reduce(offline, at = 200_000L).lastKnown)
+        assertFalse(reduce(replied(tasks = 1), at = 210_000L).lastKnown)
     }
 
     @Test

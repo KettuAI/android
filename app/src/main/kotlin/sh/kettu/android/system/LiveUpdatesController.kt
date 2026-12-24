@@ -1007,7 +1007,7 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
         }
 
         LiveUpdatePhase.BACKGROUND -> {
-            val words = BackgroundWords.replied(state.backgroundTasks)
+            val words = BackgroundWords.card(state)
             val reply = state.leadReplySummary?.let { LiveUpdateMarkdown.cleanSingleLine(it, 200) }
                 ?.takeIf { it.isNotBlank() }
             LiveUpdateRenderedContent(
@@ -1308,7 +1308,7 @@ private fun buildLiveRedactedBody(state: LiveUpdateState, nowMs: Long): String =
     } else {
         KettuStrings.t("Session running")
     }
-    LiveUpdatePhase.BACKGROUND -> BackgroundWords.replied(state.backgroundTasks)
+    LiveUpdatePhase.BACKGROUND -> BackgroundWords.card(state)
     LiveUpdatePhase.DONE -> KettuStrings.t("Turn finished")
     LiveUpdatePhase.ERROR -> {
         val countdown = LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, nowMs)

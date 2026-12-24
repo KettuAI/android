@@ -14,6 +14,17 @@ internal object BackgroundWords {
         else -> KettuStrings.tf("Replied, %lld background tasks still running", tasks)
     }
 
+    /** The same for a computer the app is not connected to now, where the tasks may have ended since. */
+    fun lastKnown(tasks: Int?): String = when (tasks) {
+        null -> KettuStrings.t("Replied, was waiting on background tasks when last connected")
+        1 -> KettuStrings.t("Replied, 1 background task was running when last connected")
+        else -> KettuStrings.tf("Replied, %lld background tasks were running when last connected", tasks)
+    }
+
+    /** The line of a card in [LiveUpdatePhase.BACKGROUND]. */
+    fun card(state: LiveUpdateState): String =
+        if (state.lastKnown) lastKnown(state.backgroundTasks) else replied(state.backgroundTasks)
+
     /** The line of a session that waits on background tasks; null for any other. */
     fun of(session: SessionSummary): String? =
         (session.work as? SessionWork.Background)?.let { replied(it.tasks) }
