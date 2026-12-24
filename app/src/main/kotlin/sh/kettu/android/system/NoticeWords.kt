@@ -54,17 +54,11 @@ internal data class NoticeWords(val title: String, val body: String) {
             AttentionParts.Permission -> KettuStrings.t("Asks for permission")
         }
 
-        private fun lines(first: String, more: Int): String = when (more) {
-            0 -> first
-            1 -> KettuStrings.tf("%@ … and 1 more line", first)
-            else -> KettuStrings.tf("%@ … and %lld more lines", first, more)
-        }
+        private fun lines(first: String, more: Int): String =
+            if (more == 0) first else KettuStrings.tf("%@ … and %lld more lines", first, more)
 
-        private fun files(first: String, more: Int): String = when (more) {
-            0 -> first
-            1 -> KettuStrings.tf("%@ and 1 more file", first)
-            else -> KettuStrings.tf("%@ and %lld more files", first, more)
-        }
+        private fun files(first: String, more: Int): String =
+            if (more == 0) first else KettuStrings.tf("%@ and %lld more files", first, more)
 
         /** The background tasks are left to [BackgroundWords]; null when only the text has the reply. */
         private fun turn(parts: AttentionParts.TurnEnded): String? {
@@ -75,11 +69,7 @@ internal data class NoticeWords(val title: String, val body: String) {
                 AttentionParts.Reason.MAX_TURN_REQUESTS -> KettuStrings.t("Stopped at the request limit")
                 AttentionParts.Reason.REFUSAL -> KettuStrings.t("The agent refused")
             }
-            return when (parts.changedFiles) {
-                0 -> text
-                1 -> KettuStrings.tf("%@ 1 file changed.", text)
-                else -> KettuStrings.tf("%@ %lld files changed.", text, parts.changedFiles)
-            }
+            return if (parts.changedFiles == 0) text else KettuStrings.tf("%@ %lld files changed.", text, parts.changedFiles)
         }
     }
 }
