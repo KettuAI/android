@@ -458,6 +458,25 @@ class RichBlockRendererTest {
         )
         assertTrue(shouldCacheRichRenderResult(syntaxErr))
         assertFalse(shouldCacheRichRenderResult(transientErr))
+        assertTrue(isRichRenderResultResolved(cached = true, slotValue = null))
+        assertTrue(isRichRenderResultResolved(cached = false, slotValue = syntaxErr))
+        // Transient failures in a live slot must stay unresolved so re-acquiring retries rendering.
+        assertFalse(isRichRenderResultResolved(cached = false, slotValue = transientErr))
+        assertFalse(isRichRenderResultResolved(cached = false, slotValue = null))
+
+        // Cross-session cache isolation: unrelated formulas and distinct sizes/colors stay strictly separate.
+        val store = RichRenderCacheStore()
+        val sessionASet = mathKey("\\{n \\in \\mathbb{Z} \\mid n > 0\\}", colorHex = "#1F1F1F", fontSizeCss = 16)
+        val sessionBMain = mathKey("T(n) = a \\cdot T(n/b) + f(n)", colorHex = "#1F1F1F", fontSizeCss = 16)
+        val sessionBTable = mathKey("T(n) = a \\cdot T(n/b) + f(n)", colorHex = "#5C5C66", fontSizeCss = 13)
+        store.put(sessionASet, RichRenderResult.Failed(message = "session-a", isSyntaxError = true))
+        store.put(sessionBMain, RichRenderResult.Failed(message = "session-b-main", isSyntaxError = true))
+        store.put(sessionBTable, RichRenderResult.Failed(message = "session-b-table", isSyntaxError = true))
+        assertEquals("session-a", (store.get(sessionASet) as RichRenderResult.Failed).message)
+        assertEquals("session-b-main", (store.get(sessionBMain) as RichRenderResult.Failed).message)
+        assertEquals("session-b-table", (store.get(sessionBTable) as RichRenderResult.Failed).message)
+        assertNull(store.get(sessionBMain.copy(fontSizeCss = 22)))
+        assertNull(store.get(sessionBMain.copy(colorHex = "#E9E9EA", dark = true)))
     }
 
     @Test
@@ -516,6 +535,24 @@ class RichBlockRendererTest {
         val k2 = mathKey("(n-1)!/2")
         assertFalse(inlineMathContentId(k1, 0) == inlineMathContentId(k2, 0))
         assertFalse(inlineMathContentId(k1, 0) == inlineMathContentId(k1, 1))
+
+        // Distinct formulas with equal JVM 32-bit String.hashCode() ("Aa" vs "BB") and distinct themes must not collide.
+        val hashCollideA = mathKey("Aa")
+        val hashCollideB = mathKey("BB")
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        assertFalse(inlineMathContentId(hashCollideA, 0) == inlineMathContentId(hashCollideB, 0))
+        assertFalse(
+            inlineMathContentId(mathKey("x", dark = false, colorHex = "#888888"), 0) ==
+                inlineMathContentId(mathKey("x", dark = true, colorHex = "#888888"), 0),
+        )
+        assertFalse(
+            inlineMathContentId(mathKey("x", fontSizeCss = 14), 0) ==
+                inlineMathContentId(mathKey("x", fontSizeCss = 16), 0),
+        )
+        assertFalse(
+            inlineMathContentId(mathKey("x", colorHex = "#1F1F1F"), 0) ==
+                inlineMathContentId(mathKey("x", colorHex = "#5C5C66"), 0),
+        )
     }
 
     @Test

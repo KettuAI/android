@@ -43,6 +43,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.kit.model.LocalFileLink
 import java.lang.ref.WeakReference
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -97,6 +98,27 @@ internal sealed interface RichRenderResult {
 internal fun shouldCacheRichRenderResult(result: RichRenderResult): Boolean = when (result) {
     is RichRenderResult.Drawn -> true
     is RichRenderResult.Failed -> !result.transient
+}
+
+/**
+ * Returns true when a render key already has a durable result (in cache or in a live Compose slot).
+ * Transient failures stay unresolved so subsequent acquisitions retry rendering cleanly.
+ */
+internal fun isRichRenderResultResolved(cached: Boolean, slotValue: RichRenderResult?): Boolean =
+    cached || (slotValue != null && shouldCacheRichRenderResult(slotValue))
+
+/** Returns the lowercase hex prefix of the SHA-256 digest of [text] for collision-free slot IDs. */
+internal fun sha256HexPrefix(text: String, byteCount: Int = 16): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+    val count = byteCount.coerceIn(1, digest.size)
+    val hex = CharArray(count * 2)
+    val digits = "0123456789abcdef"
+    for (i in 0 until count) {
+        val v = digest[i].toInt() and 0xFF
+        hex[i * 2] = digits[v ushr 4]
+        hex[i * 2 + 1] = digits[v and 0x0F]
+    }
+    return String(hex)
 }
 
 /** Pixel dimensions and draw scale computed for an off-screen bitmap snapshot. */
@@ -960,7 +982,7 @@ internal object RichBlockRenderer {
         val existing = slots[key]?.get()
         if (existing != null) {
             val cached = cacheStore.get(key)
-            if (cached != null && existing.value == null) {
+            if (cached != null && (existing.value == null || !shouldCacheRichRenderResult(existing.value!!))) {
                 existing.value = cached
             }
             return existing
@@ -1013,11 +1035,11 @@ internal object RichBlockRenderer {
         }
     }
 
-    private fun isAlreadyResolved(key: RichRenderKey): Boolean {
-        if (cacheStore.contains(key)) return true
-        val liveSlot = slots[key]?.get()
-        return liveSlot?.value != null
-    }
+    private fun isAlreadyResolved(key: RichRenderKey): Boolean =
+        isRichRenderResultResolved(
+            cached = cacheStore.contains(key),
+            slotValue = slots[key]?.get()?.value,
+        )
 
     private fun rememberContext(context: Context) {
         val current = latestContextRef?.get()

@@ -835,12 +835,14 @@ internal fun computeMaxInlineMathWidthDp(
 }
 
 /**
- * Builds a content-derived inline placeholder id so streaming recompositions and `LazyColumn`
- * recycling never alias two different formulas onto the same `InlineTextContent` slot id.
+ * Builds a collision-resistant, content-derived inline placeholder id so streaming recompositions
+ * and `LazyColumn` recycling never alias distinct formulas, sizes, colors, or themes onto the same
+ * `InlineTextContent` slot id.
  */
 internal fun inlineMathContentId(key: RichRenderKey, occurrence: Int): String {
-    val sourceHash = key.source.hashCode().toUInt().toString(16)
-    return "math_${key.kind.ordinal}_${sourceHash}_${key.colorHex}_${key.fontSizeCss}_${key.densityBucket}_$occurrence"
+    val sourceHash = sha256HexPrefix(key.source, byteCount = 16)
+    val darkFlag = if (key.dark) 1 else 0
+    return "math_${key.kind.ordinal}_d${darkFlag}_${sourceHash}_${key.colorHex}_${key.fontSizeCss}_${key.densityBucket}_$occurrence"
 }
 
 /**
@@ -1056,13 +1058,25 @@ private fun InlineMarkdownText(
     val boldMathColorHex = remember(hasMath, colors.threadInk, colors.isDark) {
         if (hasMath) colorToRgbHex(colors.threadInk, colors.isDark) else ""
     }
+    val strikeMathColorHex = remember(hasMath, colors.ink3, colors.isDark) {
+        if (hasMath) colorToRgbHex(colors.ink3, colors.isDark) else ""
+    }
 
-    val inlineMathKeys = remember(hasMath, nodes, colors.isDark, mathColorHex, boldMathColorHex, fontSizeCss, densityBucket) {
+    val inlineMathKeys = remember(
+        hasMath,
+        nodes,
+        colors.isDark,
+        mathColorHex,
+        boldMathColorHex,
+        strikeMathColorHex,
+        fontSizeCss,
+        densityBucket,
+    ) {
         if (!hasMath) {
             emptyList()
         } else {
             val keys = LinkedHashSet<RichRenderKey>()
-            fun collect(list: List<InlineMdNode>, inBold: Boolean) {
+            fun collect(list: List<InlineMdNode>, inBold: Boolean, inStrike: Boolean) {
                 for (node in list) {
                     when (node) {
                         is InlineMdNode.Math -> keys.add(
@@ -1070,19 +1084,23 @@ private fun InlineMarkdownText(
                                 kind = RichRenderKind.INLINE_MATH,
                                 source = node.latex,
                                 dark = colors.isDark,
-                                colorHex = if (inBold) boldMathColorHex else mathColorHex,
+                                colorHex = when {
+                                    inStrike -> strikeMathColorHex
+                                    inBold -> boldMathColorHex
+                                    else -> mathColorHex
+                                },
                                 fontSizeCss = fontSizeCss,
                                 densityBucket = densityBucket,
                             ),
                         )
-                        is InlineMdNode.Bold -> collect(node.children, inBold = true)
-                        is InlineMdNode.Italic -> collect(node.children, inBold = inBold)
-                        is InlineMdNode.Strike -> collect(node.children, inBold = inBold)
+                        is InlineMdNode.Bold -> collect(node.children, inBold = true, inStrike = inStrike)
+                        is InlineMdNode.Italic -> collect(node.children, inBold = inBold, inStrike = inStrike)
+                        is InlineMdNode.Strike -> collect(node.children, inBold = inBold, inStrike = true)
                         else -> Unit
                     }
                 }
             }
-            collect(nodes, inBold = false)
+            collect(nodes, inBold = false, inStrike = false)
             keys.toList()
         }
     }
@@ -1131,6 +1149,7 @@ private fun InlineMarkdownText(
             hasLinkClick,
             mathColorHex,
             boldMathColorHex,
+            strikeMathColorHex,
             fontSizeCss,
             densityBucket,
             refTargets,
@@ -1169,7 +1188,7 @@ private fun InlineMarkdownText(
                     return true
                 }
 
-                fun appendNodes(list: List<InlineMdNode>, inBold: Boolean) {
+                fun appendNodes(list: List<InlineMdNode>, inBold: Boolean, inStrike: Boolean) {
                     for (node in list) {
                         when (node) {
                             is InlineMdNode.Text -> append(node.text)
@@ -1196,7 +1215,11 @@ private fun InlineMarkdownText(
                                     kind = RichRenderKind.INLINE_MATH,
                                     source = node.latex,
                                     dark = colors.isDark,
-                                    colorHex = if (inBold) boldMathColorHex else mathColorHex,
+                                    colorHex = when {
+                                        inStrike -> strikeMathColorHex
+                                        inBold -> boldMathColorHex
+                                        else -> mathColorHex
+                                    },
                                     fontSizeCss = fontSizeCss,
                                     densityBucket = densityBucket,
                                 )
@@ -1277,17 +1300,17 @@ private fun InlineMarkdownText(
                             }
                             is InlineMdNode.Bold -> {
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.threadInk)) {
-                                    appendNodes(node.children, inBold = true)
+                                    appendNodes(node.children, inBold = true, inStrike = inStrike)
                                 }
                             }
                             is InlineMdNode.Italic -> {
                                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                                    appendNodes(node.children, inBold = inBold)
+                                    appendNodes(node.children, inBold = inBold, inStrike = inStrike)
                                 }
                             }
                             is InlineMdNode.Strike -> {
                                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = colors.ink3)) {
-                                    appendNodes(node.children, inBold = inBold)
+                                    appendNodes(node.children, inBold = inBold, inStrike = true)
                                 }
                             }
                             is InlineMdNode.Link -> {
@@ -1327,7 +1350,7 @@ private fun InlineMarkdownText(
                         }
                     }
                 }
-                appendNodes(nodes, inBold = false)
+                appendNodes(nodes, inBold = false, inStrike = false)
 
                 if (highlightQuery.length >= 2) {
                     val plain = toString()
@@ -1691,6 +1714,152 @@ fun MarkdownCodeCard(
     }
 }
 
+private const val TABLE_MIN_COLUMN_WIDTH_DP = 88f
+private const val TABLE_MAX_COLUMN_WIDTH_DP = 240f
+private const val TABLE_COLUMN_GAP_DP = 16f
+
+/**
+ * Estimates per-column widths in dp for a horizontally scrollable Markdown table so wide inline
+ * formulas keep natural legibility instead of being squeezed into 120dp cells, while short columns
+ * stay compact and long prose still wraps cleanly.
+ */
+internal fun computeTableColumnWidthsDp(
+    table: MdBlock.Table,
+    fontScale: Float = 1f,
+): List<Float> {
+    val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
+    if (colCount == 0) return emptyList()
+    val safeScale = fontScale.takeIf { it.isFinite() && it > 0f }?.coerceIn(1f, 2f) ?: 1f
+    val minWidth = TABLE_MIN_COLUMN_WIDTH_DP
+    val maxWidth = (TABLE_MAX_COLUMN_WIDTH_DP * safeScale).coerceAtMost(300f)
+
+    return List(colCount) { col ->
+        var maxLineDp = 0f
+        table.headers.getOrNull(col)?.let { header ->
+            maxLineDp = maxOf(maxLineDp, estimateTableCellMaxLineDp(header) * 0.96f)
+        }
+        for (row in table.rows) {
+            val cell = row.getOrNull(col) ?: continue
+            maxLineDp = maxOf(maxLineDp, estimateTableCellMaxLineDp(cell))
+        }
+        ((maxLineDp + 16f) * safeScale).coerceIn(minWidth, maxWidth)
+    }
+}
+
+private fun estimateTableCellMaxLineDp(cell: String): Float {
+    if (cell.isBlank()) return 0f
+    val nodes = parseInlineMarkdown(cell)
+    var bestLine = 0f
+    var currentLine = 0f
+
+    fun finishLine() {
+        if (currentLine > bestLine) bestLine = currentLine
+        currentLine = 0f
+    }
+
+    fun walk(list: List<InlineMdNode>) {
+        for (node in list) {
+            when (node) {
+                is InlineMdNode.Text -> {
+                    for (ch in node.text) {
+                        if (ch == '\n') {
+                            finishLine()
+                        } else {
+                            currentLine += estimateTableCharDp(ch)
+                        }
+                    }
+                }
+                is InlineMdNode.Code -> {
+                    currentLine += 12f + node.code.sumOf { ch ->
+                        if (ch.code >= 0x1100) 13.0 else 7.8
+                    }.toFloat()
+                }
+                is InlineMdNode.Math -> {
+                    currentLine += estimateInlineMathWidthDp(node.latex)
+                }
+                is InlineMdNode.Bold -> walk(node.children)
+                is InlineMdNode.Italic -> walk(node.children)
+                is InlineMdNode.Strike -> walk(node.children)
+                is InlineMdNode.Link -> {
+                    for (ch in node.label) {
+                        currentLine += estimateTableCharDp(ch)
+                    }
+                }
+            }
+        }
+    }
+    walk(nodes)
+    finishLine()
+    return bestLine
+}
+
+private fun estimateTableCharDp(ch: Char): Float = when {
+    ch.isWhitespace() -> 4.2f
+    ch.code >= 0x1100 -> 13.5f
+    ch in "MW@#%&" -> 9.5f
+    ch in "il1.,:;'|!()" -> 4.8f
+    else -> 7.6f
+}
+
+private fun estimateInlineMathWidthDp(latex: String): Float {
+    var width = 10f
+    var i = 0
+    val len = latex.length
+    while (i < len) {
+        val ch = latex[i]
+        when {
+            ch == '\\' && i + 1 < len -> {
+                val next = latex[i + 1]
+                if (next.isLetter()) {
+                    var end = i + 2
+                    while (end < len && latex[end].isLetter()) end++
+                    val cmd = latex.substring(i + 1, end)
+                    width += when (cmd) {
+                        "log", "sin", "cos", "tan", "min", "max", "lim", "exp", "det", "gcd" -> cmd.length * 7.2f + 2f
+                        "cdot", "times", "pm", "mp", "le", "leq", "ge", "geq", "neq", "approx", "equiv" -> 12f
+                        "to", "rightarrow", "leftarrow", "implies", "iff" -> 16f
+                        "quad" -> 14f
+                        "qquad" -> 24f
+                        "mathrm", "mathbf", "mathit", "mathbb", "mathcal", "text", "operatorname", "left", "right" -> 0f
+                        "frac" -> 4f
+                        else -> 10f
+                    }
+                    i = end
+                } else {
+                    width += when (next) {
+                        ',', ';', ':', ' ' -> 5f
+                        '!' -> 0f
+                        else -> 8f
+                    }
+                    i += 2
+                }
+            }
+            ch == '{' || ch == '}' -> i += 1
+            ch == '^' || ch == '_' -> {
+                width += 1.5f
+                i += 1
+            }
+            ch in "=+-<>*/" -> {
+                width += 13f
+                i += 1
+            }
+            ch.isWhitespace() -> {
+                width += 2.5f
+                i += 1
+            }
+            ch.code >= 0x1100 -> {
+                width += 13.5f
+                i += 1
+            }
+            else -> {
+                width += 8.2f
+                i += 1
+            }
+        }
+    }
+    return width
+}
+
 @Composable
 private fun MarkdownTableView(
     table: MdBlock.Table,
@@ -1698,8 +1867,17 @@ private fun MarkdownTableView(
     onLinkClick: ((String) -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val density = LocalDensity.current
     val clipboard = LocalClipboardManager.current
     var copied by remember(table) { mutableStateOf(false) }
+
+    val columnWidthsDp = remember(table, density.fontScale) {
+        computeTableColumnWidthsDp(table, fontScale = density.fontScale)
+    }
+    val totalTableWidthDp = remember(columnWidthsDp) {
+        val gaps = TABLE_COLUMN_GAP_DP * (columnWidthsDp.size - 1).coerceAtLeast(0)
+        (columnWidthsDp.sum() + gaps).dp
+    }
 
     val numericColumns = remember(table) {
         if (table.rows.isEmpty()) {
@@ -1726,50 +1904,67 @@ private fun MarkdownTableView(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            Row(
-                modifier = Modifier.padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val dividerWidth = if (maxWidth > totalTableWidthDp) maxWidth else totalTableWidthDp
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
             ) {
-                table.headers.forEachIndexed { col, header ->
-                    val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
-                    InlineMarkdownText(
-                        text = header,
-                        style = KettuType.facts.copy(
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = align,
-                        ),
-                        color = colors.ink3,
-                        highlightQuery = highlightQuery,
-                        onLinkClick = onLinkClick,
-                        modifier = Modifier.width(120.dp),
-                    )
-                }
-            }
-            HorizontalDivider(color = colors.line, thickness = 1.dp)
-            table.rows.forEachIndexed { rowIdx, row ->
-                if (rowIdx > 0) {
-                    HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                }
                 Row(
                     modifier = Modifier.padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(TABLE_COLUMN_GAP_DP.dp),
                 ) {
-                    row.forEachIndexed { col, cell ->
+                    table.headers.forEachIndexed { col, header ->
                         val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
+                        val colWidth = columnWidthsDp.getOrElse(col) { 120f }.dp
                         InlineMarkdownText(
-                            text = cell,
-                            style = KettuType.facts.copy(textAlign = align),
-                            color = colors.prose,
+                            text = header,
+                            style = KettuType.facts.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = align,
+                            ),
+                            color = colors.ink3,
                             highlightQuery = highlightQuery,
                             onLinkClick = onLinkClick,
-                            modifier = Modifier.width(120.dp),
+                            modifier = Modifier
+                                .width(colWidth)
+                                .clipToBounds(),
                         )
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.width(dividerWidth),
+                    color = colors.line,
+                    thickness = 1.dp,
+                )
+                table.rows.forEachIndexed { rowIdx, row ->
+                    if (rowIdx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.width(dividerWidth),
+                            color = colors.lineSubtle,
+                            thickness = 0.5.dp,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(TABLE_COLUMN_GAP_DP.dp),
+                    ) {
+                        row.forEachIndexed { col, cell ->
+                            val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
+                            val colWidth = columnWidthsDp.getOrElse(col) { 120f }.dp
+                            InlineMarkdownText(
+                                text = cell,
+                                style = KettuType.facts.copy(textAlign = align),
+                                color = colors.prose,
+                                highlightQuery = highlightQuery,
+                                onLinkClick = onLinkClick,
+                                modifier = Modifier
+                                    .width(colWidth)
+                                    .clipToBounds(),
+                            )
+                        }
                     }
                 }
             }
