@@ -95,8 +95,12 @@ class KettuToastAccessibilityTest {
             "KettuToastBar must announce messages via LiveRegionMode.Polite",
         )
         assertTrue(
-            fnSource.contains("Role.Button"),
-            "KettuToastBar action control must expose Role.Button",
+            fnSource.contains("contentDescription = toast.message"),
+            "KettuToastBar liveRegion node must expose toast.message directly so SelectionContainer never blocks announcement",
+        )
+        assertTrue(
+            fnSource.contains("contentDescription = actionLabel") && fnSource.contains("Role.Button"),
+            "KettuToastBar action control must expose its label and Role.Button on a single button node",
         )
         assertTrue(
             fnSource.contains("minWidth = 48.dp, minHeight = 48.dp"),

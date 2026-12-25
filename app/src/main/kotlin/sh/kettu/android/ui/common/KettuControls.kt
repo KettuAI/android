@@ -1609,22 +1609,29 @@ fun KettuToastBar(
         Row(
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val messageClickLabel = if (toast.actsOnTap && toast.actionLabel != null) {
+                toast.actionLabel
+            } else {
+                KettuStrings.t("Dismiss")
+            }
+            val messageAction: () -> Unit = if (toast.actsOnTap) act else onDismiss
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .semantics(mergeDescendants = true) {
-                        liveRegion = LiveRegionMode.Polite
-                    }
                     .clickable(
                         interactionSource = messageInteractionSource,
                         indication = null,
-                        onClickLabel = if (toast.actsOnTap && toast.actionLabel != null) {
-                            toast.actionLabel
-                        } else {
-                            KettuStrings.t("Dismiss")
-                        },
-                        onClick = if (toast.actsOnTap) act else onDismiss,
+                        onClickLabel = messageClickLabel,
+                        onClick = messageAction,
                     )
+                    .clearAndSetSemantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = toast.message
+                        onClick(label = messageClickLabel) {
+                            messageAction()
+                            true
+                        }
+                    }
                     .padding(
                         start = 14.dp,
                         top = 11.dp,
@@ -1644,19 +1651,25 @@ fun KettuToastBar(
                 }
             }
             if (hasAction) {
+                val actionLabel = toast.actionLabel!!
                 Box(
                     modifier = Modifier
                         .padding(end = 6.dp)
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Button
-                        }
                         .clickable(
                             interactionSource = actionInteractionSource,
                             indication = null,
                             role = Role.Button,
                             onClick = act,
-                        ),
+                        )
+                        .clearAndSetSemantics {
+                            contentDescription = actionLabel
+                            role = Role.Button
+                            onClick(label = actionLabel) {
+                                act()
+                                true
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -1667,7 +1680,7 @@ fun KettuToastBar(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = toast.actionLabel!!,
+                            text = actionLabel,
                             style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.control,
                         )

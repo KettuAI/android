@@ -5337,14 +5337,14 @@ private fun StorageSettingsSubScreen(
                                     text = bucket.title,
                                     style = KettuType.rowTitle,
                                     color = colors.ink,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = bucket.subtitle,
                                     style = KettuType.facts,
                                     color = colors.ink3,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
