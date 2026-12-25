@@ -4008,6 +4008,14 @@ private fun RenameSessionDialog(
 // 侧聊（Side Chat / `/btw`）半屏弹窗
 // ============================================================================
 
+private data class SideChatScrollSnapshot(
+    val hasEntries: Boolean,
+    val value: Int,
+    val maxValue: Int,
+    val scrolling: Boolean,
+    val followBottom: Boolean,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SideChatSheet(
@@ -4038,7 +4046,38 @@ private fun SideChatSheet(
     }
 
     val entries = sideChat?.entries.orEmpty()
+    val currentEntries by rememberUpdatedState(entries)
     val answering = entries.any { it.status == SideChatEntry.Status.ANSWERING }
+    val scrollState = rememberScrollState()
+    val readerScroll = remember(sessionId) { ReaderScroll() }
+    var followBottom by remember(sessionId) { mutableStateOf(true) }
+    val followSlopPx = with(LocalDensity.current) { 56.dp.toPx() }
+
+    LaunchedEffect(sessionId, scrollState) {
+        snapshotFlow {
+            SideChatScrollSnapshot(
+                hasEntries = currentEntries.isNotEmpty(),
+                value = scrollState.value,
+                maxValue = scrollState.maxValue,
+                scrolling = scrollState.isScrollInProgress,
+                followBottom = followBottom,
+            )
+        }.collect { snap ->
+            val action = resolveSideChatScrollAction(
+                followBottom = snap.followBottom,
+                hasEntries = snap.hasEntries,
+                userScroll = readerScroll.take(),
+                isScrollInProgress = snap.scrolling,
+                scrollValuePx = snap.value,
+                maxValuePx = snap.maxValue,
+                followSlopPx = followSlopPx,
+            )
+            followBottom = action.nextFollowBottom
+            if (action.scrollToBottom) {
+                scrollState.scrollTo(snap.maxValue)
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -4131,7 +4170,8 @@ private fun SideChatSheet(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .nestedScroll(readerScroll)
+                    .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (entries.isEmpty()) {
@@ -4222,6 +4262,8 @@ private fun SideChatSheet(
                             val quote = quoteText?.trim()?.takeIf { it.isNotEmpty() }
                             inputText = ""
                             quoteText = null
+                            readerScroll.clear()
+                            followBottom = true
                             sessionModel.askSideChat(question = q, quote = quote, agentId = selectedAgentId)
                         },
                     contentAlignment = Alignment.Center,
