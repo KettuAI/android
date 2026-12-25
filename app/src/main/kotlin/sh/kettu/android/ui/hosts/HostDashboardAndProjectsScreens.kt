@@ -65,6 +65,8 @@ import sh.kettu.android.app.HostManagePage
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUpdateBadge
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.shouldApplyDeferredNavigation
+import java.util.concurrent.atomic.AtomicBoolean
 import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.RelayDisplay
@@ -2219,6 +2221,10 @@ fun ProjectDetailScreen(
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val screenActive = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { screenActive.set(false) }
+    }
     val online = hostUi.linkVisual == HostLinkVisual.Online
 
     val project = remember(hostUi.projects, projectPath) {
@@ -2651,15 +2657,18 @@ fun ProjectDetailScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val originPlace = app.currentNavigationPlace()
                         confirmRemoveProject = false
-                        scope.launch {
-                            runCatching {
-                                host.client.removeProject(projectPath)
-                                host.refreshAll()
-                                onBack()
-                            }.onFailure {
-                                app.showToast(it.message ?: KettuStrings.t("Could not remove project"))
-                            }
+                        app.launchPersistentAction {
+                            host.removeProject(projectPath)
+                                .onSuccess {
+                                    if (shouldApplyDeferredNavigation(originPlace, app.currentNavigationPlace(), screenActive.get())) {
+                                        onBack()
+                                    }
+                                }
+                                .onFailure {
+                                    app.showToast(it.message ?: KettuStrings.t("Could not remove project"))
+                                }
                         }
                     },
                 ) {

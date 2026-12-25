@@ -352,11 +352,11 @@ fun TaskScreen(
         if (busy) return
         busy = true
         scope.launch {
-            runCatching {
+            runCatchingActive {
                 val updated = block()
                 if (updated != null) taskView = updated
                 host.refreshAll()
-                val refreshedSessions = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrNull()
+                val refreshedSessions = runCatchingActive { host.client.taskSessions(taskRef.taskId) }.getOrNull()
                 if (refreshedSessions != null) sessions = refreshedSessions
                 val snapshotView = taskView
                 if (snapshotView != null && !removed && !taskDeleted) {

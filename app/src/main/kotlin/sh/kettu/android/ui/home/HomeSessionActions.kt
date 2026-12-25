@@ -53,6 +53,8 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.formatModelChoiceLabel
+import sh.kettu.android.app.runCatchingActive
+import sh.kettu.android.app.shouldApplyDeferredNavigation
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -151,7 +153,6 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val hostState = host.state.value
     val isMuted = remember(host.cachedNotificationChoices.muted, session.id) {
         session.id in host.cachedNotificationChoices.muted
@@ -186,8 +187,8 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
             enabled = online,
             onClick = {
                 onDismiss()
-                scope.launch {
-                    runCatching { host.client.cancel(session.id) }
+                app.launchPersistentAction {
+                    runCatchingActive { host.client.cancel(session.id) }
                         .onFailure { host.reportActionError(it.message) }
                 }
             },
@@ -256,7 +257,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
         enabled = online,
         onClick = {
             onDismiss()
-            scope.launch {
+            app.launchPersistentAction {
                 ProjectRpcActions.setSessionMuted(host, session.id, !isMuted)
                     .onSuccess { mutedNow ->
                         app.showToast(
@@ -275,12 +276,15 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
         leadingIcon = { KettuIconView(icon = KettuIcon.GitFork, size = 16.dp, tint = colors.ink) },
         enabled = online,
         onClick = {
+            val originPlace = app.currentNavigationPlace()
             onDismiss()
-            scope.launch {
-                runCatching { host.client.fork(session.id) }
+            app.launchPersistentAction {
+                runCatchingActive { host.client.fork(session.id) }
                     .onSuccess { forked ->
                         host.refreshAll()
-                        onNavigate(AppRoute.Session(SessionRef(host.id, forked.id)))
+                        if (shouldApplyDeferredNavigation(originPlace, app.currentNavigationPlace())) {
+                            onNavigate(AppRoute.Session(SessionRef(host.id, forked.id)))
+                        }
                     }
                     .onFailure { host.reportActionError(it.message) }
             }

@@ -29,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -56,6 +57,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import java.util.concurrent.atomic.AtomicBoolean
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -150,10 +152,15 @@ fun EditProjectSheet(
     host: HostModel,
     project: Project,
     onDismiss: () -> Unit,
+    isParentPageStillShowing: (() -> Boolean)? = null,
     onRemoved: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val sheetActive = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { sheetActive.set(false) }
+    }
     val hostState by host.state.collectAsState()
     val liveProject = remember(hostState.projects, project) {
         hostState.projects.firstOrNull { it.path == project.path } ?: project
@@ -866,10 +873,17 @@ fun EditProjectSheet(
             host = host,
             project = liveProject,
             onDismiss = { askingRemove = false },
+            isOriginStillShowing = {
+                sheetActive.get() || (isParentPageStillShowing?.invoke() == true)
+            },
             onRemoved = {
-                askingRemove = false
-                onDismiss()
-                onRemoved?.invoke()
+                if (sheetActive.get()) {
+                    askingRemove = false
+                    onDismiss()
+                }
+                if (isParentPageStillShowing == null || isParentPageStillShowing.invoke()) {
+                    onRemoved?.invoke()
+                }
             },
         )
     }

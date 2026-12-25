@@ -137,11 +137,28 @@ class KettuNotificationManager(
             }
     }
 
+    /**
+     * Metadata for a posted question notification whose request ID was not yet cached when the
+     * host `attention` event arrived, so it can be re-posted silently with choices and Reply once
+     * `sessions.requests` finishes reading.
+     */
+    data class PendingQuestionNotice(
+        val attention: HostAttention,
+        val hostName: String,
+        val sessionTitle: String,
+        val summary: String,
+        val details: Boolean,
+        val agentName: String?,
+        val soundScenario: KettuNotificationSoundScenario,
+    )
+
     private class Shown(
         val kind: HostAttention.Kind,
         var applied: Boolean = false,
         /** The request it shows, for one that waits. */
         val requestId: String? = null,
+        /** Unresolved question notice waiting for its request ID and structured options. */
+        val pendingQuestion: PendingQuestionNotice? = null,
     ) {
         /** Shows it again without its background tasks, once the last one ended. */
         @Volatile var settle: (() -> Unit)? = null
@@ -331,6 +348,7 @@ class KettuNotificationManager(
         silent: Boolean = false,
         kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
         sentText: String = summary,
+        pendingQuestion: PendingQuestionNotice? = null,
     ) {
         val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
         if (resolvedDenyId != null) {
@@ -431,12 +449,24 @@ class KettuNotificationManager(
             }
         }
 
-        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build(), resolvedDenyId)
+        post(
+            hostId = hostId,
+            sessionId = sessionId,
+            kind = HostAttention.Kind.PERMISSION,
+            notification = builder.build(),
+            requestId = resolvedDenyId,
+            pendingQuestion = if (effectiveQuestion == null) pendingQuestion else null,
+            preserveApplied = silent,
+        )
     }
 
     /** The request a session's posted notification shows; null when there is none, or it was put away. */
     fun shownRequestId(hostId: String, sessionId: String): String? =
         shown[key(hostId, sessionId)]?.requestId?.takeIf { isPosted(notificationId(hostId, sessionId)) }
+
+    /** The unresolved question notice still posted for a session; null once updated, withdrawn, or dismissed. */
+    internal fun pendingQuestionNotice(hostId: String, sessionId: String): PendingQuestionNotice? =
+        shown[key(hostId, sessionId)]?.pendingQuestion?.takeIf { isPosted(notificationId(hostId, sessionId)) }
 
     /**
      * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
@@ -1001,8 +1031,17 @@ class KettuNotificationManager(
         kind: HostAttention.Kind,
         notification: Notification,
         requestId: String? = null,
+        pendingQuestion: PendingQuestionNotice? = null,
+        preserveApplied: Boolean = false,
     ) {
-        shown[key(hostId, sessionId)] = Shown(kind, requestId = requestId)
+        val entryKey = key(hostId, sessionId)
+        val keptApplied = preserveApplied && shown[entryKey]?.let { it.kind == kind && it.applied } == true
+        shown[entryKey] = Shown(
+            kind = kind,
+            applied = keptApplied,
+            requestId = requestId,
+            pendingQuestion = pendingQuestion,
+        )
         runCatching { NotificationManagerCompat.from(context).notify(notificationId(hostId, sessionId), notification) }
     }
 

@@ -858,7 +858,7 @@ fun BotPageScreen(
                                 onError = { app.showToast(it) },
                             )
                         } else {
-                            scope.launch {
+                            app.launchPersistentAction {
                                 host.deleteBotChat(bot.id, cid)
                                     .onFailure { app.showToast(it.message ?: KettuStrings.t("Delete failed")) }
                             }
