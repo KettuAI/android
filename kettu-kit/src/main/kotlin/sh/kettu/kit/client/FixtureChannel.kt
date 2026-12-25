@@ -1393,6 +1393,7 @@ class FixtureChannel(
                     nowMs = nowMs,
                 )
                 registerSubagentDemo(channel, nowMs)
+                registerWorkflowDemo(channel, nowMs)
             }
             return channel
         }

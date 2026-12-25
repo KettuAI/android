@@ -432,6 +432,7 @@ internal fun HomePinnedBotRow(
 internal fun HomePinnedNodeRow(
     app: AppModel,
     node: HomeNode,
+    foldedParents: Set<String> = emptySet(),
     isTreeStyle: Boolean,
     showHostName: Boolean,
     showComputerPlace: Boolean,
@@ -469,6 +470,9 @@ internal fun HomePinnedNodeRow(
 
     val isWorktree = session?.worktree?.isLive == true
     val isMuted = session != null && session.id in node.host.cachedNotificationChoices.muted
+    val expanded = remember(node.id, node.defaultOpen, foldedParents) {
+        isHomeNodeExpanded(node, foldedParents)
+    }
 
     val dustKey = when {
         session != null -> DustKey.session(node.host.id, session.id)
@@ -627,6 +631,8 @@ internal fun HomePinnedNodeRow(
                         node = node,
                         session = session,
                         task = task,
+                        expanded = expanded,
+                        onToggleExpand = { app.toggleFoldParent(node.id) },
                         isWorktree = isWorktree,
                         isMuted = isMuted,
                         showHostName = showHostName,
@@ -643,6 +649,8 @@ internal fun HomePinnedNodeRow(
                         node = node,
                         session = session,
                         task = task,
+                        expanded = expanded,
+                        onToggleExpand = { app.toggleFoldParent(node.id) },
                         isWorktree = isWorktree,
                         isMuted = isMuted,
                         showHostName = showHostName,
@@ -757,6 +765,33 @@ internal fun HomePinnedNodeRow(
                 },
             )
         }
+
+        if (node.children.isNotEmpty()) {
+            HomeExpandableChildRows(
+                app = app,
+                node = node,
+                expanded = expanded,
+                showComputerPlace = showComputerPlace,
+                online = online,
+                dustKey = dustKey,
+                indentStart = if (isTreeStyle) 42.dp else 46.dp,
+                indentEnd = if (isTreeStyle) 20.dp else 16.dp,
+                onNavigate = onNavigate,
+                onOpenSession = { targetHostId, sid ->
+                    if (targetHostId == node.host.id) {
+                        onOpenSession(sid)
+                    } else {
+                        onNavigate(openChildSessionRoute(targetHostId, sid))
+                    }
+                },
+                onOpenTask = onOpenTask,
+                onMarkSessionReadToggle = onMarkSessionReadToggle,
+                onRenameSession = onRenameSession,
+                onArchiveSessionAll = onArchiveSessionAll,
+                onArchiveSessionOnly = onArchiveSessionOnly,
+                onDeleteSession = onDeleteSession,
+            )
+        }
     }
 }
 
@@ -767,6 +802,8 @@ private fun HomePinnedTreeNodeContent(
     node: HomeNode,
     session: SessionSummary?,
     task: TaskSummary?,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     isWorktree: Boolean,
     isMuted: Boolean,
     showHostName: Boolean,
@@ -778,7 +815,7 @@ private fun HomePinnedTreeNodeContent(
     onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
-    val showUnread = node.showsUnreadIndicator(expanded = false)
+    val showUnread = node.showsUnreadIndicator(expanded = expanded)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -847,24 +884,13 @@ private fun HomePinnedTreeNodeContent(
                         KettuIconView(icon = KettuIcon.BellOff, size = 12.dp, tint = colors.faint)
                     }
                     if (node.children.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .height(18.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.subtle)
-                                .padding(horizontal = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                        ) {
-                            KettuIconView(icon = KettuIcon.Subsession, size = 11.dp, tint = colors.faint)
-                            Text(
-                                text = node.children.size.toString(),
-                                style = KettuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium).tabular,
-                                color = colors.ink3,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        HomeNodeExpandPill(
+                            count = node.children.size,
+                            expanded = expanded,
+                            isTask = node.isTask,
+                            compact = true,
+                            onToggle = onToggleExpand,
+                        )
                     }
                     if (session != null) {
                         SubagentCountBadge(app = app, host = node.host, sessionId = session.id, onNavigate = onNavigate)
@@ -873,6 +899,7 @@ private fun HomePinnedTreeNodeContent(
                         node = node,
                         online = online,
                         nowMs = nowMs,
+                        expanded = expanded,
                     )
                 }
             }
@@ -915,6 +942,8 @@ private fun HomePinnedDrilldownNodeContent(
     node: HomeNode,
     session: SessionSummary?,
     task: TaskSummary?,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     isWorktree: Boolean,
     isMuted: Boolean,
     showHostName: Boolean,
@@ -925,7 +954,7 @@ private fun HomePinnedDrilldownNodeContent(
     onNavigate: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
-    val showUnread = node.showsUnreadIndicator(expanded = false)
+    val showUnread = node.showsUnreadIndicator(expanded = expanded)
     val projectLabel = if (node.scratch) {
         KettuStrings.t("No project")
     } else {
@@ -1044,6 +1073,8 @@ private fun HomePinnedDrilldownNodeContent(
                         Triple(KettuStrings.t("Limit"), colors.danger, false)
                     node.stoppedReason == LastTurn.Reason.FAILED ->
                         Triple(KettuStrings.t("Failed"), colors.danger, false)
+                    node.isInterrupted ->
+                        Triple(KettuStrings.t("Interrupted"), colors.warning, true)
                     else -> Triple(projectLabel, colors.ink3, false)
                 }
                 Text(
@@ -1058,6 +1089,15 @@ private fun HomePinnedDrilldownNodeContent(
                 )
                 if (session != null) {
                     SubagentCountBadge(app = app, host = node.host, sessionId = session.id, onNavigate = onNavigate)
+                }
+                if (node.children.isNotEmpty()) {
+                    HomeNodeExpandPill(
+                        count = node.children.size,
+                        expanded = expanded,
+                        isTask = node.isTask,
+                        compact = false,
+                        onToggle = onToggleExpand,
+                    )
                 }
                 if (showHostName) {
                     FaintHostSecondLineTag(hostState = node.hostState)

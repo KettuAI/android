@@ -139,6 +139,7 @@ import sh.kettu.kit.client.sendBotMain
 import sh.kettu.kit.client.sessionOutputs
 import sh.kettu.kit.client.setBotPaused
 import sh.kettu.kit.client.startBotChannelPairing
+import sh.kettu.kit.client.taskSessions
 import sh.kettu.kit.client.tasks
 import sh.kettu.kit.client.testBotChannel
 import sh.kettu.kit.client.unwatchLoad
@@ -230,7 +231,10 @@ import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionDraft
 import sh.kettu.kit.model.SessionOutputs
 import sh.kettu.kit.model.SessionStatus
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.StepState
+import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.SessionView
 import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.TaskSummary
@@ -341,6 +345,10 @@ data class HostUiState(
     val liveLoad: LiveLoad? = null,
     val sessions: List<SessionSummary> = emptyList(),
     val tasks: List<TaskSummary> = emptyList(),
+    /** Loaded workflow step session summaries (`tasks.sessions`), kept out of `sessions.list` by the host. */
+    val taskSessionsById: Map<String, SessionSummary> = emptyMap(),
+    /** Host RPC methods known to return `unknown_method` on this computer during the session. */
+    val unsupportedTaskMethods: Set<String> = emptySet(),
     val bots: List<BotView> = emptyList(),
     val botRequests: List<BotRequest> = emptyList(),
     val botChannels: List<BotChannelView> = emptyList(),
@@ -961,6 +969,8 @@ class HostModel(
     private var preparedKey: String? = null
     /** Reference counts of screens currently claiming a prepared session per target key. */
     private val preparedClaims = HashMap<String, Int>()
+    private val taskSessionsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val taskSessionsLoadedKeys = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Callback notified whenever a fresh [HostUpdateStatus] arrives, used by fleet updates. */
     @Volatile
@@ -1811,12 +1821,23 @@ class HostModel(
                 if (parsed is HostEventMessage.TaskChanged) {
                     app?.requests?.onTaskChanged(id, parsed.task)
                     app?.taskScreenState?.syncTaskSummary(TaskRef(id, parsed.task.id), parsed.task)
+                    app?.stoppedWorkflowBanners?.onTaskChanged(id, parsed.task)
                 }
                 if (parsed is HostEventMessage.TaskRemoved) {
                     app?.requests?.evictTask(id, parsed.taskId)
                     app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
+                    app?.stoppedWorkflowBanners?.onTaskRemoved(id, parsed.taskId)
+                    taskSessionsLoadedKeys.remove(parsed.taskId)
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
+                    val updatedSummary = parsed.summary
+                    if (updatedSummary.origin == SessionOrigin.TASK ||
+                        updatedSummary.id in _state.value.taskSessionsById
+                    ) {
+                        _state.update { cur ->
+                            cur.copy(taskSessionsById = cur.taskSessionsById + (updatedSummary.id to updatedSummary))
+                        }
+                    }
                     val eventRev = parsed.rev
                     val currentRev = sessionsRevision
                     // Only advance sessionsRevision from live events once baseline sync is caught up;
@@ -1845,6 +1866,7 @@ class HostModel(
                         cur.copy(
                             browserTabsBySession = browserTabsTracker.snapshot(),
                             sessionViewers = cur.sessionViewers - parsed.sessionId,
+                            taskSessionsById = cur.taskSessionsById - parsed.sessionId,
                         )
                     }
                     if (shownSessionIds.remove(parsed.sessionId)) {
@@ -2413,6 +2435,7 @@ class HostModel(
                 val liveTasks = hostCache.tasks
                 app?.requests?.reconcileHostTasks(id, liveTasks)
                 app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
+                app?.stoppedWorkflowBanners?.reconcileHostTasks(id, liveTasks)
             }
             if (tasksApplied || sessionsApplied) {
                 sessionModels.values.toList().forEach { model ->
@@ -2725,16 +2748,62 @@ class HostModel(
     }
 
     /**
-     * Reads the computer's clock once a connection when a turn runs, so the lists count it right
-     * before any session is opened. Asks for a session's tail past its end, which holds no entries.
+     * Reads the computer's clock once a connection when a turn runs (including a running workflow
+     * step), so lists and task timelines count elapsed time right before any session is opened.
      */
     private fun readClockIfNeeded() {
         val cur = _state.value
         val asked = clockEpoch.get()
         if (asked == cur.connectionEpoch || !isOnline) return
-        val running = cur.sessions.firstOrNull { it.prepared == null && it.status.isRunning } ?: return
+        val runningSessionId = cur.sessions
+            .firstOrNull { it.prepared == null && it.status.isRunning }
+            ?.id
+            ?: cur.tasks.firstNotNullOfOrNull { task ->
+                if (task.status != TaskStatus.RUNNING || task.archivedAt != null) {
+                    null
+                } else {
+                    task.steps.firstOrNull { step ->
+                        step.state == StepState.RUNNING &&
+                            !step.sessionId.isNullOrBlank() &&
+                            step.hostId.isNullOrBlank()
+                    }?.sessionId
+                }
+            }
+            ?: return
         if (!clockEpoch.compareAndSet(asked, cur.connectionEpoch)) return
-        scope.launch { runCatching { client.snapshot(running.id, from = Int.MAX_VALUE) } }
+        scope.launch { runCatching { client.snapshot(runningSessionId, from = Int.MAX_VALUE) } }
+    }
+
+    /** Loads a workflow task's step session summaries (`tasks.sessions`) on demand when missing. */
+    fun ensureTaskSessionsLoaded(taskId: String, missingKey: String = "") {
+        if (!isOnline || taskId.isBlank()) return
+        val effectiveKey = "${_state.value.connectionEpoch}:$missingKey"
+        if (taskSessionsLoadedKeys[taskId] == effectiveKey) return
+        if (!taskSessionsInFlight.add(taskId)) return
+        scope.launch {
+            try {
+                val loaded = runCatching { client.taskSessions(taskId) }.getOrNull() ?: return@launch
+                taskSessionsLoadedKeys[taskId] = effectiveKey
+                if (loaded.isNotEmpty()) {
+                    _state.update { cur ->
+                        val next = LinkedHashMap(cur.taskSessionsById)
+                        for (s in loaded) next[s.id] = s
+                        cur.copy(taskSessionsById = next)
+                    }
+                }
+            } finally {
+                taskSessionsInFlight.remove(taskId)
+            }
+        }
+    }
+
+    /** Records a task/session recovery RPC method as unsupported by this host after `unknown_method`. */
+    fun markTaskMethodUnsupported(method: String) {
+        if (method.isBlank()) return
+        _state.update { cur ->
+            if (method in cur.unsupportedTaskMethods) cur
+            else cur.copy(unsupportedTaskMethods = cur.unsupportedTaskMethods + method)
+        }
     }
 
     /** Populates cached lists for a simulated offline demo computer (debug demo mode only). */
@@ -2803,7 +2872,8 @@ class HostModel(
         }
     }
 
-    fun sessionSummary(sessionId: String): SessionSummary? = hostCache.summaries[sessionId]
+    fun sessionSummary(sessionId: String): SessionSummary? =
+        hostCache.summaries[sessionId] ?: _state.value.taskSessionsById[sessionId]
 
     /** Latest known workflow tasks keyed by task id (from live sync, live events, or offline cache). */
     internal fun tasksById(): Map<String, TaskSummary> = hostCache.tasks

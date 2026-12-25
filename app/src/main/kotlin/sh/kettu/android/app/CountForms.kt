@@ -184,6 +184,8 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "+%lld earlier attempts" to "+%lld earlier {attempt|attempts}",
     "^[%lld running](inflect: true)" to "%lld running",
     "Add %@ to %lld computers" to "Add %@ to %lld {computer|computers}",
+    "Add %lld minutes and continue" to "Add %lld {minute|minutes} and continue",
+    "Add %lld rounds and continue" to "Add %lld {round|rounds} and continue",
     "Allowed %lld permissions" to "Allowed %lld {permission|permissions}",
     "Archived %lld notices" to "Archived %lld {notice|notices}",
     "Change %lld settings" to "Change %lld {setting|settings}",

@@ -1476,6 +1476,7 @@ internal fun taskNeedSummaryLine(
         is TaskNeed.Stuck -> KettuStrings.tf("%@ is stuck", stepName(need.stepId))
         is TaskNeed.Blocked -> KettuStrings.tf("%@ can’t start", stepName(need.stepId))
         is TaskNeed.EndMerge -> KettuStrings.t("The task’s branch didn’t merge at the end")
+        is TaskNeed.CircuitBreaker -> KettuStrings.t("Task paused by circuit breaker")
         else -> if (connected) KettuStrings.t("Reading what it waits for…") else KettuStrings.t("Waiting for you (board)")
     }
 }

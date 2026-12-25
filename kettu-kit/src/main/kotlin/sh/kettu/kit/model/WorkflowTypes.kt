@@ -568,6 +568,7 @@ enum class StuckReason(val rawValue: String) {
     SESSION_GONE("session_gone"),
     START_FAILED("start_failed"),
     MERGE_FAILED("merge_failed"),
+    PATHS_OUTSIDE("paths_outside"),
     UNKNOWN("unknown");
 
     companion object {
@@ -611,6 +612,9 @@ data class RoundView(
     val pickedBy: PickedBy = PickedBy.Unknown,
     val reason: String? = null,
     val sessionId: String? = null,
+    val hostId: String? = null,
+    val hostName: String? = null,
+    val projectPath: String? = null,
     val branch: String? = null,
     val queuedAt: Double = 0.0,
     val startedAt: Double? = null,
@@ -621,6 +625,7 @@ data class RoundView(
     val sentBack: SentBack? = null,
     val stuck: Stuck? = null,
     val asking: Boolean = false,
+    val pausedByCircuitBreaker: Boolean = false,
     val merge: Merge? = null,
 ) {
     @Serializable
@@ -698,15 +703,66 @@ data class WaitingView(
     val pick: HeldPick? = null,
 )
 
+@Serializable(with = CircuitBreakerKindSerializer::class)
+enum class CircuitBreakerKind(val rawValue: String) {
+    MAX_ROUNDS("max_rounds"),
+    MAX_DURATION("max_duration"),
+    UNKNOWN("unknown");
+
+    companion object {
+        fun fromRaw(raw: String?): CircuitBreakerKind =
+            entries.firstOrNull { it.rawValue == raw } ?: UNKNOWN
+    }
+}
+
+private object CircuitBreakerKindSerializer : KSerializer<CircuitBreakerKind> {
+    override val descriptor = PrimitiveSerialDescriptor("CircuitBreakerKind", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: CircuitBreakerKind) = encoder.encodeString(value.rawValue)
+    override fun deserialize(decoder: Decoder): CircuitBreakerKind = CircuitBreakerKind.fromRaw(decoder.decodeString())
+}
+
+@Serializable
+data class CircuitBreakerTripped(
+    val kind: CircuitBreakerKind = CircuitBreakerKind.UNKNOWN,
+    val at: Double = 0.0,
+    val rounds: Int = 0,
+    val elapsedMs: Double = 0.0,
+    val limit: Int = 0,
+)
+
+@Serializable
+data class TaskCircuitBreaker(
+    val maxRounds: Int? = null,
+    val maxDurationMinutes: Int? = null,
+    val tripped: CircuitBreakerTripped? = null,
+    val pausedMs: Double = 0.0,
+)
+
 /** 等待用户处理的任务事项。 */
 @Serializable(with = TaskNeedSerializer::class)
 sealed class TaskNeed {
     data class Person(val stepId: String, val roundId: String) : TaskNeed()
     data class Review(val stepId: String, val roundId: String) : TaskNeed()
-    data class Asking(val stepId: String, val roundId: String, val sessionId: String) : TaskNeed()
+    data class Asking(
+        val stepId: String,
+        val roundId: String,
+        val sessionId: String,
+        val hostId: String? = null,
+        val hostName: String? = null,
+        val projectPath: String? = null,
+    ) : TaskNeed()
     data class Blocked(val stepId: String, val reason: BlockedReason) : TaskNeed()
     data class Stuck(val stepId: String, val roundId: String, val reason: StuckReason, val detail: String? = null) : TaskNeed()
     data class EndMerge(val stepId: String, val conflicts: List<String> = emptyList(), val error: String? = null) : TaskNeed()
+    data class CircuitBreaker(
+        val stepId: String,
+        val reason: CircuitBreakerKind,
+        val rounds: Int,
+        val elapsedMs: Double,
+        val limit: Int,
+        val maxRounds: Int? = null,
+        val maxDurationMinutes: Int? = null,
+    ) : TaskNeed()
     data object Unknown : TaskNeed()
 
     val stepIdOrNull: String?
@@ -717,6 +773,7 @@ sealed class TaskNeed {
             is Blocked -> stepId
             is Stuck -> stepId
             is EndMerge -> stepId
+            is CircuitBreaker -> stepId.takeIf { it.isNotBlank() }
             Unknown -> null
         }
 }
@@ -733,7 +790,14 @@ private object TaskNeedSerializer : KSerializer<TaskNeed> {
         return when (obj.str("kind")) {
             "person" -> TaskNeed.Person(obj.str("stepId") ?: "", obj.str("roundId") ?: "")
             "review" -> TaskNeed.Review(obj.str("stepId") ?: "", obj.str("roundId") ?: "")
-            "asking" -> TaskNeed.Asking(obj.str("stepId") ?: "", obj.str("roundId") ?: "", obj.str("sessionId") ?: "")
+            "asking" -> TaskNeed.Asking(
+                stepId = obj.str("stepId") ?: "",
+                roundId = obj.str("roundId") ?: "",
+                sessionId = obj.str("sessionId") ?: "",
+                hostId = obj.str("hostId"),
+                hostName = obj.str("hostName"),
+                projectPath = obj.str("projectPath"),
+            )
             "blocked" -> TaskNeed.Blocked(
                 stepId = obj.str("stepId") ?: "",
                 reason = ModelJson.decodeFromJsonElement<BlockedReason>(obj["reason"] ?: JsonNull),
@@ -749,6 +813,15 @@ private object TaskNeedSerializer : KSerializer<TaskNeed> {
                 conflicts = (obj["conflicts"] as? JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                     ?: emptyList(),
                 error = obj.str("error"),
+            )
+            "circuit_breaker" -> TaskNeed.CircuitBreaker(
+                stepId = obj.str("stepId") ?: "",
+                reason = CircuitBreakerKind.fromRaw(obj.str("reason")),
+                rounds = obj.int("rounds") ?: 0,
+                elapsedMs = obj.double("elapsedMs") ?: 0.0,
+                limit = obj.int("limit") ?: 0,
+                maxRounds = obj.int("maxRounds"),
+                maxDurationMinutes = obj.int("maxDurationMinutes"),
             )
             else -> TaskNeed.Unknown
         }
@@ -771,6 +844,20 @@ data class TaskNote(
     val text: String,
 )
 
+/** A distinct historical round session for a workflow step, preserved across retries and reviews. */
+@Serializable
+data class StepRoundSessionRef(
+    val roundId: String,
+    val n: Int,
+    val sessionId: String,
+    val agentId: String? = null,
+    val hostId: String? = null,
+    val hostName: String? = null,
+    val projectPath: String? = null,
+    val generatedTitle: String? = null,
+    val titleLocked: Boolean? = null,
+)
+
 @Serializable
 data class TaskStepSummary(
     val id: String,
@@ -779,6 +866,10 @@ data class TaskStepSummary(
     val rounds: Int = 0,
     val agentId: String? = null,
     val sessionId: String? = null,
+    val roundSessions: List<StepRoundSessionRef>? = null,
+    val hostId: String? = null,
+    val hostName: String? = null,
+    val projectPath: String? = null,
     val startedAt: Double? = null,
     val endedAt: Double? = null,
 )
@@ -853,6 +944,7 @@ data class TaskView(
     val arrows: List<ArrowView> = emptyList(),
     val needs: List<TaskNeed> = emptyList(),
     val from: TaskFrom? = null,
+    val circuitBreaker: TaskCircuitBreaker? = null,
     val deliverables: List<TaskDeliveryEntry.Deliverable>? = null,
     /** Worktrees of its parallel branches that stayed on disk when it ended; null from an older host. */
     val keptWorktrees: List<TaskKeptWorktree>? = null,
@@ -917,6 +1009,8 @@ private object TaskViewSerializer : KSerializer<TaskView> {
                 ?.let { ModelJson.decodeFromJsonElement<List<TaskNeed>>(it) } ?: emptyList(),
             from = obj["from"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<TaskFrom>(it) },
+            circuitBreaker = obj["circuitBreaker"]?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<TaskCircuitBreaker>(it) }.getOrNull() },
             deliverables = deliverables,
             keptWorktrees = (obj["keptWorktrees"] as? JsonArray)?.mapNotNull {
                 runCatching { ModelJson.decodeFromJsonElement<TaskKeptWorktree>(it) }.getOrNull()

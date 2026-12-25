@@ -196,6 +196,7 @@ private data class HomeAppSlice(
     val homeFlatProjectOrder: List<String>,
     val homeBotOrder: List<String>,
     val homeFolds: Map<String, Boolean>,
+    val foldedParents: Set<String>,
     val pinnedBots: Set<String>,
 ) {
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
@@ -212,6 +213,7 @@ private data class HomeAppSlice(
             homeFlatProjectOrder = state.homeFlatProjectOrder,
             homeBotOrder = state.homeBotOrder,
             homeFolds = state.homeFolds,
+            foldedParents = state.foldedParents,
             pinnedBots = state.pinnedBots,
         )
     }
@@ -994,6 +996,7 @@ fun HomeScreen(
                             app = app,
                             items = snapshot.pinned.projects,
                             treeExpandedMap = treeExpandedMap,
+                            foldedParents = appState.foldedParents,
                             foldKeyOf = foldKeyOf,
                             showHostPill = false,
                             showHostSecondLine = several,
@@ -1100,6 +1103,7 @@ fun HomeScreen(
                     HomePinnedNodeRow(
                         app = app,
                         node = node,
+                        foldedParents = appState.foldedParents,
                         isTreeStyle = isTreeStyle,
                         showHostName = several,
                         showComputerPlace = showComputerPlace,
@@ -1284,6 +1288,7 @@ fun HomeScreen(
                                     app = app,
                                     items = group.computerPinned.projects,
                                     treeExpandedMap = treeExpandedMap,
+                                    foldedParents = appState.foldedParents,
                                     foldKeyOf = foldKeyOf,
                                     showHostPill = false,
                                     showComputerPlace = showComputerPlace,
@@ -1403,6 +1408,7 @@ fun HomeScreen(
                             HomePinnedNodeRow(
                                 app = app,
                                 node = node,
+                                foldedParents = appState.foldedParents,
                                 isTreeStyle = isTreeStyle,
                                 showHostName = false,
                                 showComputerPlace = showComputerPlace,
@@ -1458,6 +1464,7 @@ fun HomeScreen(
                                 app = app,
                                 items = group.items,
                                 treeExpandedMap = treeExpandedMap,
+                                foldedParents = appState.foldedParents,
                                 foldKeyOf = foldKeyOf,
                                 showHostPill = false,
                                 showComputerPlace = showComputerPlace,
@@ -1581,6 +1588,7 @@ fun HomeScreen(
                         app = app,
                         items = snapshot.flatItems,
                         treeExpandedMap = treeExpandedMap,
+                        foldedParents = appState.foldedParents,
                         foldKeyOf = foldKeyOf,
                         showHostPill = several,
                         showComputerPlace = showComputerPlace,
