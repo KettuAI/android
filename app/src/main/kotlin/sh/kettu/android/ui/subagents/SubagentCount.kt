@@ -45,6 +45,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.sheetProtectedBody
 import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SwarmSidebarMember
@@ -158,7 +159,11 @@ private fun SubagentsSheet(
                 )
             }
         }
-        LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .sheetProtectedBody(),
+        ) {
             if (shown.isEmpty()) {
                 item(key = "none") {
                     Text(

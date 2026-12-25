@@ -42,6 +42,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -348,13 +352,18 @@ private fun HostFolderBrowserContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val closeLabel = KettuStrings.t("Close")
             Box(
                 modifier = Modifier
                     .size(34.dp)
+                    .semantics {
+                        contentDescription = closeLabel
+                        role = Role.Button
+                    }
                     .clip(CircleShape)
                     .background(colors.card)
                     .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(enabled = !opening, onClick = onDismiss),
+                    .clickable(enabled = !opening, onClickLabel = closeLabel, role = Role.Button, onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
                 KettuIconView(icon = KettuIcon.Close, size = 15.dp, tint = colors.ink)
@@ -676,11 +685,13 @@ private fun HostFolderBrowserContent(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 240.dp, max = 380.dp)
+                .weight(1f, fill = false)
+                .heightIn(min = 120.dp, max = 380.dp)
                 .padding(horizontal = 16.dp)
                 .clip(RoundedCornerShape(15.dp))
                 .background(colors.subtle)
-                .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(15.dp)),
+                .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(15.dp))
+                .sheetProtectedBody(),
         ) {
             when {
                 loading && completion == null && listedDrives == null -> {
@@ -752,7 +763,7 @@ private fun HostFolderBrowserContent(
                     } else {
                         LazyColumn(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .fillMaxSize()
                                 .padding(4.dp),
                         ) {
                             items(roots, key = { it }) { drive ->
@@ -843,7 +854,7 @@ private fun HostFolderBrowserContent(
                 else -> {
                     LazyColumn(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .fillMaxSize()
                             .padding(4.dp),
                     ) {
                         items(folderItems, key = { it.path }) { item ->

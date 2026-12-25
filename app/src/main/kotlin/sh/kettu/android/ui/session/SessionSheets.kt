@@ -87,6 +87,7 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.sheetProtectedBody
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.turnsText
 import sh.kettu.kit.client.branches
@@ -193,7 +194,8 @@ internal fun SessionOutlineSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 440.dp),
+                        .heightIn(max = 440.dp)
+                        .sheetProtectedBody(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     itemsIndexed(filtered, key = { _, pair -> pair.second.entryId }) { _, (number, entry) ->
@@ -392,6 +394,7 @@ internal fun SessionBranchesSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 420.dp)
+                            .sheetProtectedBody()
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

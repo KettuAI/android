@@ -197,6 +197,7 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.sheetProtectedBody
 import sh.kettu.kit.client.answerConsent
 import sh.kettu.kit.client.artifactComments
 import sh.kettu.kit.client.artifactFile
@@ -5427,7 +5428,8 @@ private fun VersionsBottomSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp),
+                    .heightIn(max = 360.dp)
+                    .sheetProtectedBody(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items(LazyListKeyUtils.deduplicateByKey(versions) { it.version }, key = { it.version }) { ver ->
@@ -5623,7 +5625,8 @@ private fun CommentsBottomSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp),
+                    .heightIn(max = 360.dp)
+                    .sheetProtectedBody(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (threads.isEmpty()) {

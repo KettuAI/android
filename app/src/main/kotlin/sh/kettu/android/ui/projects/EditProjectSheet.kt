@@ -41,6 +41,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +66,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.sheetProtectedBody
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.common.kettuRaised
@@ -326,13 +331,18 @@ fun EditProjectSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
+                val closeLabel = KettuStrings.t("Close")
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .size(32.dp)
+                        .semantics {
+                            contentDescription = closeLabel
+                            role = Role.Button
+                        }
                         .clip(CircleShape)
                         .background(if (colors.isDark) colors.subtle else colors.card)
-                        .clickable(enabled = !saving, onClick = onDismiss),
+                        .clickable(enabled = !saving, onClickLabel = closeLabel, role = Role.Button, onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Close, size = 14.dp, tint = colors.ink2)
@@ -391,6 +401,7 @@ fun EditProjectSheet(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .fillMaxWidth()
+                    .sheetProtectedBody()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 24.dp),
