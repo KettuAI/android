@@ -47,6 +47,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
+import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppShortcutsController
 import sh.kettu.android.system.CachedPendingApproval
 import sh.kettu.android.system.KettuNotificationManager
@@ -126,6 +127,7 @@ data class WidgetSessionItem(
     val allowOptionId: String? = null,
     val isDestructive: Boolean = false,
     val requireBiometricForAllow: Boolean = false,
+    val redacted: Boolean = false,
 )
 
 /** Severity classification across an account's visible quota windows. */
@@ -172,12 +174,14 @@ internal data class WidgetSessionApproval(
     val summary: String,
     val isDestructive: Boolean,
     val requireBiometricForAllow: Boolean,
+    val redacted: Boolean = false,
 ) {
     val canQuickDeny: Boolean
         get() = !requestId.isNullOrBlank()
 
     val canQuickAllowOnce: Boolean
-        get() = !isDestructive && !requireBiometricForAllow && !requestId.isNullOrBlank() && !allowOptionId.isNullOrBlank()
+        get() = !isDestructive && !requireBiometricForAllow && !redacted &&
+            !requestId.isNullOrBlank() && !allowOptionId.isNullOrBlank()
 }
 
 /** Adaptive light/dark semantic color tokens for Home Screen Glance widgets (Kettu blue `#3C85E9` / `#4D8DFF`). */
@@ -424,7 +428,11 @@ internal fun resolveWidgetRequest(
 /** About two lines of the narrowest widget, beside its button. */
 private const val WIDGET_SUMMARY_MAX_UNITS = 40
 
-internal fun resolveWidgetSessionApproval(item: WidgetSessionItem): WidgetSessionApproval {
+internal fun resolveWidgetSessionApproval(
+    item: WidgetSessionItem,
+    externalAllowRequiresUnlock: Boolean = false,
+    showLockScreenDetails: Boolean = true,
+): WidgetSessionApproval {
     val cached = if (item.hostId.isNotBlank() && item.sessionId.isNotBlank() && !item.isTask) {
         PendingWidgetApprovalCache.get(item.hostId, item.sessionId)
     } else {
@@ -432,12 +440,23 @@ internal fun resolveWidgetSessionApproval(item: WidgetSessionItem): WidgetSessio
     }
     val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: cached?.requestId
     val destructive = item.isDestructive || cached?.isDestructive == true
-    val biometric = item.requireBiometricForAllow || cached?.requireBiometricForAllow == true
+    val biometric = item.requireBiometricForAllow || externalAllowRequiresUnlock || cached?.requireBiometricForAllow == true
+    val redacted = item.redacted || !showLockScreenDetails
+    if (redacted) {
+        return WidgetSessionApproval(
+            requestId = reqId,
+            allowOptionId = null,
+            summary = KettuStrings.t("Waiting for your answer"),
+            isDestructive = destructive,
+            requireBiometricForAllow = biometric,
+            redacted = true,
+        )
+    }
     // The row's own request decides; the kept one stands in only for a row that has none.
     val fromRow = !item.requestId.isNullOrBlank()
     val summary = if (fromRow) item.summary else cached?.summary?.takeIf { it.isNotBlank() } ?: item.summary
     val allowOpt = (if (fromRow) item.allowOptionId else cached?.allowOptionId)
-        ?.takeIf { it.isNotBlank() && !destructive }
+        ?.takeIf { it.isNotBlank() && !destructive && !biometric }
         // A line the widget would cut is opened, not allowed.
         ?.takeIf { saysRequestWhole(summary) && visualTextUnits(summary) <= WIDGET_SUMMARY_MAX_UNITS }
     return WidgetSessionApproval(
@@ -446,6 +465,7 @@ internal fun resolveWidgetSessionApproval(item: WidgetSessionItem): WidgetSessio
         summary = visibleRequestLine(summary),
         isDestructive = destructive,
         requireBiometricForAllow = biometric,
+        redacted = false,
     )
 }
 
@@ -1215,14 +1235,24 @@ class PlanLimitsWidgetReceiver : GlanceAppWidgetReceiver() {
 class SessionsWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val snapshot = WidgetSnapshotStore.readSessions(context)
+        val externalAllowRequiresUnlock = AppLockController.requiresUnlockToAllowExternally(context)
+        val showLockScreenDetails = KettuNotificationManager.readsLockScreenDetails(context)
         provideContent {
-            SessionsWidgetContent(snapshot)
+            SessionsWidgetContent(
+                snapshot = snapshot,
+                externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+                showLockScreenDetails = showLockScreenDetails,
+            )
         }
     }
 }
 
 @Composable
-private fun SessionsWidgetContent(snapshot: WidgetSessionsSnapshot) {
+private fun SessionsWidgetContent(
+    snapshot: WidgetSessionsSnapshot,
+    externalAllowRequiresUnlock: Boolean = false,
+    showLockScreenDetails: Boolean = true,
+) {
     val context = LocalContext.current
     Column(
         modifier = GlanceModifier
@@ -1266,7 +1296,12 @@ private fun SessionsWidgetContent(snapshot: WidgetSessionsSnapshot) {
         } else {
             val lead = snapshot.topSessions.first()
             if (lead.waiting) {
-                WaitingLeadCard(context = context, item = lead)
+                WaitingLeadCard(
+                    context = context,
+                    item = lead,
+                    externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+                    showLockScreenDetails = showLockScreenDetails,
+                )
                 snapshot.topSessions.drop(1).take(1).forEach { secondary ->
                     Spacer(GlanceModifier.height(6.dp))
                     CompactSessionRow(context = context, item = secondary)
@@ -1285,8 +1320,14 @@ private fun SessionsWidgetContent(snapshot: WidgetSessionsSnapshot) {
 private fun WaitingLeadCard(
     context: Context,
     item: WidgetSessionItem,
+    externalAllowRequiresUnlock: Boolean = false,
+    showLockScreenDetails: Boolean = true,
 ) {
-    val approval = resolveWidgetSessionApproval(item)
+    val approval = resolveWidgetSessionApproval(
+        item = item,
+        externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+        showLockScreenDetails = showLockScreenDetails,
+    )
     Column(
         modifier = GlanceModifier
             .fillMaxWidth()
@@ -1490,8 +1531,15 @@ class OverviewWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val sessions = WidgetSnapshotStore.readSessions(context)
         val plan = WidgetSnapshotStore.readPlan(context)
+        val externalAllowRequiresUnlock = AppLockController.requiresUnlockToAllowExternally(context)
+        val showLockScreenDetails = KettuNotificationManager.readsLockScreenDetails(context)
         provideContent {
-            OverviewWidgetContent(sessions = sessions, plan = plan)
+            OverviewWidgetContent(
+                sessions = sessions,
+                plan = plan,
+                externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+                showLockScreenDetails = showLockScreenDetails,
+            )
         }
     }
 }
@@ -1500,6 +1548,8 @@ class OverviewWidget : GlanceAppWidget() {
 private fun OverviewWidgetContent(
     sessions: WidgetSessionsSnapshot,
     plan: WidgetPlanSnapshot,
+    externalAllowRequiresUnlock: Boolean = false,
+    showLockScreenDetails: Boolean = true,
 ) {
     val context = LocalContext.current
     val isDark = context.isNightTheme()
@@ -1520,7 +1570,15 @@ private fun OverviewWidgetContent(
         Spacer(GlanceModifier.height(8.dp))
 
         if (lead != null) {
-            val approval = if (lead.waiting) resolveWidgetSessionApproval(lead) else null
+            val approval = if (lead.waiting) {
+                resolveWidgetSessionApproval(
+                    item = lead,
+                    externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+                    showLockScreenDetails = showLockScreenDetails,
+                )
+            } else {
+                null
+            }
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()

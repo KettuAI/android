@@ -176,6 +176,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.system.copySensitiveText
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -6184,6 +6185,7 @@ private fun ShareBottomSheet(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val hostUi by host.state.collectAsState()
     val cloudEnabled = hostUi.cloudEnabled
@@ -6439,7 +6441,7 @@ private fun ShareBottomSheet(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
-                                            clipboard.setText(AnnotatedString(activeCode))
+                                            copySensitiveText(context, "share-code", activeCode)
                                             codeCopied = true
                                             scope.launch {
                                                 delay(2000L)

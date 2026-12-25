@@ -61,6 +61,7 @@ import sh.kettu.android.app.CountForms
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.system.copySensitiveText
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -2777,7 +2778,7 @@ internal fun MarketMcpInstallFlowSheet(
                                 .background(colors.card)
                                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp))
                                 .clickable {
-                                    clipboard.setText(AnnotatedString(stage.device.userCode))
+                                    copySensitiveText(context, "device-code", stage.device.userCode)
                                     app.showToast(KettuStrings.t("Code copied"))
                                 }
                                 .padding(vertical = 18.dp),

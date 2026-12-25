@@ -78,6 +78,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AccountAvatar
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.secretFieldKeyboardOptions
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuTag
@@ -489,6 +490,7 @@ internal fun MarketTextField(
             textStyle = style,
             cursorBrush = SolidColor(colors.control),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = secretFieldKeyboardOptions(secret),
             modifier = Modifier.fillMaxWidth(),
         )
     }

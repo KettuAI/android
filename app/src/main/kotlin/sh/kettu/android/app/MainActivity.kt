@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.platform.LocalFocusManager
@@ -32,12 +36,14 @@ import sh.kettu.android.system.AppIconSwitcher
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppShortcutsController
 import sh.kettu.android.system.AppUpdateDownloadService
+import sh.kettu.android.system.BiometricHelper
 import sh.kettu.android.system.KettuLockCoverScreen
 import sh.kettu.android.system.KettuNotificationManager
 import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.RecentsPrivacyBlurOverlay
 import sh.kettu.android.system.SplashThemeSync
 import sh.kettu.android.system.Traces
+import sh.kettu.android.system.openDeviceSecuritySettings
 import sh.kettu.android.theme.KettuTheme
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.SystemBarsFollowTheme
@@ -258,7 +264,26 @@ internal fun AppLockGate(
 ) {
     val locked by lock.locked.collectAsState()
     val obscured by lock.obscured.collectAsState()
+    val lockFailure by lock.lockFailure.collectAsState()
     val focusManager = LocalFocusManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // When returning from Android security settings after setting up a screen lock, clear the
+    // unavailability notice and immediately prompt to unlock.
+    DisposableEffect(lifecycleOwner, activity, lock) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                lock.locked.value &&
+                lock.lockFailure.value?.needsDeviceSetup == true &&
+                BiometricHelper.isAvailable(activity)
+            ) {
+                lock.clearLockFailure()
+                lock.unlock(activity, KettuStrings.t("Unlock Kettu"))
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
@@ -286,6 +311,8 @@ internal fun AppLockGate(
         ) {
             KettuLockCoverScreen(
                 onUnlock = { lock.unlock(activity, KettuStrings.t("Unlock Kettu")) },
+                failure = lockFailure,
+                onOpenSecuritySettings = { openDeviceSecuritySettings(activity) },
             )
         }
 

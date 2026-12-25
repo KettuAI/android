@@ -653,9 +653,15 @@ class AppModel(val context: Context) {
                 onKeepAliveStoppedByUser()
             }
         }
-        // 当用户切换「允许前需生物识别验证」开关时，立即同步刷新流体云展开卡上的「允许一次」按钮可见性
+        // Refresh widgets and Live Updates whenever app lock or approval verification changes.
+        lock.onAuthFailure = { failure -> showToast(failure.message) }
         scope.launch {
             lock.confirmApprovals.drop(1).collect {
+                syncWidgetsAndLiveNotifications()
+            }
+        }
+        scope.launch {
+            lock.lockApp.drop(1).collect {
                 syncWidgetsAndLiveNotifications()
             }
         }
@@ -734,7 +740,7 @@ class AppModel(val context: Context) {
                     sentText = attention.body.trim(),
                     allowOnce = effectiveAllowOnce,
                     details = choices.details,
-                    requireBiometricForAllow = lock.confirmApprovals.value,
+                    requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
                     isDestructive = isDestructive,
                     denyRequestId = denyRequestId,
                     agentName = agentName,
@@ -907,6 +913,7 @@ class AppModel(val context: Context) {
                 // Allow is offered by the computer's own notice, or once the request is open.
                 allowOnce = null,
                 details = host.cachedNotificationChoices.details,
+                requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
                 denyRequestId = (next as? ThreadRequest.Permission)?.permission?.requestId,
                 agentName = summary?.let { host.state.value.agentName(it.agentId) },
                 silent = true,
@@ -2838,7 +2845,7 @@ class AppModel(val context: Context) {
                     allowOptionId = shown.allowOptionId,
                     summary = shown.summary,
                     isDestructive = shown.isDestructive,
-                    requireBiometricForAllow = lock.confirmApprovals.value,
+                    requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
                 ),
             )
         } else if (s.permissionCount == 0) {
@@ -3083,7 +3090,7 @@ class AppModel(val context: Context) {
                     appInForeground = appInForeground,
                     showLockScreenDetails = notifications.showLockScreenDetails,
                     nowMs = nowMs,
-                    requireBiometricForAllow = lock.confirmApprovals.value,
+                    requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
                     releasedHosts = releasedHosts,
                 )
             } else {
@@ -3122,6 +3129,7 @@ class AppModel(val context: Context) {
                 latestSessionTitle = firstWaiting?.second?.title,
                 latestSummary = firstWaiting?.second?.description,
                 details = firstWaiting?.first?.cachedNotificationChoices?.details ?: true,
+                requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
             )
         }
 
@@ -3153,20 +3161,24 @@ class AppModel(val context: Context) {
                 .filter { it.running && !it.needsYou && it.archivedAt == null }
                 .map { h to it }
         }
-        val requireBiometricForAllow = lock.confirmApprovals.value
+        val requireUnlockToAllow = lock.requiresUnlockToAllowExternally
+        val showLockScreenDetails = notifications.showLockScreenDetails
         val sessionWidgetItems = (waitingSessions + runningSessions)
             .distinctBy { "${it.first.id}:${it.second.id}" }
             .map { (h, s) ->
                 val planSummary = s.plan
                 val shown = keepWidgetRequest(h, s)
+                val isWaiting = s.permissionCount > 0
+                val showsDetails = h.cachedNotificationChoices.details && showLockScreenDetails
+                val redacted = isWaiting && !showsDetails
                 val reqId = shown.requestId
-                val allowOptId = shown.allowOptionId
-                val summaryText = shown.summary
+                val allowOptId = if (redacted || requireUnlockToAllow) null else shown.allowOptionId
+                val summaryText = if (redacted) "" else shown.summary
                 val isDestructive = shown.isDestructive
                 WidgetSessionItem(
                     title = s.title.orEmpty().ifBlank { KettuStrings.t("Untitled session") },
                     hostName = h.state.value.name,
-                    waiting = s.permissionCount > 0,
+                    waiting = isWaiting,
                     running = s.work == SessionWork.Running,
                     hostId = h.id,
                     sessionId = s.id,
@@ -3178,7 +3190,8 @@ class AppModel(val context: Context) {
                     requestId = reqId,
                     allowOptionId = allowOptId,
                     isDestructive = isDestructive,
-                    requireBiometricForAllow = requireBiometricForAllow,
+                    requireBiometricForAllow = requireUnlockToAllow,
+                    redacted = redacted,
                 )
             }
         val taskWidgetItems = (waitingTasks + runningTasks)

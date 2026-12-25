@@ -2998,8 +2998,9 @@ class HostModel(
         onAccepted: () -> Unit = {},
         onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
     ) {
-        // A notification posted before verification was turned on may still offer Allow.
-        if (allow && app?.lock?.confirmApprovals?.value == true) {
+        // A notification or widget snapshot created before app lock or approval verification was
+        // turned on may still offer Allow; enforce the live lock policy before sending.
+        if (allow && app?.lock?.requiresUnlockToAllowExternally == true) {
             onNotSent(KettuStrings.t("Open Kettu to allow this request."))
             return
         }

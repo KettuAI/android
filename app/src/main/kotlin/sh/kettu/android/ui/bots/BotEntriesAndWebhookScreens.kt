@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +56,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.copySensitiveText
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -69,6 +71,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.secretFieldKeyboardOptions
 import sh.kettu.android.ui.session.SessionBackButton
 import sh.kettu.kit.model.BotChannelBindingPatch
 import sh.kettu.kit.model.BotChannelGroupState
@@ -736,6 +739,7 @@ private fun BotChannelConnectSheet(
                                 onValueChange = { values[field.key] = it },
                                 singleLine = true,
                                 visualTransformation = if (field.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                                keyboardOptions = secretFieldKeyboardOptions(field.isSecret),
                                 textStyle = KettuType.code.copy(fontSize = 13.sp, color = colors.ink),
                                 cursorBrush = SolidColor(colors.control),
                                 modifier = Modifier.fillMaxWidth(),
@@ -1465,6 +1469,7 @@ fun BotWebhookSecretSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val matchedWebhook = remember(result) {
         result.webhookId?.let { id -> result.bot.webhooks?.firstOrNull { it.id == id } }
@@ -1551,7 +1556,7 @@ fun BotWebhookSecretSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            clipboard.setText(AnnotatedString(result.secret))
+                            copySensitiveText(context, secretSectionTitle, result.secret)
                             onCopied()
                         }
                         .padding(14.dp),

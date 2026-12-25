@@ -3118,5 +3118,10 @@
   "Diagrams": "图",
   "Make a diagram artifact: ": "画一张图产物：",
   "This diagram could not be parsed.": "无法解析这张图。",
-  "This page has no nodes yet.": "这一页还没有节点。"
+  "This page has no nodes yet.": "这一页还没有节点。",
+  "Open security settings": "打开系统安全设置",
+  "Screen lock or biometrics are turned off. Set up a screen lock in Android settings to unlock Kettu.": "系统锁屏密码或生物识别已关闭，请先在系统安全设置中重新设置后再解锁 Kettu。",
+  "Set up biometrics or a screen lock in Android settings first": "请先在系统设置中录入指纹、人脸或锁屏密码",
+  "Device verification is unavailable right now. Try again in a moment.": "当前无法使用设备身份验证，请稍后重试。",
+  "Verification failed. Try again.": "身份验证未通过，请重试。"
 }

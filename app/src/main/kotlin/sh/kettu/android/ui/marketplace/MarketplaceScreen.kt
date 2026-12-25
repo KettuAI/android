@@ -71,6 +71,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.system.copySensitiveText
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -1574,7 +1575,7 @@ private fun MarketplaceModalHost(
                         .background(colors.subtle)
                         .border(0.5.dp, colors.line, RoundedCornerShape(14.dp))
                         .clickable {
-                            clipboard.setText(AnnotatedString(auth.device.userCode))
+                            copySensitiveText(context, "device-code", auth.device.userCode)
                             app.showToast(KettuStrings.t("Device code copied"))
                         }
                         .padding(vertical = 18.dp),
@@ -1596,7 +1597,7 @@ private fun MarketplaceModalHost(
                         style = KettuButtonStyle.Subtle,
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            clipboard.setText(AnnotatedString(auth.device.userCode))
+                            copySensitiveText(context, "device-code", auth.device.userCode)
                             app.showToast(KettuStrings.t("Device code copied"))
                         },
                     )
@@ -1605,7 +1606,7 @@ private fun MarketplaceModalHost(
                         icon = KettuIcon.External,
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            clipboard.setText(AnnotatedString(auth.device.userCode))
+                            copySensitiveText(context, "device-code", auth.device.userCode)
                             modals.confirmUrl = auth.device.verificationUri
                         },
                     )

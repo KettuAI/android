@@ -97,6 +97,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -112,6 +115,9 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.runCatchingActive
+import sh.kettu.android.system.AppLockFailure
+import sh.kettu.android.system.BiometricHelper
+import sh.kettu.android.system.openDeviceSecuritySettings
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -244,6 +250,20 @@ fun SurfacesPanelScreen(
 
     // ---- Terminal state ----
     var terminalLocked by remember { mutableStateOf(app.lock.isTerminalLocked()) }
+    var terminalLockFailure by remember { mutableStateOf<AppLockFailure?>(null) }
+    val terminalLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(terminalLifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                terminalLockFailure?.needsDeviceSetup == true &&
+                BiometricHelper.isAvailable(context)
+            ) {
+                terminalLockFailure = null
+            }
+        }
+        terminalLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { terminalLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val terminalSurface = remember(host.id, projectPath) { TerminalSurfaceTracker() }
     val termTabsState = terminalSurface.tabs
     var terminals by remember(host.id, projectPath) { mutableStateOf<List<TerminalInfo>>(emptyList()) }
@@ -1434,16 +1454,34 @@ fun SurfacesPanelScreen(
                                         color = colors.ink3,
                                         textAlign = TextAlign.Center,
                                     )
+                                    terminalLockFailure?.let { failure ->
+                                        Text(
+                                            text = failure.message,
+                                            style = KettuType.facts,
+                                            color = colors.dangerStrong,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        if (failure.needsDeviceSetup) {
+                                            KettuButton(
+                                                text = KettuStrings.t("Open security settings"),
+                                                icon = KettuIcon.External,
+                                                style = KettuButtonStyle.Subtle,
+                                                compact = true,
+                                                onClick = { openDeviceSecuritySettings(context) },
+                                            )
+                                        }
+                                    }
                                     KettuButton(
                                         text = KettuStrings.t("Unlock terminal"),
                                         icon = KettuIcon.Fingerprint,
                                         onClick = {
-                                            val act = context.findHostActivity()
-                                            if (act != null) {
-                                                app.lock.unlockTerminal(act, KettuStrings.t("Unlock terminal")) {
-                                                    terminalLocked = false
-                                                }
-                                            } else {
+                                            val act = context.findHostActivity() ?: return@KettuButton
+                                            app.lock.unlockTerminal(
+                                                activity = act,
+                                                title = KettuStrings.t("Unlock terminal"),
+                                                onFailure = { terminalLockFailure = it },
+                                            ) {
+                                                terminalLockFailure = null
                                                 terminalLocked = false
                                             }
                                         },
