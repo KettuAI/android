@@ -162,8 +162,6 @@ import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.PinScope
 import sh.kettu.kit.model.PinSnapshot
-import sh.kettu.kit.model.ProviderModel
-import sh.kettu.kit.model.ProviderModelSource
 import sh.kettu.kit.model.ProviderProtocol
 import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.BotAvatar
@@ -515,70 +513,6 @@ data class HostUiState(
         levels = agentOptions.firstOrNull { it.agentId == agentId }?.levels,
         picks = picks,
     )
-
-    /**
-     * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
-     * models (encoded with `kettu-provider:...`) followed by official models unless `officialDisabled` is set.
-     */
-    fun selectableModelChoices(agentId: String): List<ConfigOption.Choice> = buildList {
-        for (bound in boundProviders(agentId)) {
-            val enabled = bound.provider.models.filter { it.enabled }
-            val candidates = (if (enabled.isNotEmpty()) enabled else bound.provider.models).toMutableList()
-            if (candidates.isEmpty() && bound.mainModel.isNotBlank()) {
-                candidates.add(
-                    ProviderModel(
-                        id = bound.mainModel,
-                        enabled = true,
-                        source = ProviderModelSource.CUSTOM,
-                    ),
-                )
-            }
-            for (entry in candidates) {
-                val encoded = AgentProviderRouting.encodeProviderModelChoice(bound.provider.id, entry.id)
-                val display = AgentProviderRouting.displayModelName(entry.id, entry.name)
-                add(
-                    ConfigOption.Choice(
-                        value = encoded,
-                        name = "$display · ${bound.provider.name}",
-                        description = bound.provider.name,
-                    ),
-                )
-            }
-        }
-        if (!isOfficialDisabled(agentId)) {
-            val official = agentOptions
-                .firstOrNull { it.agentId == agentId }
-                ?.config
-                ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-                ?.choices
-                .orEmpty()
-            addAll(official)
-        }
-    }
-
-    /** Formats a stored model value (official id or `kettu-provider:...`) for display. */
-    fun formatModelChoiceLabel(agentId: String, rawValue: String?): String? {
-        val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val decoded = AgentProviderRouting.decodeProviderModelChoice(trimmed)
-        if (decoded != null) {
-            val (providerId, modelId) = decoded
-            val prov = providers.firstOrNull { it.id == providerId }
-            val display = AgentProviderRouting.displayModelName(
-                modelId,
-                prov?.models?.firstOrNull { it.id == modelId }?.name,
-            )
-            val provName = prov?.name?.takeIf { it.isNotBlank() }
-            return if (provName != null) "$display · $provName" else display
-        }
-        return agentOptions
-            .firstOrNull { it.agentId == agentId }
-            ?.config
-            ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-            ?.choices
-            ?.firstOrNull { it.value == trimmed }
-            ?.name
-            ?: trimmed
-    }
 
     /** True when the host refused this device because its Kettu desktop version must be updated. */
     val needsKettuUpdate: Boolean

@@ -116,7 +116,8 @@ data class ModelPickerProviderSelection(
 /** Composer notice banner state for a pending next-turn or staged handoff provider switch. */
 data class SessionProviderNotice(
     val target: SessionProviderTarget,
-    val targetProviderName: String,
+    /** `source · upstream` of the model it switches to. */
+    val targetOrigin: String,
     val targetModelName: String,
     val mode: Mode,
     val previousProvider: SessionProviderView?,
@@ -2885,7 +2886,7 @@ class SessionModel(
                 )
                 val notice = SessionProviderNotice(
                     target = nextTarget,
-                    targetProviderName = selection.provider?.name ?: KettuStrings.t("Official"),
+                    targetOrigin = host.state.value.switchOrigin(currentAgentId, nextView, selection.modelId),
                     targetModelName = selection.modelName,
                     mode = SessionProviderNotice.Mode.HANDOFF,
                     previousProvider = currentBase,
@@ -2914,7 +2915,7 @@ class SessionModel(
                 val notice = if (decision == ProviderSelectionDecision.ApplySameProtocol && cur.hasTurns) {
                     SessionProviderNotice(
                         target = nextTarget,
-                        targetProviderName = selection.provider?.name ?: KettuStrings.t("Official"),
+                        targetOrigin = host.state.value.switchOrigin(currentAgentId, nextView, selection.modelId),
                         targetModelName = selection.modelName,
                         mode = SessionProviderNotice.Mode.SAME_PROTOCOL,
                         previousProvider = currentBase,

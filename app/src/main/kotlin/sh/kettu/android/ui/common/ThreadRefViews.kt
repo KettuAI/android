@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.formatModelChoiceLabel
 import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuColors

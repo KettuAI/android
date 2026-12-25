@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.tasks
+import sh.kettu.android.ui.common.ModelMenuText
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Intent
@@ -95,9 +96,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
+import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.formatModelChoiceLabel
+import sh.kettu.android.app.ownListedModels
 import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuColors
@@ -156,12 +160,10 @@ import sh.kettu.kit.client.task
 import sh.kettu.kit.client.taskSessions
 import sh.kettu.kit.client.updateTask
 import sh.kettu.kit.core.HostRpcException
-import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.ArtifactTypeName
 import sh.kettu.kit.model.BlockedReason
 import sh.kettu.kit.model.CommentThread
-import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.HostEventMessage
 import sh.kettu.kit.model.PinMenuSpec
 import sh.kettu.kit.model.PinPlace
@@ -719,8 +721,7 @@ fun TaskScreen(
             StepPickSheet(
                 stepName = currentView.workflow.stepName(pickStep.id, localeKey),
                 currentPin = currentView.pins[pickStep.id],
-                agents = hostUi.agents.menuAgents(),
-                agentOptions = hostUi.agentOptions,
+                hostUi = hostUi,
                 onSelect = { pick ->
                     pickingStepId = null
                     runTaskAction(
@@ -3509,13 +3510,15 @@ private fun FlowNodeDetailSheet(
 private fun StepPickSheet(
     stepName: String,
     currentPin: StepPick?,
-    agents: List<AgentStatus>,
-    agentOptions: List<AgentOptions>,
+    hostUi: HostUiState,
     onSelect: (StepPick?) -> Unit,
 ) {
     val colors = Palette.colors
     var expandedAgentId by remember { mutableStateOf(currentPin?.agentId) }
-    val optionsByAgent = remember(agentOptions) { agentOptions.associateBy { it.agentId } }
+    val agents = remember(hostUi.agents) { hostUi.agents.menuAgents() }
+    val modelsByAgent = remember(hostUi.agents, hostUi.agentOptions) {
+        agents.associate { it.id to hostUi.ownListedModels(it.id) }
+    }
 
     Column(
         modifier = Modifier
@@ -3567,9 +3570,7 @@ private fun StepPickSheet(
         // 各可用 Agent 选项
         agents.forEach { agent ->
             val isPickedAgent = currentPin?.agentId == agent.id
-            val modelChoices = optionsByAgent[agent.id]?.config
-                ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-                ?.choices.orEmpty()
+            val modelChoices = modelsByAgent[agent.id].orEmpty()
 
             Column(
                 modifier = Modifier
@@ -3594,7 +3595,7 @@ private fun StepPickSheet(
                     AgentMark(agentId = agent.id, size = 20.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = agent.name, style = KettuType.rowTitle, color = colors.ink)
-                        val detail = currentPin?.takeIf { isPickedAgent }?.model
+                        val detail = currentPin?.takeIf { isPickedAgent }?.let { hostUi.formatModelChoiceLabel(agent.id, it.model) }
                             ?: agent.account?.label
                             ?: agent.version
                         if (!detail.isNullOrBlank()) {
@@ -3640,14 +3641,7 @@ private fun StepPickSheet(
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = choice.name,
-                                style = KettuType.facts,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            ModelMenuText(choice, Modifier.weight(1f))
                             if (isPickedAgent && currentPin?.model == choice.value) {
                                 KettuIconView(icon = KettuIcon.Check, size = 15.dp, tint = colors.control)
                             }

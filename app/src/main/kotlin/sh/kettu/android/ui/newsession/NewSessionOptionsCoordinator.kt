@@ -19,7 +19,6 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.composer.compactModeLabel
 import sh.kettu.android.ui.composer.formatModelAccessibilityLabel
 import sh.kettu.android.ui.composer.isFullAccessMode
-import sh.kettu.android.ui.composer.splitModelChoice
 import sh.kettu.kit.client.setSessionProvider
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.ActiveSpeed
@@ -36,6 +35,7 @@ import sh.kettu.kit.model.activeSpeed
 import sh.kettu.kit.model.applyConfigOptionPick
 import sh.kettu.kit.model.harnessOf
 import sh.kettu.kit.model.mergedWithKettu
+import sh.kettu.kit.model.modelName
 import sh.kettu.kit.model.onOwnAccount
 import sh.kettu.kit.model.orderStartOptionIds
 import sh.kettu.kit.model.resolveCrossSpeedPick
@@ -256,7 +256,7 @@ internal fun resolveNewSessionComposerPills(
         val modelName = modelOption?.let { opt ->
             val curVal = (opt.value as? ConfigValue.Text)?.value
             val choice = opt.choices?.firstOrNull { it.value == curVal }
-            if (choice != null) splitModelChoice(choice).first else opt.valueName
+            choice?.modelName?.short ?: opt.valueName
         }?.takeIf { it.isNotBlank() }
             ?: agentName?.takeIf { it.isNotBlank() }
             ?: agentId?.takeIf { it.isNotBlank() }

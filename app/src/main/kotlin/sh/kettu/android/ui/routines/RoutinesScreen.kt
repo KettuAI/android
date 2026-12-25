@@ -1,8 +1,8 @@
 package sh.kettu.android.ui.routines
 import sh.kettu.android.app.CountForms
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import androidx.compose.animation.AnimatedVisibility
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -81,6 +81,7 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.formatModelChoiceLabel
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -2207,7 +2208,7 @@ fun RoutineDetailScreen(
                                         ) {
                                             agentConfig.choices.orEmpty().take(12).forEach { choice ->
                                                 FilterChipPill(
-                                                    label = choice.name,
+                                                    label = hState.formatModelChoiceLabel(editAgentId, choice.value) ?: choice.name,
                                                     selected = choice.value == chosenModelVal,
                                                     onClick = {
                                                         val nextEffort = agentEntry.effortOption(choice.value)
@@ -2969,7 +2970,7 @@ fun NewRoutineScreen(
                             ) {
                                 modelOpt.choices.orEmpty().take(12).forEach { c ->
                                     FilterChipPill(
-                                        label = c.name,
+                                        label = hState.formatModelChoiceLabel(agentId, c.value) ?: c.name,
                                         selected = c.value == pickedVal,
                                         onClick = {
                                             val nextEffort = newAgentEntry.effortOption(c.value)

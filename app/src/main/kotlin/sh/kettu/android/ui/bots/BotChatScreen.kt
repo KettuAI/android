@@ -134,6 +134,7 @@ import sh.kettu.android.app.answerKey
 import sh.kettu.android.app.botEffortPicks
 import sh.kettu.android.app.draftWithQuote
 import sh.kettu.android.app.failureWords
+import sh.kettu.android.app.modelOriginLabel
 import sh.kettu.android.app.resolveBotActiveModelLabel
 import sh.kettu.android.app.resolveBotComposerOptions
 import sh.kettu.android.app.resolveBotModeOption
@@ -875,9 +876,6 @@ fun BotChatScreen(
             )
         }
     }
-    val activeBotProviderName = remember(activeBotProvider, activeBotProviderRecord) {
-        activeBotProvider?.let { activeBotProviderRecord?.name ?: it.providerId }
-    }
     val activeBotProviderModelName = remember(activeBotProvider, activeBotProviderRecord) {
         activeBotProvider?.let { ap ->
             AgentProviderRouting.displayModelName(
@@ -889,6 +887,9 @@ fun BotChatScreen(
     val hideOfficialBotModelLabel = composerOfficialDisabled &&
         activeBotProvider == null &&
         !(hasMainSession && switchTargetId == null && sessionState?.baseProvider == null && sessionState?.hasTurns == true)
+    val activeModelOrigin = remember(hostState, composerAgentId, activeBotProvider, resolvedModelOptions) {
+        hostState.modelOriginLabel(composerAgentId, activeBotProvider, resolvedModelOptions)
+    }.takeUnless { hideOfficialBotModelLabel }
     val activeModelLabel = remember(
         bot,
         resolvedModelOptions,
@@ -909,8 +910,8 @@ fun BotChatScreen(
                 )
             }
     }
-    val activeSpeed = remember(resolvedModelOptions, activeBotProviderName, hideOfficialBotModelLabel) {
-        if (activeBotProviderName != null || hideOfficialBotModelLabel) null else resolvedModelOptions.activeSpeed()
+    val activeSpeed = remember(resolvedModelOptions, activeBotProvider, hideOfficialBotModelLabel) {
+        if (activeBotProvider != null || hideOfficialBotModelLabel) null else resolvedModelOptions.activeSpeed()
     }
     val effortOption = remember(resolvedModelOptions, hideOfficialBotModelLabel) {
         if (hideOfficialBotModelLabel) {
@@ -2476,8 +2477,8 @@ fun BotChatScreen(
                             hostState.agents.firstOrNull { it.id == tid }?.name ?: tid
                         }
                     }
-                    val switchModelSummary = remember(pendingSwitchConfig) {
-                        formatPendingSwitchConfigSummary(pendingSwitchConfig)
+                    val switchModelSummary = remember(pendingSwitchConfig, activeModelOrigin, activeBotProviderModelName) {
+                        formatPendingSwitchConfigSummary(pendingSwitchConfig, activeModelOrigin, activeBotProviderModelName)
                     }
                     BotComposerBar(
                         composerKey = "${host.id}:${bot.id}:$activeChatId:$mainSessionId",
@@ -2499,7 +2500,7 @@ fun BotChatScreen(
                             null
                         },
                         modelLabel = activeModelLabel,
-                        providerName = activeBotProviderName,
+                        modelOrigin = activeModelOrigin,
                         modelPickerOpen = showModelPicker,
                         activeSpeed = activeSpeed,
                         effortLabel = effortLabel,
@@ -3664,7 +3665,7 @@ private fun BotComposerBar(
     onOpenModePicker: () -> Unit,
     onCancelPendingMode: (() -> Unit)? = null,
     modelLabel: String,
-    providerName: String? = null,
+    modelOrigin: String? = null,
     modelPickerOpen: Boolean,
     activeSpeed: ActiveSpeed?,
     effortLabel: String?,
@@ -4140,7 +4141,7 @@ private fun BotComposerBar(
                         ModelComposerPill(
                             agentId = agentId,
                             modelName = modelLabel,
-                            providerName = providerName,
+                            origin = modelOrigin,
                             activeSpeed = activeSpeed,
                             effortLabel = effortLabel,
                             ultracodeOn = ultracodeOn,

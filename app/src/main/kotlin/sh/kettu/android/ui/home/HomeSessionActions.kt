@@ -52,6 +52,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.formatModelChoiceLabel
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -1012,7 +1013,7 @@ internal fun BotPeekContextSheet(
                             HostSystemIcon(system = hostState.platform, size = 11.dp, tint = colors.ink3)
                             val meta = listOfNotNull(
                                 hostState.name,
-                                bot.model?.takeIf { it.isNotBlank() },
+                                hostState.formatModelChoiceLabel(bot.agentId, bot.model),
                             ).joinToString(" · ")
                             Text(
                                 text = meta,

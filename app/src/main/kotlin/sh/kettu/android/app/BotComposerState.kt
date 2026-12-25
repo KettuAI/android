@@ -20,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.ui.composer.formatAttachmentBatchError
 import sh.kettu.android.ui.composer.planAttachmentBatch
-import sh.kettu.android.ui.composer.splitModelChoice
 import sh.kettu.android.ui.session.createImageThumbnailDataUrl
 import sh.kettu.kit.client.PendingSend
 import sh.kettu.kit.client.addAttachment
@@ -45,6 +44,7 @@ import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.UnsentMessage
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.applyConfigOptionPick
+import sh.kettu.kit.model.modelName
 
 /**
  * Resolves the config options displayed in a Bot conversation's model picker.
@@ -152,7 +152,7 @@ internal fun resolveBotActiveModelLabel(
     if (modelOption != null) {
         val curVal = (modelOption.value as? ConfigValue.Text)?.value
         val choice = modelOption.choices?.firstOrNull { it.value == curVal }
-        val resolved = if (choice != null) splitModelChoice(choice).first else modelOption.valueName
+        val resolved = choice?.modelName?.short ?: modelOption.valueName
         if (resolved.isNotBlank()) return resolved
     }
     val fallbackBotModel = if (effectiveAgentId == bot.agentId) {
