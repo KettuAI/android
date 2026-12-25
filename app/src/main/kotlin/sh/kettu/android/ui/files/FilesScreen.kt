@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,6 +112,7 @@ import sh.kettu.android.ui.common.LinkTapDecision
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.createRemoteMediaViewerImage
+import sh.kettu.android.ui.common.findCaseInsensitiveMatchSpans
 import sh.kettu.android.ui.common.formatApkSize
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.resolveFileViewerTarget
@@ -220,7 +222,8 @@ fun FilesPanelScreen(
     var deleteTarget by remember { mutableStateOf<PendingFileTarget?>(null) }
     var permanentDeleteTarget by remember { mutableStateOf<PendingFileTarget?>(null) }
     var crudBusy by remember { mutableStateOf(false) }
-    var editingNewFile by remember { mutableStateOf<String?>(null) }
+    var editingNewFile by rememberSaveable(host.id, projectPath) { mutableStateOf<String?>(null) }
+    var newFileDraftId by rememberSaveable(host.id, projectPath) { mutableStateOf<String?>(null) }
 
     suspend fun loadFiles() {
         loading = fileList == null
@@ -252,6 +255,7 @@ fun FilesPanelScreen(
     // Open newly created file directly in the monospace editor
     val openNewFile = editingNewFile
     if (openNewFile != null) {
+        val activeNewDraftId = newFileDraftId ?: FileEditorDraftStore.newDraftId().also { newFileDraftId = it }
         FileEditorScreen(
             app = app,
             host = host,
@@ -259,15 +263,18 @@ fun FilesPanelScreen(
             filePath = openNewFile,
             initialText = "",
             initialVersion = null,
+            draftId = activeNewDraftId,
             onSaved = { _, _, closeEditor ->
                 scope.launch { loadFiles() }
                 if (closeEditor) {
                     editingNewFile = null
+                    newFileDraftId = null
                     onNavigate(AppRoute.FileViewer(host.id, projectPath, openNewFile, null))
                 }
             },
             onDismiss = {
                 editingNewFile = null
+                newFileDraftId = null
                 scope.launch { loadFiles() }
             },
         )
@@ -962,6 +969,7 @@ fun FilesPanelScreen(
                             FilePath.foldersAbove(fullRelPath).forEach { openFolders = openFolders + it }
                             loadFiles()
                             if (!folder) {
+                                newFileDraftId = FileEditorDraftStore.newDraftId()
                                 editingNewFile = fullRelPath
                             } else {
                                 openFolders = openFolders + fullRelPath
@@ -1376,19 +1384,13 @@ private fun ContentMatchLineRow(
 ) {
     val colors = Palette.colors
     val highlighted = remember(match.text, query, colors.isDark) {
+        val trimmed = match.text.trim()
         buildAnnotatedString {
-            append(match.text.trim())
+            append(trimmed)
             if (query.isNotEmpty()) {
-                val plain = toString().lowercase(Locale.ROOT)
-                val q = query.lowercase(Locale.ROOT)
-                var idx = plain.indexOf(q)
-                while (idx >= 0) {
-                    addStyle(
-                        SpanStyle(background = colors.searchMark, fontWeight = FontWeight.SemiBold),
-                        idx,
-                        idx + q.length,
-                    )
-                    idx = plain.indexOf(q, idx + q.length)
+                val style = SpanStyle(background = colors.searchMark, fontWeight = FontWeight.SemiBold)
+                for (span in findCaseInsensitiveMatchSpans(trimmed, listOf(query), Locale.ROOT)) {
+                    addStyle(style, span.start, span.end)
                 }
             }
         }
@@ -1465,7 +1467,13 @@ fun FileViewerScreen(
     var apkDownloadProgress by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<Pair<Long, Long>?>(null) }
     var apkError by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
     var errorText by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
-    var editing by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(startInEditMode) }
+    var editing by rememberSaveable(host.id, effectiveProjectPath, effectiveFilePath) {
+        mutableStateOf(startInEditMode)
+    }
+    var editorDraftId by rememberSaveable(host.id, effectiveProjectPath, effectiveFilePath) {
+        mutableStateOf(if (startInEditMode) FileEditorDraftStore.newDraftId() else null)
+    }
+    val editorDraftStore = remember(context) { FileEditorDraftStore.forContext(context) }
 
     fun shareExistingOrDownloadFile(preferOpen: Boolean) {
         if (viewerTarget is FileViewerTarget.Invalid) {
@@ -1717,24 +1725,41 @@ fun FileViewerScreen(
 
     var savedWhileEditing by remember(host.id, effectiveProjectPath, effectiveFilePath, editing) { mutableStateOf(false) }
     val textContent = content as? FileContent.Text
-    if (editing && textContent != null) {
+    val activeDraftId = if (editing) {
+        editorDraftId ?: FileEditorDraftStore.newDraftId().also { editorDraftId = it }
+    } else {
+        null
+    }
+    val hasOfflineRestorableDraft = editing &&
+        textContent == null &&
+        !loading &&
+        activeDraftId != null &&
+        remember(activeDraftId, host.id, effectiveProjectPath, effectiveFilePath, loading) {
+            editorDraftStore.hasMatchingDraft(activeDraftId, host.id, effectiveProjectPath, effectiveFilePath)
+        }
+    if (editing && (textContent != null || hasOfflineRestorableDraft)) {
         FileEditorScreen(
             app = app,
             host = host,
             projectPath = effectiveProjectPath,
             filePath = effectiveFilePath,
-            initialText = textContent.text,
-            initialVersion = textContent.version,
+            initialText = textContent?.text.orEmpty(),
+            initialVersion = textContent?.version,
             codeChanges = codeChanges,
+            draftId = activeDraftId,
+            hostLoaded = textContent != null,
             onSaved = { updatedText, newVersion, closeEditor ->
                 val currentText = content as? FileContent.Text ?: textContent
-                content = currentText.copy(
-                    text = updatedText,
-                    version = newVersion,
-                    size = updatedText.toByteArray(Charsets.UTF_8).size,
-                )
+                if (currentText != null) {
+                    content = currentText.copy(
+                        text = updatedText,
+                        version = newVersion,
+                        size = updatedText.toByteArray(Charsets.UTF_8).size,
+                    )
+                }
                 if (closeEditor) {
                     editing = false
+                    editorDraftId = null
                     scope.launch { loadFile(silent = true) }
                 } else {
                     savedWhileEditing = true
@@ -1743,6 +1768,7 @@ fun FileViewerScreen(
             onDismiss = {
                 val needsRefresh = savedWhileEditing
                 editing = false
+                editorDraftId = null
                 if (needsRefresh) {
                     scope.launch { loadFile(silent = true) }
                 }
@@ -2167,7 +2193,12 @@ fun FileViewerScreen(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(colors.primaryBg)
-                                .clickable { editing = true }
+                                .clickable {
+                                    if (editorDraftId == null) {
+                                        editorDraftId = FileEditorDraftStore.newDraftId()
+                                    }
+                                    editing = true
+                                }
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

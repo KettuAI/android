@@ -1353,14 +1353,11 @@ private fun InlineMarkdownText(
                 appendNodes(nodes, inBold = false, inStrike = false)
 
                 if (highlightQuery.length >= 2) {
-                    val plain = toString()
-                    val lowerPlain = plain.lowercase()
-                    val lowerQuery = highlightQuery.lowercase()
-                    var idx = lowerPlain.indexOf(lowerQuery)
-                    while (idx >= 0) {
-                        addStyle(SpanStyle(background = colors.searchMark), idx, idx + lowerQuery.length)
-                        idx = lowerPlain.indexOf(lowerQuery, idx + lowerQuery.length)
-                    }
+                    addCaseInsensitiveMatchStyle(
+                        needles = listOf(highlightQuery),
+                        style = SpanStyle(background = colors.searchMark),
+                        locale = Locale.getDefault(),
+                    )
                 }
             }
             built to inlineMap
