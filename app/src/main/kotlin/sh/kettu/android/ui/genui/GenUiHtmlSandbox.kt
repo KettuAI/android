@@ -3,6 +3,7 @@ package sh.kettu.android.ui.genui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,11 +12,16 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.TextAttribute
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -55,6 +61,7 @@ import sh.kettu.kit.model.encodeGenUiState
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
@@ -127,18 +134,21 @@ internal fun planGenUiIntercept(
 }
 
 /**
- * Tracks native Android user taps, confirm keys, and accessibility clicks on a GenUI WebView so
- * `submit()` and `dismiss()` require genuine user interaction rather than script execution on load
- * or scrolling past the card.
+ * Tracks native Android user taps, confirm keys, soft-keyboard submit actions, and accessibility
+ * clicks on a GenUI WebView so `submit()` and `dismiss()` require genuine user interaction rather
+ * than script execution on load or scrolling past the card.
  *
- * Touch callbacks run on the main thread while [consumeIfActive] may be called from WebView's
- * JavaBridge thread, so activation state is coordinated atomically via [AtomicLong].
+ * Touch callbacks run on the main thread, IME callbacks may run on Chromium's IME thread, and
+ * [consumeIfActive] may be called from WebView's JavaBridge thread, so activation state is
+ * coordinated atomically.
  */
 internal class GenUiUserGestureGate(
     private val activationWindowMs: Long = GENUI_USER_GESTURE_WINDOW_MS,
     private val nowMs: () -> Long = SystemClock::uptimeMillis,
 ) {
     private val lastActivationAtMs = AtomicLong(NO_ACTIVATION)
+    private val imeEnterDown = AtomicBoolean(false)
+    private val hardwareEnterDown = AtomicBoolean(false)
     private var tapActive = false
     private var tapDisqualified = false
     private var downX = 0f
@@ -179,9 +189,92 @@ internal class GenUiUserGestureGate(
         tapDisqualified = false
     }
 
-    /** Records an explicit non-touch user activation (hardware confirm key or accessibility click). */
+    /** Records an explicit non-touch user activation (confirm key, IME action, or accessibility click). */
     fun recordExplicitActivation() {
         lastActivationAtMs.set(nowMs())
+    }
+
+    /**
+     * Records activation for a soft-keyboard editor action (Go, Send, Search, Done, etc.).
+     * Ordinary typing does not invoke editor actions; [EditorInfo.IME_ACTION_NONE] is ignored.
+     */
+    fun onImeEditorAction(editorAction: Int) {
+        if (editorAction != EditorInfo.IME_ACTION_NONE) {
+            recordExplicitActivation()
+        }
+    }
+
+    /**
+     * Records activation when the soft keyboard dispatches an Enter key through
+     * [InputConnection.sendKeyEvent]. Ordinary character keys (including Space) are ignored.
+     *
+     * Arms on the initial `ACTION_DOWN` so `<form>` submission triggered on `keydown`/`keypress`
+     * succeeds immediately, and suppresses re-arming on the matching `ACTION_UP` so a single Enter
+     * press authorizes at most one submit or dismiss.
+     */
+    fun onImeKeyEvent(
+        action: Int,
+        keyCode: Int,
+        repeatCount: Int = 0,
+        isCanceled: Boolean = false,
+    ) {
+        if (keyCode != KeyEvent.KEYCODE_ENTER && keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER) return
+        when (action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (repeatCount == 0 && !isCanceled) {
+                    imeEnterDown.set(true)
+                    recordExplicitActivation()
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                val hadDown = imeEnterDown.getAndSet(false)
+                if (!hadDown && !isCanceled) {
+                    recordExplicitActivation()
+                }
+            }
+        }
+    }
+
+    /**
+     * Records activation when the soft keyboard commits text containing a newline (`\n` or `\r`),
+     * as some IMEs do for the Enter key. Ordinary committed characters do not count.
+     */
+    fun onImeCommitText(text: CharSequence?) {
+        if (text != null && (text.contains('\n') || text.contains('\r'))) {
+            recordExplicitActivation()
+        }
+    }
+
+    /** Records activation for hardware confirm keys (Enter, Numpad Enter, Space, D-pad center). */
+    fun onHardwareKeyEvent(
+        action: Int,
+        keyCode: Int,
+        repeatCount: Int = 0,
+        isCanceled: Boolean = false,
+    ) {
+        when (keyCode) {
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                when (action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        if (repeatCount == 0 && !isCanceled) {
+                            hardwareEnterDown.set(true)
+                            recordExplicitActivation()
+                        }
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        val hadDown = hardwareEnterDown.getAndSet(false)
+                        if (!hadDown && !isCanceled) {
+                            recordExplicitActivation()
+                        }
+                    }
+                }
+            }
+            KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_DPAD_CENTER -> {
+                if (action == KeyEvent.ACTION_UP && !isCanceled) {
+                    recordExplicitActivation()
+                }
+            }
+        }
     }
 
     /** Returns true if an unconsumed user activation is currently within the freshness window. */
@@ -194,7 +287,7 @@ internal class GenUiUserGestureGate(
 
     /**
      * Atomically verifies and consumes a recent native user activation. Returns false if no user
-     * tap occurred, the activation expired, or it was already consumed by a previous submit/dismiss.
+     * interaction occurred, the activation expired, or it was already consumed by a previous submit/dismiss.
      */
     fun consumeIfActive(): Boolean {
         while (true) {
@@ -211,10 +304,12 @@ internal class GenUiUserGestureGate(
         }
     }
 
-    /** Clears pending touch tracking and any prior activation (for example, on document reload). */
+    /** Clears pending touch/key tracking and any prior activation (for example, on document reload). */
     fun reset() {
         tapActive = false
         tapDisqualified = false
+        imeEnterDown.set(false)
+        hardwareEnterDown.set(false)
         lastActivationAtMs.set(NO_ACTIVATION)
     }
 
@@ -224,8 +319,53 @@ internal class GenUiUserGestureGate(
 }
 
 /**
- * WebView subclass that records genuine native taps, keyboard confirm presses, and accessibility
- * clicks in [gestureGate] without altering WebView touch or key handling.
+ * [InputConnectionWrapper] that records explicit soft-keyboard submit signals (editor actions,
+ * Enter key events, and committed newlines) in [gestureGate] before forwarding to WebView.
+ * Ordinary text typing is ignored.
+ */
+internal open class GenUiGestureInputConnection(
+    target: InputConnection,
+    protected val gestureGate: GenUiUserGestureGate,
+) : InputConnectionWrapper(target, /* mutable = */ false) {
+    override fun performEditorAction(editorAction: Int): Boolean {
+        gestureGate.onImeEditorAction(editorAction)
+        return super.performEditorAction(editorAction)
+    }
+
+    override fun sendKeyEvent(event: KeyEvent): Boolean {
+        gestureGate.onImeKeyEvent(
+            action = event.action,
+            keyCode = event.keyCode,
+            repeatCount = event.repeatCount,
+            isCanceled = event.isCanceled,
+        )
+        return super.sendKeyEvent(event)
+    }
+
+    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        gestureGate.onImeCommitText(text)
+        return super.commitText(text, newCursorPosition)
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private class GenUiGestureInputConnectionApi33(
+    target: InputConnection,
+    gestureGate: GenUiUserGestureGate,
+) : GenUiGestureInputConnection(target, gestureGate) {
+    override fun commitText(
+        text: CharSequence,
+        newCursorPosition: Int,
+        textAttribute: TextAttribute?,
+    ): Boolean {
+        gestureGate.onImeCommitText(text)
+        return super.commitText(text, newCursorPosition, textAttribute)
+    }
+}
+
+/**
+ * WebView subclass that records genuine native taps, keyboard confirm presses, soft-keyboard
+ * submit actions, and accessibility clicks in [gestureGate] without altering WebView handling.
  */
 @SuppressLint("ViewConstructor")
 private class GenUiSandboxedWebView(
@@ -246,14 +386,22 @@ private class GenUiSandboxedWebView(
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (
-            event.action == KeyEvent.ACTION_UP &&
-            !event.isCanceled &&
-            event.keyCode in CONFIRM_KEY_CODES
-        ) {
-            gestureGate.recordExplicitActivation()
-        }
+        gestureGate.onHardwareKeyEvent(
+            action = event.action,
+            keyCode = event.keyCode,
+            repeatCount = event.repeatCount,
+            isCanceled = event.isCanceled,
+        )
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            GenUiGestureInputConnectionApi33(base, gestureGate)
+        } else {
+            GenUiGestureInputConnection(base, gestureGate)
+        }
     }
 
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
@@ -261,15 +409,6 @@ private class GenUiSandboxedWebView(
             gestureGate.recordExplicitActivation()
         }
         return super.performAccessibilityAction(action, arguments)
-    }
-
-    companion object {
-        private val CONFIRM_KEY_CODES = setOf(
-            KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_NUMPAD_ENTER,
-            KeyEvent.KEYCODE_SPACE,
-            KeyEvent.KEYCODE_DPAD_CENTER,
-        )
     }
 }
 

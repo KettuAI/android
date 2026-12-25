@@ -1,11 +1,15 @@
 package sh.kettu.android.ui.genui
 
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.lang.reflect.Proxy
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.answerAllows
 import sh.kettu.android.app.answerCall
@@ -171,6 +175,81 @@ class GenUiHtmlSandboxTest {
         assertFalse(gate.consumeIfActive())
         gate.recordExplicitActivation()
         assertTrue(gate.consumeIfActive())
+    }
+
+    @Test
+    fun `soft keyboard editor action, Enter key, and committed newline allow one submit after tap window expires while ordinary typing does not`() {
+        var now = 1_000L
+        val gate = GenUiUserGestureGate(activationWindowMs = 5_000L, nowMs = { now })
+
+        // User taps the text input to focus it, then types for more than 5 seconds.
+        gate.onTouchDown(100f, 150f)
+        gate.onTouchUp(100f, 150f, touchSlopPx = 24f)
+        now += 6_000L
+        assertFalse(gate.isActive(), "Focus tap must have expired after >5s of typing")
+
+        // Ordinary letter/word/space typing via InputConnection does not arm the gate.
+        val dummyConnection = Proxy.newProxyInstance(
+            InputConnection::class.java.classLoader,
+            arrayOf(InputConnection::class.java),
+        ) { _, method, _ ->
+            when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> true
+                Int::class.javaPrimitiveType -> 0
+                else -> null
+            }
+        } as InputConnection
+        val wrapped = GenUiGestureInputConnection(dummyConnection, gate)
+
+        wrapped.commitText("hello", 1)
+        wrapped.commitText(" ", 1)
+        wrapped.commitText("world", 1)
+        gate.onImeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)
+        gate.onImeKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_A)
+        gate.onImeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE)
+        gate.onImeKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SPACE)
+        wrapped.performEditorAction(EditorInfo.IME_ACTION_NONE)
+        assertFalse(gate.isActive(), "Ordinary typing must not arm submit")
+        assertFalse(gate.consumeIfActive())
+
+        // Pressing Go on the soft keyboard after >5s of typing allows one submit.
+        wrapped.performEditorAction(EditorInfo.IME_ACTION_GO)
+        assertTrue(gate.consumeIfActive(), "Editor action Go must allow one submit")
+        assertFalse(gate.consumeIfActive(), "Second submit without a new action must be refused")
+
+        // Pressing Send / Done also allows one submit each.
+        wrapped.performEditorAction(EditorInfo.IME_ACTION_SEND)
+        assertTrue(gate.consumeIfActive())
+        assertFalse(gate.consumeIfActive())
+
+        wrapped.performEditorAction(EditorInfo.IME_ACTION_DONE)
+        assertTrue(gate.consumeIfActive())
+        assertFalse(gate.consumeIfActive())
+
+        // Soft-keyboard Enter key pair (DOWN then UP): form submits on DOWN, UP does not re-arm.
+        gate.onImeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, repeatCount = 0)
+        assertTrue(gate.consumeIfActive(), "IME Enter ACTION_DOWN must allow submit on keydown/form submit")
+        gate.onImeKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)
+        assertFalse(gate.consumeIfActive(), "Matching ACTION_UP must not re-arm a second submit")
+
+        // Repeated key-hold events do not re-arm.
+        gate.onImeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, repeatCount = 1)
+        assertFalse(gate.consumeIfActive())
+
+        // Numpad Enter allows one submit.
+        gate.onImeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_NUMPAD_ENTER)
+        assertTrue(gate.consumeIfActive())
+        gate.onImeKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_NUMPAD_ENTER)
+        assertFalse(gate.consumeIfActive())
+
+        // Committed newline ("\n") allows one submit; second submit is refused.
+        wrapped.commitText("\n", 1)
+        assertTrue(gate.consumeIfActive(), "Committed newline must allow one submit")
+        assertFalse(gate.consumeIfActive(), "Second submit after newline without new action must be refused")
+
+        // Ordinary typing again after submit still does not arm the gate.
+        wrapped.commitText("more text", 1)
+        assertFalse(gate.consumeIfActive())
     }
 
     @Test
