@@ -347,4 +347,107 @@ class ArtifactWebSupportTest {
         assertFalse(isSameArtifactOriginUri("https", ownHost, 8443, null, ownHost))
         assertFalse(isSameArtifactOriginUri("http", ownHost, -1, null, ownHost))
     }
+
+    @Test
+    fun sandboxedLoadKeyExcludesContainerWidthAndUpdatesScaleWithoutReload() {
+        val sandboxHost = artifactSandboxHost("host-1", "art_01AAA")
+        val initialKey = buildSandboxedArtifactLoadKey(
+            renderRecoveryNonce = 0,
+            sandboxHost = sandboxHost,
+            version = 1,
+            entryPath = "index.html",
+            targetViewportWidth = 1024,
+            preparedHtml = "<html><body>hello</body></html>",
+        )
+        val portraitScale = computeSandboxedArtifactInitialScale(containerWidthPx = 1080, targetViewportWidth = 1024)
+        assertEquals(105, portraitScale)
+
+        val firstPlan = planSandboxedArtifactWebUpdate(
+            lastLoadedKey = null,
+            lastAppliedScale = null,
+            nextLoadKey = initialKey,
+            nextScalePct = portraitScale,
+        )
+        assertTrue(firstPlan.shouldReload)
+        assertTrue(firstPlan.shouldUpdateScale)
+
+        // Rotation or split-screen resize changes width only: keep document loaded, update scale only.
+        val landscapeScale = computeSandboxedArtifactInitialScale(containerWidthPx = 2400, targetViewportWidth = 1024)
+        assertEquals(234, landscapeScale)
+        val resizePlan = planSandboxedArtifactWebUpdate(
+            lastLoadedKey = initialKey,
+            lastAppliedScale = portraitScale,
+            nextLoadKey = buildSandboxedArtifactLoadKey(
+                renderRecoveryNonce = 0,
+                sandboxHost = sandboxHost,
+                version = 1,
+                entryPath = "/index.html",
+                targetViewportWidth = 1024,
+                preparedHtml = "<html><body>hello</body></html>",
+            ),
+            nextScalePct = landscapeScale,
+        )
+        assertFalse(resizePlan.shouldReload)
+        assertTrue(resizePlan.shouldUpdateScale)
+
+        // Unrelated recomposition with identical width neither reloads nor resets scale.
+        val noopPlan = planSandboxedArtifactWebUpdate(
+            lastLoadedKey = initialKey,
+            lastAppliedScale = landscapeScale,
+            nextLoadKey = initialKey,
+            nextScalePct = landscapeScale,
+        )
+        assertFalse(noopPlan.shouldReload)
+        assertFalse(noopPlan.shouldUpdateScale)
+
+        // Responsive mobile mode keeps scale at 0 across width changes without reloading.
+        val mobileKey = buildSandboxedArtifactLoadKey(
+            renderRecoveryNonce = 0,
+            sandboxHost = sandboxHost,
+            version = 1,
+            entryPath = "index.html",
+            targetViewportWidth = null,
+            preparedHtml = "<html><body>mobile</body></html>",
+        )
+        assertEquals(0, computeSandboxedArtifactInitialScale(containerWidthPx = 1080, targetViewportWidth = null))
+        assertEquals(0, computeSandboxedArtifactInitialScale(containerWidthPx = 1920, targetViewportWidth = null))
+        val mobileResize = planSandboxedArtifactWebUpdate(
+            lastLoadedKey = mobileKey,
+            lastAppliedScale = 0,
+            nextLoadKey = mobileKey,
+            nextScalePct = 0,
+        )
+        assertFalse(mobileResize.shouldReload)
+        assertFalse(mobileResize.shouldUpdateScale)
+    }
+
+    @Test
+    fun sandboxedLoadKeyReloadsOnContentVersionEntryPathViewportOrRecoveryChange() {
+        val sandboxHost = artifactSandboxHost("host-1", "art_01AAA")
+        val base = buildSandboxedArtifactLoadKey(
+            renderRecoveryNonce = 0,
+            sandboxHost = sandboxHost,
+            version = 1,
+            entryPath = "index.html",
+            targetViewportWidth = null,
+            preparedHtml = "<html><body>v1</body></html>",
+        )
+
+        val desktopToggle = base.copy(targetViewportWidth = 1024)
+        val nextVersion = base.copy(version = 2)
+        val nextPage = base.copy(entryPath = "page2.html")
+        val updatedContent = base.copy(preparedHtml = "<html><body>v1-updated</body></html>")
+        val recoveredRenderer = base.copy(renderRecoveryNonce = 1)
+
+        listOf(desktopToggle, nextVersion, nextPage, updatedContent, recoveredRenderer).forEach { next ->
+            val plan = planSandboxedArtifactWebUpdate(
+                lastLoadedKey = base,
+                lastAppliedScale = 0,
+                nextLoadKey = next,
+                nextScalePct = computeSandboxedArtifactInitialScale(1080, next.targetViewportWidth),
+            )
+            assertTrue(plan.shouldReload, "Expected reload when load key changed to $next")
+            assertTrue(plan.shouldUpdateScale)
+        }
+    }
 }

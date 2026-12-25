@@ -463,3 +463,71 @@ internal fun isSameArtifactOriginUri(
         host.equals(expectedHost, ignoreCase = true) &&
         (port == -1 || port == 443) &&
         userInfo.isNullOrEmpty()
+
+/**
+ * Document load identity for a sandboxed artifact WebView.
+ * Excludes container width so rotation, fold state changes, and split-screen resizing only update
+ * zoom/scale instead of reloading the page and losing scroll or JavaScript state.
+ */
+internal data class SandboxedArtifactLoadKey(
+    val renderRecoveryNonce: Int,
+    val sandboxHost: String,
+    val version: Int,
+    val entryPath: String,
+    val targetViewportWidth: Int?,
+    val preparedHtml: String,
+)
+
+/** Action plan for an incremental WebView `update` pass in `SandboxedArtifactWebView`. */
+internal data class SandboxedArtifactWebUpdate(
+    val shouldReload: Boolean,
+    val shouldUpdateScale: Boolean,
+)
+
+/** Builds the reload key for a sandboxed artifact page independently of container width. */
+internal fun buildSandboxedArtifactLoadKey(
+    renderRecoveryNonce: Int,
+    sandboxHost: String,
+    version: Int,
+    entryPath: String,
+    targetViewportWidth: Int?,
+    preparedHtml: String,
+): SandboxedArtifactLoadKey = SandboxedArtifactLoadKey(
+    renderRecoveryNonce = renderRecoveryNonce,
+    sandboxHost = sandboxHost,
+    version = version,
+    entryPath = entryPath.trimStart('/').ifEmpty { ArtifactPaths.ENTRY },
+    targetViewportWidth = targetViewportWidth?.takeIf { it > 0 },
+    preparedHtml = preparedHtml,
+)
+
+/**
+ * Computes the WebView `setInitialScale` percentage for a sandboxed artifact page.
+ * Returns `0` when [targetViewportWidth] is unset (responsive mobile viewport), otherwise scales
+ * [targetViewportWidth] into [containerWidthPx], clamped to `[10, 400]`.
+ */
+internal fun computeSandboxedArtifactInitialScale(
+    containerWidthPx: Int,
+    targetViewportWidth: Int?,
+): Int {
+    val target = targetViewportWidth?.takeIf { it > 0 } ?: return 0
+    val safeWidth = containerWidthPx.coerceAtLeast(1)
+    return ((safeWidth * 100f) / target.toFloat())
+        .roundToInt()
+        .coerceIn(10, 400)
+}
+
+/** Decides whether a sandboxed artifact WebView update should reload the URL and/or update scale. */
+internal fun planSandboxedArtifactWebUpdate(
+    lastLoadedKey: SandboxedArtifactLoadKey?,
+    lastAppliedScale: Int?,
+    nextLoadKey: SandboxedArtifactLoadKey,
+    nextScalePct: Int,
+): SandboxedArtifactWebUpdate {
+    val shouldReload = lastLoadedKey != nextLoadKey
+    val shouldUpdateScale = shouldReload || lastAppliedScale != nextScalePct
+    return SandboxedArtifactWebUpdate(
+        shouldReload = shouldReload,
+        shouldUpdateScale = shouldUpdateScale,
+    )
+}

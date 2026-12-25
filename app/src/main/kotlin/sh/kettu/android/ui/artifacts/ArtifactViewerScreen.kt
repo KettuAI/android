@@ -2002,7 +2002,8 @@ private fun SandboxedArtifactWebView(
     )
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var lastLoadedKey by remember { mutableStateOf("") }
+    var lastLoadedKey by remember { mutableStateOf<SandboxedArtifactLoadKey?>(null) }
+    var lastAppliedScale by remember { mutableStateOf<Int?>(null) }
     var renderRecoveryNonce by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier = modifier.background(Color.White)) {
@@ -2135,7 +2136,8 @@ private fun SandboxedArtifactWebView(
 
                             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                                 // 渲染进程意外退出时重建 WebView，避免整机闪退
-                                lastLoadedKey = ""
+                                lastLoadedKey = null
+                                lastAppliedScale = null
                                 webViewRef = null
                                 renderRecoveryNonce++
                                 return true
@@ -2150,16 +2152,29 @@ private fun SandboxedArtifactWebView(
                     web.settings.loadWithOverviewMode = useWide
                     web.settings.setSupportZoom(useWide)
                     web.settings.builtInZoomControls = useWide
-                    if (targetViewportWidth != null) {
-                        val scalePct = ((containerWidthPx * 100f) / targetViewportWidth.toFloat())
-                            .roundToInt()
-                            .coerceIn(10, 400)
+                    val loadKey = buildSandboxedArtifactLoadKey(
+                        renderRecoveryNonce = renderRecoveryNonce,
+                        sandboxHost = sandboxHost,
+                        version = version,
+                        entryPath = cleanEntryPath,
+                        targetViewportWidth = targetViewportWidth,
+                        preparedHtml = preparedHtml,
+                    )
+                    val scalePct = computeSandboxedArtifactInitialScale(
+                        containerWidthPx = containerWidthPx,
+                        targetViewportWidth = targetViewportWidth,
+                    )
+                    val updatePlan = planSandboxedArtifactWebUpdate(
+                        lastLoadedKey = lastLoadedKey,
+                        lastAppliedScale = lastAppliedScale,
+                        nextLoadKey = loadKey,
+                        nextScalePct = scalePct,
+                    )
+                    if (updatePlan.shouldUpdateScale) {
+                        lastAppliedScale = scalePct
                         web.setInitialScale(scalePct)
-                    } else {
-                        web.setInitialScale(0)
                     }
-                    val loadKey = "$renderRecoveryNonce|$sandboxHost|$version|$cleanEntryPath|$targetViewportWidth|$containerWidthPx|${preparedHtml.hashCode()}"
-                    if (lastLoadedKey != loadKey) {
+                    if (updatePlan.shouldReload) {
                         lastLoadedKey = loadKey
                         web.scrollTo(0, 0)
                         web.loadUrl(pageUrl)
