@@ -111,7 +111,11 @@ object RelayDial {
         var completedResult: RelayDialResult? = null
         try {
             coroutineScope {
-                val events = Channel<DialEvent>(Channel.UNLIMITED)
+                val events = Channel<DialEvent>(Channel.UNLIMITED) { undelivered ->
+                    if (undelivered is DialEvent.Joined) {
+                        undelivered.socket.close()
+                    }
+                }
                 val jobs = ArrayList<Job>()
                 var nextIndex = 0
                 var nextTierIdx = 0
@@ -292,6 +296,7 @@ object RelayDial {
                         when (val event = events.receive()) {
                             is DialEvent.Joined -> {
                                 chosen = RelayDialResult.Joined(event.socket, event.relay)
+                                completedResult = chosen
                             }
                             is DialEvent.Settled -> {
                                 unsettled -= 1

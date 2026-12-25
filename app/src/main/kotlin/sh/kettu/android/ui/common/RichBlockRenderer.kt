@@ -41,8 +41,9 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import sh.kettu.android.app.KettuStrings
-import java.io.ByteArrayInputStream
+import sh.kettu.kit.model.LocalFileLink
 import java.lang.ref.WeakReference
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -97,6 +98,27 @@ internal sealed interface RichRenderResult {
 internal fun shouldCacheRichRenderResult(result: RichRenderResult): Boolean = when (result) {
     is RichRenderResult.Drawn -> true
     is RichRenderResult.Failed -> !result.transient
+}
+
+/**
+ * Returns true when a render key already has a durable result (in cache or in a live Compose slot).
+ * Transient failures stay unresolved so subsequent acquisitions retry rendering cleanly.
+ */
+internal fun isRichRenderResultResolved(cached: Boolean, slotValue: RichRenderResult?): Boolean =
+    cached || (slotValue != null && shouldCacheRichRenderResult(slotValue))
+
+/** Returns the lowercase hex prefix of the SHA-256 digest of [text] for collision-free slot IDs. */
+internal fun sha256HexPrefix(text: String, byteCount: Int = 16): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+    val count = byteCount.coerceIn(1, digest.size)
+    val hex = CharArray(count * 2)
+    val digits = "0123456789abcdef"
+    for (i in 0 until count) {
+        val v = digest[i].toInt() and 0xFF
+        hex[i * 2] = digits[v ushr 4]
+        hex[i * 2 + 1] = digits[v and 0x0F]
+    }
+    return String(hex)
 }
 
 /** Pixel dimensions and draw scale computed for an off-screen bitmap snapshot. */
@@ -291,10 +313,22 @@ internal fun formulaExpectsVisibleInk(source: String): Boolean {
     return !PURE_SPACING_LATEX_REGEX.matches(trimmed)
 }
 
-/** Allows only bundled `assets/render/` files and `data:` URIs; blocks all network/external URLs. */
+/** Allows only bundled `assets/render/` files (without path traversal) and `data:` URIs. */
 internal fun isAllowedRenderAssetUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
-    return url.startsWith(RENDER_ASSET_BASE_URL) || url.startsWith("data:")
+    if (url.any { it.code < 0x20 || it.code == 0x7F }) return false
+    if (url.startsWith("data:")) return true
+    if (!url.startsWith(RENDER_ASSET_BASE_URL)) return false
+    val tail = url.removePrefix(RENDER_ASSET_BASE_URL)
+    if (tail.isEmpty() || '?' in tail || '#' in tail || '\\' in tail) return false
+    for (rawSegment in tail.split('/')) {
+        if (rawSegment.isEmpty()) return false
+        val decoded = LocalFileLink.percentDecode(rawSegment) ?: return false
+        if (decoded.isEmpty() || decoded == "." || decoded == ".." || '/' in decoded || '\\' in decoded) {
+            return false
+        }
+    }
+    return true
 }
 
 /** Returns true when display density changed enough to require recreating the off-screen WebView. */
@@ -948,7 +982,7 @@ internal object RichBlockRenderer {
         val existing = slots[key]?.get()
         if (existing != null) {
             val cached = cacheStore.get(key)
-            if (cached != null && existing.value == null) {
+            if (cached != null && (existing.value == null || !shouldCacheRichRenderResult(existing.value!!))) {
                 existing.value = cached
             }
             return existing
@@ -1001,11 +1035,11 @@ internal object RichBlockRenderer {
         }
     }
 
-    private fun isAlreadyResolved(key: RichRenderKey): Boolean {
-        if (cacheStore.contains(key)) return true
-        val liveSlot = slots[key]?.get()
-        return liveSlot?.value != null
-    }
+    private fun isAlreadyResolved(key: RichRenderKey): Boolean =
+        isRichRenderResultResolved(
+            cached = cacheStore.contains(key),
+            slotValue = slots[key]?.get()?.value,
+        )
 
     private fun rememberContext(context: Context) {
         val current = latestContextRef?.get()
@@ -1779,22 +1813,15 @@ internal object RichBlockRenderer {
                 isFocusableInTouchMode = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 translationX = -20_000f
-                settings.apply {
-                    javaScriptEnabled = true
-                    allowFileAccess = true
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = true
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    allowContentAccess = false
-                    domStorageEnabled = false
-                    blockNetworkLoads = true
-                    javaScriptCanOpenWindowsAutomatically = false
-                    textZoom = 100
-                    setSupportZoom(false)
-                    builtInZoomControls = false
-                    displayZoomControls = false
-                }
+                settings.applyKettuSandboxDefaults(
+                    javaScriptEnabled = true,
+                    domStorageEnabled = false,
+                    blockNetworkLoads = true,
+                    allowFileAccess = true,
+                    allowFileAccessFromFileURLs = true,
+                    cacheMode = null,
+                    textZoom = 100,
+                )
                 addJavascriptInterface(RenderBridge(), BRIDGE_NAME)
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -1808,14 +1835,7 @@ internal object RichBlockRenderer {
                     ): WebResourceResponse? {
                         val url = request?.url?.toString()
                         if (isAllowedRenderAssetUrl(url)) return null
-                        return WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            403,
-                            "Blocked",
-                            emptyMap(),
-                            ByteArrayInputStream(ByteArray(0)),
-                        )
+                        return sandboxForbiddenResponse()
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {

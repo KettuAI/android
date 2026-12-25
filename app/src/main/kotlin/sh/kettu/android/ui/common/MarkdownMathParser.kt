@@ -767,6 +767,16 @@ private fun parseInlineMarkdownDepth(text: String, depth: Int): List<InlineMdNod
             continue
         }
 
+        // Inline HTML line break `<br>`, `<br/>`, `<br />` (after code/math so those stay literal).
+        if (ch == '<') {
+            val brEnd = matchInlineHtmlBreakEnd(text, i)
+            if (brEnd > i) {
+                plain.append('\n')
+                i = brEnd
+                continue
+            }
+        }
+
         // 粗斜体 `***...***`（须优先于 `**` 和 `*` 匹配）。
         if (depth < 3 && ch == '*' && i + 2 < len && text[i + 1] == '*' && text[i + 2] == '*') {
             if (i + 3 < len && !text[i + 3].isWhitespace()) {
@@ -885,6 +895,25 @@ private fun parseInlineMarkdownDepth(text: String, depth: Int): List<InlineMdNod
 
     flushPlain()
     return out
+}
+
+/**
+ * Matches an inline HTML `<br>`, `<br/>`, or `<br />` tag (case-insensitive, optional ASCII
+ * whitespace before `/` and `>`) at [startIndex], returning the exclusive end index or -1.
+ */
+internal fun matchInlineHtmlBreakEnd(text: String, startIndex: Int): Int {
+    val len = text.length
+    if (startIndex + 4 > len || text[startIndex] != '<') return -1
+    val b = text[startIndex + 1]
+    val r = text[startIndex + 2]
+    if ((b != 'b' && b != 'B') || (r != 'r' && r != 'R')) return -1
+    var cursor = startIndex + 3
+    while (cursor < len && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++
+    if (cursor < len && text[cursor] == '/') {
+        cursor++
+        while (cursor < len && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++
+    }
+    return if (cursor < len && text[cursor] == '>') cursor + 1 else -1
 }
 
 /**

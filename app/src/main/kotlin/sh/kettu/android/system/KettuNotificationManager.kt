@@ -66,7 +66,18 @@ class KettuNotificationManager(
         const val EXTRA_DISCOVERY_HOST_ID = "discovery_host_id"
         const val EXTRA_DISCOVERY_REQUEST_ID = "discovery_request_id"
 
+        internal const val PREFS_NAME = "kettu_notify_prefs"
+        internal const val KEY_SHOW_LOCK_SCREEN_DETAILS = "showLockScreenDetails"
+
         private const val LIVE_NOTIFICATION_ID = 90001
+
+        /** Reads the lock-screen detail visibility setting from the live manager or persisted preferences. */
+        fun readsLockScreenDetails(context: Context): Boolean {
+            val live = (context.applicationContext as? KettuApplication)?.appModel?.notifications
+            if (live != null) return live.showLockScreenDetails
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SHOW_LOCK_SCREEN_DETAILS, true)
+        }
 
         /** 计算指定会话独立通知的稳定 ID，便于快捷操作后精准撤回。 */
         fun sessionNotificationId(hostId: String, sessionId: String): Int =
@@ -127,17 +138,34 @@ class KettuNotificationManager(
             }
     }
 
+    /**
+     * Metadata for a posted question notification whose request ID was not yet cached when the
+     * host `attention` event arrived, so it can be re-posted silently with choices and Reply once
+     * `sessions.requests` finishes reading.
+     */
+    data class PendingQuestionNotice(
+        val attention: HostAttention,
+        val hostName: String,
+        val sessionTitle: String,
+        val summary: String,
+        val details: Boolean,
+        val agentName: String?,
+        val soundScenario: KettuNotificationSoundScenario,
+    )
+
     private class Shown(
         val kind: HostAttention.Kind,
         var applied: Boolean = false,
         /** The request it shows, for one that waits. */
         val requestId: String? = null,
+        /** Unresolved question notice waiting for its request ID and structured options. */
+        val pendingQuestion: PendingQuestionNotice? = null,
     ) {
         /** Shows it again without its background tasks, once the last one ended. */
         @Volatile var settle: (() -> Unit)? = null
     }
 
-    private val prefs = context.getSharedPreferences("kettu_notify_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val shown = ConcurrentHashMap<String, Shown>()
     private var waitingSince = 0L
 
@@ -163,8 +191,8 @@ class KettuNotificationManager(
         }
 
     var showLockScreenDetails: Boolean
-        get() = prefs.getBoolean("showLockScreenDetails", true)
-        set(value) = prefs.edit().putBoolean("showLockScreenDetails", value).apply()
+        get() = prefs.getBoolean(KEY_SHOW_LOCK_SCREEN_DETAILS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_LOCK_SCREEN_DETAILS, value).apply()
 
     var liveUpdatesEnabled: Boolean
         get() = prefs.getBoolean("liveUpdatesEnabled", true)
@@ -375,6 +403,7 @@ class KettuNotificationManager(
         silent: Boolean = false,
         kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
         sentText: String = summary,
+        pendingQuestion: PendingQuestionNotice? = null,
     ) {
         val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
         if (resolvedDenyId != null) {
@@ -475,12 +504,24 @@ class KettuNotificationManager(
             }
         }
 
-        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build(), resolvedDenyId)
+        post(
+            hostId = hostId,
+            sessionId = sessionId,
+            kind = HostAttention.Kind.PERMISSION,
+            notification = builder.build(),
+            requestId = resolvedDenyId,
+            pendingQuestion = if (effectiveQuestion == null) pendingQuestion else null,
+            preserveApplied = silent,
+        )
     }
 
     /** The request a session's posted notification shows; null when there is none, or it was put away. */
     fun shownRequestId(hostId: String, sessionId: String): String? =
         shown[key(hostId, sessionId)]?.requestId?.takeIf { isPosted(notificationId(hostId, sessionId)) }
+
+    /** The unresolved question notice still posted for a session; null once updated, withdrawn, or dismissed. */
+    internal fun pendingQuestionNotice(hostId: String, sessionId: String): PendingQuestionNotice? =
+        shown[key(hostId, sessionId)]?.pendingQuestion?.takeIf { isPosted(notificationId(hostId, sessionId)) }
 
     /**
      * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
@@ -576,15 +617,21 @@ class KettuNotificationManager(
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
         val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
+        val display = resolveAnswerNoticeDisplay(
+            title = KettuStrings.t("Your answer wasn't sent"),
+            detailBody = text,
+            showLockScreenDetails = showLockScreenDetails,
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_notification_icon)
-            .setContentTitle(KettuStrings.t("Your answer wasn't sent"))
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentTitle(display.title)
+            .setContentText(display.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(display.body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentPi)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(display.visibility)
+            .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi))
             .build()
         post(hostId, sessionId, HostAttention.Kind.PERMISSION, notification)
     }
@@ -604,19 +651,23 @@ class KettuNotificationManager(
                 .putExtra(EXTRA_REQUEST_ID, requestId)
                 .putExtra(EXTRA_TYPED_ANSWER, answer.text),
         )
-        val body = answer.body
+        val display = resolveAnswerNoticeDisplay(
+            title = answer.title,
+            detailBody = answer.body,
+            showLockScreenDetails = showLockScreenDetails,
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_notification_icon)
-            .setContentTitle(answer.title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentTitle(display.title)
+            .setContentText(display.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(display.body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             // Opening it withdraws it only once the text is in the composer.
             .setAutoCancel(false)
             .setContentIntent(contentPi)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setVisibility(display.visibility)
             .setPublicVersion(
-                lockScreenVersion(CHANNEL_ATTENTION, answer.title, KettuStrings.t("Activity on your computer"), contentPi),
+                lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi),
             )
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(notifId, notification) }
@@ -1035,8 +1086,17 @@ class KettuNotificationManager(
         kind: HostAttention.Kind,
         notification: Notification,
         requestId: String? = null,
+        pendingQuestion: PendingQuestionNotice? = null,
+        preserveApplied: Boolean = false,
     ) {
-        shown[key(hostId, sessionId)] = Shown(kind, requestId = requestId)
+        val entryKey = key(hostId, sessionId)
+        val keptApplied = preserveApplied && shown[entryKey]?.let { it.kind == kind && it.applied } == true
+        shown[entryKey] = Shown(
+            kind = kind,
+            applied = keptApplied,
+            requestId = requestId,
+            pendingQuestion = pendingQuestion,
+        )
         runCatching { NotificationManagerCompat.from(context).notify(notificationId(hostId, sessionId), notification) }
     }
 
@@ -1254,12 +1314,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
 
         val allow = intent.action == KettuNotificationManager.ACTION_ALLOW_ONCE
+        if (shouldBlockExternalAllow(allow, AppLockController.requiresUnlockToAllowExternally(appContext))) {
+            val notifier = (appContext as? KettuApplication)?.appModel?.notifications
+                ?: KettuNotificationManager(appContext)
+            notifier.showAnswerNotSent(hostId, sessionId, KettuStrings.t("Open Kettu to allow this request."))
+            return
+        }
         // Android 12 and later unlock the phone before an allow is sent; earlier versions open the session.
         if (allow && Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
             context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
         ) {
             context.startActivity(
-                KettuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                InternalIntentAuth.sign(
+                    context,
+                    KettuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                ),
             )
             return
         }
@@ -1327,6 +1396,34 @@ class NotificationActionReceiver : BroadcastReceiver() {
 }
 
 internal enum class NoticeStep { KEEP, WITHDRAW, WAIT }
+
+/** Resolved visibility and text for answer-delivery notifications so lock-screen privacy always applies. */
+internal data class AnswerNoticeDisplay(
+    val title: String,
+    val body: String,
+    val publicTitle: String,
+    val publicBody: String,
+    val visibility: Int,
+)
+
+internal fun resolveAnswerNoticeDisplay(
+    title: String,
+    detailBody: String,
+    showLockScreenDetails: Boolean,
+    redactedBody: String = KettuStrings.t("Activity on your computer"),
+): AnswerNoticeDisplay = AnswerNoticeDisplay(
+    title = title,
+    body = if (showLockScreenDetails) detailBody else redactedBody,
+    publicTitle = title,
+    publicBody = redactedBody,
+    visibility = NotificationCompat.VISIBILITY_PRIVATE,
+)
+
+/** Returns true when an external allow broadcast must be held back because app lock or approval verification is on. */
+internal fun shouldBlockExternalAllow(
+    allow: Boolean,
+    requiresUnlockToAllowExternally: Boolean,
+): Boolean = allow && requiresUnlockToAllowExternally
 
 /** Sentinel matching Android's default unset `NotificationChannel.lockscreenVisibility`. */
 internal const val CHANNEL_VISIBILITY_UNSET = -1000

@@ -114,9 +114,12 @@ import sh.kettu.android.app.OwnRelayDiscoveryStore
 import sh.kettu.android.app.OwnRelayDiscoverySummary
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.YouSubPage
+import sh.kettu.android.system.BiometricAuthOutcome
 import sh.kettu.android.system.BiometricHelper
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.OemLiveUpdates
+import sh.kettu.android.system.failureForAuthOutcome
+import sh.kettu.android.system.requiresUnlockToAllowExternally
 import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AppearanceMode
@@ -3699,7 +3702,9 @@ private fun NotificationsSettingsSubScreen(
     var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
     val supportsPromoted = remember { app.notifications.supportsPromotedLiveUpdates() }
     val oemEnv = remember { app.notifications.oemLiveEnvironment() }
-    val requireBiometricForAllow by app.lock.confirmApprovals.collectAsState()
+    val lockAppEnabled by app.lock.lockApp.collectAsState()
+    val confirmApprovalsEnabled by app.lock.confirmApprovals.collectAsState()
+    val requireBiometricForAllow = requiresUnlockToAllowExternally(lockAppEnabled, confirmApprovalsEnabled)
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
@@ -4896,20 +4901,25 @@ private fun SecuritySettingsSubScreen(
     fun verifyAndRun(title: String, action: () -> Unit) {
         if (!biometricReady) {
             app.showToast(
-                if (KettuStrings.isChinese()) "请先在系统设置中录入指纹、人脸或锁屏密码"
-                else "Set up biometrics or a screen lock in Android settings first",
+                KettuStrings.t("Set up biometrics or a screen lock in Android settings first"),
             )
             return
         }
-        BiometricHelper.authenticate(
+        BiometricHelper.authenticateOutcome(
             activity = activity,
             title = title,
             subtitle = if (KettuStrings.isChinese()) "验证身份以更改安全设置" else "Verify your identity to change security settings",
-        ) { verified ->
-            if (verified) {
-                action()
-            } else {
-                app.showToast(if (KettuStrings.isChinese()) "身份验证未通过" else "Verification cancelled")
+        ) { outcome ->
+            when (outcome) {
+                BiometricAuthOutcome.Confirmed -> action()
+                BiometricAuthOutcome.Cancelled ->
+                    app.showToast(if (KettuStrings.isChinese()) "身份验证未通过" else "Verification cancelled")
+                is BiometricAuthOutcome.Unavailable,
+                is BiometricAuthOutcome.Failed,
+                -> {
+                    biometricReady = BiometricHelper.isAvailable(activity)
+                    failureForAuthOutcome(outcome)?.let { app.showToast(it.message) }
+                }
             }
         }
     }

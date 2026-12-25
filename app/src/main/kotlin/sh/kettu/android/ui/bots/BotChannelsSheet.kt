@@ -41,8 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +54,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
+import sh.kettu.android.system.copySensitiveText
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -374,7 +374,7 @@ private fun BotPluginChannelCard(
     onCopiedPairing: () -> Unit,
 ) {
     val colors = Palette.colors
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val title = remember(channel, locale) { channel.localizedTitle(locale) }
     val description = remember(channel, locale) { channel.localizedDescription(locale) }
     val isDefaultForBot = channel.config.defaultBotId == bot.id
@@ -686,7 +686,7 @@ private fun BotPluginChannelCard(
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.primaryBg)
                         .clickable {
-                            clipboard.setText(AnnotatedString(pairCommand))
+                            copySensitiveText(context, "pairing-code", pairCommand)
                             onCopiedPairing()
                         }
                         .padding(horizontal = 12.dp, vertical = 9.dp),

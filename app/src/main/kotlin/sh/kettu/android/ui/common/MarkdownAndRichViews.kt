@@ -130,9 +130,10 @@ import sh.kettu.kit.highlight.CodeLanguage
 import sh.kettu.kit.model.ThreadRefMark
 import sh.kettu.kit.model.isBareThreadRefLabel
 import sh.kettu.kit.terminal.ShellBlock
-import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -834,12 +835,14 @@ internal fun computeMaxInlineMathWidthDp(
 }
 
 /**
- * Builds a content-derived inline placeholder id so streaming recompositions and `LazyColumn`
- * recycling never alias two different formulas onto the same `InlineTextContent` slot id.
+ * Builds a collision-resistant, content-derived inline placeholder id so streaming recompositions
+ * and `LazyColumn` recycling never alias distinct formulas, sizes, colors, or themes onto the same
+ * `InlineTextContent` slot id.
  */
 internal fun inlineMathContentId(key: RichRenderKey, occurrence: Int): String {
-    val sourceHash = key.source.hashCode().toUInt().toString(16)
-    return "math_${key.kind.ordinal}_${sourceHash}_${key.colorHex}_${key.fontSizeCss}_${key.densityBucket}_$occurrence"
+    val sourceHash = sha256HexPrefix(key.source, byteCount = 16)
+    val darkFlag = if (key.dark) 1 else 0
+    return "math_${key.kind.ordinal}_d${darkFlag}_${sourceHash}_${key.colorHex}_${key.fontSizeCss}_${key.densityBucket}_$occurrence"
 }
 
 /**
@@ -873,6 +876,82 @@ internal fun toSafeInlineScriptJsonLiteral(value: String): String = buildString(
     append('"')
 }
 
+internal const val FULLSCREEN_SVG_SANDBOX_HOST = "kettu-svg-preview.local"
+internal const val FULLSCREEN_SVG_SANDBOX_URL = "https://$FULLSCREEN_SVG_SANDBOX_HOST/svg.html"
+
+internal const val FULLSCREEN_SVG_CSP =
+    "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
+        "img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; " +
+        "object-src 'none'; form-action 'none'; base-uri 'none'"
+
+/** Sandbox configuration policy for the full-screen math/Mermaid/SVG viewer. */
+internal data class FullScreenRenderWebViewPolicy(
+    val javaScriptEnabled: Boolean,
+    val allowFileAccess: Boolean,
+    val allowFileAccessFromFileURLs: Boolean,
+    val blockNetworkLoads: Boolean,
+    val domStorageEnabled: Boolean,
+)
+
+/** Interception decision for [RenderBundleWebView]. */
+internal enum class FullScreenRenderInterceptDecision {
+    SERVE_SVG_DOCUMENT,
+    PASS_THROUGH,
+    BLOCK,
+}
+
+/** Returns the sandbox settings profile for a full-screen render block of [kind]. */
+internal fun fullScreenRenderWebViewPolicy(kind: String): FullScreenRenderWebViewPolicy =
+    if (kind == "svg") {
+        FullScreenRenderWebViewPolicy(
+            javaScriptEnabled = false,
+            allowFileAccess = false,
+            allowFileAccessFromFileURLs = false,
+            blockNetworkLoads = true,
+            domStorageEnabled = false,
+        )
+    } else {
+        FullScreenRenderWebViewPolicy(
+            javaScriptEnabled = true,
+            allowFileAccess = true,
+            allowFileAccessFromFileURLs = true,
+            blockNetworkLoads = true,
+            domStorageEnabled = false,
+        )
+    }
+
+/** Classifies a request from [RenderBundleWebView] according to [kind]. */
+internal fun planFullScreenRenderIntercept(
+    kind: String,
+    scheme: String?,
+    host: String?,
+    port: Int,
+    encodedPath: String?,
+    rawUrl: String?,
+): FullScreenRenderInterceptDecision {
+    if (kind == "svg") {
+        val lowerScheme = scheme?.lowercase(Locale.ROOT)
+        if (
+            lowerScheme == "https" &&
+            host.equals(FULLSCREEN_SVG_SANDBOX_HOST, ignoreCase = true) &&
+            (port == -1 || port == 443) &&
+            encodedPath == "/svg.html"
+        ) {
+            return FullScreenRenderInterceptDecision.SERVE_SVG_DOCUMENT
+        }
+        return if (lowerScheme == "about" || lowerScheme == "data") {
+            FullScreenRenderInterceptDecision.PASS_THROUGH
+        } else {
+            FullScreenRenderInterceptDecision.BLOCK
+        }
+    }
+    return if (isAllowedRenderAssetUrl(rawUrl)) {
+        FullScreenRenderInterceptDecision.PASS_THROUGH
+    } else {
+        FullScreenRenderInterceptDecision.BLOCK
+    }
+}
+
 /** Builds sandboxed offline HTML for the full-screen math/Mermaid/SVG viewer with strict CSP. */
 internal fun buildFullScreenRenderHtml(
     kind: String,
@@ -897,19 +976,16 @@ internal fun buildFullScreenRenderHtml(
         "svg" -> """
             <!doctype html><html><head>
             <meta charset="utf-8"/>
-            <meta http-equiv="Content-Security-Policy" content="$csp"/>
-            <meta name="viewport" content="width=device-width,initial-scale=1"/>
-            <style>body{margin:0;padding:16px;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;background:$bgHex;}
-            img{max-width:100%;height:auto;display:block;}</style></head><body><div id="s"></div><script>
-            (function(){var raw=$safeSourceLiteral;var host=document.getElementById('s');
-            try{var svg=new DOMParser().parseFromString(raw,'text/html').querySelector('svg');
-            if(!svg){host.textContent=raw;return;}
-            if(!svg.getAttribute('xmlns'))svg.setAttribute('xmlns','http://www.w3.org/2000/svg');
-            var xml=new XMLSerializer().serializeToString(svg);
-            var img=document.createElement('img');
-            img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml);
-            host.appendChild(img);}catch(e){host.textContent=raw;}})();
-            </script></body></html>
+            <meta http-equiv="Content-Security-Policy" content="$FULLSCREEN_SVG_CSP"/>
+            <meta http-equiv="x-dns-prefetch-control" content="off"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes"/>
+            <style>
+            html,body{margin:0;padding:0;width:100%;min-height:100vh;background:$bgHex;}
+            body{padding:16px;display:flex;justify-content:center;align-items:center;box-sizing:border-box;}
+            .svg-stage{width:100%;display:flex;justify-content:center;align-items:center;}
+            .svg-stage>svg{max-width:100%;height:auto;display:block;}
+            .svg-stage>svg:not([width]){width:100%;}
+            </style></head><body><div id="s" class="svg-stage">$source</div></body></html>
         """.trimIndent()
         "math" -> """
             <!doctype html><html><head>
@@ -982,13 +1058,25 @@ private fun InlineMarkdownText(
     val boldMathColorHex = remember(hasMath, colors.threadInk, colors.isDark) {
         if (hasMath) colorToRgbHex(colors.threadInk, colors.isDark) else ""
     }
+    val strikeMathColorHex = remember(hasMath, colors.ink3, colors.isDark) {
+        if (hasMath) colorToRgbHex(colors.ink3, colors.isDark) else ""
+    }
 
-    val inlineMathKeys = remember(hasMath, nodes, colors.isDark, mathColorHex, boldMathColorHex, fontSizeCss, densityBucket) {
+    val inlineMathKeys = remember(
+        hasMath,
+        nodes,
+        colors.isDark,
+        mathColorHex,
+        boldMathColorHex,
+        strikeMathColorHex,
+        fontSizeCss,
+        densityBucket,
+    ) {
         if (!hasMath) {
             emptyList()
         } else {
             val keys = LinkedHashSet<RichRenderKey>()
-            fun collect(list: List<InlineMdNode>, inBold: Boolean) {
+            fun collect(list: List<InlineMdNode>, inBold: Boolean, inStrike: Boolean) {
                 for (node in list) {
                     when (node) {
                         is InlineMdNode.Math -> keys.add(
@@ -996,19 +1084,23 @@ private fun InlineMarkdownText(
                                 kind = RichRenderKind.INLINE_MATH,
                                 source = node.latex,
                                 dark = colors.isDark,
-                                colorHex = if (inBold) boldMathColorHex else mathColorHex,
+                                colorHex = when {
+                                    inStrike -> strikeMathColorHex
+                                    inBold -> boldMathColorHex
+                                    else -> mathColorHex
+                                },
                                 fontSizeCss = fontSizeCss,
                                 densityBucket = densityBucket,
                             ),
                         )
-                        is InlineMdNode.Bold -> collect(node.children, inBold = true)
-                        is InlineMdNode.Italic -> collect(node.children, inBold = inBold)
-                        is InlineMdNode.Strike -> collect(node.children, inBold = inBold)
+                        is InlineMdNode.Bold -> collect(node.children, inBold = true, inStrike = inStrike)
+                        is InlineMdNode.Italic -> collect(node.children, inBold = inBold, inStrike = inStrike)
+                        is InlineMdNode.Strike -> collect(node.children, inBold = inBold, inStrike = true)
                         else -> Unit
                     }
                 }
             }
-            collect(nodes, inBold = false)
+            collect(nodes, inBold = false, inStrike = false)
             keys.toList()
         }
     }
@@ -1057,6 +1149,7 @@ private fun InlineMarkdownText(
             hasLinkClick,
             mathColorHex,
             boldMathColorHex,
+            strikeMathColorHex,
             fontSizeCss,
             densityBucket,
             refTargets,
@@ -1095,7 +1188,7 @@ private fun InlineMarkdownText(
                     return true
                 }
 
-                fun appendNodes(list: List<InlineMdNode>, inBold: Boolean) {
+                fun appendNodes(list: List<InlineMdNode>, inBold: Boolean, inStrike: Boolean) {
                     for (node in list) {
                         when (node) {
                             is InlineMdNode.Text -> append(node.text)
@@ -1122,7 +1215,11 @@ private fun InlineMarkdownText(
                                     kind = RichRenderKind.INLINE_MATH,
                                     source = node.latex,
                                     dark = colors.isDark,
-                                    colorHex = if (inBold) boldMathColorHex else mathColorHex,
+                                    colorHex = when {
+                                        inStrike -> strikeMathColorHex
+                                        inBold -> boldMathColorHex
+                                        else -> mathColorHex
+                                    },
                                     fontSizeCss = fontSizeCss,
                                     densityBucket = densityBucket,
                                 )
@@ -1203,17 +1300,17 @@ private fun InlineMarkdownText(
                             }
                             is InlineMdNode.Bold -> {
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.threadInk)) {
-                                    appendNodes(node.children, inBold = true)
+                                    appendNodes(node.children, inBold = true, inStrike = inStrike)
                                 }
                             }
                             is InlineMdNode.Italic -> {
                                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                                    appendNodes(node.children, inBold = inBold)
+                                    appendNodes(node.children, inBold = inBold, inStrike = inStrike)
                                 }
                             }
                             is InlineMdNode.Strike -> {
                                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = colors.ink3)) {
-                                    appendNodes(node.children, inBold = inBold)
+                                    appendNodes(node.children, inBold = inBold, inStrike = true)
                                 }
                             }
                             is InlineMdNode.Link -> {
@@ -1253,7 +1350,7 @@ private fun InlineMarkdownText(
                         }
                     }
                 }
-                appendNodes(nodes, inBold = false)
+                appendNodes(nodes, inBold = false, inStrike = false)
 
                 if (highlightQuery.length >= 2) {
                     val plain = toString()
@@ -1617,6 +1714,152 @@ fun MarkdownCodeCard(
     }
 }
 
+private const val TABLE_MIN_COLUMN_WIDTH_DP = 88f
+private const val TABLE_MAX_COLUMN_WIDTH_DP = 240f
+private const val TABLE_COLUMN_GAP_DP = 16f
+
+/**
+ * Estimates per-column widths in dp for a horizontally scrollable Markdown table so wide inline
+ * formulas keep natural legibility instead of being squeezed into 120dp cells, while short columns
+ * stay compact and long prose still wraps cleanly.
+ */
+internal fun computeTableColumnWidthsDp(
+    table: MdBlock.Table,
+    fontScale: Float = 1f,
+): List<Float> {
+    val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
+    if (colCount == 0) return emptyList()
+    val safeScale = fontScale.takeIf { it.isFinite() && it > 0f }?.coerceIn(1f, 2f) ?: 1f
+    val minWidth = TABLE_MIN_COLUMN_WIDTH_DP
+    val maxWidth = (TABLE_MAX_COLUMN_WIDTH_DP * safeScale).coerceAtMost(300f)
+
+    return List(colCount) { col ->
+        var maxLineDp = 0f
+        table.headers.getOrNull(col)?.let { header ->
+            maxLineDp = maxOf(maxLineDp, estimateTableCellMaxLineDp(header) * 0.96f)
+        }
+        for (row in table.rows) {
+            val cell = row.getOrNull(col) ?: continue
+            maxLineDp = maxOf(maxLineDp, estimateTableCellMaxLineDp(cell))
+        }
+        ((maxLineDp + 16f) * safeScale).coerceIn(minWidth, maxWidth)
+    }
+}
+
+private fun estimateTableCellMaxLineDp(cell: String): Float {
+    if (cell.isBlank()) return 0f
+    val nodes = parseInlineMarkdown(cell)
+    var bestLine = 0f
+    var currentLine = 0f
+
+    fun finishLine() {
+        if (currentLine > bestLine) bestLine = currentLine
+        currentLine = 0f
+    }
+
+    fun walk(list: List<InlineMdNode>) {
+        for (node in list) {
+            when (node) {
+                is InlineMdNode.Text -> {
+                    for (ch in node.text) {
+                        if (ch == '\n') {
+                            finishLine()
+                        } else {
+                            currentLine += estimateTableCharDp(ch)
+                        }
+                    }
+                }
+                is InlineMdNode.Code -> {
+                    currentLine += 12f + node.code.sumOf { ch ->
+                        if (ch.code >= 0x1100) 13.0 else 7.8
+                    }.toFloat()
+                }
+                is InlineMdNode.Math -> {
+                    currentLine += estimateInlineMathWidthDp(node.latex)
+                }
+                is InlineMdNode.Bold -> walk(node.children)
+                is InlineMdNode.Italic -> walk(node.children)
+                is InlineMdNode.Strike -> walk(node.children)
+                is InlineMdNode.Link -> {
+                    for (ch in node.label) {
+                        currentLine += estimateTableCharDp(ch)
+                    }
+                }
+            }
+        }
+    }
+    walk(nodes)
+    finishLine()
+    return bestLine
+}
+
+private fun estimateTableCharDp(ch: Char): Float = when {
+    ch.isWhitespace() -> 4.2f
+    ch.code >= 0x1100 -> 13.5f
+    ch in "MW@#%&" -> 9.5f
+    ch in "il1.,:;'|!()" -> 4.8f
+    else -> 7.6f
+}
+
+private fun estimateInlineMathWidthDp(latex: String): Float {
+    var width = 10f
+    var i = 0
+    val len = latex.length
+    while (i < len) {
+        val ch = latex[i]
+        when {
+            ch == '\\' && i + 1 < len -> {
+                val next = latex[i + 1]
+                if (next.isLetter()) {
+                    var end = i + 2
+                    while (end < len && latex[end].isLetter()) end++
+                    val cmd = latex.substring(i + 1, end)
+                    width += when (cmd) {
+                        "log", "sin", "cos", "tan", "min", "max", "lim", "exp", "det", "gcd" -> cmd.length * 7.2f + 2f
+                        "cdot", "times", "pm", "mp", "le", "leq", "ge", "geq", "neq", "approx", "equiv" -> 12f
+                        "to", "rightarrow", "leftarrow", "implies", "iff" -> 16f
+                        "quad" -> 14f
+                        "qquad" -> 24f
+                        "mathrm", "mathbf", "mathit", "mathbb", "mathcal", "text", "operatorname", "left", "right" -> 0f
+                        "frac" -> 4f
+                        else -> 10f
+                    }
+                    i = end
+                } else {
+                    width += when (next) {
+                        ',', ';', ':', ' ' -> 5f
+                        '!' -> 0f
+                        else -> 8f
+                    }
+                    i += 2
+                }
+            }
+            ch == '{' || ch == '}' -> i += 1
+            ch == '^' || ch == '_' -> {
+                width += 1.5f
+                i += 1
+            }
+            ch in "=+-<>*/" -> {
+                width += 13f
+                i += 1
+            }
+            ch.isWhitespace() -> {
+                width += 2.5f
+                i += 1
+            }
+            ch.code >= 0x1100 -> {
+                width += 13.5f
+                i += 1
+            }
+            else -> {
+                width += 8.2f
+                i += 1
+            }
+        }
+    }
+    return width
+}
+
 @Composable
 private fun MarkdownTableView(
     table: MdBlock.Table,
@@ -1624,8 +1867,17 @@ private fun MarkdownTableView(
     onLinkClick: ((String) -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val density = LocalDensity.current
     val clipboard = LocalClipboardManager.current
     var copied by remember(table) { mutableStateOf(false) }
+
+    val columnWidthsDp = remember(table, density.fontScale) {
+        computeTableColumnWidthsDp(table, fontScale = density.fontScale)
+    }
+    val totalTableWidthDp = remember(columnWidthsDp) {
+        val gaps = TABLE_COLUMN_GAP_DP * (columnWidthsDp.size - 1).coerceAtLeast(0)
+        (columnWidthsDp.sum() + gaps).dp
+    }
 
     val numericColumns = remember(table) {
         if (table.rows.isEmpty()) {
@@ -1652,50 +1904,67 @@ private fun MarkdownTableView(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            Row(
-                modifier = Modifier.padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val dividerWidth = if (maxWidth > totalTableWidthDp) maxWidth else totalTableWidthDp
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
             ) {
-                table.headers.forEachIndexed { col, header ->
-                    val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
-                    InlineMarkdownText(
-                        text = header,
-                        style = KettuType.facts.copy(
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = align,
-                        ),
-                        color = colors.ink3,
-                        highlightQuery = highlightQuery,
-                        onLinkClick = onLinkClick,
-                        modifier = Modifier.width(120.dp),
-                    )
-                }
-            }
-            HorizontalDivider(color = colors.line, thickness = 1.dp)
-            table.rows.forEachIndexed { rowIdx, row ->
-                if (rowIdx > 0) {
-                    HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                }
                 Row(
                     modifier = Modifier.padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(TABLE_COLUMN_GAP_DP.dp),
                 ) {
-                    row.forEachIndexed { col, cell ->
+                    table.headers.forEachIndexed { col, header ->
                         val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
+                        val colWidth = columnWidthsDp.getOrElse(col) { 120f }.dp
                         InlineMarkdownText(
-                            text = cell,
-                            style = KettuType.facts.copy(textAlign = align),
-                            color = colors.prose,
+                            text = header,
+                            style = KettuType.facts.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = align,
+                            ),
+                            color = colors.ink3,
                             highlightQuery = highlightQuery,
                             onLinkClick = onLinkClick,
-                            modifier = Modifier.width(120.dp),
+                            modifier = Modifier
+                                .width(colWidth)
+                                .clipToBounds(),
                         )
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.width(dividerWidth),
+                    color = colors.line,
+                    thickness = 1.dp,
+                )
+                table.rows.forEachIndexed { rowIdx, row ->
+                    if (rowIdx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.width(dividerWidth),
+                            color = colors.lineSubtle,
+                            thickness = 0.5.dp,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(TABLE_COLUMN_GAP_DP.dp),
+                    ) {
+                        row.forEachIndexed { col, cell ->
+                            val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
+                            val colWidth = columnWidthsDp.getOrElse(col) { 120f }.dp
+                            InlineMarkdownText(
+                                text = cell,
+                                style = KettuType.facts.copy(textAlign = align),
+                                color = colors.prose,
+                                highlightQuery = highlightQuery,
+                                onLinkClick = onLinkClick,
+                                modifier = Modifier
+                                    .width(colWidth)
+                                    .clipToBounds(),
+                            )
+                        }
                     }
                 }
             }
@@ -2277,64 +2546,82 @@ private fun RenderBundleWebView(
     svgPaper: Boolean = false,
     zoomable: Boolean = false,
 ) {
+    val isSvg = kind == "svg"
+    val policy = remember(kind) { fullScreenRenderWebViewPolicy(kind) }
     val html = remember(kind, source, isDark, svgPaper) {
         buildFullScreenRenderHtml(kind = kind, source = source, isDark = isDark, svgPaper = svgPaper)
     }
+    val svgHtmlBytesRef = remember { AtomicReference(html.toByteArray(Charsets.UTF_8)) }
+    if (isSvg) {
+        svgHtmlBytesRef.set(html.toByteArray(Charsets.UTF_8))
+    }
 
-    var loadedHtml by remember { mutableStateOf<String?>(null) }
+    var loadedHtml by remember(isSvg) { mutableStateOf<String?>(null) }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            ThreadScrollSafeWebView(ctx).apply {
-                allowVerticalScroll = zoomable
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = true
-                @Suppress("DEPRECATION")
-                settings.allowFileAccessFromFileURLs = true
-                @Suppress("DEPRECATION")
-                settings.allowUniversalAccessFromFileURLs = false
-                settings.allowContentAccess = false
-                settings.domStorageEnabled = false
-                settings.blockNetworkLoads = true
-                settings.javaScriptCanOpenWindowsAutomatically = false
-                settings.builtInZoomControls = zoomable
-                settings.displayZoomControls = false
-                settings.setSupportZoom(zoomable)
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+    key(isSvg) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                ThreadScrollSafeWebView(ctx).apply {
+                    allowVerticalScroll = zoomable
+                    settings.applyKettuSandboxDefaults(
+                        javaScriptEnabled = policy.javaScriptEnabled,
+                        domStorageEnabled = policy.domStorageEnabled,
+                        blockNetworkLoads = policy.blockNetworkLoads,
+                        allowFileAccess = policy.allowFileAccess,
+                        allowFileAccessFromFileURLs = policy.allowFileAccessFromFileURLs,
+                        supportZoom = zoomable,
+                        builtInZoomControls = zoomable,
+                    )
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): WebResourceResponse? {
-                        val url = request?.url?.toString()
-                        if (isAllowedRenderAssetUrl(url)) return null
-                        return WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            403,
-                            "Blocked",
-                            emptyMap(),
-                            ByteArrayInputStream(ByteArray(0)),
-                        )
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                            val uri = request?.url
+                            return when (
+                                planFullScreenRenderIntercept(
+                                    kind = kind,
+                                    scheme = uri?.scheme,
+                                    host = uri?.host,
+                                    port = uri?.port ?: -1,
+                                    encodedPath = uri?.encodedPath,
+                                    rawUrl = uri?.toString(),
+                                )
+                            ) {
+                                FullScreenRenderInterceptDecision.SERVE_SVG_DOCUMENT ->
+                                    sandboxHtmlResponse(svgHtmlBytesRef.get(), FULLSCREEN_SVG_CSP)
+                                FullScreenRenderInterceptDecision.PASS_THROUGH -> null
+                                FullScreenRenderInterceptDecision.BLOCK -> sandboxForbiddenResponse()
+                            }
+                        }
+                    }
+                    loadedHtml = html
+                    if (isSvg) {
+                        loadUrl(FULLSCREEN_SVG_SANDBOX_URL)
+                    } else {
+                        loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
                     }
                 }
-                loadedHtml = html
-                loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
-            }
-        },
-        update = { web ->
-            if (loadedHtml != html) {
-                loadedHtml = html
-                web.loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { web ->
-            web.stopLoading()
-            web.destroy()
-        },
-    )
+            },
+            update = { web ->
+                if (loadedHtml != html) {
+                    loadedHtml = html
+                    if (isSvg) {
+                        web.loadUrl(FULLSCREEN_SVG_SANDBOX_URL)
+                    } else {
+                        web.loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
+                    }
+                }
+            },
+            onRelease = { web ->
+                web.stopLoading()
+                web.destroy()
+            },
+        )
+    }
 }
 
 /**

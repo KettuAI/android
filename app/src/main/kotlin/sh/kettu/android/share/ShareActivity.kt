@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,6 +68,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.SharedAttachmentUpload
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -81,6 +83,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSegmentedControl
+import sh.kettu.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
 import sh.kettu.android.ui.newsession.reconcileNewSessionAgent
 import sh.kettu.android.ui.settings.createSecureScreenObserver
 import sh.kettu.kit.model.AgentStatus
@@ -280,6 +283,9 @@ internal fun sharedFileSummaryLines(copies: SharedCopies?): List<String> = when 
     else -> buildList {
         if (copies.files.isNotEmpty()) {
             add(KettuStrings.tf("^[%lld attachment](inflect: true)", copies.files.size))
+        }
+        if (copies.skippedOverLimit > 0) {
+            add(KettuStrings.tf("Up to %lld attachments per message.", MAX_ATTACHMENTS_PER_MESSAGE))
         }
         copies.tooLarge.forEach { name ->
             add(KettuStrings.tf("%@ is larger than 20 MB, so it stays out.", name))
@@ -831,19 +837,28 @@ private fun ShareSheetScreen(
                         val host = app.hostById(ref.hostId)
                         val sm = host?.sessionModel(ref.sessionId)
                         if (finalDraft.isNotBlank()) sm?.appendToDraft(finalDraft)
-                        sm?.attachShared(
-                            files.map { file ->
-                                suspend {
-                                    withContext(Dispatchers.IO) {
-                                        try {
-                                            file.readPrepared(appContext)
-                                        } finally {
-                                            file.discard(appContext)
-                                        }
-                                    }
-                                }
-                            },
-                        )
+                        if (sm != null) {
+                            sm.attachShared(
+                                files.map { file ->
+                                    SharedAttachmentUpload(
+                                        load = suspend {
+                                            withContext(Dispatchers.IO) {
+                                                try {
+                                                    file.readPrepared(appContext)
+                                                } finally {
+                                                    file.discard(appContext)
+                                                }
+                                            }
+                                        },
+                                        discard = { file.discard(appContext) },
+                                    )
+                                },
+                            )
+                        } else if (files.isNotEmpty()) {
+                            CoroutineScope(Dispatchers.IO).launch {
+                                files.forEach { runCatching { it.discard(appContext) } }
+                            }
+                        }
                         onAddToDraft(AppRoute.Session(ref))
                     } else {
                         onAddToDraft(

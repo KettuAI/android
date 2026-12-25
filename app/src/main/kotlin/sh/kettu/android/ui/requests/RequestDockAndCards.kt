@@ -92,6 +92,7 @@ import sh.kettu.android.ui.common.AnswerableItem
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.secretFieldKeyboardOptions
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuMarkdown
@@ -1010,7 +1011,8 @@ internal fun QuestionsRequestBody(
                 },
                 placeholder = KettuStrings.t("Your answer"),
                 singleLine = q.secret,
-                secret = q.secret && !showSecret,
+                secret = q.secret,
+                revealSecret = showSecret,
                 trailing = if (q.secret) {
                     {
                         KettuIconView(
@@ -3486,6 +3488,7 @@ private fun RequestTextInputBox(
     placeholder: String,
     singleLine: Boolean,
     secret: Boolean = false,
+    revealSecret: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -3516,8 +3519,8 @@ private fun RequestTextInputBox(
                 singleLine = singleLine,
                 maxLines = if (singleLine) 1 else 5,
                 cursorBrush = SolidColor(colors.control),
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = if (secret && !revealSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = secretFieldKeyboardOptions(secret, fallbackType = keyboardType),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

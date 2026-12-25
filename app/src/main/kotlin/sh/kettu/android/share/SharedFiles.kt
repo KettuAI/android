@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import sh.kettu.android.app.SharedFile
 import sh.kettu.android.ui.composer.AttachmentPickMode
+import sh.kettu.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
 import sh.kettu.android.ui.composer.preparePickedAttachmentBytes
 import sh.kettu.kit.remote.MAX_UPLOAD_BYTES
 import java.io.File
@@ -17,6 +18,15 @@ data class SharedCopies(
     val files: List<SharedFile> = emptyList(),
     val tooLarge: List<String> = emptyList(),
     val unreadable: List<String> = emptyList(),
+    val skippedOverLimit: Int = 0,
+)
+
+/** Metadata and stream provider for a single incoming shared item. */
+internal data class SharedFileSource(
+    val displayName: String?,
+    val reportedSize: Long?,
+    val mimeType: String?,
+    val openStream: () -> InputStream?,
 )
 
 private const val FOLDER = "shared-in"
@@ -27,30 +37,68 @@ private const val STALE_AFTER_MS = 24L * 60 * 60 * 1000
 /**
  * Copies what was shared into the cache, one folder each so two files of one name keep it. The
  * grant to read a shared address ends with the share screen, so this runs while it is open.
+ * Stops copying once [maxFiles] copies have been created so excess files never hit disk cache.
  */
-internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
+internal fun copySharedFiles(
+    context: Context,
+    uris: List<Uri>,
+    maxFiles: Int = MAX_ATTACHMENTS_PER_MESSAGE,
+): SharedCopies {
     val root = File(context.cacheDir, FOLDER)
-    removeStaleCopies(root)
     val resolver = context.contentResolver
+    val sources = uris.map { uri ->
+        {
+            var name = uri.lastPathSegment?.substringAfterLast('/')
+            var size: Long? = null
+            runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameAt = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameAt >= 0) cursor.getString(nameAt)?.takeIf { it.isNotBlank() }?.let { name = it }
+                            val sizeAt = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeAt >= 0 && !cursor.isNull(sizeAt)) size = cursor.getLong(sizeAt)
+                        }
+                    }
+            }
+            SharedFileSource(
+                displayName = name,
+                reportedSize = size,
+                mimeType = resolver.getType(uri),
+                openStream = { resolver.openInputStream(uri) },
+            )
+        }
+    }
+    return copySharedSources(root = root, sources = sources, maxFiles = maxFiles)
+}
+
+/**
+ * Core copy loop enforcing [maxFiles] before opening or copying excess shared items.
+ */
+internal fun copySharedSources(
+    root: File,
+    sources: List<() -> SharedFileSource>,
+    maxFiles: Int = MAX_ATTACHMENTS_PER_MESSAGE,
+): SharedCopies {
+    removeStaleCopies(root)
+    val limit = maxFiles.coerceAtLeast(0)
     val files = mutableListOf<SharedFile>()
     val tooLarge = mutableListOf<String>()
     val unreadable = mutableListOf<String>()
-    for (uri in uris) {
-        var name = uri.lastPathSegment?.substringAfterLast('/')
-        var size: Long? = null
-        runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameAt = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (nameAt >= 0) cursor.getString(nameAt)?.takeIf { it.isNotBlank() }?.let { name = it }
-                        val sizeAt = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (sizeAt >= 0 && !cursor.isNull(sizeAt)) size = cursor.getLong(sizeAt)
-                    }
-                }
+    var skippedOverLimit = 0
+    for (index in sources.indices) {
+        if (files.size >= limit) {
+            skippedOverLimit = sources.size - index
+            break
         }
-        val safeName = fileName(name)
-        if ((size ?: 0L) > MAX_UPLOAD_BYTES) {
+        val source = try {
+            sources[index]()
+        } catch (_: Exception) {
+            unreadable += "File"
+            continue
+        }
+        val safeName = fileName(source.displayName)
+        if ((source.reportedSize ?: 0L) > MAX_UPLOAD_BYTES) {
             tooLarge += safeName
             continue
         }
@@ -58,7 +106,7 @@ internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
         val copy = File(place, safeName)
         try {
             place.mkdirs()
-            val input = resolver.openInputStream(uri) ?: throw FileNotFoundException(uri.toString())
+            val input = source.openStream() ?: throw FileNotFoundException(safeName)
             val copied = input.use { copyAtMost(it, copy, MAX_UPLOAD_BYTES) }
             when {
                 copied == null -> {
@@ -69,14 +117,14 @@ internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
                     place.deleteRecursively()
                     unreadable += safeName
                 }
-                else -> files += SharedFile(path = copy.path, name = safeName, mimeType = resolver.getType(uri))
+                else -> files += SharedFile(path = copy.path, name = safeName, mimeType = source.mimeType)
             }
         } catch (_: Exception) {
             place.deleteRecursively()
             unreadable += safeName
         }
     }
-    return SharedCopies(files, tooLarge, unreadable)
+    return SharedCopies(files, tooLarge, unreadable, skippedOverLimit)
 }
 
 /** 读取已复制的分享文件并执行统一的格式探测与大图压缩，返回规范化后的字节、MIME 与文件名。 */

@@ -8,6 +8,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.kit.client.SessionSortGroup
 import sh.kettu.kit.client.pinProject as rpcPinProject
 import sh.kettu.kit.client.setSessionSort
@@ -99,7 +100,7 @@ object ProjectRpcActions {
         path: String?,
         pinned: Boolean,
         scope: PinScope? = null,
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runCatchingActive {
         host.client.rpcPinProject(
             path = path,
             pinned = pinned,
@@ -110,7 +111,7 @@ object ProjectRpcActions {
     }
 
     /** Saves the custom order of pinned project paths on [host]. */
-    suspend fun setPinnedProjectOrder(host: HostModel, order: List<String>): Result<Unit> = runCatching {
+    suspend fun setPinnedProjectOrder(host: HostModel, order: List<String>): Result<Unit> = runCatchingActive {
         host.client.channel.request(
             "projects.setPinnedOrder",
             buildJsonObject {
@@ -121,7 +122,7 @@ object ProjectRpcActions {
     }
 
     /** Archives [path] and its sessions on [host]. */
-    suspend fun archiveProject(host: HostModel, path: String): Result<Project> = runCatching {
+    suspend fun archiveProject(host: HostModel, path: String): Result<Project> = runCatchingActive {
         val raw = host.client.channel.request(
             "projects.archive",
             buildJsonObject { put("path", path) },
@@ -132,7 +133,7 @@ object ProjectRpcActions {
     }
 
     /** Unarchives [path] on [host]. */
-    suspend fun unarchiveProject(host: HostModel, path: String): Result<Project> = runCatching {
+    suspend fun unarchiveProject(host: HostModel, path: String): Result<Project> = runCatchingActive {
         val raw = host.client.channel.request(
             "projects.unarchive",
             buildJsonObject { put("path", path) },
@@ -143,7 +144,7 @@ object ProjectRpcActions {
     }
 
     /** Rescans discovered repositories inside [path] on [host]. */
-    suspend fun rescanProject(host: HostModel, path: String): Result<Project> = runCatching {
+    suspend fun rescanProject(host: HostModel, path: String): Result<Project> = runCatchingActive {
         val raw = host.client.channel.request(
             "projects.rescan",
             buildJsonObject { put("path", path) },
@@ -164,7 +165,7 @@ object ProjectRpcActions {
         folders: List<String>? = null,
         icon: FieldPatch<ProjectIcon?> = FieldPatch.Unchanged,
         ignoreRepositories: List<String>? = null,
-    ): Result<Project> = runCatching {
+    ): Result<Project> = runCatchingActive {
         val params = buildJsonObject {
             put("path", path)
             if (name is FieldPatch.Set) {
@@ -192,14 +193,14 @@ object ProjectRpcActions {
         host: HostModel,
         projectPath: String?,
         sort: SessionSort,
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runCatchingActive {
         val group = if (projectPath != null) SessionSortGroup.Project(projectPath) else SessionSortGroup.NoProject
         host.client.setSessionSort(sort = sort, group = group)
         host.refreshAll()
     }
 
     /** Toggles push notification muting for [sessionId] on [host]. */
-    suspend fun setSessionMuted(host: HostModel, sessionId: String, muted: Boolean): Result<Boolean> = runCatching {
+    suspend fun setSessionMuted(host: HostModel, sessionId: String, muted: Boolean): Result<Boolean> = runCatchingActive {
         val current = host.cachedNotificationChoices
         val nextMuted = if (muted) {
             (current.muted + sessionId).distinct()

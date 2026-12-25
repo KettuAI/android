@@ -153,7 +153,10 @@ sealed interface AppRoute {
     @Serializable data class PhoneReport(val includeCrash: Boolean = false) : AppRoute
     @Serializable data object Hosts : AppRoute
     @Serializable data object AddComputer : AppRoute
-    @Serializable data class Pairing(val initialLink: String? = null) : AppRoute
+    @Serializable data class Pairing(
+        val initialLink: String? = null,
+        val confirmExternalLink: Boolean = false,
+    ) : AppRoute
     @Serializable data class Host(val hostId: String) : AppRoute
     @Serializable data class HostProjects(val hostId: String) : AppRoute
     @Serializable data class HostSessions(val hostId: String, val filter: String = "all") : AppRoute

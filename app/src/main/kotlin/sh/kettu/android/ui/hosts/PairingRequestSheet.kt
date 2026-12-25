@@ -61,6 +61,8 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.PairingAnswerResult
 import sh.kettu.android.app.PairingRequestCard
 import sh.kettu.android.app.PairingRequestsController
+import sh.kettu.android.system.BiometricAuthOutcome
+import sh.kettu.android.system.failureForAuthOutcome
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -255,19 +257,29 @@ internal fun PairingRequestSheet(
         }
         val authSubtitle = KettuStrings.t("Verify to allow this device")
         authenticating = true
-        app.lock.confirmSensitiveAction(
+        app.lock.confirmSensitiveActionOutcome(
             activity = activity,
             title = authTitle,
             subtitle = authSubtitle,
-        ) { verified ->
+        ) { outcome ->
             authenticating = false
-            if (!verified) return@confirmSensitiveAction
-            submitting = PairingSubmitAction.Allow
-            scope.launch {
-                val result = app.pairingRequests.answer(card = card, add = true, name = trimmedName)
-                submitting = null
-                if (result is PairingAnswerResult.Failed) {
-                    errorText = result.message
+            when (outcome) {
+                BiometricAuthOutcome.Confirmed -> {
+                    errorText = null
+                    submitting = PairingSubmitAction.Allow
+                    scope.launch {
+                        val result = app.pairingRequests.answer(card = card, add = true, name = trimmedName)
+                        submitting = null
+                        if (result is PairingAnswerResult.Failed) {
+                            errorText = result.message
+                        }
+                    }
+                }
+                BiometricAuthOutcome.Cancelled -> Unit
+                is BiometricAuthOutcome.Unavailable,
+                is BiometricAuthOutcome.Failed,
+                -> {
+                    errorText = failureForAuthOutcome(outcome)?.message
                 }
             }
         }

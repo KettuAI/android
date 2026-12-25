@@ -14,7 +14,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -176,6 +175,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.system.copySensitiveText
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -197,6 +197,7 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.applyKettuSandboxDefaults
 import sh.kettu.android.ui.common.sheetProtectedBody
 import sh.kettu.kit.client.answerConsent
 import sh.kettu.kit.client.artifactComments
@@ -950,6 +951,8 @@ fun ArtifactViewerScreen(
                     when (val p = payload) {
                         is ViewerPayload.Page -> {
                             SandboxedArtifactWebView(
+                                hostId = host.id,
+                                artifactId = artifactId,
                                 html = p.html,
                                 version = p.content.version,
                                 desktopView = desktopView,
@@ -1013,6 +1016,7 @@ fun ArtifactViewerScreen(
                                 p.document.layout(activeSheetId) { it in p.files }
                             }
                             InteractiveCanvasArtifactView(
+                                artifactId = artifactId,
                                 document = p.document,
                                 layout = layout,
                                 version = p.content.version,
@@ -1279,8 +1283,8 @@ private fun ArtifactViewerTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 10.dp),
+                .heightIn(min = 54.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1926,6 +1930,7 @@ private fun ArtifactViewerSheetsAndDialogs(
 
 /** 主文档快照，供 WebViewClient 在 IO 线程安全响应主 HTML 与版本路径匹配。 */
 private data class ArtifactMainDocumentState(
+    val sandboxHost: String,
     val version: Int,
     val entryPath: String,
     val htmlBytes: ByteArray,
@@ -1934,13 +1939,15 @@ private data class ArtifactMainDocumentState(
 /**
  * 隔离沙箱 WebView：
  * - 显式指定 MATCH_PARENT 布局参数，避免 Compose AndroidViewHolder 以 WRAP_CONTENT 触发 Chromium 0px 布局高度塌陷
- * - 彻底禁用 file:// 本地文件访问与跨域读取，并统一经虚拟 HTTPS 域名拦截主文档与同版本附属资源
+ * - 彻底禁用 file:// 本地文件访问与跨域读取，并统一经每产物独立虚拟 HTTPS 域名拦截主文档与同版本附属资源
  * - 自动注入 assets/page-runtime.js 并挂载 @JavascriptInterface 拦截 /_kettu/v1 受控能力请求
  * - 支持 Mobile 自适应宽度、Desktop 1024px 视图与画布单页聚焦宽度精准适配
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 private fun SandboxedArtifactWebView(
+    hostId: String,
+    artifactId: String,
     html: String,
     version: Int,
     desktopView: Boolean,
@@ -1956,7 +1963,10 @@ private fun SandboxedArtifactWebView(
     val density = LocalDensity.current
     val mark = remember(version, entryPath, html) { ArtifactSource.newMark() }
     val cleanEntryPath = entryPath.trimStart('/').ifEmpty { ArtifactPaths.ENTRY }
-    val pageUrl = remember(version, cleanEntryPath) { buildArtifactSandboxUrl(version, cleanEntryPath) }
+    val sandboxHost = remember(hostId, artifactId) { artifactSandboxHost(hostId, artifactId) }
+    val pageUrl = remember(sandboxHost, version, cleanEntryPath) {
+        buildArtifactSandboxUrl(sandboxHost, version, cleanEntryPath)
+    }
     val targetViewportWidth = fixedViewportWidth?.takeIf { it > 0 } ?: if (desktopView) 1024 else null
 
     val preparedHtml = remember(html, version, targetViewportWidth, runtimeScript, mark, cleanEntryPath) {
@@ -1975,6 +1985,7 @@ private fun SandboxedArtifactWebView(
     val mainDocRef = remember {
         AtomicReference(
             ArtifactMainDocumentState(
+                sandboxHost = sandboxHost,
                 version = version,
                 entryPath = cleanEntryPath,
                 htmlBytes = preparedHtml.toByteArray(Charsets.UTF_8),
@@ -1983,6 +1994,7 @@ private fun SandboxedArtifactWebView(
     }
     mainDocRef.set(
         ArtifactMainDocumentState(
+            sandboxHost = sandboxHost,
             version = version,
             entryPath = cleanEntryPath,
             htmlBytes = preparedHtml.toByteArray(Charsets.UTF_8),
@@ -2007,22 +2019,13 @@ private fun SandboxedArtifactWebView(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         setBackgroundColor(AndroidColor.WHITE)
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            cacheMode = WebSettings.LOAD_NO_CACHE
-                            // 严格禁用 file:// 与 content:// 本地文件读写访问，防止沙箱逃逸
-                            allowFileAccess = false
-                            allowContentAccess = false
-                            @Suppress("DEPRECATION")
-                            allowFileAccessFromFileURLs = false
-                            @Suppress("DEPRECATION")
-                            allowUniversalAccessFromFileURLs = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            setSupportMultipleWindows(false)
-                            javaScriptCanOpenWindowsAutomatically = false
-                            displayZoomControls = false
-                        }
+                        settings.applyKettuSandboxDefaults(
+                            javaScriptEnabled = true,
+                            domStorageEnabled = true,
+                            blockNetworkLoads = false,
+                            allowFileAccess = false,
+                            allowFileAccessFromFileURLs = false,
+                        )
                         addJavascriptInterface(
                             object {
                                 @JavascriptInterface
@@ -2040,8 +2043,20 @@ private fun SandboxedArtifactWebView(
                         )
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                val url = request?.url?.toString() ?: return true
-                                if (url.startsWith("https://$ARTIFACT_SANDBOX_HOST/")) return false
+                                val uri = request?.url ?: return true
+                                val snapshot = mainDocRef.get()
+                                if (
+                                    isSameArtifactOriginUri(
+                                        scheme = uri.scheme,
+                                        host = uri.host,
+                                        port = uri.port,
+                                        userInfo = uri.userInfo,
+                                        expectedHost = snapshot.sandboxHost,
+                                    )
+                                ) {
+                                    return false
+                                }
+                                val url = uri.toString()
                                 if (
                                     KettuLink.isKettuUri(url) ||
                                     url.startsWith("http://") ||
@@ -2060,7 +2075,10 @@ private fun SandboxedArtifactWebView(
                                     val plan = planArtifactIntercept(
                                         scheme = uri.scheme,
                                         host = uri.host,
+                                        port = uri.port,
+                                        userInfo = uri.userInfo,
                                         encodedPath = uri.encodedPath,
+                                        expectedHost = snapshot.sandboxHost,
                                         expectedVersion = snapshot.version,
                                         expectedEntryPath = snapshot.entryPath,
                                     )
@@ -2140,7 +2158,7 @@ private fun SandboxedArtifactWebView(
                     } else {
                         web.setInitialScale(0)
                     }
-                    val loadKey = "$renderRecoveryNonce|$version|$cleanEntryPath|$targetViewportWidth|$containerWidthPx|${preparedHtml.hashCode()}"
+                    val loadKey = "$renderRecoveryNonce|$sandboxHost|$version|$cleanEntryPath|$targetViewportWidth|$containerWidthPx|${preparedHtml.hashCode()}"
                     if (lastLoadedKey != loadKey) {
                         lastLoadedKey = loadKey
                         web.scrollTo(0, 0)
@@ -4342,6 +4360,7 @@ private fun canvasNoteColor(color: CanvasNote.NoteColor, isDark: Boolean): Color
 
 @Composable
 private fun InteractiveCanvasArtifactView(
+    artifactId: String,
     document: CanvasDocument,
     layout: CanvasLayout,
     version: Int,
@@ -4705,6 +4724,8 @@ private fun InteractiveCanvasArtifactView(
                         if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices) {
                             key(placed.page.id ?: pageFile) {
                                 CanvasFramePreviewWebView(
+                                    hostId = host.id,
+                                    artifactId = artifactId,
                                     version = version,
                                     pageFile = pageFile,
                                     pageWidthCss = placed.page.width.toInt().coerceAtLeast(64),
@@ -4988,6 +5009,8 @@ private fun InteractiveCanvasArtifactView(
         val activeFocusFile = activeFocusPlaced?.page?.file
         if (activeFocusIdx != null && activeFocusPlaced != null && !activeFocusFile.isNullOrBlank()) {
             CanvasFocusedPageOverlay(
+                hostId = host.id,
+                artifactId = artifactId,
                 version = version,
                 placed = activeFocusPlaced,
                 pageIndex = activeFocusIdx,
@@ -5170,6 +5193,8 @@ private class CanvasScaledWebContainer(
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 private fun CanvasFramePreviewWebView(
+    hostId: String,
+    artifactId: String,
     version: Int,
     pageFile: String,
     pageWidthCss: Int,
@@ -5181,6 +5206,7 @@ private fun CanvasFramePreviewWebView(
 ) {
     val density = LocalDensity.current
     val cleanPath = pageFile.trimStart('/').ifEmpty { ArtifactPaths.ENTRY }
+    val sandboxHost = remember(hostId, artifactId) { artifactSandboxHost(hostId, artifactId) }
     var html by remember(version, cleanPath) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(version, cleanPath) {
@@ -5199,7 +5225,9 @@ private fun CanvasFramePreviewWebView(
         return
     }
 
-    val pageUrl = remember(version, cleanPath) { buildArtifactSandboxUrl(version, cleanPath) }
+    val pageUrl = remember(sandboxHost, version, cleanPath) {
+        buildArtifactSandboxUrl(sandboxHost, version, cleanPath)
+    }
     val preparedHtml = remember(rawHtml, pageWidthCss) {
         prepareCanvasFramePreviewHtml(rawHtml = rawHtml, pageWidthCss = pageWidthCss)
     }
@@ -5215,6 +5243,7 @@ private fun CanvasFramePreviewWebView(
     val mainDocRef = remember {
         AtomicReference(
             ArtifactMainDocumentState(
+                sandboxHost = sandboxHost,
                 version = version,
                 entryPath = cleanPath,
                 htmlBytes = preparedHtml.toByteArray(Charsets.UTF_8),
@@ -5223,6 +5252,7 @@ private fun CanvasFramePreviewWebView(
     }
     mainDocRef.set(
         ArtifactMainDocumentState(
+            sandboxHost = sandboxHost,
             version = version,
             entryPath = cleanPath,
             htmlBytes = preparedHtml.toByteArray(Charsets.UTF_8),
@@ -5247,24 +5277,18 @@ private fun CanvasFramePreviewWebView(
                     isClickable = false
                     isFocusable = false
                     isFocusableInTouchMode = false
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        cacheMode = WebSettings.LOAD_NO_CACHE
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        @Suppress("DEPRECATION")
-                        allowFileAccessFromFileURLs = false
-                        @Suppress("DEPRECATION")
-                        allowUniversalAccessFromFileURLs = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
+                    settings.applyKettuSandboxDefaults(
+                        javaScriptEnabled = true,
+                        domStorageEnabled = true,
+                        blockNetworkLoads = false,
+                        allowFileAccess = false,
+                        allowFileAccessFromFileURLs = false,
+                        useWideViewPort = true,
+                        loadWithOverviewMode = true,
                         // 允许内部应用 overview/initialScale 缩放，同时禁用缩放控件并透传所有手势
-                        setSupportZoom(true)
-                        builtInZoomControls = false
-                        displayZoomControls = false
-                    }
+                        supportZoom = true,
+                        builtInZoomControls = false,
+                    )
                     isVerticalScrollBarEnabled = false
                     isHorizontalScrollBarEnabled = false
                     setInitialScale(surface.initialScalePercent)
@@ -5278,7 +5302,10 @@ private fun CanvasFramePreviewWebView(
                                 val plan = planArtifactIntercept(
                                     scheme = uri.scheme,
                                     host = uri.host,
+                                    port = uri.port,
+                                    userInfo = uri.userInfo,
                                     encodedPath = uri.encodedPath,
+                                    expectedHost = snapshot.sandboxHost,
                                     expectedVersion = snapshot.version,
                                     expectedEntryPath = snapshot.entryPath,
                                 )
@@ -5355,7 +5382,7 @@ private fun CanvasFramePreviewWebView(
             },
             update = { container ->
                 container.applyPreviewScale(renderedWidthPx, renderedHeightPx)
-                val key = "$renderRecoveryNonce|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}"
+                val key = "$renderRecoveryNonce|$sandboxHost|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}"
                 if (loadedKey != key) {
                     loadedKey = key
                     container.webView.setInitialScale(surface.initialScalePercent)
@@ -5374,6 +5401,8 @@ private fun CanvasFramePreviewWebView(
 /** 画布单页全屏聚焦交互视图（完整沙箱 WebView，支持交互点击、上下页切换与返回画布）。 */
 @Composable
 private fun CanvasFocusedPageOverlay(
+    hostId: String,
+    artifactId: String,
     version: Int,
     placed: sh.kettu.kit.model.PlacedPage,
     pageIndex: Int,
@@ -5482,6 +5511,8 @@ private fun CanvasFocusedPageOverlay(
             }
         } else {
             SandboxedArtifactWebView(
+                hostId = hostId,
+                artifactId = artifactId,
                 html = contentHtml,
                 version = version,
                 desktopView = placed.page.width > 520.0,
@@ -6184,6 +6215,7 @@ private fun ShareBottomSheet(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val hostUi by host.state.collectAsState()
     val cloudEnabled = hostUi.cloudEnabled
@@ -6439,7 +6471,7 @@ private fun ShareBottomSheet(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
-                                            clipboard.setText(AnnotatedString(activeCode))
+                                            copySensitiveText(context, "share-code", activeCode)
                                             codeCopied = true
                                             scope.launch {
                                                 delay(2000L)
