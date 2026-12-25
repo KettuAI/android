@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -110,6 +111,7 @@ class RoutineDetailAutoSaveTest {
         name = changes["name"]?.jsonPrimitive?.content ?: base.name,
         prompt = changes["prompt"]?.jsonPrimitive?.content ?: base.prompt,
         enabled = changes["enabled"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: base.enabled,
+        trigger = changes["trigger"]?.let { KettuJson.decodeFromJsonElement<RoutineTrigger>(it) } ?: base.trigger,
     )
 
     private fun testHost(
@@ -856,6 +858,116 @@ class RoutineDetailAutoSaveTest {
             assertEquals(7, toasts.size)
             assertTrue(toasts.all { it == "Server rejected update" })
             assertEquals(0, host.activeRoutineUpdateCount())
+        } finally {
+            pageScope.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `in-flight schedule commit success preserves newer unsubmitted invalid schedule draft`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val firstCommitGate = CompletableDeferred<Unit>()
+        val initial = sampleRoutine(schedule = Schedule.CronExpr("0 9 * * 1-5"))
+        val channel = FakeRoutineChannel(initial) { idx, _, changes, current ->
+            if (idx == 1) firstCommitGate.await()
+            applyJsonChanges(current, changes)
+        }
+        val host = testHost(channel, dispatcher)
+        val pageScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val coordinator = RoutineDetailAutoSaveCoordinator(
+                host = host,
+                routineId = "rt-1",
+                uiScope = pageScope,
+            )
+            coordinator.onRoutineSnapshot(initial, forceSyncForm = true)
+            val nowMs = java.time.Instant.parse("2026-12-26T02:00:00Z").toEpochMilli().toDouble()
+
+            // Valid Cron submitted and in flight.
+            val firstValid = Schedule.CronExpr("0 9 * * 1")
+            coordinator.updateSchedule(firstValid, nowMs)
+            runCurrent()
+            assertEquals(1, channel.recordedUpdates.size)
+
+            // User continues typing ',' while the first commit is still in flight -> invalid draft.
+            val invalidDraft = Schedule.CronExpr("0 9 * * 1,")
+            coordinator.updateSchedule(invalidDraft, nowMs)
+            assertEquals(invalidDraft, coordinator.state.value.editSchedule)
+            assertEquals(1, channel.recordedUpdates.size)
+
+            // First commit finishes: routine updates to firstValid, but invalidDraft must stay untouched.
+            firstCommitGate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(firstValid, coordinator.state.value.routine?.schedule)
+            assertEquals(invalidDraft, coordinator.state.value.editSchedule)
+
+            // Completing the expression submits the new valid Cron schedule.
+            val secondValid = Schedule.CronExpr("0 9 * * 1,3")
+            coordinator.updateSchedule(secondValid, nowMs)
+            advanceUntilIdle()
+            assertEquals(2, channel.recordedUpdates.size)
+            assertEquals(secondValid, channel.persisted.schedule)
+            assertEquals(secondValid, coordinator.state.value.editSchedule)
+            assertEquals(secondValid, coordinator.state.value.routine?.schedule)
+        } finally {
+            pageScope.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `routine snapshot preserves unsubmitted invalid schedule draft unless forced and applies updates without draft`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val initial = sampleRoutine(schedule = Schedule.CronExpr("0 9 * * 1-5"))
+        val channel = FakeRoutineChannel(initial) { _, _, changes, current ->
+            applyJsonChanges(current, changes)
+        }
+        val host = testHost(channel, dispatcher)
+        val pageScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val coordinator = RoutineDetailAutoSaveCoordinator(
+                host = host,
+                routineId = "rt-1",
+                uiScope = pageScope,
+            )
+            coordinator.onRoutineSnapshot(initial, forceSyncForm = true)
+            val nowMs = java.time.Instant.parse("2026-12-26T02:00:00Z").toEpochMilli().toDouble()
+
+            val savedOne = Schedule.CronExpr("0 9 * * 1")
+            coordinator.updateSchedule(savedOne, nowMs)
+            advanceUntilIdle()
+            assertEquals(1, channel.recordedUpdates.size)
+
+            // User types invalid draft, then a live routine.changed snapshot arrives.
+            val invalidDraft = Schedule.CronExpr("0 9 * * 1,")
+            coordinator.updateSchedule(invalidDraft, nowMs)
+            coordinator.onRoutineSnapshot(initial.copy(trigger = RoutineTrigger(schedule = savedOne), enabled = false))
+            assertEquals(invalidDraft, coordinator.state.value.editSchedule)
+            assertEquals(savedOne, coordinator.state.value.routine?.schedule)
+            assertEquals(false, coordinator.state.value.editEnabled)
+
+            // Finishing the expression still submits cleanly.
+            val savedOneThree = Schedule.CronExpr("0 9 * * 1,3")
+            coordinator.updateSchedule(savedOneThree, nowMs)
+            advanceUntilIdle()
+            assertEquals(2, channel.recordedUpdates.size)
+            assertEquals(savedOneThree, channel.persisted.schedule)
+            assertEquals(savedOneThree, coordinator.state.value.editSchedule)
+
+            // Without a draft, an incoming snapshot updates editSchedule normally.
+            val remoteSchedule = Schedule.CronExpr("30 8 * * 1-5")
+            coordinator.onRoutineSnapshot(initial.copy(trigger = RoutineTrigger(schedule = remoteSchedule)))
+            assertEquals(remoteSchedule, coordinator.state.value.editSchedule)
+            assertEquals(remoteSchedule, coordinator.state.value.routine?.schedule)
+
+            // forceSyncForm still overwrites an active invalid draft.
+            coordinator.updateSchedule(Schedule.CronExpr("30 8 * * 1,"), nowMs)
+            coordinator.onRoutineSnapshot(
+                initial.copy(trigger = RoutineTrigger(schedule = remoteSchedule)),
+                forceSyncForm = true,
+            )
+            assertEquals(remoteSchedule, coordinator.state.value.editSchedule)
         } finally {
             pageScope.cancel()
             host.stop()
