@@ -2652,14 +2652,12 @@ fun ProjectDetailScreen(
                 TextButton(
                     onClick = {
                         confirmRemoveProject = false
-                        scope.launch {
-                            runCatching {
-                                host.client.removeProject(projectPath)
-                                host.refreshAll()
-                                onBack()
-                            }.onFailure {
-                                app.showToast(it.message ?: KettuStrings.t("Could not remove project"))
-                            }
+                        app.launchPersistentAction {
+                            host.removeProject(projectPath)
+                                .onSuccess { onBack() }
+                                .onFailure {
+                                    app.showToast(it.message ?: KettuStrings.t("Could not remove project"))
+                                }
                         }
                     },
                 ) {

@@ -2911,7 +2911,7 @@ fun BotChatScreen(
                     onClick = {
                         val cid = currentChat.id
                         deleteChatConfirm = false
-                        scope.launch {
+                        app.launchPersistentAction {
                             host.deleteBotChat(bot.id, cid)
                                 .onSuccess {
                                     app.showToast(KettuStrings.t("Chat deleted"))

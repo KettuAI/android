@@ -3321,7 +3321,7 @@ class HostModel(
             )
         }
         scope.launch {
-            runCatching {
+            runCatchingActive {
                 client.archive(sessionId, subSessions = cascadeChildren)
                 hostCache.archiveSettled(sessionId, at = at, archived = true)
                 app?.notifications?.cancelForSession(id, sessionId)
@@ -3342,7 +3342,7 @@ class HostModel(
         scratch: Boolean = false,
     ) {
         scope.launch {
-            runCatching {
+            runCatchingActive {
                 client.unarchive(sessionId)
                 if (restorePinScope != null) {
                     val supportsSidebar = _state.value.supportsSidebarPins
@@ -3351,7 +3351,7 @@ class HostModel(
                         restorePinScope == PinScope.PROJECT && scratch && !supportsSidebar -> PinScope.GLOBAL
                         else -> restorePinScope
                     }
-                    runCatching {
+                    runCatchingActive {
                         client.pin(
                             sessionId = sessionId,
                             pinned = true,
@@ -3671,9 +3671,21 @@ class HostModel(
     }
 
     /** Removes a project from Kettu on this host (folder stays on disk) and refreshes lists. */
-    suspend fun removeProject(path: String): Result<Unit> = runCatching {
+    suspend fun removeProject(path: String): Result<Unit> = runCatchingActive {
         client.rpcRemoveProject(path)
         refreshAll()
+    }
+
+    /**
+     * Removes a project on [HostModel]'s persistent scope so dismissing the confirmation dialog
+     * never cancels the in-flight RPC or surfaces a composition cancellation error.
+     */
+    fun removeProjectAsync(path: String, onRemoved: () -> Unit = {}) {
+        scope.launch {
+            removeProject(path)
+                .onSuccess { onRemoved() }
+                .onFailure { reportActionError(it.message) }
+        }
     }
 
     /** Marks every unread session/task in a project (or No project) as read. */
@@ -4282,7 +4294,7 @@ class HostModel(
 
     /** Deletes a Bot on this host, removes it from cache immediately, and refreshes sessions. */
     suspend fun deleteBot(botId: String, keepSessions: Boolean = true): Result<Unit> =
-        runCatching {
+        runCatchingActive {
             client.deleteBot(botId, keepSessions = keepSessions)
             _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
             botAvatarCache.keys.removeAll { it.startsWith("$botId:") }
@@ -4638,7 +4650,7 @@ class HostModel(
     }
 
     /** Archives a Bot conversation (`bots.archiveChat`). */
-    suspend fun archiveBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+    suspend fun archiveBotChat(botId: String, chatId: String): Result<BotView> = runCatchingActive {
         val updated = client.archiveBotChat(botId, chatId)
         hostCache.apply(HostEventMessage.BotChanged(updated))
         publishCache()
@@ -4647,7 +4659,7 @@ class HostModel(
     }
 
     /** Restores an archived Bot conversation (`bots.restoreChat`). */
-    suspend fun restoreBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+    suspend fun restoreBotChat(botId: String, chatId: String): Result<BotView> = runCatchingActive {
         val updated = client.restoreBotChat(botId, chatId)
         hostCache.apply(HostEventMessage.BotChanged(updated))
         publishCache()
@@ -4656,7 +4668,7 @@ class HostModel(
     }
 
     /** Permanently deletes a Bot conversation (`bots.deleteChat`). */
-    suspend fun deleteBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+    suspend fun deleteBotChat(botId: String, chatId: String): Result<BotView> = runCatchingActive {
         val updated = client.deleteBotChat(botId, chatId)
         forgetBotComposer(botId, chatId)
         hostCache.apply(HostEventMessage.BotChanged(updated))
@@ -4666,7 +4678,7 @@ class HostModel(
     }
 
     /** Renames a Bot conversation (`bots.renameChat`). */
-    suspend fun renameBotChat(botId: String, chatId: String, title: String): Result<BotView> = runCatching {
+    suspend fun renameBotChat(botId: String, chatId: String, title: String): Result<BotView> = runCatchingActive {
         val updated = client.renameBotChat(botId, chatId, title)
         hostCache.apply(HostEventMessage.BotChanged(updated))
         publishCache()
@@ -4675,7 +4687,7 @@ class HostModel(
     }
 
     /** Sets a personal Bot conversation as the Bot's default chat (`bots.setDefaultChat`). */
-    suspend fun setBotDefaultChat(botId: String, chatId: String): Result<BotView> = runCatching {
+    suspend fun setBotDefaultChat(botId: String, chatId: String): Result<BotView> = runCatchingActive {
         val updated = client.setBotDefaultChat(botId, chatId)
         hostCache.apply(HostEventMessage.BotChanged(updated))
         publishCache()

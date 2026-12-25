@@ -7,9 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuType
@@ -74,7 +72,6 @@ fun ProjectRemovalDialog(
 ) {
     if (project == null) return
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
     var stopping by remember(host.id, project.path) { mutableStateOf<List<RunningWork>>(emptyList()) }
     var ready by remember(host.id, project.path) { mutableStateOf(false) }
 
@@ -115,11 +112,7 @@ fun ProjectRemovalDialog(
             TextButton(
                 onClick = {
                     onDismiss()
-                    scope.launch {
-                        host.removeProject(project.path)
-                            .onSuccess { onRemoved() }
-                            .onFailure { host.reportActionError(it.message) }
-                    }
+                    host.removeProjectAsync(project.path, onRemoved = onRemoved)
                 },
             ) {
                 Text(KettuStrings.t("Remove"), color = colors.danger)
