@@ -267,6 +267,7 @@ fun KettuAppRoot(
             val stack = backStacks[sec].orEmpty()
             if (stack.lastOrNull() != route) {
                 backStacks[sec] = stack + route
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
             }
         }
     }
@@ -279,6 +280,7 @@ fun KettuAppRoot(
                 false
             } else {
                 backStacks[sec] = stack.dropLast(1)
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
                 true
             }
         }
@@ -296,6 +298,7 @@ fun KettuAppRoot(
             if (app.state.value.section == targetSection) {
                 // 再次点击当前 Tab 返回该 Tab 根目录
                 backStacks[targetSection] = emptyList()
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
             } else {
                 app.setSection(targetSection)
             }
@@ -306,6 +309,7 @@ fun KettuAppRoot(
         {
             val sec = app.state.value.section
             backStacks[sec] = emptyList()
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
         }
     }
 
@@ -316,6 +320,7 @@ fun KettuAppRoot(
                 app.setSection(targetSection)
             }
             backStacks[targetSection] = stack
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
         }
     }
 
@@ -329,6 +334,7 @@ fun KettuAppRoot(
         }
         app.setSection(cmd.section)
         backStacks[cmd.section] = cmd.stack
+        app.updateActiveNavigationSnapshot(backStacks.toMap())
         app.consumePendingExternalNav()
     }
 

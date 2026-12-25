@@ -68,6 +68,7 @@ fun ProjectRemovalDialog(
     host: HostModel,
     project: Project?,
     onDismiss: () -> Unit,
+    isOriginStillShowing: () -> Boolean = { true },
     onRemoved: () -> Unit = {},
 ) {
     if (project == null) return
@@ -112,7 +113,11 @@ fun ProjectRemovalDialog(
             TextButton(
                 onClick = {
                     onDismiss()
-                    host.removeProjectAsync(project.path, onRemoved = onRemoved)
+                    host.removeProjectAsync(
+                        path = project.path,
+                        isOriginStillShowing = isOriginStillShowing,
+                        onRemoved = onRemoved,
+                    )
                 },
             ) {
                 Text(KettuStrings.t("Remove"), color = colors.danger)

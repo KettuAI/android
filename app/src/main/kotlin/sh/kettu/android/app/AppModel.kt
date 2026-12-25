@@ -464,6 +464,10 @@ class AppModel(val context: Context) {
     @Volatile
     private var activeTabStacks: Map<AppSection, List<AppRoute>> = emptyMap()
 
+    /** Monotonic counter incremented whenever the visible tab or route stack changes. */
+    @Volatile
+    private var navigationEpoch: Long = 0L
+
     /** Session awaiting silent parent backfill after a cold-start external launch. */
     @Volatile
     private var pendingBackfillSession: Pair<String, String>? = null
@@ -1407,7 +1411,11 @@ class AppModel(val context: Context) {
     }
 
     fun setSection(section: AppSection) {
+        val previous = _state.value.section
         _state.update { it.copy(section = section, computerMenuOpen = false) }
+        if (previous != section) {
+            navigationEpoch += 1L
+        }
     }
 
     fun setHostFilter(hostId: String?) {
@@ -1887,7 +1895,21 @@ class AppModel(val context: Context) {
 
     /** Keeps [AppModel] informed of the active Compose back stacks for warm-launch preservation. */
     fun updateActiveNavigationSnapshot(stacks: Map<AppSection, List<AppRoute>>) {
-        activeTabStacks = stacks.mapValues { it.value.toList() }
+        val next = stacks.mapValues { it.value.toList() }
+        if (next != activeTabStacks) {
+            activeTabStacks = next
+            navigationEpoch += 1L
+        }
+    }
+
+    /** Captures the active tab, top route, and navigation epoch so deferred callbacks stay scoped. */
+    fun currentNavigationPlace(): NavigationPlace {
+        val section = _state.value.section
+        return NavigationPlace(
+            section = section,
+            topRoute = activeTabStacks[section]?.lastOrNull(),
+            epoch = navigationEpoch,
+        )
     }
 
     /**
@@ -3879,3 +3901,21 @@ internal class AppForegroundState(
         hasForegroundActivity = false
     }
 }
+
+/** Snapshot of the currently showing tab, top route, and navigation generation. */
+data class NavigationPlace(
+    val section: AppSection,
+    val topRoute: AppRoute?,
+    val epoch: Long = 0L,
+)
+
+/**
+ * Returns true only when an async action started from [origin] is still looking at that exact
+ * place (same tab, same top route, no intervening navigation) and its originating page or sheet
+ * is still active ([originStillShowing]).
+ */
+internal fun shouldApplyDeferredNavigation(
+    origin: NavigationPlace,
+    current: NavigationPlace,
+    originStillShowing: Boolean = true,
+): Boolean = originStillShowing && origin == current

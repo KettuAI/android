@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -146,5 +147,68 @@ class SessionAndProjectRemovalCancellationTest {
 
         assertEquals(1, channel.recorded.count { it.method == "projects.remove" })
         assertNull(host.state.value.actionError)
+    }
+
+    @Test
+    fun `removeProjectAsync skips onRemoved when originating page or sheet is no longer showing`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val removeStarted = CompletableDeferred<Unit>()
+        val listRefreshed = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("projects.remove") {
+                removeStarted.complete(Unit)
+                gate.await()
+                buildJsonObject {}
+            }
+            .handle("sessions.list") { buildJsonObject {} }
+            .handle("projects.list") {
+                listRefreshed.complete(Unit)
+                buildJsonObject {}
+            }
+        val host = newHost(channel)
+
+        var stillShowing = true
+        var onRemovedCalled = false
+        host.removeProjectAsync(
+            path = "/work/demo",
+            isOriginStillShowing = { stillShowing },
+            onRemoved = { onRemovedCalled = true },
+        )
+        removeStarted.await()
+        // User navigates away or closes the sheet before the RPC completes.
+        stillShowing = false
+        gate.complete(Unit)
+        listRefreshed.await()
+
+        assertEquals(1, channel.recorded.count { it.method == "projects.remove" })
+        assertFalse(onRemovedCalled, "onRemoved must not fire after the user left the project page or sheet")
+        assertNull(host.state.value.actionError)
+    }
+
+    @Test
+    fun `shouldApplyDeferredNavigation allows back or fork navigation only while user stays at origin`() {
+        val projectRoute = AppRoute.Project(hostId = "h-1", path = "/work/demo")
+        val otherProjectRoute = AppRoute.Project(hostId = "h-1", path = "/work/other")
+        val sessionRoute = AppRoute.Session(SessionRef(hostId = "h-1", sessionId = "s-1"))
+
+        val projectOrigin = NavigationPlace(AppSection.Sessions, topRoute = projectRoute, epoch = 3L)
+        // Staying on the same project page keeps deferred onBack enabled.
+        assertTrue(shouldApplyDeferredNavigation(origin = projectOrigin, current = projectOrigin, originStillShowing = true))
+        // Dismissing the sheet / switching project in place disables it even on the same route.
+        assertFalse(shouldApplyDeferredNavigation(origin = projectOrigin, current = projectOrigin, originStillShowing = false))
+        // Navigating back to Home, opening a session, switching projects, switching tabs, or leaving and returning disables it.
+        assertFalse(shouldApplyDeferredNavigation(projectOrigin, NavigationPlace(AppSection.Sessions, null, epoch = 4L)))
+        assertFalse(shouldApplyDeferredNavigation(projectOrigin, NavigationPlace(AppSection.Sessions, sessionRoute, epoch = 4L)))
+        assertFalse(shouldApplyDeferredNavigation(projectOrigin, NavigationPlace(AppSection.Sessions, otherProjectRoute, epoch = 4L)))
+        assertFalse(shouldApplyDeferredNavigation(projectOrigin, NavigationPlace(AppSection.Artifacts, null, epoch = 4L)))
+        assertFalse(shouldApplyDeferredNavigation(projectOrigin, projectOrigin.copy(epoch = 5L)))
+
+        // Fork from the Sessions list opens the new session only while still on that list with no intervening navigation.
+        val homeListOrigin = NavigationPlace(AppSection.Sessions, topRoute = null, epoch = 1L)
+        assertTrue(shouldApplyDeferredNavigation(homeListOrigin, homeListOrigin))
+        assertFalse(shouldApplyDeferredNavigation(homeListOrigin, NavigationPlace(AppSection.Sessions, sessionRoute, epoch = 2L)))
+        assertFalse(shouldApplyDeferredNavigation(homeListOrigin, NavigationPlace(AppSection.Sessions, AppRoute.Search, epoch = 2L)))
+        assertFalse(shouldApplyDeferredNavigation(homeListOrigin, NavigationPlace(AppSection.Routines, null, epoch = 2L)))
+        assertFalse(shouldApplyDeferredNavigation(homeListOrigin, homeListOrigin.copy(epoch = 3L)))
     }
 }

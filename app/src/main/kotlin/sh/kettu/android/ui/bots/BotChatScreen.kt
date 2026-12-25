@@ -130,6 +130,8 @@ import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.RequestAnswerer
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionPanelKind
+import sh.kettu.android.app.shouldApplyDeferredNavigation
+import java.util.concurrent.atomic.AtomicBoolean
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.answerKey
 import sh.kettu.android.app.botEffortPicks
@@ -385,6 +387,10 @@ fun BotChatScreen(
 
     // Active conversation ID (supports in-place switching via the title chat switcher).
     var selectedChatId by rememberSaveable(host.id, botId, chatId) { mutableStateOf(chatId) }
+    val screenActive = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { screenActive.set(false) }
+    }
     LaunchedEffect(chatId) {
         selectedChatId = chatId
     }
@@ -2910,12 +2916,21 @@ fun BotChatScreen(
                 TextButton(
                     onClick = {
                         val cid = currentChat.id
+                        val originPlace = app.currentNavigationPlace()
                         deleteChatConfirm = false
                         app.launchPersistentAction {
                             host.deleteBotChat(bot.id, cid)
                                 .onSuccess {
                                     app.showToast(KettuStrings.t("Chat deleted"))
-                                    onBack()
+                                    if (
+                                        shouldApplyDeferredNavigation(
+                                            origin = originPlace,
+                                            current = app.currentNavigationPlace(),
+                                            originStillShowing = screenActive.get() && selectedChatId == cid,
+                                        )
+                                    ) {
+                                        onBack()
+                                    }
                                 }
                                 .onFailure { app.showToast(it.message ?: KettuStrings.t("Delete failed")) }
                         }

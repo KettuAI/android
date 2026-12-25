@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -194,6 +195,7 @@ import sh.kettu.kit.model.menuAgents
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 private data class ProjectBotWorkItem(
     val bot: BotView,
@@ -237,6 +239,10 @@ fun ProjectPageScreen(
 
     // Supports in-place project switching without pushing onto the nav stack.
     var activePath by remember(host.id, initialPath) { mutableStateOf(initialPath) }
+    val screenActive = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { screenActive.set(false) }
+    }
     var query by remember { mutableStateOf("") }
     var gitStatus by remember { mutableStateOf<GitStatus?>(null) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
@@ -884,10 +890,12 @@ fun ProjectPageScreen(
 
     // Edit project sheet (name, icon, multi-repo management, host folder browser with New Folder)
     if (editingProjectOpen && project != null) {
+        val editedPath = project.path
         EditProjectSheet(
             host = host,
             project = project,
             onDismiss = { editingProjectOpen = false },
+            isParentPageStillShowing = { screenActive.get() && activePath == editedPath },
             onRemoved = onBack,
         )
     }
@@ -921,10 +929,12 @@ fun ProjectPageScreen(
 
     // Remove project confirmation dialog
     if (removingOpen && project != null) {
+        val removedPath = project.path
         ProjectRemovalDialog(
             host = host,
             project = project,
             onDismiss = { removingOpen = false },
+            isOriginStillShowing = { screenActive.get() && activePath == removedPath },
             onRemoved = onBack,
         )
     }

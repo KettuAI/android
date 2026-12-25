@@ -3678,12 +3678,32 @@ class HostModel(
 
     /**
      * Removes a project on [HostModel]'s persistent scope so dismissing the confirmation dialog
-     * never cancels the in-flight RPC or surfaces a composition cancellation error.
+     * never cancels the in-flight RPC or surfaces a composition cancellation error. Runs
+     * [onRemoved] only while the caller's originating page/sheet and navigation place are still on top.
      */
-    fun removeProjectAsync(path: String, onRemoved: () -> Unit = {}) {
+    fun removeProjectAsync(
+        path: String,
+        isOriginStillShowing: () -> Boolean = { true },
+        onRemoved: () -> Unit = {},
+    ) {
+        val hostApp = app
+        val originPlace = hostApp?.currentNavigationPlace()
         scope.launch {
             removeProject(path)
-                .onSuccess { onRemoved() }
+                .onSuccess {
+                    val canApply = if (hostApp != null && originPlace != null) {
+                        shouldApplyDeferredNavigation(
+                            origin = originPlace,
+                            current = hostApp.currentNavigationPlace(),
+                            originStillShowing = isOriginStillShowing(),
+                        )
+                    } else {
+                        isOriginStillShowing()
+                    }
+                    if (canApply) {
+                        onRemoved()
+                    }
+                }
                 .onFailure { reportActionError(it.message) }
         }
     }

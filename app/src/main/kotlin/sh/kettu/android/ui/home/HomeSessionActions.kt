@@ -54,6 +54,7 @@ import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.formatModelChoiceLabel
 import sh.kettu.android.app.runCatchingActive
+import sh.kettu.android.app.shouldApplyDeferredNavigation
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -275,12 +276,15 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
         leadingIcon = { KettuIconView(icon = KettuIcon.GitFork, size = 16.dp, tint = colors.ink) },
         enabled = online,
         onClick = {
+            val originPlace = app.currentNavigationPlace()
             onDismiss()
             app.launchPersistentAction {
                 runCatchingActive { host.client.fork(session.id) }
                     .onSuccess { forked ->
                         host.refreshAll()
-                        onNavigate(AppRoute.Session(SessionRef(host.id, forked.id)))
+                        if (shouldApplyDeferredNavigation(originPlace, app.currentNavigationPlace())) {
+                            onNavigate(AppRoute.Session(SessionRef(host.id, forked.id)))
+                        }
                     }
                     .onFailure { host.reportActionError(it.message) }
             }
