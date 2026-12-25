@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -134,6 +135,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.TextSizeStep
+import sh.kettu.android.theme.displayedTextSizePercent
 import sh.kettu.android.theme.ThemeFontPreference
 import sh.kettu.android.theme.ThemePreviewColors
 import sh.kettu.android.theme.rememberThemeStore
@@ -156,6 +158,7 @@ import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuStepSlider
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.LocalKettuHazeState
@@ -892,7 +895,11 @@ internal fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.45f)
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -922,6 +929,7 @@ internal fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
+            decorative = true,
         )
     }
 }
@@ -2206,16 +2214,11 @@ private fun InputSettingsSubScreen(
                         "When on, the keyboard's Return key becomes Send and submits your message. With a hardware keyboard, press Return to send and Shift+Return for a new line. When off, Return inserts a new line.",
                     ),
                 ) {
-                    SettingsItemRow(
+                    SettingsToggleRow(
                         title = KettuStrings.t("Send with Return"),
                         icon = KettuIcon.Send,
-                        trailing = {
-                            KettuSwitch(
-                                checked = ui.returnToSend,
-                                onCheckedChange = { app.setReturnToSend(it) },
-                            )
-                        },
-                        onClick = { app.setReturnToSend(!ui.returnToSend) },
+                        checked = ui.returnToSend,
+                        onCheckedChange = { app.setReturnToSend(it) },
                     )
                 }
             }
@@ -4204,8 +4207,10 @@ private fun AppearanceSettingsSubScreen(
     }
 
     // 7-step text size slider index (defaults to standard Large = index 3 when following system).
+    val systemFontScale = LocalConfiguration.current.fontScale
     val effectiveStepIndex = ui.textSizeStep?.index ?: TextSizeStep.Large.index
     val previewStep = TextSizeStep.fromIndex(effectiveStepIndex) ?: TextSizeStep.Large
+    val displayedPercent = displayedTextSizePercent(systemFontScale, ui.textSizeStep)
 
     SettingsLazyPage(
         title = KettuStrings.t("Appearance"),
@@ -4440,12 +4445,12 @@ private fun AppearanceSettingsSubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = previewStep.localizedName(),
+                            text = if (ui.textSizeStep == null) KettuStrings.t("System") else previewStep.localizedName(),
                             style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
                         )
                         Text(
-                            text = "${(previewStep.scale * 100).roundToInt()}%",
+                            text = "${displayedPercent}%",
                             style = KettuType.mono.copy(fontSize = 12.5.sp).tabular,
                             color = colors.ink3,
                         )
@@ -4483,16 +4488,11 @@ private fun AppearanceSettingsSubScreen(
                         "Icons only by default to match iOS. Turn on to show text labels below tab icons."
                     },
                 ) {
-                    SettingsItemRow(
+                    SettingsToggleRow(
                         title = if (KettuStrings.isChinese()) "底部导航栏显示文字" else "Show tab bar labels",
                         icon = KettuIcon.Layers,
-                        trailing = {
-                            KettuSwitch(
-                                checked = ui.showTabBarLabels,
-                                onCheckedChange = { app.setShowTabBarLabels(it) },
-                            )
-                        },
-                        onClick = { app.setShowTabBarLabels(!ui.showTabBarLabels) },
+                        checked = ui.showTabBarLabels,
+                        onCheckedChange = { app.setShowTabBarLabels(it) },
                     )
                 }
             }
@@ -4590,7 +4590,7 @@ private fun AppearancePreviewCard(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.height(20.dp),
+            modifier = Modifier.heightIn(min = 20.dp),
         ) {
             if (selected) {
                 KettuIconView(icon = KettuIcon.Check, size = 14.dp, tint = colors.control)
@@ -4602,6 +4602,7 @@ private fun AppearancePreviewCard(
                 ),
                 color = if (selected) colors.ink else colors.ink2,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

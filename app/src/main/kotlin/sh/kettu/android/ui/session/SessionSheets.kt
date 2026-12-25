@@ -85,6 +85,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.sheetProtectedBody
@@ -1396,6 +1397,10 @@ internal fun SessionDelegateSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = separateWorktree,
+                                    onCheckedChange = { separateWorktree = it },
+                                )
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1415,6 +1420,7 @@ internal fun SessionDelegateSheet(
                             KettuSwitch(
                                 checked = separateWorktree,
                                 onCheckedChange = { separateWorktree = it },
+                                decorative = true,
                             )
                         }
                     }
@@ -1430,6 +1436,10 @@ internal fun SessionDelegateSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = includeContext,
+                                onCheckedChange = { includeContext = it },
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1449,6 +1459,7 @@ internal fun SessionDelegateSheet(
                         KettuSwitch(
                             checked = includeContext,
                             onCheckedChange = { includeContext = it },
+                            decorative = true,
                         )
                     }
                     if (includeContext) {

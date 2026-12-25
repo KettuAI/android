@@ -109,6 +109,7 @@ import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -1077,7 +1078,12 @@ private fun HostHarnessesManagePage(
                     )
                     if (!target.uninstallCommand.isNullOrBlank()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = uninstallRemoveProgram,
+                                    onCheckedChange = { uninstallRemoveProgram = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -1090,6 +1096,7 @@ private fun HostHarnessesManagePage(
                             KettuSwitch(
                                 checked = uninstallRemoveProgram,
                                 onCheckedChange = { uninstallRemoveProgram = it },
+                                decorative = true,
                             )
                         }
                     }
@@ -1238,7 +1245,13 @@ private fun HarnessItemCard(
         if (agent.listedInstalled && agent.pkg != null) {
             Spacer(Modifier.height(10.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = autoUpdate,
+                        enabled = !busy && !isRunning,
+                        onCheckedChange = onToggleAutoUpdate,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1251,6 +1264,7 @@ private fun HarnessItemCard(
                     checked = autoUpdate,
                     enabled = !busy && !isRunning,
                     onCheckedChange = onToggleAutoUpdate,
+                    decorative = true,
                 )
             }
         }
@@ -6148,9 +6162,15 @@ private fun MemoryImportSheet(
 
                     sources.forEach { src ->
                         val picked = src.id in selectedSources
+                        val onToggleSource: (Boolean) -> Unit = { on ->
+                            if (on && src.id !in selectedSources) selectedSources.add(src.id)
+                            else if (!on) selectedSources.remove(src.id)
+                        }
                         KettuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .kettuSwitchRow(checked = picked, onCheckedChange = onToggleSource),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -6168,10 +6188,8 @@ private fun MemoryImportSheet(
                                 }
                                 KettuSwitch(
                                     checked = picked,
-                                    onCheckedChange = { on ->
-                                        if (on && src.id !in selectedSources) selectedSources.add(src.id)
-                                        else if (!on) selectedSources.remove(src.id)
-                                    },
+                                    onCheckedChange = onToggleSource,
+                                    decorative = true,
                                 )
                             }
                         }
@@ -6192,8 +6210,18 @@ private fun MemoryImportSheet(
                                     Spacer(Modifier.height(6.dp))
                                 }
                                 val toGlobal = globalWritable && entry.key in globalKeys
+                                val onToggleGlobal: (Boolean) -> Unit = { on ->
+                                    if (on && entry.key !in globalKeys) globalKeys.add(entry.key)
+                                    else if (!on) globalKeys.remove(entry.key)
+                                }
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .kettuSwitchRow(
+                                            checked = toGlobal,
+                                            enabled = !importing && globalWritable,
+                                            onCheckedChange = onToggleGlobal,
+                                        ),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -6218,10 +6246,8 @@ private fun MemoryImportSheet(
                                     KettuSwitch(
                                         checked = toGlobal,
                                         enabled = !importing && globalWritable,
-                                        onCheckedChange = { on ->
-                                            if (on && entry.key !in globalKeys) globalKeys.add(entry.key)
-                                            else if (!on) globalKeys.remove(entry.key)
-                                        },
+                                        onCheckedChange = onToggleGlobal,
+                                        decorative = true,
                                     )
                                 }
                             }
@@ -7480,9 +7506,29 @@ fun AgentDetailScreen(
 
                 // 顶部概览与启用开关
                 item {
+                    val onToggleAgentEnabled: (Boolean) -> Unit = { enable ->
+                        val curDisabled = settings?.disabledAgents.orEmpty().toMutableList()
+                        if (enable) curDisabled.remove(a.id)
+                        else if (a.id !in curDisabled) curDisabled.add(a.id)
+                        busy = true
+                        scope.launch {
+                            runCatching {
+                                settings = host.client.updateHostSettings(HostSettingsPatch().disabledAgents(curDisabled))
+                                host.refreshAll()
+                                reload()
+                            }.onFailure { error = it.message }
+                            busy = false
+                        }
+                    }
                     KettuCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = isEnabled,
+                                    enabled = host.isOnline && !busy,
+                                    onCheckedChange = onToggleAgentEnabled,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -7507,20 +7553,8 @@ fun AgentDetailScreen(
                             KettuSwitch(
                                 checked = isEnabled,
                                 enabled = host.isOnline && !busy,
-                                onCheckedChange = { enable ->
-                                    val curDisabled = settings?.disabledAgents.orEmpty().toMutableList()
-                                    if (enable) curDisabled.remove(a.id)
-                                    else if (a.id !in curDisabled) curDisabled.add(a.id)
-                                    busy = true
-                                    scope.launch {
-                                        runCatching {
-                                            settings = host.client.updateHostSettings(HostSettingsPatch().disabledAgents(curDisabled))
-                                            host.refreshAll()
-                                            reload()
-                                        }.onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                },
+                                onCheckedChange = onToggleAgentEnabled,
+                                decorative = true,
                             )
                         }
 
@@ -8413,7 +8447,12 @@ fun AgentDetailScreen(
                     )
                     if ((isAdded && a.configDir?.created == true) || (!isAdded && !a.uninstallCommand.isNullOrBlank())) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = removeTrashDir,
+                                    onCheckedChange = { removeTrashDir = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -8423,7 +8462,7 @@ fun AgentDetailScreen(
                                 color = colors.ink,
                                 modifier = Modifier.weight(1f),
                             )
-                            KettuSwitch(checked = removeTrashDir, onCheckedChange = { removeTrashDir = it })
+                            KettuSwitch(checked = removeTrashDir, onCheckedChange = { removeTrashDir = it }, decorative = true)
                         }
                     }
                 }
@@ -9586,9 +9625,46 @@ private fun HostSettingsHostContent(
                                 Text(text = KettuStrings.t("Auto-pick eligible agents"), style = KettuType.facts, color = colors.ink3)
                                 Spacer(Modifier.height(6.dp))
                                 wf.agents.forEach { ag ->
+                                    val onToggleAutoPick: (Boolean) -> Unit = { on ->
+                                        if (isOnline) {
+                                            val targetHost = host
+                                            val ticket = requestGuard.beginSave()
+                                            val key = "workflowAutoPick:${ag.agentId}"
+                                            val (nextState, token) = workflowCfgState.begin(key) { cur ->
+                                                cur?.copy(
+                                                    agents = cur.agents.map { item ->
+                                                        if (item.agentId == ag.agentId) item.copy(allowed = on) else item
+                                                    },
+                                                )
+                                            }
+                                            workflowCfgState = nextState
+                                            error = null
+                                            scope.launch {
+                                                workflowMutex.withLock {
+                                                    if (!requestGuard.isCurrentHost(ticket)) return@withLock
+                                                    runCatchingActive {
+                                                        val updated = targetHost.client.setWorkflowSettings(
+                                                            autoPick = mapOf(ag.agentId to on),
+                                                        )
+                                                        if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
+                                                        workflowCfgState = workflowCfgState.commit(key, token, updated)
+                                                    }.onFailure { err ->
+                                                        if (!requestGuard.isCurrentHost(ticket)) return@onFailure
+                                                        workflowCfgState = workflowCfgState.rollback(key, token)
+                                                        error = err.message
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .kettuSwitchRow(
+                                                checked = ag.allowed,
+                                                enabled = isOnline,
+                                                onCheckedChange = onToggleAutoPick,
+                                            )
                                             .padding(vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -9597,37 +9673,8 @@ private fun HostSettingsHostContent(
                                         KettuSwitch(
                                             checked = ag.allowed,
                                             enabled = isOnline,
-                                            onCheckedChange = { on ->
-                                                if (!isOnline) return@KettuSwitch
-                                                val targetHost = host
-                                                val ticket = requestGuard.beginSave()
-                                                val key = "workflowAutoPick:${ag.agentId}"
-                                                val (nextState, token) = workflowCfgState.begin(key) { cur ->
-                                                    cur?.copy(
-                                                        agents = cur.agents.map { item ->
-                                                            if (item.agentId == ag.agentId) item.copy(allowed = on) else item
-                                                        },
-                                                    )
-                                                }
-                                                workflowCfgState = nextState
-                                                error = null
-                                                scope.launch {
-                                                    workflowMutex.withLock {
-                                                        if (!requestGuard.isCurrentHost(ticket)) return@withLock
-                                                        runCatchingActive {
-                                                            val updated = targetHost.client.setWorkflowSettings(
-                                                                autoPick = mapOf(ag.agentId to on),
-                                                            )
-                                                            if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
-                                                            workflowCfgState = workflowCfgState.commit(key, token, updated)
-                                                        }.onFailure { err ->
-                                                            if (!requestGuard.isCurrentHost(ticket)) return@onFailure
-                                                            workflowCfgState = workflowCfgState.rollback(key, token)
-                                                            error = err.message
-                                                        }
-                                                    }
-                                                }
-                                            },
+                                            onCheckedChange = onToggleAutoPick,
+                                            decorative = true,
                                         )
                                     }
                                 }
@@ -10355,7 +10402,13 @@ internal fun HostSwitchRow(
 ) {
     val colors = Palette.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -10366,7 +10419,7 @@ internal fun HostSwitchRow(
                 Text(text = subtitle, style = KettuType.facts, color = colors.ink3)
             }
         }
-        KettuSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        KettuSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, decorative = true)
     }
 }
 

@@ -98,6 +98,7 @@ import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LocalAnswerPause
 import sh.kettu.android.ui.common.answerPauseAlpha
@@ -1468,6 +1469,7 @@ private fun ElicitationRequestBody(
                                         KettuSwitch(
                                             checked = boolValues[field.key] == true,
                                             onCheckedChange = { boolValues[field.key] = it },
+                                            label = field.title,
                                         )
                                     }
                                 }
@@ -4277,7 +4279,10 @@ private fun BotChangeRequestBody(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.subtle)
-                    .clickable { keepSessions = !keepSessions }
+                    .kettuSwitchRow(
+                        checked = keepSessions,
+                        onCheckedChange = { keepSessions = it },
+                    )
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -4291,6 +4296,7 @@ private fun BotChangeRequestBody(
                 KettuSwitch(
                     checked = keepSessions,
                     onCheckedChange = { keepSessions = it },
+                    decorative = true,
                 )
             }
         }

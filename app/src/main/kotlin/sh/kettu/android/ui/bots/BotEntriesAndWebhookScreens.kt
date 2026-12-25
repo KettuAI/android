@@ -70,6 +70,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.secretFieldKeyboardOptions
 import sh.kettu.android.ui.session.SessionBackButton
@@ -524,6 +525,11 @@ fun BotChannelEntryScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = binding?.enabled == true,
+                                enabled = isOnline,
+                                onCheckedChange = { updateBinding(BotChannelBindingPatch(enabled = it)) },
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -537,6 +543,7 @@ fun BotChannelEntryScreen(
                             checked = binding?.enabled == true,
                             enabled = isOnline,
                             onCheckedChange = { updateBinding(BotChannelBindingPatch(enabled = it)) },
+                            decorative = true,
                         )
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -940,6 +947,16 @@ fun BotWebhookDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = webhook.enabled,
+                                enabled = isOnline,
+                                onCheckedChange = { on ->
+                                    scope.launch {
+                                        host.updateBotWebhook(bot.id, webhook.id, BotWebhookInput(enabled = on))
+                                            .onFailure { app.showToast(it.message ?: KettuStrings.t("Save failed")) }
+                                    }
+                                },
+                            )
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -960,6 +977,7 @@ fun BotWebhookDetailScreen(
                                         .onFailure { app.showToast(it.message ?: KettuStrings.t("Save failed")) }
                                 }
                             },
+                            decorative = true,
                         )
                     }
                     if (webhook.authMode == BotWebhookAuthMode.TOKEN && !webhook.authHeader.isNullOrBlank()) {

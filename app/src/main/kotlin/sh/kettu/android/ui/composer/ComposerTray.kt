@@ -144,6 +144,7 @@ import sh.kettu.android.ui.common.KettuRaise
 import sh.kettu.android.ui.common.ModelWithOrigin
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.sheetProtectedBody
 import sh.kettu.android.ui.common.ProjectIconMark
@@ -1977,7 +1978,12 @@ internal fun SwitchAgentBanner(
             )
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .kettuSwitchRow(
+                    checked = summarize,
+                    onCheckedChange = onToggleSummarize,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1993,7 +1999,7 @@ internal fun SwitchAgentBanner(
                     color = colors.ink3,
                 )
             }
-            KettuSwitch(checked = summarize, onCheckedChange = onToggleSummarize)
+            KettuSwitch(checked = summarize, onCheckedChange = onToggleSummarize, decorative = true)
         }
     }
 }
@@ -4847,6 +4853,10 @@ private fun CacheExpiredNoticeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .kettuSwitchRow(
+                    checked = summarizeFirst,
+                    onCheckedChange = onSummarizeFirstChange,
+                )
                 .padding(start = 27.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -4869,6 +4879,7 @@ private fun CacheExpiredNoticeCard(
             KettuSwitch(
                 checked = summarizeFirst,
                 onCheckedChange = onSummarizeFirstChange,
+                decorative = true,
             )
         }
     }

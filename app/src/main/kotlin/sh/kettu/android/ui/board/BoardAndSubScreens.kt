@@ -85,6 +85,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.composer.pickMode
@@ -1020,7 +1021,12 @@ fun NewSubSessionScreen(
             // 2. 项目目录与权限模式配置
             KettuCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .kettuSwitchRow(
+                            checked = inheritProject,
+                            onCheckedChange = { inheritProject = it },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -1038,6 +1044,7 @@ fun NewSubSessionScreen(
                     KettuSwitch(
                         checked = inheritProject,
                         onCheckedChange = { inheritProject = it },
+                        decorative = true,
                     )
                 }
 

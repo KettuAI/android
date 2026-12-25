@@ -55,6 +55,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.kit.client.clearVerboseRecords
 import sh.kettu.kit.client.restartNormally
@@ -209,9 +210,46 @@ internal fun HostDiagnosticsSection(
                 val hoursLeft = diagSettings.verboseHoursLeft(hostUi.hostNow(nowMs))
                 val canClearVerbose = diagnostics?.canClearVerbose == true
 
+                val onToggleVerbose: (Boolean) -> Unit = { enable ->
+                    if (isOnline) {
+                        val targetHost = host
+                        val until = if (enable) {
+                            floor(hostUi.hostNow()) + HostSettings.Diagnostics.VERBOSE_DURATION_MS
+                        } else {
+                            null
+                        }
+                        val (nextOverlay, token) = verboseOverlay.begin("verboseUntil") { until }
+                        verboseOverlay = nextOverlay
+                        scope.launch {
+                            verboseMutex.withLock {
+                                runCatching {
+                                    val updated = targetHost.client.updateHostSettings(HostSettingsPatch().verboseUntil(until))
+                                    if (!isCurrentHost()) return@runCatching
+                                    verboseOverlay = verboseOverlay.commit(
+                                        key = "verboseUntil",
+                                        token = token,
+                                        updatedServerValue = updated.diagnostics?.verboseUntil,
+                                    )
+                                    onSettingsUpdated(updated)
+                                }.onFailure { err ->
+                                    if (!isCurrentHost()) return@onFailure
+                                    verboseOverlay = verboseOverlay.rollback("verboseUntil", token)
+                                    onError(err.message ?: KettuStrings.t("Could not save setting"))
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = verboseOn,
+                                enabled = isOnline,
+                                onCheckedChange = onToggleVerbose,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -232,35 +270,8 @@ internal fun HostDiagnosticsSection(
                         KettuSwitch(
                             checked = verboseOn,
                             enabled = isOnline,
-                            onCheckedChange = { enable ->
-                                if (!isOnline) return@KettuSwitch
-                                val targetHost = host
-                                val until = if (enable) {
-                                    floor(hostUi.hostNow()) + HostSettings.Diagnostics.VERBOSE_DURATION_MS
-                                } else {
-                                    null
-                                }
-                                val (nextOverlay, token) = verboseOverlay.begin("verboseUntil") { until }
-                                verboseOverlay = nextOverlay
-                                scope.launch {
-                                    verboseMutex.withLock {
-                                        runCatching {
-                                            val updated = targetHost.client.updateHostSettings(HostSettingsPatch().verboseUntil(until))
-                                            if (!isCurrentHost()) return@runCatching
-                                            verboseOverlay = verboseOverlay.commit(
-                                                key = "verboseUntil",
-                                                token = token,
-                                                updatedServerValue = updated.diagnostics?.verboseUntil,
-                                            )
-                                            onSettingsUpdated(updated)
-                                        }.onFailure { err ->
-                                            if (!isCurrentHost()) return@onFailure
-                                            verboseOverlay = verboseOverlay.rollback("verboseUntil", token)
-                                            onError(err.message ?: KettuStrings.t("Could not save setting"))
-                                        }
-                                    }
-                                }
-                            },
+                            onCheckedChange = onToggleVerbose,
+                            decorative = true,
                         )
                     }
 

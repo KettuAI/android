@@ -108,6 +108,7 @@ import sh.kettu.android.ui.common.KettuDialogTextField
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalKettuHazeState
@@ -2674,7 +2675,13 @@ fun ProjectWorktreeSettingsScreen(
                         padding = PaddingValues(14.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = waitForSetup,
+                                    enabled = !fieldsDisabled,
+                                    onCheckedChange = { waitForSetup = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -2697,6 +2704,7 @@ fun ProjectWorktreeSettingsScreen(
                                 checked = waitForSetup,
                                 onCheckedChange = { waitForSetup = it },
                                 enabled = !fieldsDisabled,
+                                decorative = true,
                             )
                         }
                     }

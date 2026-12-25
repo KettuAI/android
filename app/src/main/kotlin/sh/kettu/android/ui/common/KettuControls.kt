@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -83,6 +84,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -122,6 +127,13 @@ import kotlin.math.sin
  * Soft-square Kettu switch (`42x26 dp`, `9.dp` track radius, `7.dp` thumb radius, `2.dp` inset):
  * widens its white thumb (`22.dp -> 28.dp`) immediately on pointer down, blends track color
  * continuously while dragging, settles with a spring, and fires semantic toggle haptics.
+ *
+ * Accessibility:
+ * - When placed inside a dedicated toggle row, attach [Modifier.kettuSwitchRow] to the enclosing
+ *   row and pass `decorative = true` so TalkBack focuses the entire row as a single switch node
+ *   without speaking the title twice.
+ * - When used standalone (e.g. inside a card that navigates elsewhere on tap), supply a concise
+ *   [label] so TalkBack announces name, on/off state, disabled state, and double-tap toggle action.
  */
 @Composable
 fun KettuSwitch(
@@ -129,6 +141,8 @@ fun KettuSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    label: String? = null,
+    decorative: Boolean = false,
 ) {
     val colors = Palette.colors
     val haptics = rememberKettuHaptics()
@@ -173,14 +187,33 @@ fun KettuSwitch(
     val thumbTravel = trackW - inset * 2 - thumbWidth
     val thumbOffsetX = inset + thumbTravel * clampedProgress
 
+    val accessibilityModifier = if (decorative) {
+        Modifier.clearAndSetSemantics {}
+    } else {
+        Modifier.semantics {
+            role = Role.Switch
+            toggleableState = ToggleableState(checked)
+            if (!label.isNullOrBlank()) {
+                contentDescription = label
+            }
+            if (!enabled) {
+                disabled()
+            } else {
+                onClick {
+                    val next = !currentChecked
+                    haptics.toggle(next)
+                    currentOnCheckedChange(next)
+                    true
+                }
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .size(trackW, trackH)
             .alpha(if (enabled) 1f else 0.45f)
-            .semantics {
-                role = Role.Switch
-                toggleableState = ToggleableState(checked)
-            }
+            .then(accessibilityModifier)
             .then(
                 if (enabled) {
                     Modifier.pointerInput(heldTravelPx, dragThresholdPx) {
@@ -264,6 +297,22 @@ fun KettuSwitch(
         )
     }
 }
+
+/**
+ * Turns a row holding a label and a decorative [KettuSwitch] (`decorative = true`) into one merged
+ * TalkBack switch target announcing the row's label, on/off state, disabled state, and toggle
+ * action without repeating the label.
+ */
+fun Modifier.kettuSwitchRow(
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+): Modifier = toggleable(
+    value = checked,
+    enabled = enabled,
+    role = Role.Switch,
+    onValueChange = onCheckedChange,
+)
 
 /** 点阵与呼吸脉冲加载动画的帧率上限（30 fps），避免 120Hz 高刷屏高频重绘耗电。 */
 internal const val DOT_ANIMATION_FPS: Int = 30

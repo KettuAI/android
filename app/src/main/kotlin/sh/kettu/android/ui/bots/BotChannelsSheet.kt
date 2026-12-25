@@ -67,6 +67,7 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.model.BotChannelBinding
@@ -423,7 +424,13 @@ private fun BotPluginChannelCard(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Header: title, shortLabel badge, plugin subtitle, live status + host-level switch
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = channel.config.enabled,
+                        enabled = isOnline && !saving,
+                        onCheckedChange = onToggleHostEnabled,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -478,6 +485,7 @@ private fun BotPluginChannelCard(
                     checked = channel.config.enabled,
                     enabled = isOnline && !saving,
                     onCheckedChange = onToggleHostEnabled,
+                    decorative = true,
                 )
             }
 
@@ -567,7 +575,15 @@ private fun BotPluginChannelCard(
 
             // Per-Bot binding switch (`bots.channelBind`)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = binding.enabled,
+                        enabled = isOnline && !saving,
+                        onCheckedChange = { enabled ->
+                            onUpdateBinding(binding.copy(enabled = enabled))
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -593,6 +609,7 @@ private fun BotPluginChannelCard(
                     onCheckedChange = { enabled ->
                         onUpdateBinding(binding.copy(enabled = enabled))
                     },
+                    decorative = true,
                 )
             }
 

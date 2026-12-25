@@ -799,6 +799,7 @@ private fun InstalledPluginCardRow(
         KettuSwitch(
             checked = plugin.enabled,
             onCheckedChange = onToggle,
+            label = title,
         )
     }
 }
@@ -860,6 +861,7 @@ private fun InstalledSkillCardRow(
         KettuSwitch(
             checked = skill.on,
             onCheckedChange = onToggle,
+            label = skill.name,
         )
     }
 }
@@ -937,6 +939,7 @@ private fun InstalledMcpCardRow(
         KettuSwitch(
             checked = server.on,
             onCheckedChange = onToggle,
+            label = title,
         )
     }
 }
@@ -999,6 +1002,7 @@ private fun InstalledWorkflowCardRow(
         KettuSwitch(
             checked = workflow.enabled,
             onCheckedChange = onToggle,
+            label = workflow.name,
         )
     }
 }

@@ -56,6 +56,7 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.hosts.formatMemoryLayersList
@@ -837,6 +838,7 @@ internal fun BundleConfigSheet(
                         KettuSwitch(
                             checked = boolVal,
                             onCheckedChange = { values[inp.key] = it.toString() },
+                            label = inp.title,
                         )
                     } else {
                         MarketTextField(
@@ -1394,9 +1396,23 @@ internal fun McpImportSheet(
 
             picks.forEachIndexed { idx, pick ->
                 val row = rowById[pick.rowId] ?: return@forEachIndexed
+                val onTogglePick: (Boolean) -> Unit = { checked ->
+                    picks = picks.toMutableList().also { it[idx] = pick.copy(checked = checked) }
+                }
                 KettuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!isAddMode) {
+                                    Modifier.kettuSwitchRow(
+                                        checked = pick.checked,
+                                        onCheckedChange = onTogglePick,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -1412,9 +1428,8 @@ internal fun McpImportSheet(
                         if (!isAddMode) {
                             KettuSwitch(
                                 checked = pick.checked,
-                                onCheckedChange = { checked ->
-                                    picks = picks.toMutableList().also { it[idx] = pick.copy(checked = checked) }
-                                },
+                                onCheckedChange = onTogglePick,
+                                decorative = true,
                             )
                         }
                     }

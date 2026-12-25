@@ -3139,5 +3139,9 @@
   "Screen lock or biometrics are turned off. Set up a screen lock in Android settings to unlock Kettu.": "系统锁屏密码或生物识别已关闭，请先在系统安全设置中重新设置后再解锁 Kettu。",
   "Set up biometrics or a screen lock in Android settings first": "请先在系统设置中录入指纹、人脸或锁屏密码",
   "Device verification is unavailable right now. Try again in a moment.": "当前无法使用设备身份验证，请稍后重试。",
-  "Verification failed. Try again.": "身份验证未通过，请重试。"
+  "Verification failed. Try again.": "身份验证未通过，请重试。",
+  "In %@ time zone.": "按 %@ 时区。",
+  "In %@’s time zone (%@).": "按 %1$@ 的时区（%2$@）。",
+  "Preview uses this phone's time zone (%@); %@ didn't report its time zone.": "预览与校验按此手机时区（%1$@）计算；%2$@ 未上报时区。",
+  "Preview uses this phone's time zone (%@).": "预览与校验按此手机时区（%@）计算。"
 }

@@ -94,6 +94,7 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -2555,7 +2556,13 @@ fun ProjectDetailScreen(
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = wtWaitForSetup,
+                                    enabled = online && !wtSaving,
+                                    onCheckedChange = { wtWaitForSetup = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -2575,6 +2582,7 @@ fun ProjectDetailScreen(
                                 checked = wtWaitForSetup,
                                 onCheckedChange = { wtWaitForSetup = it },
                                 enabled = online && !wtSaving,
+                                decorative = true,
                             )
                         }
 

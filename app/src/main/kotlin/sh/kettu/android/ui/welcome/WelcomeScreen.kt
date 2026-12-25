@@ -108,6 +108,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.hosts.AccountPairingModalContent
@@ -2493,6 +2494,7 @@ private fun NotifySwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuSwitchRow(checked = checked, onCheckedChange = onCheckedChange)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2510,7 +2512,7 @@ private fun NotifySwitchRow(
             Text(text = title, style = KettuType.rowTitle.copy(fontSize = 15.sp), color = colors.ink)
             Text(text = subtitle, style = KettuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        KettuSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        KettuSwitch(checked = checked, onCheckedChange = onCheckedChange, decorative = true)
     }
 }
 

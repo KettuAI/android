@@ -69,6 +69,7 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.client.ProviderSaveOutcome
@@ -1083,6 +1084,7 @@ fun ModelProviderDetailScreen(
                                                 after = { if (switched[model.id] == on) switched = switched - model.id },
                                             ) { save(p.id, modelEnabledEdit(model.id, on)) }
                                         },
+                                        label = model.displayName,
                                     )
                                 }
                             }
@@ -1768,6 +1770,12 @@ private fun AddModelProviderSheet(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .kettuSwitchRow(
+                                                checked = model.enabled,
+                                                onCheckedChange = { on ->
+                                                    draftModels[idx] = model.copy(enabled = on)
+                                                },
+                                            )
                                             .padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1785,6 +1793,7 @@ private fun AddModelProviderSheet(
                                             onCheckedChange = { on ->
                                                 draftModels[idx] = model.copy(enabled = on)
                                             },
+                                            decorative = true,
                                         )
                                     }
                                 }

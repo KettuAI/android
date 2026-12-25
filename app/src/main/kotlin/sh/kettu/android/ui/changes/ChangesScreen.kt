@@ -86,6 +86,7 @@ import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -2471,6 +2472,10 @@ private fun CreatePullRequestModalSheet(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.subtle)
+                .kettuSwitchRow(
+                    checked = draft,
+                    onCheckedChange = { draft = it },
+                )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2480,7 +2485,7 @@ private fun CreatePullRequestModalSheet(
                 color = colors.ink,
                 modifier = Modifier.weight(1f),
             )
-            KettuSwitch(checked = draft, onCheckedChange = { draft = it })
+            KettuSwitch(checked = draft, onCheckedChange = { draft = it }, decorative = true)
         }
         if (unpushed > 0) {
             Text(
