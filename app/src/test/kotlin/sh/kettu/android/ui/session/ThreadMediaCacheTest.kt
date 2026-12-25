@@ -6,6 +6,9 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import sh.kettu.android.app.clearLocalCaches
+import sh.kettu.android.ui.files.FileEditorDraftStore
+import sh.kettu.kit.model.DeviceCache
 import java.io.File
 
 class ThreadMediaCacheTest {
@@ -115,5 +118,27 @@ class ThreadMediaCacheTest {
         settingsStore.clear()
         assertFalse(file.exists())
         assertEquals(0L, settingsStore.totalBytes())
+    }
+
+    @Test
+    fun `clearLocalCaches media and all clear thread-media while honoring active playback`(@TempDir tempDir: File) {
+        val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+        val deviceCache = DeviceCache(File(cacheDir, "kettu_device_cache"))
+        val editorDrafts = FileEditorDraftStore(File(tempDir, "drafts"))
+        val store = ThreadMediaCache.forCacheDir(cacheDir)
+
+        val f1 = store.write(store.buildBlobKey("audio", "h1", "s1", "b1"), "a.m4a", "audio/mp4", "m4a", ByteArray(200) { 1 })
+        val f2 = store.write(store.buildBlobKey("video", "h1", "s1", "b2"), "v.mp4", "video/mp4", "mp4", ByteArray(300) { 2 })
+        store.acquirePlayback(f1)
+        try {
+            clearLocalCaches("media", cacheDir, deviceCache, editorDrafts)
+            assertTrue(f1.exists(), "Playing media file must survive media cache clear")
+            assertFalse(f2.exists())
+        } finally {
+            store.releasePlayback(f1)
+        }
+        clearLocalCaches("all", cacheDir, deviceCache, editorDrafts)
+        assertFalse(f1.exists())
+        assertEquals(0L, store.totalBytes())
     }
 }

@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.search
+import sh.kettu.android.ui.common.findCaseInsensitiveMatchSpans
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
@@ -1344,25 +1345,20 @@ internal fun buildHighlightedText(
 ): AnnotatedString {
     val tokens = query.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
     if (tokens.isEmpty() || text.isEmpty()) return AnnotatedString(text)
-    val lower = text.lowercase()
+    val spans = findCaseInsensitiveMatchSpans(text, tokens, Locale.getDefault())
+    if (spans.isEmpty()) return AnnotatedString(text)
     return buildAnnotatedString {
         append(text)
-        for (token in tokens) {
-            val needle = token.lowercase()
-            var start = 0
-            while (start < lower.length) {
-                val idx = lower.indexOf(needle, start)
-                if (idx < 0) break
-                addStyle(
-                    style = SpanStyle(
-                        background = highlightColor,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    start = idx,
-                    end = idx + needle.length,
-                )
-                start = idx + needle.length
-            }
+        val style = SpanStyle(
+            background = highlightColor,
+            fontWeight = FontWeight.SemiBold,
+        )
+        for (span in spans) {
+            addStyle(
+                style = style,
+                start = span.start,
+                end = span.end,
+            )
         }
     }
 }

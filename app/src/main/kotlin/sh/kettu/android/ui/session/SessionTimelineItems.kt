@@ -53,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import sh.kettu.android.ui.common.addCaseInsensitiveMatchStyle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -5789,11 +5790,9 @@ internal fun AnnotatedString.Builder.appendPlainTextLinks(
 /** Marks every place [query] stands at in the text so far. */
 internal fun AnnotatedString.Builder.markMatches(query: String, markColor: Color) {
     if (query.isBlank()) return
-    val plain = toString().lowercase(Locale.ROOT)
-    val lowerQuery = query.lowercase(Locale.ROOT)
-    var idx = plain.indexOf(lowerQuery)
-    while (idx >= 0) {
-        addStyle(SpanStyle(background = markColor), idx, idx + lowerQuery.length)
-        idx = plain.indexOf(lowerQuery, idx + lowerQuery.length)
-    }
+    addCaseInsensitiveMatchStyle(
+        needles = listOf(query),
+        style = SpanStyle(background = markColor),
+        locale = Locale.ROOT,
+    )
 }
