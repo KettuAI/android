@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.concurrent.atomic.AtomicBoolean
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.AppSection
 import sh.kettu.android.app.KettuStrings
@@ -520,6 +521,13 @@ val LocalTabletSidebarDocked = staticCompositionLocalOf { false }
 val LocalTabletDetailHasBack = staticCompositionLocalOf { false }
 
 /**
+ * Tracks whether a non-IME terminal viewport currently holds focus for hardware keyboard input,
+ * so root tablet shortcuts (`1..9`, `Esc`) yield to the terminal even while the hidden soft-keyboard
+ * field is unfocused.
+ */
+internal val LocalTerminalHardwareTypingState = staticCompositionLocalOf<AtomicBoolean?> { null }
+
+/**
  * Maximum number of panel-contributed icon actions rendered in [TabletWorkbenchHeader]'s trailing
  * slot before the Column 3 close toggle, keeping the 360–402dp header uncrowded.
  */
@@ -924,13 +932,17 @@ fun TabletAdaptiveShell(
             null
         }
 
+    val terminalHardwareTyping = remember { AtomicBoolean(false) }
     val rootView = LocalView.current
     val keyModifier = if (effectiveShortcutHandlers != null) {
         Modifier.kettuTabletKeyboardShortcuts(
             handlers = effectiveShortcutHandlers,
             // Asked at each key, as the fields come and go below: the view with the focus knows
             // whether it takes text, for a Compose field, the terminal and a web page alike.
-            isTyping = { rootView.rootView.findFocus()?.onCheckIsTextEditor() == true },
+            isTyping = {
+                rootView.rootView.findFocus()?.onCheckIsTextEditor() == true ||
+                    terminalHardwareTyping.get()
+            },
         )
     } else {
         Modifier
@@ -943,6 +955,7 @@ fun TabletAdaptiveShell(
         LocalTabletSidebarOpen provides isSidebarOpen,
         LocalTabletSidebarDocked provides showsDockedSidebar,
         LocalTabletDetailHasBack provides detailHasBack,
+        LocalTerminalHardwareTypingState provides terminalHardwareTyping,
     ) {
         Box(
             modifier = modifier
