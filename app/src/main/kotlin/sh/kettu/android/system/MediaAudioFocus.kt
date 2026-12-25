@@ -381,7 +381,7 @@ internal class FocusManagedVideoView(
     private var externalCompletionListener: MediaPlayer.OnCompletionListener? = null
     private var externalErrorListener: MediaPlayer.OnErrorListener? = null
 
-    private val focusController = MediaAudioFocusController(
+    private val focusController: MediaAudioFocusController = MediaAudioFocusController(
         context = context,
         isVideo = isVideo,
         supportsDucking = false,
