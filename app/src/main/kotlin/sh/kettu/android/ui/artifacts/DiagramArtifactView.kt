@@ -32,10 +32,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.KettuStrings
@@ -275,6 +276,28 @@ private fun prepareDiagramPaths(drawing: DiagramDrawing.PageDrawing): PreparedDi
         nodeDetails = drawing.nodes.map { buildNodeDetailPath(it.node) },
     )
 
+/** Per-page layout and routing status cached inside [DiagramArtifactView]. */
+internal sealed interface DiagramPageRenderState {
+    data object Loading : DiagramPageRenderState
+    data class Ready(val drawing: DiagramDrawing.PageDrawing) : DiagramPageRenderState
+    data object Failed : DiagramPageRenderState
+}
+
+/**
+ * Lays out and routes [page], converting unexpected failures into [DiagramPageRenderState.Failed]
+ * while letting coroutine [CancellationException] propagate.
+ */
+internal fun computeDiagramPageRenderState(
+    page: DiagramPage,
+    drawer: (DiagramPage) -> DiagramDrawing.PageDrawing = DiagramDrawing::drawPage,
+): DiagramPageRenderState = try {
+    DiagramPageRenderState.Ready(drawer(page))
+} catch (ce: CancellationException) {
+    throw ce
+} catch (_: Throwable) {
+    DiagramPageRenderState.Failed
+}
+
 /**
  * Native Compose viewer for `diagram` (`diagram.json`) artifacts.
  * Supports pan, pinch-to-zoom around finger centroid, fit-to-screen, multi-page switching,
@@ -290,6 +313,15 @@ internal fun DiagramArtifactView(
     val colors = Palette.colors
     val palette = if (colors.isDark) DiagramPalette.DARK else DiagramPalette.LIGHT
 
+    if (diagram.pages.isEmpty()) {
+        DiagramUnreadablePageNotice(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color(palette.groundArgb)),
+        )
+        return
+    }
+
     val initialIdx = remember(diagram, initialPageId) {
         if (!initialPageId.isNullOrBlank()) {
             diagram.pages.indexOfFirst { it.id == initialPageId }.takeIf { it >= 0 } ?: 0
@@ -300,16 +332,23 @@ internal fun DiagramArtifactView(
     var selectedPageIdx by remember(diagram, initialPageId) { mutableIntStateOf(initialIdx) }
     val activePage: DiagramPage = diagram.pages[selectedPageIdx.coerceIn(0, diagram.pages.lastIndex)]
 
-    // Per-page saved camera so switching pages keeps the user's pan/zoom where they left it.
+    // Per-page saved camera and cached drawing so switching tabs never flashes the previous page
+    // and returning to an already laid-out page renders immediately without re-running drawPage.
     val savedCameras = remember(diagram) { mutableStateMapOf<String, DiagramCameraState>() }
     val userMovedPages = remember(diagram) { mutableStateMapOf<String, Boolean>() }
+    val pageStates = remember(diagram) { mutableStateMapOf<String, DiagramPageRenderState>() }
 
     // Precompute layout and edge routing off the UI thread so large graphs never stall frames.
-    val pageDrawing by produceState<DiagramDrawing.PageDrawing?>(initialValue = null, activePage) {
-        value = withContext(Dispatchers.Default) {
-            DiagramDrawing.drawPage(activePage)
+    LaunchedEffect(diagram, activePage.id) {
+        if (activePage.nodes.isEmpty()) return@LaunchedEffect
+        if (pageStates[activePage.id] != null) return@LaunchedEffect
+        val computed = withContext(Dispatchers.Default) {
+            computeDiagramPageRenderState(activePage)
         }
+        pageStates[activePage.id] = computed
     }
+
+    val activeState = pageStates[activePage.id] ?: DiagramPageRenderState.Loading
 
     Column(
         modifier = modifier
@@ -330,30 +369,34 @@ internal fun DiagramArtifactView(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            val drawing = pageDrawing
             when {
                 activePage.nodes.isEmpty() -> {
                     DiagramEmptyPageNotice(modifier = Modifier.fillMaxSize())
                 }
-                drawing == null -> {
+                activeState is DiagramPageRenderState.Loading -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         DotMatrix(size = 22.dp, color = colors.fox, animated = true)
                     }
                 }
-                else -> {
-                    DiagramCanvasStage(
-                        pageId = activePage.id,
-                        drawing = drawing,
-                        palette = palette,
-                        savedCamera = savedCameras[activePage.id],
-                        userMoved = userMovedPages[activePage.id] == true,
-                        onCameraChanged = { cam, movedByUser ->
-                            savedCameras[activePage.id] = cam
-                            if (movedByUser) userMovedPages[activePage.id] = true
-                        },
-                        onResetMoved = { userMovedPages[activePage.id] = false },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                activeState is DiagramPageRenderState.Failed -> {
+                    DiagramUnreadablePageNotice(modifier = Modifier.fillMaxSize())
+                }
+                activeState is DiagramPageRenderState.Ready -> {
+                    key(activePage.id) {
+                        DiagramCanvasStage(
+                            pageId = activePage.id,
+                            drawing = activeState.drawing,
+                            palette = palette,
+                            savedCamera = savedCameras[activePage.id],
+                            userMoved = userMovedPages[activePage.id] == true,
+                            onCameraChanged = { cam, movedByUser ->
+                                savedCameras[activePage.id] = cam
+                                if (movedByUser) userMovedPages[activePage.id] = true
+                            },
+                            onResetMoved = { userMovedPages[activePage.id] = false },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }
@@ -435,6 +478,22 @@ private fun DiagramEmptyPageNotice(modifier: Modifier = Modifier) {
                 textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+@Composable
+private fun DiagramUnreadablePageNotice(modifier: Modifier = Modifier) {
+    val colors = Palette.colors
+    Box(
+        modifier = modifier.padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = KettuStrings.t("This diagram could not be parsed."),
+            style = KettuType.body,
+            color = colors.ink3,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -753,6 +812,8 @@ private fun DiagramCanvasStage(
     }
 }
 
+private fun safeRound(value: Double): Int = if (value.isFinite()) value.roundToInt() else 0
+
 /**
  * Exposes every lane and node in deterministic reading order to TalkBack without intercepting
  * touch gestures or triggering layout work during interactive pan/zoom.
@@ -788,10 +849,10 @@ private fun DiagramAccessibilityOverlay(
 
         val placed = measurables.mapIndexed { idx, measurable ->
             val node = readingOrder[idx]
-            val sx = (node.x * worldToPx + panX).roundToInt().coerceIn(0, maxW - 1)
-            val sy = (node.y * worldToPx + panY).roundToInt().coerceIn(0, maxH - 1)
-            val sw = (node.w * worldToPx).roundToInt().coerceIn(1, maxW - sx)
-            val sh = (node.h * worldToPx).roundToInt().coerceIn(1, maxH - sy)
+            val sx = safeRound(node.x * worldToPx + panX).coerceIn(0, maxW - 1)
+            val sy = safeRound(node.y * worldToPx + panY).coerceIn(0, maxH - 1)
+            val sw = safeRound(node.w * worldToPx).coerceIn(1, maxW - sx)
+            val sh = safeRound(node.h * worldToPx).coerceIn(1, maxH - sy)
             Triple(measurable.measure(Constraints.fixed(sw, sh)), sx, sy)
         }
         layout(maxW, maxH) {

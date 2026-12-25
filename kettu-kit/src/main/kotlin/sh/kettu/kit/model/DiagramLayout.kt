@@ -183,7 +183,7 @@ object DiagramLayout {
             this.order = IntArray(ids.size) { it }
         }
 
-        fun of(id: String): Double = middle[block[at[id]!!]]
+        fun of(id: String): Double = at[id]?.let { middle[block[it]] } ?: 0.0
 
         private fun sorted(candidateBlock: IntArray): IntArray? {
             val waiting = LinkedHashMap<Int, Int>()
@@ -315,8 +315,10 @@ object DiagramLayout {
             val pull = DoubleArray(middle.size) { 0.001 }
             val sum = DoubleArray(middle.size) { i -> middle[i] * 0.001 }
             for (tie in ties) {
-                val a = block[at[tie.from]!!]
-                val b = block[at[tie.to]!!]
+                val aIdx = at[tie.from] ?: continue
+                val bIdx = at[tie.to] ?: continue
+                val a = block[aIdx]
+                val b = block[bIdx]
                 if (a == b) continue
                 sum[a] += middle[b] * tie.pull
                 sum[b] += middle[a] * tie.pull
@@ -376,7 +378,7 @@ object DiagramLayout {
             stack.add(Frame(root, 0))
             while (stack.isNotEmpty()) {
                 val top = stack.last()
-                val edges = out[top.id]!!
+                val edges = out[top.id].orEmpty()
                 if (top.next >= edges.size) {
                     state[top.id] = 2
                     stack.removeAt(stack.lastIndex)
@@ -407,18 +409,21 @@ object DiagramLayout {
             out[id] = ArrayList()
         }
         for (link in links) {
-            waiting[link.to] = waiting[link.to]!! + 1
-            out[link.from]!!.add(link.to)
+            val fromOut = out[link.from] ?: continue
+            val toWait = waiting[link.to] ?: continue
+            waiting[link.to] = toWait + 1
+            fromOut.add(link.to)
         }
         val ready = ArrayList<String>(ids.size)
         for (id in ids) if (waiting[id] == 0) ready.add(id)
         var i = 0
         while (i < ready.size) {
             val id = ready[i++]
-            val nextRank = rank[id]!! + 1
-            for (to in out[id]!!) {
-                if (nextRank > rank[to]!!) rank[to] = nextRank
-                val left = waiting[to]!! - 1
+            val nextRank = (rank[id] ?: 0) + 1
+            for (to in out[id].orEmpty()) {
+                val curRank = rank[to] ?: continue
+                if (nextRank > curRank) rank[to] = nextRank
+                val left = (waiting[to] ?: 0) - 1
                 waiting[to] = left
                 if (left == 0) ready.add(to)
             }
@@ -426,9 +431,9 @@ object DiagramLayout {
         val hasBeforeSet = links.mapTo(HashSet()) { it.to }
         for (idx in ready.indices.reversed()) {
             val id = ready[idx]
-            val next = out[id]!!
+            val next = out[id].orEmpty()
             if (id !in hasBeforeSet && next.isNotEmpty()) {
-                val minNext = next.minOf { rank[it]!! }
+                val minNext = next.minOfOrNull { rank[it] ?: 0 } ?: continue
                 rank[id] = minNext - 1
             }
         }
@@ -512,14 +517,14 @@ object DiagramLayout {
         val main = ArrayList<Pair<String, String>>()
         for (item in items) {
             if (!item.decision) continue
-            val rank = place[item.id]!!.first
+            val rank = place[item.id]?.first ?: continue
             val next = LinkedHashSet<String>()
             for (link in out[item.id].orEmpty()) {
-                if (!link.back && place[link.to]!!.first == rank + 1) next.add(link.to)
+                if (!link.back && place[link.to]?.first == rank + 1) next.add(link.to)
             }
             if (next.isEmpty()) continue
             val nextList = next.toList()
-            val sorted = nextList.sortedBy { place[it]!!.second }
+            val sorted = nextList.sortedBy { place[it]?.second ?: 0 }
             val way = if (nextList.size == 2) {
                 nextList.firstOrNull { to -> returns(to, item.id) } ?: nextList[0]
             } else {
@@ -559,6 +564,7 @@ object DiagramLayout {
         links: List<Link>,
         gap: (Int, Int) -> Double,
     ): Map<String, Flat> {
+        if (items.isEmpty()) return emptyMap()
         val size = LinkedHashMap<String, Item>(items.size)
         for (item in items) size[item.id] = item
         val first = items.minOf { it.rank }
@@ -577,15 +583,16 @@ object DiagramLayout {
         val ways = ArrayList<List<String>>()
         var thin = 0
         for (link in links) {
-            val fromRank = size[link.from]!!.rank
-            val toRank = size[link.to]!!.rank
+            val fromRank = size[link.from]?.rank ?: continue
+            val toRank = size[link.to]?.rank ?: continue
             val way = ArrayList<String>()
             way.add(link.from)
             var r = fromRank + 1
             while (r < toRank && thin < 2000) {
                 val id = "via ${thin++}"
                 size[id] = Item(id, la = 0.0, lc = 4.0, rank = r, decision = false)
-                rows[r - first].add(id)
+                val rowIdx = r - first
+                if (rowIdx in rows.indices) rows[rowIdx].add(id)
                 way.add(id)
                 r++
             }
@@ -644,11 +651,11 @@ object DiagramLayout {
         val flats = LinkedHashMap<String, Flat>()
         var a = 0.0
         rows.forEachIndexed { idx, row ->
-            val deep = row.maxOf { size[it]!!.la }
+            val deep = row.maxOfOrNull { size[it]?.la ?: 0.0 } ?: 0.0
             val own = row.toHashSet()
             for (id in row) {
                 if (id.startsWith("via ")) continue
-                val item = size[id]!!
+                val item = size[id] ?: continue
                 flats[id] = Flat(
                     a = a + (deep - item.la) / 2.0,
                     c = blocks.of(id) - item.lc / 2.0,
@@ -745,25 +752,25 @@ object DiagramLayout {
             after[n.id] = ArrayList()
         }
         for (link in links) {
-            val bList = before[link.to]!!
+            val bList = before[link.to] ?: continue
+            val aList = after[link.from] ?: continue
             if (link.from !in bList) bList.add(link.from)
-            val aList = after[link.from]!!
             if (link.to !in aList) aList.add(link.to)
         }
         val waiting = LinkedHashMap<String, Int>(nodes.size)
-        for (n in nodes) waiting[n.id] = before[n.id]!!.size
+        for (n in nodes) waiting[n.id] = before[n.id]?.size ?: 0
         val ready = ArrayList<String>()
         for (n in nodes) {
-            if (waiting[n.id] == 0 && after[n.id]!!.isNotEmpty()) ready.add(n.id)
+            if (waiting[n.id] == 0 && after[n.id]?.isNotEmpty() == true) ready.add(n.id)
         }
         var idx = 0
         while (idx < ready.size) {
             val id = ready[idx++]
             val lane = laneOf(id)
-            val from = before[id]!!
+            val from = before[id].orEmpty()
             var at = 0
             for (of in from) {
-                val cand = column[of]!! + (if (laneOf(of) == lane) 1 else 0)
+                val cand = (column[of] ?: 0) + (if (laneOf(of) == lane) 1 else 0)
                 if (cand > at) at = cand
             }
             val beside = from.filter { column[it] == at }
@@ -776,19 +783,19 @@ object DiagramLayout {
             if (across) {
                 for (of in beside) joinCell(of, id, at)
             }
-            for (to in after[id]!!) {
-                val left = waiting[to]!! - 1
+            for (to in after[id].orEmpty()) {
+                val left = (waiting[to] ?: 0) - 1
                 waiting[to] = left
                 if (left == 0) ready.add(to)
             }
         }
         for (rIdx in ready.indices.reversed()) {
             val id = ready[rIdx]
-            if (before[id]!!.isNotEmpty()) continue
+            if (before[id]?.isNotEmpty() == true) continue
             val lane = laneOf(id)
-            val own = column[id]!!
-            val next = after[id]!!
-            val first = next.minOf { column[it]!! }
+            val own = column[id] ?: continue
+            val next = after[id].orEmpty()
+            val first = next.minOfOrNull { column[it] ?: 0 } ?: continue
             if (first - 1 <= own) continue
             val beside = next.filter { column[it] == first }
             val across = beside.all { laneOf(it) != lane && straight(it, id, first) }
@@ -813,11 +820,16 @@ object DiagramLayout {
             endMap[lane] = at + 1
         }
         val sideFn: (String) -> Int = { id ->
-            val c = cell(laneOf(id), column[id]!!)
-            when {
-                c.up == id -> -1
-                c.down == id -> 1
-                else -> 0
+            val col = column[id]
+            if (col == null) {
+                0
+            } else {
+                val c = cell(laneOf(id), col)
+                when {
+                    c.up == id -> -1
+                    c.down == id -> 1
+                    else -> 0
+                }
             }
         }
         return column to sideFn
@@ -1102,12 +1114,12 @@ object DiagramLayout {
         }
         if (reach > Double.NEGATIVE_INFINITY && laneFlats.isNotEmpty()) {
             val ends = laneFlats.map { it.a + it.la }
-            val even = ends.max()
+            val even = ends.maxOrNull() ?: return added
             lanes.forEachIndexed { idx, lane ->
                 val flat = laneFlats[idx]
                 val holds = waiting.any { node ->
-                    node.lane == lane.id &&
-                        (added[node.id]!!.a + added[node.id]!!.la + LANE_PADDING > flat.a + flat.la)
+                    val own = added[node.id] ?: return@any false
+                    node.lane == lane.id && (own.a + own.la + LANE_PADDING > flat.a + flat.la)
                 }
                 if (!holds && ends[idx] != even) return@forEachIndexed
                 added[lane.id] = flat.copy(la = max(flat.la, reach - flat.a))
@@ -1119,15 +1131,27 @@ object DiagramLayout {
     /** Places every node on [page]; nodes that already have a full box keep their exact coordinates. */
     fun placeNodes(page: DiagramPage): PlacedDiagramPage {
         if (page.nodes.isEmpty()) {
-            return PlacedDiagramPage(page.id, page.name, page.direction, emptyList(), page.edges)
+            return PlacedDiagramPage(page.id, page.name, page.direction, emptyList(), emptyList())
         }
         val direction = page.direction ?: DiagramDirection.RIGHT
-        val sized = page.nodes.map { node ->
-            if (node.x == null || node.isPlaced) {
-                node
+        val uniqueNodes = page.nodes.distinctBy { it.id }
+        val nodeIds = uniqueNodes.mapTo(HashSet(uniqueNodes.size)) { it.id }
+        val validEdges = page.edges.filter { it.from in nodeIds && it.to in nodeIds }
+        val sized = uniqueNodes.map { node ->
+            val validX = node.x?.takeIf { it.isFinite() }
+            val validY = node.y?.takeIf { it.isFinite() }
+            val validW = node.w?.takeIf { it.isFinite() && it > 0.0 }
+            val validH = node.h?.takeIf { it.isFinite() && it > 0.0 }
+            val clean = if (validX != null && validY != null) {
+                node.copy(x = validX, y = validY, w = validW, h = validH)
             } else {
-                val (w, h) = DiagramMeasure.nodeSize(node)
-                node.copy(w = w, h = h)
+                node.copy(x = null, y = null, w = validW, h = validH)
+            }
+            if (clean.x == null || clean.isPlaced) {
+                clean
+            } else {
+                val (w, h) = DiagramMeasure.nodeSize(clean)
+                clean.copy(w = w, h = h)
             }
         }
         if (sized.all { it.isPlaced }) {
@@ -1138,10 +1162,10 @@ object DiagramLayout {
                 nodes = sized.map {
                     PlacedDiagramNode(it.id, it.shape, it.text, it.color, it.lane, it.x!!, it.y!!, it.w!!, it.h!!)
                 },
-                edges = page.edges,
+                edges = validEdges,
             )
         }
-        val sizedPage = page.copy(nodes = sized)
+        val sizedPage = page.copy(nodes = sized, edges = validEdges)
         val hasSomePlaced = sized.any { it.isPlaced }
         val flats = if (hasSomePlaced) fitIn(sizedPage, direction) else layWhole(sizedPage, direction)
         var boxes = flats.mapValues { (_, flat) -> unflatten(flat, direction) }
@@ -1160,6 +1184,6 @@ object DiagramLayout {
                 PlacedDiagramNode(node.id, node.shape, node.text, node.color, node.lane, node.x!!, node.y!!, node.w!!, node.h!!)
             }
         }
-        return PlacedDiagramPage(page.id, page.name, page.direction, placedNodes, page.edges)
+        return PlacedDiagramPage(page.id, page.name, page.direction, placedNodes, validEdges)
     }
 }

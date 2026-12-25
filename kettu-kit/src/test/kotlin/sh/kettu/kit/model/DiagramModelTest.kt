@@ -533,6 +533,444 @@ class DiagramModelTest {
         assertTrue(drawing.bounds.w > 0.0 && drawing.bounds.h > 0.0)
     }
 
+    // ------------------------------------------------------------------------
+    // 5. Odd & adversarial pages across all four directions
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun oddPagesNeverThrowAndProduceFiniteGeometryInAllDirections() {
+        val allDirections: List<DiagramDirection?> = listOf(
+            DiagramDirection.RIGHT,
+            DiagramDirection.DOWN,
+            DiagramDirection.LEFT,
+            DiagramDirection.UP,
+            null,
+        )
+
+        fun buildOddPages(dir: DiagramDirection?): List<Pair<String, DiagramPage>> = listOf(
+            "empty-page" to DiagramPage(
+                id = "empty",
+                name = "Empty",
+                direction = dir,
+                nodes = emptyList(),
+                edges = emptyList(),
+            ),
+            "only-lanes-single" to DiagramPage(
+                id = "only-lane-1",
+                name = "Only one lane",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l1", DiagramNodeShape.LANE, "Solo Lane"),
+                ),
+            ),
+            "only-lanes-multiple" to DiagramPage(
+                id = "only-lanes",
+                name = "Only lanes",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l1", DiagramNodeShape.LANE, "泳道一", color = DiagramColor.BLUE),
+                    DiagramNode("l2", DiagramNodeShape.LANE, "Lane Two", color = DiagramColor.GREEN),
+                    DiagramNode("l3", DiagramNodeShape.LANE, ""),
+                ),
+            ),
+            "only-lanes-partial-placed" to DiagramPage(
+                id = "only-lanes-mixed",
+                name = "Only lanes mixed placement",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l1", DiagramNodeShape.LANE, "Fixed", x = 20.0, y = 40.0, w = 500.0, h = 160.0),
+                    DiagramNode("l2", DiagramNodeShape.LANE, "Auto"),
+                ),
+            ),
+            "empty-lane-next-to-full" to DiagramPage(
+                id = "empty-next-full",
+                name = "Empty lane next to full",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("empty1", DiagramNodeShape.LANE, "Empty First"),
+                    DiagramNode("full", DiagramNodeShape.LANE, "Full Middle", color = DiagramColor.BLUE),
+                    DiagramNode("empty2", DiagramNodeShape.LANE, "Empty Last"),
+                    DiagramNode("a", DiagramNodeShape.START_END, "Start", lane = "full"),
+                    DiagramNode("b", DiagramNodeShape.DECISION, "Check?", lane = "full"),
+                    DiagramNode("c", DiagramNodeShape.STEP, "Finish", lane = "full"),
+                ),
+                edges = listOf(
+                    DiagramEdge("a", "b"),
+                    DiagramEdge("b", "c", text = "yes"),
+                ),
+            ),
+            "self-loops" to DiagramPage(
+                id = "self-loops",
+                name = "Self loops",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("solo", DiagramNodeShape.STEP, "Retry"),
+                    DiagramNode("dec", DiagramNodeShape.DECISION, "Loop?"),
+                ),
+                edges = listOf(
+                    DiagramEdge("solo", "solo", text = "again"),
+                    DiagramEdge("solo", "solo", text = "twice", route = DiagramEdgeRoute.CURVE),
+                    DiagramEdge("solo", "solo", route = DiagramEdgeRoute.LINE, arrow = DiagramEdgeArrow.BOTH),
+                    DiagramEdge("solo", "dec"),
+                    DiagramEdge("dec", "dec", text = "wait", dashed = true),
+                ),
+            ),
+            "two-edges-both-ways" to DiagramPage(
+                id = "two-ways",
+                name = "Two edges both ways",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("a", DiagramNodeShape.STEP, "Client"),
+                    DiagramNode("b", DiagramNodeShape.STEP, "Server"),
+                ),
+                edges = listOf(
+                    DiagramEdge("a", "b", text = "req 1"),
+                    DiagramEdge("a", "b", text = "req 2", dashed = true),
+                    DiagramEdge("b", "a", text = "res 1"),
+                    DiagramEdge("b", "a", text = "res 2", route = DiagramEdgeRoute.CURVE),
+                ),
+            ),
+            "two-edges-both-ways-in-lanes" to DiagramPage(
+                id = "two-ways-lanes",
+                name = "Two ways in lanes",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l1", DiagramNodeShape.LANE, "L1"),
+                    DiagramNode("l2", DiagramNodeShape.LANE, "L2"),
+                    DiagramNode("a", DiagramNodeShape.STEP, "A", lane = "l1"),
+                    DiagramNode("b", DiagramNodeShape.STEP, "B", lane = "l2"),
+                ),
+                edges = listOf(
+                    DiagramEdge("a", "b", text = "1"),
+                    DiagramEdge("a", "b", text = "2"),
+                    DiagramEdge("b", "a", text = "3"),
+                    DiagramEdge("b", "a", text = "4"),
+                ),
+            ),
+            "cycle-no-start-plain" to DiagramPage(
+                id = "cycle-plain",
+                name = "Cycle without start",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("a", DiagramNodeShape.STEP, "A"),
+                    DiagramNode("b", DiagramNodeShape.DECISION, "B"),
+                    DiagramNode("c", DiagramNodeShape.DATA, "C"),
+                ),
+                edges = listOf(
+                    DiagramEdge("a", "b", text = "1"),
+                    DiagramEdge("b", "c", text = "2"),
+                    DiagramEdge("c", "a", text = "3"),
+                ),
+            ),
+            "cycle-no-start-lanes" to DiagramPage(
+                id = "cycle-lanes",
+                name = "Cycle in lanes",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l1", DiagramNodeShape.LANE, "One"),
+                    DiagramNode("l2", DiagramNodeShape.LANE, "Two"),
+                    DiagramNode("a", DiagramNodeShape.STEP, "A", lane = "l1"),
+                    DiagramNode("b", DiagramNodeShape.STEP, "B", lane = "l2"),
+                    DiagramNode("c", DiagramNodeShape.STEP, "C", lane = "l1"),
+                ),
+                edges = listOf(
+                    DiagramEdge("a", "b"),
+                    DiagramEdge("b", "c"),
+                    DiagramEdge("c", "a"),
+                ),
+            ),
+            "edges-touching-lanes" to DiagramPage(
+                id = "lane-edges",
+                name = "Edges ending/starting at lanes",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l1", DiagramNodeShape.LANE, "Upstream"),
+                    DiagramNode("l2", DiagramNodeShape.LANE, "Downstream"),
+                    DiagramNode("n1", DiagramNodeShape.STEP, "Trigger", lane = "l1"),
+                    DiagramNode("n2", DiagramNodeShape.STEP, "Handle", lane = "l2"),
+                    DiagramNode("outside", DiagramNodeShape.NOTE, "Outside note"),
+                ),
+                edges = listOf(
+                    DiagramEdge("n1", "l2", text = "to lane"),
+                    DiagramEdge("l1", "n2", text = "from lane"),
+                    DiagramEdge("l1", "l2", text = "lane to lane"),
+                    DiagramEdge("n1", "l1", text = "to own lane"),
+                    DiagramEdge("outside", "l2", route = DiagramEdgeRoute.LINE),
+                    DiagramEdge("l2", "l2", text = "lane loop"),
+                ),
+            ),
+            "every-node-without-text" to DiagramPage(
+                id = "no-text",
+                name = "All empty text",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l1", DiagramNodeShape.LANE, ""),
+                    DiagramNode("s1", DiagramNodeShape.STEP, "", lane = "l1"),
+                    DiagramNode("d1", DiagramNodeShape.DECISION, "", lane = "l1"),
+                    DiagramNode("e1", DiagramNodeShape.START_END, "", lane = "l1"),
+                    DiagramNode("db", DiagramNodeShape.DATA, ""),
+                    DiagramNode("t1", DiagramNodeShape.TEXT, ""),
+                    DiagramNode("nt", DiagramNodeShape.NOTE, ""),
+                ),
+                edges = listOf(
+                    DiagramEdge("s1", "d1", text = ""),
+                    DiagramEdge("d1", "e1"),
+                    DiagramEdge("e1", "db"),
+                    DiagramEdge("db", "t1"),
+                    DiagramEdge("t1", "nt"),
+                ),
+            ),
+            "partial-placement-plain" to DiagramPage(
+                id = "partial-plain",
+                name = "Partial placement plain",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("p1", DiagramNodeShape.STEP, "Placed full", x = 100.0, y = 80.0, w = 160.0, h = 60.0),
+                    DiagramNode("p2", DiagramNodeShape.DECISION, "Placed pos only", x = 340.0, y = 80.0),
+                    DiagramNode("u1", DiagramNodeShape.STEP, "Unplaced before"),
+                    DiagramNode("u2", DiagramNodeShape.DATA, "Unplaced between", w = 180.0, h = 80.0),
+                    DiagramNode("u3", DiagramNodeShape.START_END, "Unplaced after"),
+                    DiagramNode("u4", DiagramNodeShape.NOTE, "Loose unplaced"),
+                ),
+                edges = listOf(
+                    DiagramEdge("u1", "p1"),
+                    DiagramEdge("p1", "u2"),
+                    DiagramEdge("u2", "p2"),
+                    DiagramEdge("p2", "u3"),
+                ),
+            ),
+            "partial-placement-with-lanes" to DiagramPage(
+                id = "partial-lanes",
+                name = "Partial placement with lanes",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l1", DiagramNodeShape.LANE, "Placed Lane", x = 0.0, y = 0.0, w = 400.0, h = 140.0),
+                    DiagramNode("l2", DiagramNodeShape.LANE, "Tiny Lane", x = 0.0, y = 140.0, w = 80.0, h = 24.0),
+                    DiagramNode("l3", DiagramNodeShape.LANE, "Auto Lane"),
+                    DiagramNode("n1", DiagramNodeShape.STEP, "Placed in L1", lane = "l1", x = 60.0, y = 40.0, w = 148.0, h = 52.0),
+                    DiagramNode("n2", DiagramNodeShape.STEP, "Auto in L1", lane = "l1"),
+                    DiagramNode("n3", DiagramNodeShape.STEP, "Auto in tiny L2", lane = "l2"),
+                    DiagramNode("n4", DiagramNodeShape.STEP, "Auto in auto L3", lane = "l3"),
+                    DiagramNode("n5", DiagramNodeShape.STEP, "Auto outside"),
+                ),
+                edges = listOf(
+                    DiagramEdge("n1", "n2"),
+                    DiagramEdge("n2", "n3"),
+                    DiagramEdge("n3", "n4"),
+                    DiagramEdge("n4", "n5"),
+                ),
+            ),
+            "far-limits-max-sizes" to DiagramPage(
+                id = "far-limits",
+                name = "Far limits",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode(
+                        "minCorner",
+                        DiagramNodeShape.STEP,
+                        "Min limit",
+                        x = -DiagramLimits.PLACE,
+                        y = -DiagramLimits.PLACE,
+                        w = DiagramLimits.SIZE,
+                        h = DiagramLimits.SIZE,
+                    ),
+                    DiagramNode(
+                        "maxCorner",
+                        DiagramNodeShape.DATA,
+                        "Max limit",
+                        x = DiagramLimits.PLACE,
+                        y = DiagramLimits.PLACE,
+                        w = DiagramLimits.SIZE,
+                        h = DiagramLimits.SIZE,
+                    ),
+                    DiagramNode(
+                        "tinyAtEdge",
+                        DiagramNodeShape.DECISION,
+                        "Tiny",
+                        x = DiagramLimits.PLACE,
+                        y = -DiagramLimits.PLACE,
+                        w = DiagramLimits.MIN_SIZE,
+                        h = DiagramLimits.MIN_SIZE,
+                    ),
+                ),
+                edges = listOf(
+                    DiagramEdge("minCorner", "maxCorner", text = "across"),
+                    DiagramEdge("maxCorner", "tinyAtEdge", route = DiagramEdgeRoute.CURVE, text = "curved"),
+                    DiagramEdge("tinyAtEdge", "minCorner", route = DiagramEdgeRoute.LINE, arrow = DiagramEdgeArrow.BOTH),
+                ),
+            ),
+            "far-limits-with-unplaced" to DiagramPage(
+                id = "far-limits-mixed",
+                name = "Far limits mixed",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode(
+                        "hugeLane",
+                        DiagramNodeShape.LANE,
+                        "Huge",
+                        x = -DiagramLimits.PLACE,
+                        y = -DiagramLimits.PLACE,
+                        w = DiagramLimits.SIZE,
+                        h = DiagramLimits.SIZE,
+                    ),
+                    DiagramNode(
+                        "fixedMax",
+                        DiagramNodeShape.STEP,
+                        "Fixed",
+                        lane = "hugeLane",
+                        x = DiagramLimits.PLACE,
+                        y = DiagramLimits.PLACE,
+                        w = DiagramLimits.SIZE,
+                        h = DiagramLimits.SIZE,
+                    ),
+                    DiagramNode("autoNode", DiagramNodeShape.STEP, "Auto", lane = "hugeLane"),
+                ),
+                edges = listOf(
+                    DiagramEdge("fixedMax", "autoNode", text = "link"),
+                ),
+            ),
+            "two-nodes-same-place" to DiagramPage(
+                id = "same-place",
+                name = "Exact same place",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("a", DiagramNodeShape.STEP, "Alpha", x = 100.0, y = 100.0, w = 148.0, h = 52.0),
+                    DiagramNode("b", DiagramNodeShape.STEP, "Beta", x = 100.0, y = 100.0, w = 148.0, h = 52.0),
+                    DiagramNode("c", DiagramNodeShape.DECISION, "Gamma", x = 100.0, y = 100.0, w = 148.0, h = 52.0),
+                    DiagramNode("d", DiagramNodeShape.STEP, "Outside", x = 400.0, y = 100.0, w = 148.0, h = 52.0),
+                ),
+                edges = listOf(
+                    DiagramEdge("a", "b", text = "same"),
+                    DiagramEdge("b", "a", text = "back"),
+                    DiagramEdge("a", "b", fromSide = DiagramSide.RIGHT, toSide = DiagramSide.RIGHT, text = "same port"),
+                    DiagramEdge("a", "b", fromSide = DiagramSide.LEFT, toSide = DiagramSide.LEFT, route = DiagramEdgeRoute.LINE),
+                    DiagramEdge("a", "c", fromSide = DiagramSide.TOP, toSide = DiagramSide.TOP, route = DiagramEdgeRoute.CURVE, text = "curve"),
+                    DiagramEdge("b", "d", text = "out"),
+                ),
+            ),
+            "direct-dangling-edges-and-partial-xy" to DiagramPage(
+                id = "defensive",
+                name = "Direct unvalidated caller",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("a", DiagramNodeShape.STEP, "Only X", x = 50.0, y = null),
+                    DiagramNode("b", DiagramNodeShape.STEP, "Only Y", x = null, y = 50.0),
+                    DiagramNode("a", DiagramNodeShape.STEP, "Duplicate id"),
+                ),
+                edges = listOf(
+                    DiagramEdge("a", "missing"),
+                    DiagramEdge("missing", "b"),
+                    DiagramEdge("a", "b"),
+                ),
+            ),
+            "touching-and-overlapping-ports" to DiagramPage(
+                id = "touching",
+                name = "Touching ports",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("a", DiagramNodeShape.STEP, "Left", x = 0.0, y = 0.0, w = 100.0, h = 50.0),
+                    DiagramNode("b", DiagramNodeShape.STEP, "Right", x = 100.0, y = 0.0, w = 100.0, h = 50.0),
+                    DiagramNode("c", DiagramNodeShape.STEP, "Corner", x = 50.0, y = 25.0, w = 100.0, h = 50.0),
+                ),
+                edges = listOf(
+                    DiagramEdge("a", "b", fromSide = DiagramSide.RIGHT, toSide = DiagramSide.LEFT, text = "zero gap"),
+                    DiagramEdge("a", "c", fromSide = DiagramSide.RIGHT, toSide = DiagramSide.TOP, text = "same corner"),
+                ),
+            ),
+            "tiny-16x16-all-shapes-with-long-text" to DiagramPage(
+                id = "tiny-16",
+                name = "Tiny nodes",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("l", DiagramNodeShape.LANE, "中文超长泳道标题", x = 0.0, y = 0.0, w = 16.0, h = 16.0),
+                    DiagramNode("s", DiagramNodeShape.STEP, "Very long text inside minimum box", x = 20.0, y = 0.0, w = 16.0, h = 16.0),
+                    DiagramNode("d", DiagramNodeShape.DECISION, "Decision?", x = 40.0, y = 0.0, w = 16.0, h = 16.0),
+                    DiagramNode("e", DiagramNodeShape.START_END, "Start", x = 60.0, y = 0.0, w = 16.0, h = 16.0),
+                    DiagramNode("db", DiagramNodeShape.DATA, "DB", x = 80.0, y = 0.0, w = 16.0, h = 16.0),
+                    DiagramNode("t", DiagramNodeShape.TEXT, "Text", x = 100.0, y = 0.0, w = 16.0, h = 16.0),
+                    DiagramNode("n", DiagramNodeShape.NOTE, "Note", x = 120.0, y = 0.0, w = 16.0, h = 16.0),
+                ),
+                edges = listOf(
+                    DiagramEdge("s", "d", text = "tiny"),
+                    DiagramEdge("d", "e"),
+                    DiagramEdge("e", "db"),
+                    DiagramEdge("db", "t"),
+                    DiagramEdge("t", "n"),
+                ),
+            ),
+            "two-node-cycle-no-start" to DiagramPage(
+                id = "two-cycle",
+                name = "2-node cycle",
+                direction = dir,
+                nodes = listOf(
+                    DiagramNode("x", DiagramNodeShape.DECISION, "Ping"),
+                    DiagramNode("y", DiagramNodeShape.DECISION, "Pong"),
+                ),
+                edges = listOf(
+                    DiagramEdge("x", "y", text = "ping"),
+                    DiagramEdge("y", "x", text = "pong"),
+                ),
+            ),
+        )
+
+        val failures = ArrayList<String>()
+        for (dir in allDirections) {
+            for ((label, page) in buildOddPages(dir)) {
+                val tag = "$label (dir=${dir?.rawValue ?: "default"})"
+                val drawing = try {
+                    DiagramDrawing.drawPage(page)
+                } catch (t: Throwable) {
+                    failures.add("$tag threw ${t::class.simpleName}: ${t.message}")
+                    continue
+                }
+                assertBoxFinite(drawing.bounds, "$tag bounds")
+                for (lane in drawing.lanes) {
+                    assertBoxFinite(lane.node.box, "$tag lane ${lane.node.id}")
+                    assertBoxFinite(lane.strip, "$tag lane strip ${lane.node.id}")
+                    for (part in lane.title) {
+                        assertTrue(part.x.isFinite() && part.y.isFinite(), "$tag lane title ${lane.node.id}")
+                    }
+                }
+                for (drawnNode in drawing.nodes) {
+                    assertBoxFinite(drawnNode.node.box, "$tag node ${drawnNode.node.id}")
+                    for (line in drawnNode.lines) {
+                        assertTrue(line.x.isFinite() && line.y.isFinite(), "$tag node text ${drawnNode.node.id}")
+                    }
+                }
+                for (edge in drawing.edges) {
+                    assertBoxFinite(edge.bounds, "$tag edge ${edge.key}")
+                    for (pt in edge.points) {
+                        assertTrue(pt.x.isFinite() && pt.y.isFinite(), "$tag edge point ${edge.key}")
+                    }
+                    for (head in edge.heads) {
+                        assertTrue(
+                            head.tip.x.isFinite() && head.tip.y.isFinite() &&
+                                head.leftWing.x.isFinite() && head.leftWing.y.isFinite() &&
+                                head.rightWing.x.isFinite() && head.rightWing.y.isFinite(),
+                            "$tag edge head ${edge.key}",
+                        )
+                    }
+                    edge.label?.let { lbl ->
+                        assertBoxFinite(lbl.box, "$tag edge label ${edge.key}")
+                    }
+                }
+                val fit = DiagramCameraState.fitToViewport(drawing.bounds, 400.0, 800.0)
+                assertTrue(
+                    fit.x.isFinite() && fit.y.isFinite() && fit.zoom.isFinite() && fit.zoom > 0.0,
+                    "$tag camera fit: $fit",
+                )
+            }
+        }
+        assertTrue(failures.isEmpty(), "Odd page failures:\n${failures.joinToString("\n")}")
+    }
+
+    private fun assertBoxFinite(box: DiagramBox, label: String) {
+        assertTrue(
+            box.x.isFinite() && box.y.isFinite() && box.w.isFinite() && box.h.isFinite() && box.w >= 0.0 && box.h >= 0.0,
+            "$label must be finite non-negative box, got $box",
+        )
+    }
+
     private fun assertDoubleNear(expected: Double, actual: Double, eps: Double = 0.5) {
         assertTrue(abs(expected - actual) <= eps, "Expected $expected (±$eps) but got $actual")
     }

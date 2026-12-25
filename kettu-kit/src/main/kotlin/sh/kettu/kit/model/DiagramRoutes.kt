@@ -381,9 +381,9 @@ object DiagramRoutes {
                 a.x == b.x -> "upright"
                 else -> return emptyList()
             }
-            val strip = floor((if (way == "level") a.y else a.x) / STRIP).toInt()
+            val strip = floor((if (way == "level") a.y else a.x) / STRIP).toLong()
             val out = ArrayList<LineSeg>()
-            for (at in (strip - 1)..(strip + 1)) {
+            for (at in (strip - 1L)..(strip + 1L)) {
                 drawn["$way $at"]?.let { out.addAll(it) }
             }
             return out
@@ -528,12 +528,14 @@ object DiagramRoutes {
                 }
             }
             if (bestPts == null) {
-                val out = outs[0]
-                val into = intos[0]
+                val out = outs.firstOrNull() ?: DiagramSide.RIGHT
+                val into = intos.firstOrNull() ?: DiagramSide.LEFT
                 val start = DiagramPorts.port(from, out, offsets.out)
                 val end = DiagramPorts.port(to, into, offsets.into)
+                val fallback = tidy(listOf(start, DiagramPoint(end.x, start.y), end))
+                val safeFallback = if (fallback.size >= 2) fallback else listOf(start, end)
                 return SideChoice(
-                    points = tidy(listOf(start, DiagramPoint(end.x, start.y), end)),
+                    points = safeFallback,
                     out = out,
                     into = into,
                     clear = false,
@@ -545,6 +547,7 @@ object DiagramRoutes {
         }
 
         fun price(points: List<DiagramPoint>, edge: DiagramEdge): Double {
+            if (points.size < 2) return 0.0
             val ar = around(edge, points.first(), points.last())
             return cost(points, edge, ar, lengthCost(points), Double.POSITIVE_INFINITY)
         }
@@ -731,7 +734,7 @@ object DiagramRoutes {
                     a.x == b.x -> "upright"
                     else -> continue
                 }
-                val at = "$way ${floor((if (way == "level") a.y else a.x) / STRIP).toInt()}"
+                val at = "$way ${floor((if (way == "level") a.y else a.x) / STRIP).toLong()}"
                 drawn.getOrPut(at) { ArrayList() }.add(LineSeg(a, b, edge.from, edge.to, edge))
             }
         }
@@ -1019,11 +1022,12 @@ object DiagramRoutes {
             for ((edgeIdx, to) in rest) {
                 val early = open(from, to, to.mid)
                 val late = open(from, to, from.mid)
-                val firstRoom = from.rooms[from.row]
-                if (early && (hasNext || !late)) {
+                val firstRoom = from.rooms.getOrNull(from.row)
+                val lastRoom = from.rooms.getOrNull(to.row - 1)
+                if (early && firstRoom != null && (hasNext || !late)) {
                     pin(from, firstRoom, edgeIdx, to)
-                } else if (late) {
-                    pin(from, from.rooms[to.row - 1], edgeIdx, to)
+                } else if (late && lastRoom != null) {
+                    pin(from, lastRoom, edgeIdx, to)
                 }
             }
         }
@@ -1098,7 +1102,7 @@ object DiagramRoutes {
     }
 
     fun curveLines(points: List<DiagramPoint>): List<DiagramPoint> =
-        List(17) { i -> curvePoint(points, i / 16.0) }
+        if (points.size < 4) points else List(17) { i -> curvePoint(points, i / 16.0) }
 
     private fun sideTo(node: PlacedDiagramNode, other: PlacedDiagramNode): DiagramSide {
         val a = DiagramPorts.center(node)
@@ -1149,8 +1153,12 @@ object DiagramRoutes {
     }
 
     /** Computes routes and label boxes for every edge on [page]. */
-    fun routeEdges(page: PlacedDiagramPage): List<EdgePath> {
-        if (page.edges.isEmpty()) return emptyList()
+    fun routeEdges(rawPage: PlacedDiagramPage): List<EdgePath> {
+        if (rawPage.edges.isEmpty() || rawPage.nodes.isEmpty()) return emptyList()
+        val nodeIds = rawPage.nodes.mapTo(HashSet(rawPage.nodes.size)) { it.id }
+        val validEdges = rawPage.edges.filter { it.from in nodeIds && it.to in nodeIds }
+        if (validEdges.isEmpty()) return emptyList()
+        val page = if (validEdges.size == rawPage.edges.size) rawPage else rawPage.copy(edges = validEdges)
         val fine = page.edges.size <= FINE_EDGES
         val plain = page.nodes.none { it.shape == DiagramNodeShape.LANE }
         val router = Router(page, fine, plain)
@@ -1210,6 +1218,7 @@ object DiagramRoutes {
                 val s = if (isOut) side.out else side.into
                 val upright = DiagramPorts.out(s).x != 0.0
                 val pts = if (isOut) side.points else side.points.asReversed()
+                if (pts.size < 2) continue
                 val turn = pts.getOrNull(2) ?: pts[1]
                 val own = DiagramPorts.center(router.node(id))
                 val at = "${s.rawValue} $id"
@@ -1222,7 +1231,8 @@ object DiagramRoutes {
         val offsets = Array(page.edges.size) { Offsets() }
         for ((at, ends) in shared) {
             val space = at.indexOf(' ')
-            val side = DiagramSide.fromRawOrNull(at.substring(0, space))!!
+            if (space <= 0) continue
+            val side = DiagramSide.fromRawOrNull(at.substring(0, space)) ?: continue
             val id = at.substring(space + 1)
             val node = router.node(id)
             if (ends.size < 2 || node.shape == DiagramNodeShape.DECISION) continue
@@ -1426,7 +1436,8 @@ object DiagramRoutes {
         val w = ceil(DiagramMeasure.textWidth(text, DiagramMeasure.LABEL_SIZE)) + 12.0
         val h = LABEL_HEIGHT
         val points = lines[at]
-        var best = DiagramBox(0.0, 0.0, w, h)
+        val anchor = points.firstOrNull() ?: DiagramPoint(0.0, 0.0)
+        var best = DiagramBox(anchor.x - w / 2.0, anchor.y - h / 2.0, w, h)
         var least = Double.POSITIVE_INFINITY
         for (i in 1 until points.size) {
             val a = points[i - 1]
