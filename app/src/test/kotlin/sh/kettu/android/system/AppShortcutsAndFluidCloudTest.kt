@@ -123,6 +123,7 @@ class AppShortcutsAndFluidCloudTest {
         assertEquals("01:42", runningRedacted.capsuleText)
         assertFalse(runningRedacted.body.contains("3/5"))
         assertFalse(runningRedacted.showSegmentedBar)
+        assertFalse(runningRedacted.showIndeterminateBar)
     }
 
     @Test
