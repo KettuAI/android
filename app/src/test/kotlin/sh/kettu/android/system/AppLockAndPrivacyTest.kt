@@ -7,10 +7,13 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.core.app.NotificationCompat
+import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
@@ -40,6 +43,31 @@ class AppLockAndPrivacyTest {
         }
         override fun putInt(key: String, value: Int) {
             ints[key] = value
+        }
+    }
+
+    private class FakePromptHost : PromptHost {
+        private var alive = true
+        private val destroyObservers = mutableListOf<() -> Unit>()
+
+        override val activity: FragmentActivity? = null
+        override fun isAlive(): Boolean = alive
+
+        override fun observeDestroy(onDestroy: () -> Unit): () -> Unit {
+            if (!alive) {
+                onDestroy()
+                return {}
+            }
+            destroyObservers += onDestroy
+            return { destroyObservers.remove(onDestroy) }
+        }
+
+        fun destroy() {
+            if (!alive) return
+            alive = false
+            val snapshot = destroyObservers.toList()
+            destroyObservers.clear()
+            snapshot.forEach { it() }
         }
     }
 
@@ -184,7 +212,7 @@ class AppLockAndPrivacyTest {
                 ),
                 authenticateOutcome = { _, _, _, onResult -> onResult(nextOutcome) },
                 nowMs = { now },
-                resolvePromptActivity = { true to null },
+                resolvePromptHost = { FakePromptHost() },
             )
             val reportedFailures = mutableListOf<AppLockFailure>()
             controller.onAuthFailure = { reportedFailures += it }
@@ -201,7 +229,7 @@ class AppLockAndPrivacyTest {
             var terminalUnlocked = false
             var localFailure: AppLockFailure? = null
             controller.unlockTerminalInternal(
-                activity = null,
+                host = null,
                 title = "Unlock terminal",
                 onFailure = { localFailure = it },
             ) {
@@ -222,6 +250,162 @@ class AppLockAndPrivacyTest {
             controller.unlockTerminalInternal(null, "Unlock terminal") { terminalUnlocked = true }
             assertTrue(terminalUnlocked)
             assertFalse(controller.isTerminalLocked())
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `two unlock taps with a live prompt show the prompt only once`() {
+        val host = FakePromptHost()
+        val callbacks = mutableListOf<(BiometricAuthOutcome) -> Unit>()
+        val controller = AppLockController(
+            prefs = FakeAppLockPrefs(mutableMapOf(AppLockController.KEY_LOCK_APP to true)),
+            authenticateOutcome = { _, _, _, onResult -> callbacks += onResult },
+        )
+
+        var unlocked = 0
+        controller.unlockInternal(host, "Unlock Kettu") { unlocked += 1 }
+        controller.unlockInternal(host, "Unlock Kettu") { unlocked += 1 }
+
+        assertEquals(1, callbacks.size)
+        assertTrue(controller.locked.value)
+
+        callbacks[0](BiometricAuthOutcome.Confirmed)
+        assertFalse(controller.locked.value)
+        assertEquals(1, unlocked)
+    }
+
+    @Test
+    fun `destroyed prompt activity clears stale lock state so a new prompt shows and background timing works`() {
+        var now = 1_000L
+        val firstHost = FakePromptHost()
+        val secondHost = FakePromptHost()
+        val callbacks = mutableListOf<(BiometricAuthOutcome) -> Unit>()
+        val controller = AppLockController(
+            prefs = FakeAppLockPrefs(
+                mutableMapOf(AppLockController.KEY_LOCK_APP to true),
+                mutableMapOf(AppLockController.KEY_LOCK_DELAY_SECONDS to 0),
+            ),
+            authenticateOutcome = { _, _, _, onResult -> callbacks += onResult },
+            nowMs = { now },
+        )
+
+        // First prompt starts on firstHost; while live, onEnterBackground skips obscuring.
+        var firstUnlocked = 0
+        controller.unlockInternal(firstHost, "Unlock Kettu") { firstUnlocked += 1 }
+        assertEquals(1, callbacks.size)
+        controller.onEnterBackground()
+        assertFalse(controller.obscured.value)
+
+        // Activity is destroyed without ever delivering the first prompt callback.
+        firstHost.destroy()
+
+        // Background transitions now record time and obscure normally again.
+        controller.onEnterBackground()
+        assertTrue(controller.obscured.value)
+        controller.onEnterForeground()
+        assertFalse(controller.obscured.value)
+
+        // Unlocking again on the recreated activity launches a fresh prompt.
+        var secondUnlocked = 0
+        controller.unlockInternal(secondHost, "Unlock Kettu") { secondUnlocked += 1 }
+        assertEquals(2, callbacks.size)
+
+        // A late callback from the first prompt must not clear the second prompt or unlock.
+        callbacks[0](BiometricAuthOutcome.Confirmed)
+        assertTrue(controller.locked.value)
+        assertEquals(0, firstUnlocked)
+        assertEquals(0, secondUnlocked)
+
+        // The second prompt is still active, so a duplicate tap on secondHost does not show a third prompt.
+        controller.unlockInternal(secondHost, "Unlock Kettu") { secondUnlocked += 1 }
+        assertEquals(2, callbacks.size)
+
+        // Late failure from the first prompt also does nothing.
+        callbacks[0](BiometricAuthOutcome.Failed(BiometricPrompt.ERROR_LOCKOUT, "Stale error"))
+        assertNull(controller.lockFailure.value)
+
+        // Completing the second prompt unlocks cleanly.
+        callbacks[1](BiometricAuthOutcome.Confirmed)
+        assertFalse(controller.locked.value)
+        assertEquals(1, secondUnlocked)
+    }
+
+    @Test
+    fun `confirmSensitiveAction clears stale prompt on host destroy and ignores late callbacks`() {
+        val firstHost = FakePromptHost()
+        val secondHost = FakePromptHost()
+        val callbacks = mutableListOf<(BiometricAuthOutcome) -> Unit>()
+        val controller = AppLockController(
+            prefs = FakeAppLockPrefs(),
+            authenticateOutcome = { _, _, _, onResult -> callbacks += onResult },
+        )
+
+        val firstOutcomes = mutableListOf<BiometricAuthOutcome>()
+        controller.confirmSensitiveActionOutcomeInternal(firstHost, "Approve") { firstOutcomes += it }
+        assertEquals(1, callbacks.size)
+
+        // Duplicate call while live prompt is up returns Cancelled without showing a second prompt.
+        val duplicateOutcomes = mutableListOf<BiometricAuthOutcome>()
+        controller.confirmSensitiveActionOutcomeInternal(firstHost, "Approve") { duplicateOutcomes += it }
+        assertEquals(1, callbacks.size)
+        assertEquals(listOf(BiometricAuthOutcome.Cancelled), duplicateOutcomes)
+
+        // Destroying firstHost abandons the pending prompt with Cancelled.
+        firstHost.destroy()
+        assertEquals(listOf(BiometricAuthOutcome.Cancelled), firstOutcomes)
+
+        // A fresh prompt starts on secondHost and ignores any late callback from firstHost.
+        val secondOutcomes = mutableListOf<BiometricAuthOutcome>()
+        controller.confirmSensitiveActionOutcomeInternal(secondHost, "Approve") { secondOutcomes += it }
+        assertEquals(2, callbacks.size)
+
+        callbacks[0](BiometricAuthOutcome.Confirmed)
+        assertEquals(listOf(BiometricAuthOutcome.Cancelled), firstOutcomes)
+        assertTrue(secondOutcomes.isEmpty())
+
+        callbacks[1](BiometricAuthOutcome.Confirmed)
+        assertEquals(listOf(BiometricAuthOutcome.Confirmed), secondOutcomes)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `verify releases mutex when prompt activity is destroyed so waiting callers do not hang`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            val firstHost = FakePromptHost()
+            val secondHost = FakePromptHost()
+            var currentHost: PromptHost = firstHost
+            val callbacks = mutableListOf<(BiometricAuthOutcome) -> Unit>()
+            val controller = AppLockController(
+                prefs = FakeAppLockPrefs(mutableMapOf(AppLockController.KEY_CONFIRM_APPROVALS to true)),
+                authenticateOutcome = { _, _, _, onResult -> callbacks += onResult },
+                resolvePromptHost = { currentHost },
+            )
+
+            val firstCall = async { controller.mayAllow() }
+            val secondCall = async { controller.mayAllow() }
+            runCurrent()
+            assertEquals(1, callbacks.size)
+
+            // Activity recreation replaces the host and destroys firstHost while firstCall is suspended.
+            currentHost = secondHost
+            firstHost.destroy()
+            runCurrent()
+
+            assertFalse(firstCall.await())
+            // Waiting caller acquired the mutex and started a new prompt on secondHost.
+            assertEquals(2, callbacks.size)
+
+            // Late callback from firstHost must not affect secondCall.
+            callbacks[0](BiometricAuthOutcome.Cancelled)
+            runCurrent()
+            assertFalse(secondCall.isCompleted)
+
+            callbacks[1](BiometricAuthOutcome.Confirmed)
+            runCurrent()
+            assertTrue(secondCall.await())
         } finally {
             Dispatchers.resetMain()
         }

@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -20,6 +22,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -661,6 +664,43 @@ private class SharedPrefsAppLockPrefs(context: Context) : AppLockPrefs {
     }
 }
 
+/** Lifecycle handle for the activity currently presenting an authentication prompt. */
+internal interface PromptHost {
+    val activity: FragmentActivity?
+    fun isAlive(): Boolean
+    fun observeDestroy(onDestroy: () -> Unit): () -> Unit
+}
+
+private class ActivityPromptHost(activity: FragmentActivity) : PromptHost {
+    private val ref = WeakReference(activity)
+
+    override val activity: FragmentActivity?
+        get() = ref.get()
+
+    override fun isAlive(): Boolean {
+        val act = ref.get() ?: return false
+        return !act.isDestroyed && !act.isFinishing && act.lifecycle.currentState != Lifecycle.State.DESTROYED
+    }
+
+    override fun observeDestroy(onDestroy: () -> Unit): () -> Unit {
+        val act = ref.get() ?: return {}
+        val lifecycle = act.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                onDestroy()
+            }
+        }
+        lifecycle.addObserver(observer)
+        return {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                lifecycle.removeObserver(observer)
+            } else {
+                Handler(Looper.getMainLooper()).post { lifecycle.removeObserver(observer) }
+            }
+        }
+    }
+}
+
 /**
  * 应用生物识别锁控制器，1:1 复刻 iOS AppLock.swift 规则：
  * - 打开 App 锁定、多久后锁定（立即/1分/5分/15分）、允许授权前验证、完全访问前验证
@@ -682,7 +722,7 @@ class AppLockController internal constructor(
         }
     },
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val resolvePromptActivity: (() -> Pair<Boolean, FragmentActivity?>)? = null,
+    private val resolvePromptHost: (() -> PromptHost?)? = null,
 ) {
     constructor(context: Context) : this(prefs = SharedPrefsAppLockPrefs(context))
 
@@ -746,12 +786,120 @@ class AppLockController internal constructor(
             else -> AppLockCover.CLEAR
         }
 
+    private class PendingPrompt(
+        val id: Long,
+        val host: PromptHost?,
+        val onAbandoned: () -> Unit,
+    ) {
+        var removeDestroyObserver: (() -> Unit)? = null
+        var armed: Boolean = false
+        var settled: Boolean = false
+    }
+
+    private val promptStateLock = Any()
+    private var nextPromptId: Long = 0L
+    private var activePrompt: PendingPrompt? = null
+
     private var leftForegroundAtMs: Long = 0L
-    private var authenticatingInternal = false
     private var terminalLeftAtMs: Long = 0L
     private var terminalUnlocked = true
     private var promptActivity: WeakReference<FragmentActivity>? = null
     private val verifying = Mutex()
+
+    private fun pruneStalePrompt() {
+        val stale = synchronized(promptStateLock) {
+            val current = activePrompt
+            if (current != null && current.host != null && !current.host.isAlive() && !current.settled) {
+                activePrompt = null
+                current.settled = true
+                current
+            } else {
+                null
+            }
+        } ?: return
+        stale.removeDestroyObserver?.invoke()
+        stale.removeDestroyObserver = null
+        if (stale.armed) stale.onAbandoned()
+    }
+
+    private fun hasLivePrompt(): Boolean {
+        pruneStalePrompt()
+        return synchronized(promptStateLock) { activePrompt != null }
+    }
+
+    /**
+     * Registers a new prompt bound to [host] if no live prompt is already showing.
+     * Returns the assigned prompt token, or null if a live prompt is already active or [host] is destroyed.
+     */
+    private fun beginPrompt(host: PromptHost?, onAbandoned: () -> Unit): Long? {
+        pruneStalePrompt()
+        if (host != null && !host.isAlive()) return null
+        val prompt = synchronized(promptStateLock) {
+            if (activePrompt != null) return null
+            val created = PendingPrompt(id = ++nextPromptId, host = host, onAbandoned = onAbandoned)
+            if (host == null) created.armed = true
+            activePrompt = created
+            created
+        }
+        if (host != null) {
+            val removeObserver = host.observeDestroy { abandonPrompt(prompt.id) }
+            val stillValid = synchronized(promptStateLock) {
+                if (prompt.settled || !host.isAlive()) {
+                    if (activePrompt?.id == prompt.id) activePrompt = null
+                    prompt.settled = true
+                    false
+                } else {
+                    prompt.removeDestroyObserver = removeObserver
+                    prompt.armed = true
+                    true
+                }
+            }
+            if (!stillValid) {
+                removeObserver()
+                return null
+            }
+        }
+        return prompt.id
+    }
+
+    /** Marks [promptId] finished if it is still the active prompt; returns false for stale or late callbacks. */
+    private fun completePrompt(promptId: Long): Boolean {
+        val finished = synchronized(promptStateLock) {
+            val current = activePrompt
+            if (current != null && current.id == promptId && !current.settled) {
+                activePrompt = null
+                current.settled = true
+                current
+            } else {
+                null
+            }
+        } ?: return false
+        finished.removeDestroyObserver?.invoke()
+        finished.removeDestroyObserver = null
+        return true
+    }
+
+    /** Clears [promptId] without invoking its abandonment callback (for coroutine cancellation or throw). */
+    private fun clearPrompt(promptId: Long) {
+        completePrompt(promptId)
+    }
+
+    /** Clears [promptId] when its host activity is destroyed and notifies its caller. */
+    private fun abandonPrompt(promptId: Long) {
+        val abandoned = synchronized(promptStateLock) {
+            val current = activePrompt
+            if (current != null && current.id == promptId && !current.settled) {
+                activePrompt = null
+                current.settled = true
+                current
+            } else {
+                null
+            }
+        } ?: return
+        abandoned.removeDestroyObserver?.invoke()
+        abandoned.removeDestroyObserver = null
+        if (abandoned.armed) abandoned.onAbandoned()
+    }
 
     fun setLockApp(on: Boolean) {
         _lockApp.value = on
@@ -782,7 +930,7 @@ class AppLockController internal constructor(
     }
 
     fun onEnterBackground() {
-        if (authenticatingInternal) return
+        if (hasLivePrompt()) return
         leftForegroundAtMs = nowMs()
         if (_lockApp.value) _obscured.value = true
     }
@@ -799,29 +947,33 @@ class AppLockController internal constructor(
     }
 
     fun unlock(activity: FragmentActivity, title: String, onUnlocked: () -> Unit = {}) {
-        unlockInternal(activity, title, onUnlocked)
+        unlockInternal(ActivityPromptHost(activity), title, onUnlocked)
     }
 
-    internal fun unlockInternal(activity: FragmentActivity?, title: String, onUnlocked: () -> Unit = {}) {
-        if (authenticatingInternal) return
-        authenticatingInternal = true
-        authenticateOutcome(activity, title, null) { outcome ->
-            authenticatingInternal = false
-            when (outcome) {
-                BiometricAuthOutcome.Confirmed -> {
-                    _lockFailure.value = null
-                    _locked.value = false
-                    onUnlocked()
-                }
-                BiometricAuthOutcome.Cancelled -> {
-                    _lockFailure.value = null
-                }
-                is BiometricAuthOutcome.Unavailable,
-                is BiometricAuthOutcome.Failed,
-                -> {
-                    _lockFailure.value = failureForUnlockOutcome(outcome)
+    internal fun unlockInternal(host: PromptHost?, title: String, onUnlocked: () -> Unit = {}) {
+        val promptId = beginPrompt(host = host, onAbandoned = {}) ?: return
+        try {
+            authenticateOutcome(host?.activity, title, null) { outcome ->
+                if (!completePrompt(promptId)) return@authenticateOutcome
+                when (outcome) {
+                    BiometricAuthOutcome.Confirmed -> {
+                        _lockFailure.value = null
+                        _locked.value = false
+                        onUnlocked()
+                    }
+                    BiometricAuthOutcome.Cancelled -> {
+                        _lockFailure.value = null
+                    }
+                    is BiometricAuthOutcome.Unavailable,
+                    is BiometricAuthOutcome.Failed,
+                    -> {
+                        _lockFailure.value = failureForUnlockOutcome(outcome)
+                    }
                 }
             }
+        } catch (t: Throwable) {
+            clearPrompt(promptId)
+            throw t
         }
     }
 
@@ -831,16 +983,16 @@ class AppLockController internal constructor(
         onFailure: (AppLockFailure) -> Unit = {},
         onVerified: () -> Unit,
     ) {
-        verifySensitiveActionInternal(activity, title, onFailure, onVerified)
+        verifySensitiveActionInternal(ActivityPromptHost(activity), title, onFailure, onVerified)
     }
 
     internal fun verifySensitiveActionInternal(
-        activity: FragmentActivity?,
+        host: PromptHost?,
         title: String,
         onFailure: (AppLockFailure) -> Unit = {},
         onVerified: () -> Unit,
     ) {
-        confirmSensitiveActionOutcomeInternal(activity = activity, title = title) { outcome ->
+        confirmSensitiveActionOutcomeInternal(host = host, title = title) { outcome ->
             when (outcome) {
                 BiometricAuthOutcome.Confirmed -> onVerified()
                 BiometricAuthOutcome.Cancelled -> Unit
@@ -863,7 +1015,7 @@ class AppLockController internal constructor(
         subtitle: String? = null,
         onResult: (Boolean) -> Unit,
     ) {
-        confirmSensitiveActionOutcomeInternal(activity, title, subtitle) { outcome ->
+        confirmSensitiveActionOutcomeInternal(ActivityPromptHost(activity), title, subtitle) { outcome ->
             onResult(outcome is BiometricAuthOutcome.Confirmed)
         }
     }
@@ -875,19 +1027,28 @@ class AppLockController internal constructor(
         subtitle: String? = null,
         onResult: (BiometricAuthOutcome) -> Unit,
     ) {
-        confirmSensitiveActionOutcomeInternal(activity, title, subtitle, onResult)
+        confirmSensitiveActionOutcomeInternal(ActivityPromptHost(activity), title, subtitle, onResult)
     }
 
     internal fun confirmSensitiveActionOutcomeInternal(
-        activity: FragmentActivity?,
+        host: PromptHost?,
         title: String,
         subtitle: String? = null,
         onResult: (BiometricAuthOutcome) -> Unit,
     ) {
-        authenticatingInternal = true
-        authenticateOutcome(activity, title, subtitle) { outcome ->
-            authenticatingInternal = false
-            onResult(outcome)
+        val promptId = beginPrompt(host = host, onAbandoned = { onResult(BiometricAuthOutcome.Cancelled) })
+        if (promptId == null) {
+            onResult(BiometricAuthOutcome.Cancelled)
+            return
+        }
+        try {
+            authenticateOutcome(host?.activity, title, subtitle) { outcome ->
+                if (!completePrompt(promptId)) return@authenticateOutcome
+                onResult(outcome)
+            }
+        } catch (t: Throwable) {
+            clearPrompt(promptId)
+            throw t
         }
     }
 
@@ -898,6 +1059,7 @@ class AppLockController internal constructor(
 
     fun detach(activity: FragmentActivity) {
         if (promptActivity?.get() === activity) promptActivity = null
+        pruneStalePrompt()
     }
 
     /** Whether an answer that allows a request may go: at once, unless the user asked to verify first. */
@@ -913,17 +1075,29 @@ class AppLockController internal constructor(
     private suspend fun verify(title: String): Boolean = withContext(Dispatchers.Main.immediate) {
         verifying.withLock {
             // Without Kettu on screen there is no prompt to show, so nothing that needs one goes.
-            val (hostReady, activity) = resolvePromptActivity?.invoke() ?: run {
-                val active = promptActivity?.get()
-                    ?.takeIf { it.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
-                (active != null) to active
-            }
-            if (!hostReady) return@withLock false
+            val host = resolvePromptHost?.invoke() ?: promptActivity?.get()
+                ?.takeIf { it.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+                ?.let(::ActivityPromptHost)
+                ?: return@withLock false
+            if (!host.isAlive()) return@withLock false
             val outcome = suspendCancellableCoroutine { cont ->
-                authenticatingInternal = true
-                authenticateOutcome(activity, title, null) { res ->
-                    authenticatingInternal = false
-                    if (cont.isActive) cont.resume(res)
+                val promptId = beginPrompt(
+                    host = host,
+                    onAbandoned = { if (cont.isActive) cont.resume(BiometricAuthOutcome.Cancelled) },
+                )
+                if (promptId == null) {
+                    if (cont.isActive) cont.resume(BiometricAuthOutcome.Cancelled)
+                    return@suspendCancellableCoroutine
+                }
+                cont.invokeOnCancellation { clearPrompt(promptId) }
+                try {
+                    authenticateOutcome(host.activity, title, null) { res ->
+                        if (!completePrompt(promptId)) return@authenticateOutcome
+                        if (cont.isActive) cont.resume(res)
+                    }
+                } catch (t: Throwable) {
+                    clearPrompt(promptId)
+                    throw t
                 }
             }
             when (outcome) {
@@ -958,16 +1132,16 @@ class AppLockController internal constructor(
         onFailure: (AppLockFailure) -> Unit = {},
         onDone: () -> Unit,
     ) {
-        unlockTerminalInternal(activity, title, onFailure, onDone)
+        unlockTerminalInternal(ActivityPromptHost(activity), title, onFailure, onDone)
     }
 
     internal fun unlockTerminalInternal(
-        activity: FragmentActivity?,
+        host: PromptHost?,
         title: String,
         onFailure: (AppLockFailure) -> Unit = {},
         onDone: () -> Unit,
     ) {
-        verifySensitiveActionInternal(activity, title, onFailure = onFailure) {
+        verifySensitiveActionInternal(host, title, onFailure = onFailure) {
             terminalUnlocked = true
             terminalLeftAtMs = 0L
             onDone()
