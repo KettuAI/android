@@ -359,6 +359,10 @@ internal fun NewSessionLatestArtifactsRow(
                     ArtifactKind.DOCUMENT -> Triple(KettuIcon.Doc, colors.ink2, colors.subtle)
                     ArtifactKind.SLIDES -> Triple(KettuIcon.Slides, colors.warning, colors.warningTint)
                     ArtifactKind.SHEET -> Triple(KettuIcon.Table, colors.ok, colors.successTint)
+                    ArtifactKind.DIAGRAM -> {
+                        val pal = sh.kettu.android.ui.artifacts.artifactKindPalette(ArtifactKind.DIAGRAM)
+                        Triple(KettuIcon.Flowchart, pal.color, pal.tint)
+                    }
                     ArtifactKind.UNKNOWN -> Triple(KettuIcon.Artifacts, colors.ink2, colors.subtle)
                 }
                 val projectLabel = if (item.artifact.scratch) {

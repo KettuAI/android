@@ -648,8 +648,18 @@ private fun ContextArtifactTabBody(
                     }
                 } else {
                     val meta = buildList {
-                        content?.type?.name?.takeIf { it.isNotBlank() }?.let { add(it) }
-                            ?: activeArtifact.kind?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        val rawType = content?.type?.name?.takeIf { it.isNotBlank() }
+                            ?: activeArtifact.kind?.takeIf { it.isNotBlank() }
+                        val resolvedKind = ArtifactKind.fromWireKind(rawType)
+                        if (rawType != null) {
+                            add(
+                                if (resolvedKind != ArtifactKind.UNKNOWN) {
+                                    sh.kettu.android.ui.artifacts.artifactKindShortName(resolvedKind)
+                                } else {
+                                    rawType
+                                },
+                            )
+                        }
                         content?.version?.let { add("v$it") }
                         val count = content?.files?.size ?: 0
                         if (count > 0) add(KettuStrings.tf("%lld files (overview)", count.toLong()))

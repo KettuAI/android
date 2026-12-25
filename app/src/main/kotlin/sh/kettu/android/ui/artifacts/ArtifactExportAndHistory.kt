@@ -40,7 +40,7 @@ internal fun exportFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat
     ArtifactKind.SLIDES -> listOf(ArtifactExportFormat.POWERPOINT)
     ArtifactKind.SHEET -> listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.CSV, ArtifactExportFormat.PDF)
     ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
-    ArtifactKind.UNKNOWN -> emptyList()
+    ArtifactKind.DIAGRAM, ArtifactKind.UNKNOWN -> emptyList()
 }
 
 internal fun exportActionLabel(format: ArtifactExportFormat): String = when (format) {
@@ -132,7 +132,7 @@ internal fun resolveArtifactExportRoute(
     ArtifactExportFormat.PDF -> when (kind) {
         ArtifactKind.WEB, ArtifactKind.CANVAS -> ArtifactExportRoute.LOCAL_WEBVIEW_PDF
         ArtifactKind.DOCUMENT, ArtifactKind.SLIDES, ArtifactKind.SHEET -> ArtifactExportRoute.HOST_TYPED_PRINT_PDF
-        ArtifactKind.UNKNOWN -> null
+        ArtifactKind.DIAGRAM, ArtifactKind.UNKNOWN -> null
     }
     ArtifactExportFormat.WORD,
     ArtifactExportFormat.MARKDOWN,

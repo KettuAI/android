@@ -135,8 +135,10 @@ class ArtifactExportTest {
         assertNull(resolveArtifactExportRoute(ArtifactKind.DOCUMENT, ArtifactExportFormat.EXCEL))
         assertNull(resolveArtifactExportRoute(ArtifactKind.SLIDES, ArtifactExportFormat.MARKDOWN))
         assertNull(resolveArtifactExportRoute(ArtifactKind.SHEET, ArtifactExportFormat.WORD))
+        assertTrue(exportFormatsForKind(ArtifactKind.DIAGRAM).isEmpty())
         assertTrue(exportFormatsForKind(ArtifactKind.UNKNOWN).isEmpty())
         ArtifactExportFormat.entries.forEach { fmt ->
+            assertNull(resolveArtifactExportRoute(ArtifactKind.DIAGRAM, fmt))
             assertNull(resolveArtifactExportRoute(ArtifactKind.UNKNOWN, fmt))
         }
     }
