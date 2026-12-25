@@ -71,6 +71,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.settings.formatByteSize
 import sh.kettu.android.ui.settings.formatPlanStorage
+import sh.kettu.android.ui.common.writeExportFileSafely
 import sh.kettu.kit.client.RemoteDownloadCache
 import sh.kettu.kit.client.archiveFiles
 import sh.kettu.kit.client.downloadFileToDir
@@ -142,10 +143,16 @@ internal suspend fun shareArchiveBytes(
     filename: String,
     bytes: ByteArray,
 ) {
-    val safeName = filename.replace('/', '_').replace('\\', '_').ifBlank { "archive.zip" }
     val outFile = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "kettu-zip-${UUID.randomUUID()}").apply { mkdirs() }
-        File(dir, safeName).apply { writeBytes(bytes) }
+        val dir = File(context.cacheDir, "kettu-zip-${UUID.randomUUID()}")
+        writeExportFileSafely(
+            dir = dir,
+            rawName = filename,
+            extension = "zip",
+            defaultStem = "archive",
+            bytes = bytes,
+            lastSegmentOnly = true,
+        )
     }
     shareOrOpenExportedFile(context, outFile, mimeType = "application/zip", preferOpen = false)
 }

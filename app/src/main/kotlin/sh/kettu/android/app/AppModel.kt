@@ -84,6 +84,7 @@ import sh.kettu.android.widget.WidgetSessionsSnapshot
 import sh.kettu.android.widget.WidgetSnapshotStore
 import sh.kettu.android.widget.buildWidgetPlanHostInput
 import sh.kettu.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import sh.kettu.android.ui.session.ThreadMediaCache
 import sh.kettu.android.ui.newsession.NewSessionDrafts
 import sh.kettu.android.widget.resolveWidgetRequest
 import sh.kettu.kit.account.AccountAvatarStore
@@ -525,6 +526,9 @@ class AppModel(val context: Context) {
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         newSessionDrafts.store.warmUpAsync()
+        scope.launch(Dispatchers.IO) {
+            ThreadMediaCache.forCacheDir(context.cacheDir).prune()
+        }
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
@@ -3593,7 +3597,16 @@ class AppModel(val context: Context) {
         when (kind) {
             "sessions" -> deviceCache.removeAll()
             "artifacts" -> File(context.cacheDir, "artifacts").deleteRecursively()
+            "media" -> ThreadMediaCache.forCacheDir(context.cacheDir).clear()
             "favicons" -> {
+                File(context.cacheDir, "image_cache").deleteRecursively()
+                File(context.cacheDir, "favicons").deleteRecursively()
+                scope.launch { SiteIconRegistry.clear() }
+            }
+            "all" -> {
+                deviceCache.removeAll()
+                File(context.cacheDir, "artifacts").deleteRecursively()
+                ThreadMediaCache.forCacheDir(context.cacheDir).clear()
                 File(context.cacheDir, "image_cache").deleteRecursively()
                 File(context.cacheDir, "favicons").deleteRecursively()
                 scope.launch { SiteIconRegistry.clear() }
@@ -3603,6 +3616,9 @@ class AppModel(val context: Context) {
     }
 
     fun cacheSizeBytes(kind: String): Long {
+        if (kind == "media") {
+            return ThreadMediaCache.forCacheDir(context.cacheDir).totalBytes()
+        }
         if (kind == "favicons") {
             return directoryBytes(File(context.cacheDir, "image_cache")) +
                 directoryBytes(File(context.cacheDir, "favicons"))

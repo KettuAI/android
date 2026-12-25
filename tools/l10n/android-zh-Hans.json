@@ -3139,5 +3139,8 @@
   "Screen lock or biometrics are turned off. Set up a screen lock in Android settings to unlock Kettu.": "系统锁屏密码或生物识别已关闭，请先在系统安全设置中重新设置后再解锁 Kettu。",
   "Set up biometrics or a screen lock in Android settings first": "请先在系统设置中录入指纹、人脸或锁屏密码",
   "Device verification is unavailable right now. Try again in a moment.": "当前无法使用设备身份验证，请稍后重试。",
-  "Verification failed. Try again.": "身份验证未通过，请重试。"
+  "Verification failed. Try again.": "身份验证未通过，请重试。",
+  "Storage permission denied. Screenshot not saved.": "未授予存储权限，截图未保存。",
+  "Media cache": "媒体缓存",
+  "Cached audio and video in threads": "会话中缓存的音频与视频"
 }

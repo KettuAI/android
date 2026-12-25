@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -5142,6 +5144,7 @@ private data class StorageBucket(
     val color: Color,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageSettingsSubScreen(
     app: AppModel,
@@ -5158,6 +5161,12 @@ private fun StorageSettingsSubScreen(
                 title = KettuStrings.t("Session cache"),
                 subtitle = KettuStrings.t("Lists and recent threads"),
                 color = colors.series[0],
+            ),
+            StorageBucket(
+                kind = "media",
+                title = KettuStrings.t("Media cache"),
+                subtitle = KettuStrings.t("Cached audio and video in threads"),
+                color = colors.series[1],
             ),
             StorageBucket(
                 kind = "artifacts",
@@ -5182,6 +5191,7 @@ private fun StorageSettingsSubScreen(
         val result = withContext(Dispatchers.IO) {
             mapOf(
                 "sessions" to app.cacheSizeBytes("sessions"),
+                "media" to app.cacheSizeBytes("media"),
                 "artifacts" to app.cacheSizeBytes("artifacts"),
                 "favicons" to app.cacheSizeBytes("favicons"),
             )
@@ -5244,10 +5254,11 @@ private fun StorageSettingsSubScreen(
 
                     Spacer(Modifier.height(12.dp))
 
-                    // 三色图例
-                    Row(
+                    // 彩色图例（窄屏自动换行）
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         buckets.forEach { bucket ->
                             Row(
@@ -5359,9 +5370,7 @@ private fun StorageSettingsSubScreen(
                             clearingKind = "all"
                             scope.launch {
                                 withContext(Dispatchers.IO) {
-                                    app.clearCache("sessions")
-                                    app.clearCache("artifacts")
-                                    app.clearCache("favicons")
+                                    app.clearCache("all")
                                 }
                                 refreshSizes()
                                 clearingKind = null

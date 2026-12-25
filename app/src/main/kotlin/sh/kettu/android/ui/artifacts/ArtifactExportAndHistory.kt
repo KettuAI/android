@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.ui.common.resolveExportFileInDir
+import sh.kettu.android.ui.common.sanitizeExportFileName as sanitizeCommonExportFileName
 import sh.kettu.kit.client.artifactFile
 import sh.kettu.kit.client.exportArtifact
 import sh.kettu.kit.client.printArtifactPdf
@@ -53,17 +55,8 @@ internal fun exportActionLabel(format: ArtifactExportFormat): String = when (for
 }
 
 /** Builds a filesystem-safe export filename from an artifact title and target extension. */
-internal fun sanitizeExportFileName(title: String, extension: String): String {
-    val cleanExt = extension.trim().trimStart('.').ifEmpty { "bin" }
-    val stem = title
-        .trim()
-        .replace(Regex("""[/\\:*?"<>|\u0000-\u001F]"""), "-")
-        .replace(Regex("""\s+"""), " ")
-        .trim('.', ' ', '-')
-        .take(80)
-        .ifEmpty { "artifact" }
-    return if (stem.endsWith(".$cleanExt", ignoreCase = true)) stem else "$stem.$cleanExt"
-}
+internal fun sanitizeExportFileName(title: String, extension: String): String =
+    sanitizeCommonExportFileName(rawName = title, extension = extension, defaultStem = "artifact")
 
 /**
  * Tracks when artifacts were last opened on this device so "Recently opened" sort matches iOS.
@@ -304,8 +297,15 @@ internal suspend fun exportAndShareArtifact(
 
         override suspend fun shareExportedBytes(fileName: String, bytes: ByteArray, title: String, mimeType: String) {
             val outFile = withContext(Dispatchers.IO) {
-                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                File(dir, fileName).apply { writeBytes(bytes) }
+                val dir = File(context.cacheDir, "exports")
+                val ext = fileName.substringAfterLast('.', "").ifBlank { "bin" }
+                val safeName = sanitizeCommonExportFileName(
+                    rawName = fileName,
+                    extension = ext,
+                    defaultStem = "artifact",
+                    lastSegmentOnly = true,
+                )
+                resolveExportFileInDir(dir, safeName).apply { writeBytes(bytes) }
             }
             val uri = FileProvider.getUriForFile(
                 context,
