@@ -135,6 +135,10 @@ class ArtifactExportTest {
         assertNull(resolveArtifactExportRoute(ArtifactKind.DOCUMENT, ArtifactExportFormat.EXCEL))
         assertNull(resolveArtifactExportRoute(ArtifactKind.SLIDES, ArtifactExportFormat.MARKDOWN))
         assertNull(resolveArtifactExportRoute(ArtifactKind.SHEET, ArtifactExportFormat.WORD))
+        assertTrue(exportFormatsForKind(ArtifactKind.UNKNOWN).isEmpty())
+        ArtifactExportFormat.entries.forEach { fmt ->
+            assertNull(resolveArtifactExportRoute(ArtifactKind.UNKNOWN, fmt))
+        }
     }
 
     @Test
@@ -454,30 +458,88 @@ class ArtifactExportTest {
     }
 
     @Test
-    fun unknownContentTypeFallsBackToLocalWebViewPdfInsteadOfTypedOnlyPrintPdf() = runBlocking {
-        val html = "<html><body>Custom future type</body></html>"
+    fun unknownContentTypeRejectsExportInsteadOfPrintingBlankWebViewPdf() {
+        val declaredUnknown = ArtifactContent(
+            title = "Future",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("future.json", 24, "application/json")),
+            type = ArtifactTypeInfo("future_kind", 1),
+        )
+        val newerFormatSlides = ArtifactContent(
+            title = "Deck v2",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("slides.json", 64, "application/json")),
+            type = ArtifactTypeInfo("slides", 2),
+        )
+        val hostStrippedUnknown = ArtifactContent(
+            title = "Flow",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("diagram.json", 64, "application/json")),
+            type = null,
+        )
+        val legacyWeb = ArtifactContent(
+            title = "Legacy",
+            version = 1,
+            html = "<h1>Legacy</h1>",
+            files = emptyList(),
+            type = null,
+        )
+
+        assertEquals(ArtifactKind.UNKNOWN, resolveArtifactKindFromContent(declaredUnknown, ArtifactKind.WEB))
+        assertEquals(ArtifactKind.UNKNOWN, resolveArtifactKindFromContent(newerFormatSlides, ArtifactKind.SLIDES))
+        assertEquals(ArtifactKind.UNKNOWN, resolveArtifactKindFromContent(hostStrippedUnknown, ArtifactKind.WEB))
+        assertEquals(ArtifactKind.WEB, resolveArtifactKindFromContent(legacyWeb, ArtifactKind.WEB))
+
         val backend = RecordingExportBackend(
             contentByKey = mapOf(
-                ("art-future" to 1) to ArtifactContent(
-                    title = "Future",
-                    version = 1,
-                    html = html,
-                    type = ArtifactTypeInfo("diagram", 1),
-                ),
+                ("art-future" to 1) to declaredUnknown,
+                ("art-stripped" to 1) to hostStrippedUnknown,
             ),
         )
 
-        executeArtifactExport(
-            backend = backend,
-            artifactId = "art-future",
-            title = "Future",
-            version = 1,
-            kind = ArtifactKind.WEB,
-            format = ArtifactExportFormat.PDF,
-        )
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                executeArtifactExport(
+                    backend = backend,
+                    artifactId = "art-future",
+                    title = "Future",
+                    version = 1,
+                    kind = ArtifactKind.UNKNOWN,
+                    format = ArtifactExportFormat.PDF,
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                executeArtifactExport(
+                    backend = backend,
+                    artifactId = "art-future",
+                    title = "Future",
+                    version = 1,
+                    kind = ArtifactKind.WEB,
+                    format = ArtifactExportFormat.PDF,
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                executeArtifactExport(
+                    backend = backend,
+                    artifactId = "art-stripped",
+                    title = "Flow",
+                    version = 1,
+                    kind = ArtifactKind.WEB,
+                    format = ArtifactExportFormat.PDF,
+                )
+            }
+        }
 
         assertTrue(backend.typedPdfCalls.isEmpty())
-        assertEquals(1, backend.localWebViewDocuments.size)
+        assertTrue(backend.localWebViewDocuments.isEmpty())
+        assertTrue(backend.typedExportCalls.isEmpty())
     }
 
     @Test

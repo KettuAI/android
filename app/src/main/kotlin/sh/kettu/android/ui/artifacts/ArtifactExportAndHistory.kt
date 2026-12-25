@@ -40,6 +40,7 @@ internal fun exportFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat
     ArtifactKind.SLIDES -> listOf(ArtifactExportFormat.POWERPOINT)
     ArtifactKind.SHEET -> listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.CSV, ArtifactExportFormat.PDF)
     ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
+    ArtifactKind.UNKNOWN -> emptyList()
 }
 
 internal fun exportActionLabel(format: ArtifactExportFormat): String = when (format) {
@@ -131,6 +132,7 @@ internal fun resolveArtifactExportRoute(
     ArtifactExportFormat.PDF -> when (kind) {
         ArtifactKind.WEB, ArtifactKind.CANVAS -> ArtifactExportRoute.LOCAL_WEBVIEW_PDF
         ArtifactKind.DOCUMENT, ArtifactKind.SLIDES, ArtifactKind.SHEET -> ArtifactExportRoute.HOST_TYPED_PRINT_PDF
+        ArtifactKind.UNKNOWN -> null
     }
     ArtifactExportFormat.WORD,
     ArtifactExportFormat.MARKDOWN,
@@ -145,11 +147,11 @@ internal fun resolveArtifactExportRoute(
 internal fun resolveArtifactKindFromContent(
     content: ArtifactContent,
     fallback: ArtifactKind,
-): ArtifactKind = when (content.type?.name) {
-    ArtifactTypeName.DOCUMENT.rawValue -> ArtifactKind.DOCUMENT
-    ArtifactTypeName.SLIDES.rawValue -> ArtifactKind.SLIDES
-    ArtifactTypeName.SHEET.rawValue -> ArtifactKind.SHEET
-    else -> when {
+): ArtifactKind {
+    if (content.isUnknown) return ArtifactKind.UNKNOWN
+    val typed = content.type?.let { ArtifactTypeName.fromRaw(it.name) }
+    if (typed != null) return typed.kind
+    return when {
         content.isCanvasDocument -> ArtifactKind.CANVAS
         fallback == ArtifactKind.CANVAS -> ArtifactKind.CANVAS
         else -> ArtifactKind.WEB

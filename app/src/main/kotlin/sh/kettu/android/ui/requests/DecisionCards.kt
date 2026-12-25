@@ -84,6 +84,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalFontPreference
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.toCssFontFamily
+import sh.kettu.android.ui.artifacts.artifactKindPalette
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
@@ -199,15 +200,16 @@ internal fun DecisionPreviewView(
                 )
             }
             artifact != null -> {
+                val kindPal = artifactKindPalette(artifact!!.kind)
                 Column(
                     modifier = Modifier.padding(if (compact) 4.dp else 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 5.dp),
                 ) {
                     KettuIconView(
-                        icon = KettuIcon.Artifacts,
+                        icon = kindPal.symbolIcon,
                         size = if (compact) 13.dp else 20.dp,
-                        tint = colors.control,
+                        tint = kindPal.color,
                     )
                     if (!compact) {
                         Text(

@@ -286,6 +286,7 @@ private sealed interface ViewerPayload {
     data class Slides(val content: ArtifactContent, val deck: SlideDeck) : ViewerPayload
     data class Sheet(val content: ArtifactContent, val workbook: Workbook) : ViewerPayload
     data class Board(val content: ArtifactContent, val document: CanvasDocument, val files: Set<String>) : ViewerPayload
+    data class UnknownType(val content: ArtifactContent, val typeName: String? = null) : ViewerPayload
     data class Unreadable(val reason: String) : ViewerPayload
 }
 
@@ -413,6 +414,7 @@ fun ArtifactViewerScreen(
         is ViewerPayload.Slides -> p.content.version
         is ViewerPayload.Sheet -> p.content.version
         is ViewerPayload.Board -> p.content.version
+        is ViewerPayload.UnknownType -> p.content.version
         else -> pickedVersion ?: headVersion ?: 1
     }
     val viewingEarlier = pickedVersion != null && headVersion != null && pickedVersion!! < headVersion
@@ -423,6 +425,7 @@ fun ArtifactViewerScreen(
             is ViewerPayload.Slides -> p.content.title
             is ViewerPayload.Sheet -> p.content.title
             is ViewerPayload.Board -> p.content.title
+            is ViewerPayload.UnknownType -> p.content.title
             else -> KettuStrings.t("Artifact")
         }
     val placeName = summary?.let { artifactHostProjectName(host, it.project, it.scratch) } ?: hostUi.name
@@ -438,16 +441,19 @@ fun ArtifactViewerScreen(
         try {
             val content = host.client.readArtifact(artifactId, version = version)
             val resolved: ViewerPayload = when {
+                content.isUnknown || (content.type == null && summary?.isUnknownType == true && content.html.isBlank()) -> {
+                    val rawType = content.unknownTypeName ?: summary?.unknownTypeName
+                    ViewerPayload.UnknownType(content, rawType)
+                }
                 content.type != null -> {
-                    val typeName = content.type?.name
-                    when (typeName) {
-                        ArtifactTypeName.DOCUMENT.rawValue -> {
+                    when (ArtifactTypeName.fromRaw(content.type?.name)) {
+                        ArtifactTypeName.DOCUMENT -> {
                             val md = runCatching {
                                 String(fetchArtifactFile(content.version, ArtifactTypeName.DOCUMENT.entry), Charsets.UTF_8)
                             }.getOrElse { content.html }
                             ViewerPayload.Document(content, md)
                         }
-                        ArtifactTypeName.SLIDES.rawValue -> {
+                        ArtifactTypeName.SLIDES -> {
                             val jsonStr = runCatching {
                                 String(fetchArtifactFile(content.version, ArtifactTypeName.SLIDES.entry), Charsets.UTF_8)
                             }.getOrNull()
@@ -458,7 +464,7 @@ fun ArtifactViewerScreen(
                                 ViewerPayload.Unreadable(KettuStrings.t("This slide deck could not be parsed."))
                             }
                         }
-                        ArtifactTypeName.SHEET.rawValue -> {
+                        ArtifactTypeName.SHEET -> {
                             val jsonStr = runCatching {
                                 String(fetchArtifactFile(content.version, ArtifactTypeName.SHEET.entry), Charsets.UTF_8)
                             }.getOrNull()
@@ -469,7 +475,7 @@ fun ArtifactViewerScreen(
                                 ViewerPayload.Unreadable(KettuStrings.t("This spreadsheet could not be parsed."))
                             }
                         }
-                        else -> ViewerPayload.Page(content, content.html)
+                        null -> ViewerPayload.UnknownType(content, content.unknownTypeName ?: summary?.unknownTypeName)
                     }
                 }
                 content.isCanvasDocument -> {
@@ -541,14 +547,17 @@ fun ArtifactViewerScreen(
         }
     }
 
+    val isUnknownType = payload is ViewerPayload.UnknownType ||
+        (payload == null && summary?.isUnknownType == true)
+
     // 打开时自动展开调用方指定的 initialSheet
-    LaunchedEffect(initialSheet, loading) {
+    LaunchedEffect(initialSheet, loading, isUnknownType, supportsSharing, publishedRecord, openCommentsCount) {
         if (!initialSheetApplied && !loading && initialSheet != null) {
             initialSheetApplied = true
             activeSheet = when (initialSheet.lowercase()) {
-                "comments" -> ViewerSheetKind.COMMENTS
+                "comments" -> if (!isUnknownType || openCommentsCount > 0) ViewerSheetKind.COMMENTS else null
                 "versions" -> ViewerSheetKind.VERSIONS
-                "share" -> ViewerSheetKind.SHARE
+                "share" -> if (supportsSharing && (!isUnknownType || publishedRecord != null)) ViewerSheetKind.SHARE else null
                 else -> null
             }
         }
@@ -686,6 +695,7 @@ fun ArtifactViewerScreen(
         is ViewerPayload.Sheet -> ArtifactKind.SHEET
         is ViewerPayload.Board -> ArtifactKind.CANVAS
         is ViewerPayload.Page -> if (summary?.kind == ArtifactKind.CANVAS) ArtifactKind.CANVAS else ArtifactKind.WEB
+        is ViewerPayload.UnknownType -> ArtifactKind.UNKNOWN
         is ViewerPayload.Unreadable, null -> summary?.kind
     }
 
@@ -1005,6 +1015,13 @@ fun ArtifactViewerScreen(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
+                        is ViewerPayload.UnknownType -> {
+                            UnknownArtifactTypeView(
+                                title = titleText,
+                                typeName = p.typeName,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                         is ViewerPayload.Unreadable -> {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(text = p.reason, style = KettuType.body, color = colors.ink3)
@@ -1114,6 +1131,75 @@ fun ArtifactViewerScreen(
     )
 }
 
+/**
+ * Notice shown when an artifact's type or format version is not supported by this Android build.
+ * Displays the artifact's name (and raw type identifier when reported) plus instructions to open
+ * it on the computer rather than rendering an empty WebView.
+ */
+@Composable
+private fun UnknownArtifactTypeView(
+    title: String,
+    typeName: String?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val safeType = typeName?.trim()?.takeIf { it.isNotEmpty() }?.take(32)
+    Box(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 28.dp, vertical = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 360.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.subtle)
+                    .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                KettuIconView(
+                    icon = KettuIcon.Artifacts,
+                    size = 26.dp,
+                    tint = colors.ink2,
+                )
+            }
+            Text(
+                text = title.ifBlank { KettuStrings.t("Artifact") },
+                style = KettuType.navTitle,
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (safeType != null) {
+                KettuTag(
+                    text = safeType,
+                    color = colors.ink2,
+                    background = colors.subtle,
+                )
+            }
+            Text(
+                text = KettuStrings.t("This Kettu can't show it yet"),
+                style = KettuType.rowTitle,
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = KettuStrings.t("It was made with a newer Kettu. Update this app to see it, or open it on your computer."),
+                style = KettuType.facts,
+                color = colors.ink3,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
 /** 顶部查看器工具栏与历史版本提示条。 */
 @Composable
 private fun ArtifactViewerTopBar(
@@ -1155,9 +1241,12 @@ private fun ArtifactViewerTopBar(
 ) {
     val colors = Palette.colors
     val isDeleted = summary?.deletedAt != null
+    val isUnknown = payload is ViewerPayload.UnknownType || (payload == null && summary?.isUnknownType == true)
     val isPublished = publishedRecord != null
     val publishedAccess = publishedRecord?.access
     val copyPathValue = summary?.copyablePath()
+    val showCommentsAction = !isDeleted && (!isUnknown || openCommentsCount > 0)
+    val showShareAction = !isDeleted && supportsSharing && (!isUnknown || isPublished)
 
     Column(
         modifier = Modifier
@@ -1232,7 +1321,7 @@ private fun ArtifactViewerTopBar(
                 )
             }
 
-            if (!isDeleted) {
+            if (showCommentsAction) {
                 Box {
                     ViewerBarButton(
                         icon = KettuIcon.Comment,
@@ -1259,15 +1348,15 @@ private fun ArtifactViewerTopBar(
                         }
                     }
                 }
+            }
 
-                if (supportsSharing) {
-                    ViewerBarButton(
-                        icon = if (publishedAccess == ShareAccess.PUBLIC) KettuIcon.Globe else KettuIcon.Share,
-                        active = isPublished,
-                        contentDescription = KettuStrings.t("Share"),
-                        onClick = onOpenShare,
-                    )
-                }
+            if (showShareAction) {
+                ViewerBarButton(
+                    icon = if (publishedAccess == ShareAccess.PUBLIC) KettuIcon.Globe else KettuIcon.Share,
+                    active = isPublished,
+                    contentDescription = KettuStrings.t("Share"),
+                    onClick = onOpenShare,
+                )
             }
 
             Box {
@@ -1354,7 +1443,7 @@ private fun ArtifactViewerTopBar(
                             },
                         )
                     }
-                    if (!isDeleted && supportsSharing) {
+                    if (showShareAction) {
                         DropdownMenuItem(
                             text = {
                                 Row(
@@ -1462,21 +1551,23 @@ private fun ArtifactViewerTopBar(
                             },
                         )
                     }
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                KettuIconView(icon = KettuIcon.Refresh, size = 16.dp, tint = colors.ink2)
-                                Text(KettuStrings.t("Reload"), color = colors.ink)
-                            }
-                        },
-                        onClick = {
-                            onMoreMenuExpandedChange(false)
-                            onReload()
-                        },
-                    )
+                    if (!isUnknown) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    KettuIconView(icon = KettuIcon.Refresh, size = 16.dp, tint = colors.ink2)
+                                    Text(KettuStrings.t("Reload"), color = colors.ink)
+                                }
+                            },
+                            onClick = {
+                                onMoreMenuExpandedChange(false)
+                                onReload()
+                            },
+                        )
+                    }
                     HorizontalDivider(color = colors.line, thickness = 0.5.dp)
                     if (isDeleted) {
                         DropdownMenuItem(

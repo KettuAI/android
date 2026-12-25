@@ -195,6 +195,14 @@ internal fun artifactKindPalette(kind: ArtifactKind): ArtifactKindPalette {
             tileIcon = KettuIcon.Table,
             symbolIcon = KettuIcon.Table,
         )
+        ArtifactKind.UNKNOWN -> ArtifactKindPalette(
+            color = Palette.colors.ink2,
+            tint = Palette.colors.subtle,
+            glowPrimary = Palette.colors.ink3,
+            glowSecondary = Palette.colors.line,
+            tileIcon = KettuIcon.Artifacts,
+            symbolIcon = KettuIcon.Artifacts,
+        )
     }
 }
 
@@ -204,6 +212,7 @@ internal fun artifactKindShortName(kind: ArtifactKind): String = when (kind) {
     ArtifactKind.DOCUMENT -> KettuStrings.t("Document")
     ArtifactKind.SLIDES -> KettuStrings.t("Slides")
     ArtifactKind.SHEET -> KettuStrings.t("Sheet")
+    ArtifactKind.UNKNOWN -> KettuStrings.t("Artifact")
 }
 
 internal fun artifactKindPluralName(kind: ArtifactKind): String = when (kind) {
@@ -212,6 +221,7 @@ internal fun artifactKindPluralName(kind: ArtifactKind): String = when (kind) {
     ArtifactKind.DOCUMENT -> KettuStrings.t("Documents")
     ArtifactKind.SLIDES -> KettuStrings.t("Slides")
     ArtifactKind.SHEET -> KettuStrings.t("Sheets")
+    ArtifactKind.UNKNOWN -> KettuStrings.t("Artifacts")
 }
 
 internal fun artifactHostProjectName(host: HostModel, projectPath: String, scratch: Boolean): String {
@@ -1509,14 +1519,18 @@ fun ArtifactsTabScreen(
                             },
                         )
                     }
-                    SheetActionRow(
-                        icon = KettuIcon.Share,
-                        title = KettuStrings.t("Share…"),
-                        onClick = {
-                            actionTarget = null
-                            openArtifactItem(item, initialSheet = "share")
-                        },
-                    )
+                    val hostSupportsSharing = buckets[item.host.id]?.sharing != null
+                    val canShareItem = hostSupportsSharing && (!item.artifact.isUnknownType || item.published != null)
+                    if (canShareItem) {
+                        SheetActionRow(
+                            icon = KettuIcon.Share,
+                            title = KettuStrings.t("Share…"),
+                            onClick = {
+                                actionTarget = null
+                                openArtifactItem(item, initialSheet = "share")
+                            },
+                        )
+                    }
                     SheetActionRow(
                         icon = KettuIcon.History,
                         title = KettuStrings.t("Version history"),
@@ -1525,14 +1539,16 @@ fun ArtifactsTabScreen(
                             openArtifactItem(item, initialSheet = "versions")
                         },
                     )
-                    SheetActionRow(
-                        icon = KettuIcon.Comment,
-                        title = KettuStrings.t("Comments"),
-                        onClick = {
-                            actionTarget = null
-                            openArtifactItem(item, initialSheet = "comments")
-                        },
-                    )
+                    if (!item.artifact.isUnknownType || item.openComments > 0) {
+                        SheetActionRow(
+                            icon = KettuIcon.Comment,
+                            title = KettuStrings.t("Comments"),
+                            onClick = {
+                                actionTarget = null
+                                openArtifactItem(item, initialSheet = "comments")
+                            },
+                        )
+                    }
                     exportFormatsForKind(item.artifact.kind).forEach { format ->
                         SheetActionRow(
                             icon = if (format == ArtifactExportFormat.PDF) KettuIcon.Pdf else KettuIcon.Download,
@@ -2473,6 +2489,18 @@ internal fun ArtifactCardPreviewPanel(
                             )
                         }
                     }
+                }
+            }
+            ArtifactKind.UNKNOWN -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(
+                        icon = KettuIcon.Artifacts,
+                        size = 24.dp,
+                        tint = colors.ink3,
+                    )
                 }
             }
         }
