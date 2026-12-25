@@ -1094,9 +1094,7 @@ fun YouScreen(
             app.refreshAccountAvatar(force = false, resetRetry = true)
         }
         launch {
-            totalStorageBytes = withContext(Dispatchers.IO) {
-                app.cacheSizeBytes("sessions") + app.cacheSizeBytes("artifacts") + app.cacheSizeBytes("favicons")
-            }
+            totalStorageBytes = app.totalStorageBytes()
         }
     }
 
@@ -5143,6 +5141,7 @@ private data class StorageBucket(
     val title: String,
     val subtitle: String,
     val color: Color,
+    val clearable: Boolean = true,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -5181,6 +5180,25 @@ private fun StorageSettingsSubScreen(
                 subtitle = if (KettuStrings.isChinese()) "会话中的图片缩略图与网站图标" else "Inline images and link favicons",
                 color = colors.series[3],
             ),
+            StorageBucket(
+                kind = "downloads",
+                title = KettuStrings.t("Downloaded files & previews"),
+                subtitle = KettuStrings.t("Remote files, media previews, and Bot space"),
+                color = colors.series[4],
+            ),
+            StorageBucket(
+                kind = "temp",
+                title = KettuStrings.t("Other temporary files"),
+                subtitle = KettuStrings.t("Exports, shares, reports, and archives"),
+                color = colors.series[5],
+            ),
+            StorageBucket(
+                kind = "updates",
+                title = KettuStrings.t("App updates"),
+                subtitle = KettuStrings.t("Downloaded installers kept until installed"),
+                color = colors.success,
+                clearable = false,
+            ),
         )
     }
 
@@ -5190,14 +5208,8 @@ private fun StorageSettingsSubScreen(
     var clearingKind by remember { mutableStateOf<String?>(null) }
 
     suspend fun refreshSizes() {
-        val (result, draftBytes) = withContext(Dispatchers.IO) {
-            mapOf(
-                "sessions" to app.cacheSizeBytes("sessions"),
-                "media" to app.cacheSizeBytes("media"),
-                "artifacts" to app.cacheSizeBytes("artifacts"),
-                "favicons" to app.cacheSizeBytes("favicons"),
-            ) to app.fileEditorDrafts.totalBytes()
-        }
+        val result = app.measureStorageBuckets()
+        val draftBytes = withContext(Dispatchers.IO) { app.fileEditorDrafts.totalBytes() }
         sizes.putAll(result)
         hasFileEditorDrafts = draftBytes > 0L
         measured = true
@@ -5206,6 +5218,7 @@ private fun StorageSettingsSubScreen(
     LaunchedEffect(Unit) { refreshSizes() }
 
     val totalBytes = buckets.sumOf { sizes[it.kind] ?: 0L }
+    val clearableBytes = buckets.filter { it.clearable }.sumOf { sizes[it.kind] ?: 0L }
 
     SettingsLazyPage(
         title = KettuStrings.t("Storage"),
@@ -5340,29 +5353,35 @@ private fun StorageSettingsSubScreen(
                                 style = KettuType.mono.copy(fontSize = 13.5.sp),
                                 color = colors.ink2,
                             )
-                            KettuButton(
-                                text = if (isClearing) "…" else KettuStrings.t("Clear"),
-                                style = KettuButtonStyle.Subtle,
-                                compact = true,
-                                enabled = measured && clearingKind == null && bytes > 0L,
-                                onClick = {
-                                    clearingKind = bucket.kind
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
+                            if (bucket.clearable) {
+                                KettuButton(
+                                    text = if (isClearing) "…" else KettuStrings.t("Clear"),
+                                    style = KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    enabled = measured && clearingKind == null && bytes > 0L,
+                                    onClick = {
+                                        clearingKind = bucket.kind
+                                        scope.launch {
                                             app.clearCache(bucket.kind)
+                                            refreshSizes()
+                                            clearingKind = null
                                         }
-                                        refreshSizes()
-                                        clearingKind = null
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            } else {
+                                KettuTag(
+                                    text = KettuStrings.t("Kept (storage)"),
+                                    color = colors.ink3,
+                                    background = colors.subtle,
+                                )
+                            }
                         }
                     }
                 }
             }
 
             // 3. 全部清理快捷按钮
-            if (measured && (totalBytes > 0L || hasFileEditorDrafts)) {
+            if (measured && (clearableBytes > 0L || hasFileEditorDrafts)) {
                 item(key = "storage_clear_all") {
                     KettuButton(
                         text = if (KettuStrings.isChinese()) "清理全部本机缓存" else "Clear all cached data",
@@ -5372,9 +5391,7 @@ private fun StorageSettingsSubScreen(
                         onClick = {
                             clearingKind = "all"
                             scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    app.clearCache("all")
-                                }
+                                app.clearCache("all")
                                 refreshSizes()
                                 clearingKind = null
                             }

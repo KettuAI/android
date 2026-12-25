@@ -137,6 +137,7 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuToastBar
+import sh.kettu.android.ui.common.resolveToastTimeoutMillis
 import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
@@ -358,10 +359,10 @@ fun KettuAppRoot(
         app.consumePendingRoute()
     }
 
-    // 顶部悬浮 Toast 自动消失（带操作按钮停留 4.5 秒，普通提示停留 2.6 秒）
+    // Auto-dismiss top toast using AccessibilityManager recommended timeout and screen-reader floor.
     LaunchedEffect(ui.toast?.id) {
         val t = ui.toast ?: return@LaunchedEffect
-        val durationMs = if (t.actionLabel != null && t.onAction != null) 4500L else 2600L
+        val durationMs = resolveToastTimeoutMillis(activity, t)
         delay(durationMs)
         if (app.state.value.toast?.id == t.id) {
             app.dismissToast()
@@ -511,11 +512,13 @@ fun KettuAppRoot(
                 exit = slideOutVertically { -it } + fadeOut(),
             ) {
                 ui.toast?.let { toast ->
-                    KettuToastBar(
-                        toast = toast,
-                        onDismiss = { app.dismissToast() },
-                        modifier = Modifier.widthIn(max = 520.dp),
-                    )
+                    key(toast.id) {
+                        KettuToastBar(
+                            toast = toast,
+                            onDismiss = { app.dismissToast() },
+                            modifier = Modifier.widthIn(max = 520.dp),
+                        )
+                    }
                 }
             }
         }

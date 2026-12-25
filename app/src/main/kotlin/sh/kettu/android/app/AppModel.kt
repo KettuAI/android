@@ -1230,6 +1230,15 @@ class AppModel(val context: Context) {
             initialNetworkHandle = initialNetwork?.networkHandle,
             initialCellularOnly = initialCellular,
         )
+        val coordinator = NetworkTransitionCoordinator(
+            filter = filter,
+            scope = scope,
+            clockMs = { SystemClock.elapsedRealtime() },
+            onDecision = { decision ->
+                lastCellularOnly = decision.cellularOnly
+                handleNetworkTransition(decision)
+            },
+        )
         runCatching {
             cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
@@ -1237,36 +1246,27 @@ class AppModel(val context: Context) {
                         val cellular = runCatching {
                             isCellularOnlyCapabilities(cm.getNetworkCapabilities(network))
                         }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
-                        val decision = filter.onAvailable(
+                        coordinator.onAvailable(
                             networkHandle = network.networkHandle,
                             cellularOnly = cellular,
-                            nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
                     }
 
                     override fun onLost(network: Network) {
                         val cellular = runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false)
-                        val decision = filter.onLost(
+                        coordinator.onLost(
                             networkHandle = network.networkHandle,
                             cellularOnly = cellular,
-                            nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                         // 仅当「是否仅蜂窝」状态发生翻转时触发切网通知，避免信号强弱波动引起无意义重探
                         val cellular = isCellularOnlyCapabilities(networkCapabilities)
-                        val decision = filter.onCapabilitiesChanged(
+                        coordinator.onCapabilitiesChanged(
                             networkHandle = network.networkHandle,
                             cellularOnly = cellular,
-                            nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -1274,14 +1274,11 @@ class AppModel(val context: Context) {
                             isCellularOnlyCapabilities(cm.getNetworkCapabilities(network))
                         }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
                         val fingerprint = runCatching { linkPropertiesFingerprint(linkProperties) }.getOrNull()
-                        val decision = filter.onLinkPropertiesChanged(
+                        coordinator.onLinkPropertiesChanged(
                             networkHandle = network.networkHandle,
                             linkFingerprint = fingerprint,
                             cellularOnly = cellular,
-                            nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
                     }
                 },
             )
@@ -3598,37 +3595,45 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Clears a local cache bucket (only local copies; never affects remote sessions or settings). */
-    fun clearCache(kind: String) {
-        clearLocalCaches(
-            kind = kind,
-            cacheDir = context.cacheDir,
-            deviceCache = deviceCache,
-            fileEditorDrafts = fileEditorDrafts,
-            onClearSiteIcons = { scope.launch { SiteIconRegistry.clear() } },
-        )
+    /** Clears a local cache bucket on Dispatchers.IO without touching remote sessions or active files. */
+    suspend fun clearCache(kind: String) {
+        withContext(Dispatchers.IO) {
+            clearLocalCaches(
+                kind = kind,
+                cacheDir = context.cacheDir,
+                deviceCache = deviceCache,
+                fileEditorDrafts = fileEditorDrafts,
+                onClearSiteIcons = { scope.launch { SiteIconRegistry.clear() } },
+                protectedPaths = collectDraftProtectedCachePaths(),
+            )
+        }
         showToast(KettuStrings.t("Cleared"))
     }
 
-    fun cacheSizeBytes(kind: String): Long {
-        if (kind == "media") {
-            return ThreadMediaCache.forCacheDir(context.cacheDir).totalBytes()
-        }
-        if (kind == "favicons") {
-            return directoryBytes(File(context.cacheDir, "image_cache")) +
-                directoryBytes(File(context.cacheDir, "favicons"))
-        }
-        val target = when (kind) {
-            "sessions" -> File(context.cacheDir, "kettu_device_cache")
-            "artifacts" -> File(context.cacheDir, "artifacts")
-            else -> File(context.cacheDir, "image_cache")
-        }
-        return directoryBytes(target)
+    /** Measures one cache bucket under `cacheDir` (call off the main thread). */
+    fun cacheSizeBytes(kind: String): Long = measureLocalCacheBucketBytes(kind, context.cacheDir)
+
+    /** Measures all Storage screen buckets on Dispatchers.IO so totals match the sum of rows. */
+    suspend fun measureStorageBuckets(): Map<String, Long> = withContext(Dispatchers.IO) {
+        measureAllLocalStorageBytes(context.cacheDir)
     }
 
-    private fun directoryBytes(dir: File): Long {
-        if (!dir.exists()) return 0L
-        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    /** Returns the sum of every Storage screen bucket on Dispatchers.IO. */
+    suspend fun totalStorageBytes(): Long = withContext(Dispatchers.IO) {
+        measureAllLocalStorageBytes(context.cacheDir).values.sum()
+    }
+
+    private fun collectDraftProtectedCachePaths(): Set<String> {
+        val paths = LinkedHashSet<String>()
+        paths.addAll(newSessionDrafts.store.referencedFilePaths())
+        paths.addAll(drafts.referencedFilePaths())
+        val pending = pendingRoute.value
+        if (pending is AppRoute.NewSession) {
+            pending.target.sharedFiles.forEach { sf ->
+                if (sf.path.isNotBlank()) paths.add(sf.path)
+            }
+        }
+        return paths
     }
 
     companion object {
@@ -3665,35 +3670,6 @@ internal fun purgeHostLocalDraftsAndCache(
     drafts.remove(hostId)
     newSessionDraftStore.removeHost(hostId)
     fileEditorDrafts.removeHost(hostId)
-}
-
-/** Clears one local cache bucket or all local caches (including thread media and unsaved file-editor drafts). */
-internal fun clearLocalCaches(
-    kind: String,
-    cacheDir: File,
-    deviceCache: DeviceCache,
-    fileEditorDrafts: FileEditorDraftStore,
-    onClearSiteIcons: () -> Unit = {},
-) {
-    when (kind) {
-        "sessions" -> deviceCache.removeAll()
-        "artifacts" -> File(cacheDir, "artifacts").deleteRecursively()
-        "media" -> ThreadMediaCache.forCacheDir(cacheDir).clear()
-        "favicons" -> {
-            File(cacheDir, "image_cache").deleteRecursively()
-            File(cacheDir, "favicons").deleteRecursively()
-            onClearSiteIcons()
-        }
-        "all" -> {
-            deviceCache.removeAll()
-            File(cacheDir, "artifacts").deleteRecursively()
-            ThreadMediaCache.forCacheDir(cacheDir).clear()
-            File(cacheDir, "image_cache").deleteRecursively()
-            File(cacheDir, "favicons").deleteRecursively()
-            fileEditorDrafts.clearAll()
-            onClearSiteIcons()
-        }
-    }
 }
 
 private fun AppSection.toExternalTab(): ExternalNavTab = when (this) {

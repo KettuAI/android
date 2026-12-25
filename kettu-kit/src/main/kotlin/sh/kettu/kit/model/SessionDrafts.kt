@@ -228,6 +228,39 @@ class DraftStore(
         }
     }
 
+    /** Returns all file paths currently referenced by non-empty pending or persisted session drafts. */
+    fun referencedFilePaths(): Set<String> {
+        val result = LinkedHashSet<String>()
+        val seenFiles = HashSet<File>()
+        val needDiskScan = synchronized(lock) {
+            for ((file, draft) in pending) {
+                seenFiles.add(file)
+                if (!draft.isEmpty) {
+                    draft.files.forEach { if (it.isNotBlank()) result.add(it) }
+                }
+            }
+            for ((file, draft) in cache) {
+                if (seenFiles.add(file) && draft != null && !draft.isEmpty) {
+                    draft.files.forEach { if (it.isNotBlank()) result.add(it) }
+                }
+            }
+            !warmedUp
+        }
+        if (needDiskScan && folder.isDirectory) {
+            for (hostDir in folder.listFiles().orEmpty()) {
+                if (!hostDir.isDirectory) continue
+                for (file in hostDir.listFiles().orEmpty()) {
+                    if (!file.isFile || file.extension != "json" || file in seenFiles) continue
+                    val draft = readFromDisk(file) ?: continue
+                    if (!draft.isEmpty) {
+                        draft.files.forEach { if (it.isNotBlank()) result.add(it) }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     fun save(hostId: String, sessionId: String, draft: SessionDraft) {
         val file = draftFile(hostId, sessionId)
         val normalized = draft.takeUnless { it.isEmpty }

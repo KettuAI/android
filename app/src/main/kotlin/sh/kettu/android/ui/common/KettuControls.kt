@@ -1,8 +1,11 @@
 package sh.kettu.android.ui.common
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -13,9 +16,11 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -43,6 +48,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,11 +88,13 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
@@ -1478,6 +1486,68 @@ fun KettuTag(
     }
 }
 
+internal const val TOAST_DEFAULT_DURATION_MS: Long = 2_600L
+internal const val TOAST_ACTION_DURATION_MS: Long = 4_500L
+internal const val TOAST_SCREEN_READER_ACTION_MIN_DURATION_MS: Long = 30_000L
+internal const val TOAST_SCREEN_READER_TEXT_MIN_DURATION_MS: Long = 6_000L
+
+/**
+ * Computes how long a toast stays on screen before auto-dismissing.
+ *
+ * - Honors `AccessibilityManager.getRecommendedTimeoutMillis` on Android 10+ when longer than the
+ *   default duration.
+ * - Guarantees at least 30 seconds for actionable toasts (and 6 seconds for plain messages) while
+ *   a screen reader is active, including on Android 8–9 where `getRecommendedTimeoutMillis` is
+ *   unavailable.
+ * - Preserves the 4.5s / 2.6s durations when no screen reader or extended system timeout is set.
+ */
+internal fun resolveToastDurationMs(
+    hasAction: Boolean,
+    screenReaderEnabled: Boolean,
+    recommendedTimeoutMs: Int? = null,
+): Long {
+    val baseMs = if (hasAction) TOAST_ACTION_DURATION_MS else TOAST_DEFAULT_DURATION_MS
+    val systemMs = recommendedTimeoutMs?.toLong()?.takeIf { it > 0L } ?: baseMs
+    val floorMs = when {
+        hasAction && screenReaderEnabled -> TOAST_SCREEN_READER_ACTION_MIN_DURATION_MS
+        screenReaderEnabled -> TOAST_SCREEN_READER_TEXT_MIN_DURATION_MS
+        else -> baseMs
+    }
+    return maxOf(baseMs, systemMs, floorMs)
+}
+
+/** Resolves the auto-dismiss timeout for [toast] using the system [AccessibilityManager]. */
+internal fun resolveToastTimeoutMillis(
+    context: Context,
+    toast: KettuToast,
+): Long {
+    val hasAction = toast.onAction != null && (toast.actionLabel != null || toast.actsOnTap)
+    val baseMs = if (hasAction) TOAST_ACTION_DURATION_MS else TOAST_DEFAULT_DURATION_MS
+    val am = runCatching { context.getSystemService(AccessibilityManager::class.java) }.getOrNull()
+    val screenReaderEnabled = if (am != null && am.isEnabled) {
+        am.isTouchExplorationEnabled || runCatching {
+            am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_SPOKEN).isNotEmpty()
+        }.getOrDefault(false)
+    } else {
+        false
+    }
+    val recommendedMs = if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val flags = if (hasAction) {
+            AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS
+        } else {
+            AccessibilityManager.FLAG_CONTENT_TEXT
+        }
+        runCatching { am.getRecommendedTimeoutMillis(baseMs.toInt(), flags) }.getOrNull()
+    } else {
+        null
+    }
+    return resolveToastDurationMs(
+        hasAction = hasAction,
+        screenReaderEnabled = screenReaderEnabled,
+        recommendedTimeoutMs = recommendedMs,
+    )
+}
+
 /** 顶部悬浮提示 Toast（支持上滑或轻点快速收起，以及撤销等快捷操作）。 */
 data class KettuToast(
     val id: Long = System.nanoTime(),
@@ -1497,6 +1567,7 @@ fun KettuToastBar(
     val colors = Palette.colors
     var upwardDrag by remember(toast.id) { mutableFloatStateOf(0f) }
     var actionTriggered by remember(toast.id) { mutableStateOf(false) }
+    val hasAction = toast.actionLabel != null && toast.onAction != null
     val act: () -> Unit = {
         if (!actionTriggered) {
             actionTriggered = true
@@ -1504,6 +1575,8 @@ fun KettuToastBar(
             toast.onAction?.invoke()
         }
     }
+    val messageInteractionSource = remember(toast.id) { MutableInteractionSource() }
+    val actionInteractionSource = remember(toast.id) { MutableInteractionSource() }
     val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = modifier
@@ -1527,38 +1600,79 @@ fun KettuToastBar(
                     }
                     upwardDrag = 0f
                 },
-            )
-            .clickable(onClick = if (toast.actsOnTap) act else onDismiss),
+            ),
         shape = shape,
         color = colors.toast,
         shadowElevation = 0.dp,
         border = BorderStroke(0.5.dp, colors.toastInk.copy(alpha = 0.14f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SelectionContainer(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = toast.message,
-                    style = KettuType.buttonSmall,
-                    color = colors.toastInk,
-                    // Two at the usual text size; the largest needs the others.
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) {
+                        liveRegion = LiveRegionMode.Polite
+                    }
+                    .clickable(
+                        interactionSource = messageInteractionSource,
+                        indication = null,
+                        onClickLabel = if (toast.actsOnTap && toast.actionLabel != null) {
+                            toast.actionLabel
+                        } else {
+                            KettuStrings.t("Dismiss")
+                        },
+                        onClick = if (toast.actsOnTap) act else onDismiss,
+                    )
+                    .padding(
+                        start = 14.dp,
+                        top = 11.dp,
+                        bottom = 11.dp,
+                        end = if (hasAction) 6.dp else 14.dp,
+                    ),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = toast.message,
+                        style = KettuType.buttonSmall,
+                        color = colors.toastInk,
+                        // Two at the usual text size; the largest needs the others.
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            if (toast.actionLabel != null && toast.onAction != null) {
-                Text(
-                    text = toast.actionLabel,
-                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.control,
+            if (hasAction) {
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = act)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                        .padding(end = 6.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                        }
+                        .clickable(
+                            interactionSource = actionInteractionSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = act,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .indication(actionInteractionSource, LocalIndication.current)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = toast.actionLabel!!,
+                            style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.control,
+                        )
+                    }
+                }
             }
         }
     }

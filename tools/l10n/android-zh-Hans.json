@@ -3146,5 +3146,12 @@
   "In %@ time zone.": "按 %@ 时区。",
   "In %@’s time zone (%@).": "按 %1$@ 的时区（%2$@）。",
   "Preview uses this phone's time zone (%@); %@ didn't report its time zone.": "预览与校验按此手机时区（%1$@）计算；%2$@ 未上报时区。",
-  "Preview uses this phone's time zone (%@).": "预览与校验按此手机时区（%@）计算。"
+  "Preview uses this phone's time zone (%@).": "预览与校验按此手机时区（%@）计算。",
+  "Downloaded files & previews": "下载的文件和预览",
+  "Remote files, media previews, and Bot space": "远程文件、媒体预览与 Bot 空间",
+  "Other temporary files": "其他临时文件",
+  "Exports, shares, reports, and archives": "导出、分享、报告与压缩包",
+  "App updates": "应用更新包",
+  "Downloaded installers kept until installed": "正在下载或待安装的更新包，安装前保留",
+  "Kept (storage)": "保留"
 }
