@@ -105,6 +105,12 @@ import sh.kettu.kit.model.served
 import sh.kettu.kit.model.showing
 import sh.kettu.kit.terminal.TerminalEmulator
 
+/** One shared file upload with a cleanup hook invoked if the batch drops or cancels it. */
+data class SharedAttachmentUpload(
+    val load: suspend () -> Triple<ByteArray, String, String>,
+    val discard: () -> Unit = {},
+)
+
 /** Selection emitted when the user picks a custom provider model or official model in the picker. */
 data class ModelPickerProviderSelection(
     val provider: HostModelProvider?,
@@ -1604,14 +1610,22 @@ class SessionModel(
     }
 
     /** Adds what another app shared, one file at a time so only one is held in memory. */
-    fun attachShared(loads: List<suspend () -> Triple<ByteArray, String, String>>) {
-        if (loads.isEmpty()) return
+    fun attachShared(uploads: List<SharedAttachmentUpload>) {
+        if (uploads.isEmpty()) return
         val cur = _state.value
         val plan = planAttachmentBatch(
-            picked = loads,
+            picked = uploads,
             existingCount = cur.attachments.size,
             uploadingCount = cur.uploading,
         )
+        val dropped = uploads.drop(plan.accepted.size)
+        if (dropped.isNotEmpty()) {
+            scope.launch {
+                runOffMain(Dispatchers.IO) {
+                    dropped.forEach { runCatching { it.discard() } }
+                }
+            }
+        }
         val initialErrors = listOfNotNull(plan.limitMessage)
         if (plan.accepted.isEmpty()) {
             if (initialErrors.isNotEmpty()) {
@@ -1628,15 +1642,21 @@ class SessionModel(
         }
         scope.launch {
             var left = plan.accepted.size
+            var started = 0
             val errors = initialErrors.toMutableList()
             try {
-                for (load in plan.accepted) {
-                    val failure = uploadReturningError(load)
+                for (upload in plan.accepted) {
+                    started += 1
+                    val failure = uploadReturningError(upload.load)
                     if (failure != null) errors += failure
                     left -= 1
                     _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
                 }
             } finally {
+                val unstarted = plan.accepted.drop(started)
+                if (unstarted.isNotEmpty()) {
+                    unstarted.forEach { runCatching { it.discard() } }
+                }
                 if (left > 0) _state.update { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
             }
             if (errors.isNotEmpty()) {

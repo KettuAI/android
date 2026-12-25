@@ -34,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -199,8 +198,7 @@ fun FileEditorScreen(
         mutableStateOf(TextFieldValue(text = initialText, selection = TextRange(0)))
     }
 
-    val undoStack = remember(filePath) { mutableStateListOf<TextFieldValue>() }
-    val redoStack = remember(filePath) { mutableStateListOf<TextFieldValue>() }
+    val history = remember(filePath) { FileEditorHistory() }
 
     var saving by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
@@ -216,7 +214,7 @@ fun FileEditorScreen(
 
     val dirty = editorValue.text != baseText
     val byteLimit = remember(filePath) { FileWriteLimits.limitForPath(filePath) }
-    val currentBytes = remember(editorValue.text) { editorValue.text.toByteArray(Charsets.UTF_8).size }
+    val currentBytes = remember(editorValue.text) { utf8ByteLength(editorValue.text) }
     val overLimit = currentBytes > byteLimit
 
     val findResult = remember(editorValue.text, findQuery, findOptions, showFindBar) {
@@ -238,11 +236,7 @@ fun FileEditorScreen(
     }
 
     fun pushUndoSnapshot(prev: TextFieldValue) {
-        if (undoStack.lastOrNull()?.text != prev.text) {
-            undoStack.add(prev)
-            if (undoStack.size > 100) undoStack.removeAt(0)
-        }
-        redoStack.clear()
+        history.push(prev)
     }
 
     fun updateText(next: TextFieldValue, recordUndo: Boolean = true) {
@@ -253,14 +247,12 @@ fun FileEditorScreen(
     }
 
     fun performUndo() {
-        val prev = undoStack.removeLastOrNull() ?: return
-        redoStack.add(editorValue)
+        val prev = history.undo(editorValue) ?: return
         editorValue = prev
     }
 
     fun performRedo() {
-        val next = redoStack.removeLastOrNull() ?: return
-        undoStack.add(editorValue)
+        val next = history.redo(editorValue) ?: return
         editorValue = next
     }
 
@@ -325,8 +317,7 @@ fun FileEditorScreen(
                     is FileContent.Text -> {
                         baseText = content.text
                         fileVersion = content.version
-                        undoStack.clear()
-                        redoStack.clear()
+                        history.clear()
                         editorValue = TextFieldValue(content.text, TextRange(0))
                         app.showToast(KettuStrings.t("Reloaded from computer"))
                     }
@@ -731,13 +722,13 @@ fun FileEditorScreen(
         ) {
             EditorAccessoryButton(
                 icon = KettuIcon.Undo,
-                enabled = undoStack.isNotEmpty(),
+                enabled = history.canUndo,
                 contentDescription = KettuStrings.t("Undo"),
                 onClick = { performUndo() },
             )
             EditorAccessoryButton(
                 icon = KettuIcon.Redo,
-                enabled = redoStack.isNotEmpty(),
+                enabled = history.canRedo,
                 contentDescription = KettuStrings.t("Redo"),
                 onClick = { performRedo() },
             )

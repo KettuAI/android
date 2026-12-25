@@ -37,6 +37,7 @@ import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppShortcutsController
 import sh.kettu.android.system.AppUpdateDownloadService
 import sh.kettu.android.system.BiometricHelper
+import sh.kettu.android.system.InternalIntentAuth
 import sh.kettu.android.system.KettuLockCoverScreen
 import sh.kettu.android.system.KettuNotificationManager
 import sh.kettu.android.system.LiveUpdatesController
@@ -175,6 +176,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_bench_stream", false)) {
             appModel.playBenchTurn()
         }
@@ -183,6 +185,8 @@ class MainActivity : AppCompatActivity() {
             appModel.handleIncomingUri(uri)
             return
         }
+        // Only honor extra-driven actions when signed by Kettu's own notifications or widgets.
+        if (!InternalIntentAuth.verify(this, intent)) return
         val shortcutId = intent.getStringExtra(AppShortcutsController.EXTRA_SHORTCUT_ID)
         if (!shortcutId.isNullOrBlank() && appModel.handleShortcutUri(shortcutId)) {
             return

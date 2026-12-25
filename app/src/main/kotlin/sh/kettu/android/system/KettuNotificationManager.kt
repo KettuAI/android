@@ -1231,7 +1231,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
             context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
         ) {
             context.startActivity(
-                KettuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                InternalIntentAuth.sign(
+                    context,
+                    KettuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                ),
             )
             return
         }
