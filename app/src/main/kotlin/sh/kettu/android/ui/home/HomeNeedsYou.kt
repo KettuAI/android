@@ -31,7 +31,8 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
-import sh.kettu.android.app.answerKey
+import sh.kettu.android.app.collectPassedOnBotWorkTokens
+import sh.kettu.android.app.unpassedBotWorkRequests
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
@@ -116,10 +117,6 @@ internal data class HomeNeedsYouItem(
  */
 internal object HomeNeedsYouAggregator {
 
-    /** Request ids are told apart within a session only. */
-    private fun requestToken(hostId: String, sessionId: String, request: ThreadRequest): String =
-        "$hostId/$sessionId/${request.answerKey}"
-
     fun aggregate(
         hosts: List<HomeNeedsYouHostData>,
         summaryResolver: ((hostId: String, sessionId: String) -> String?)? = null,
@@ -156,18 +153,27 @@ internal object HomeNeedsYouAggregator {
         }
 
         // Requests of a Bot's work that its chat shows as well, where they are answered.
-        val passedOn = HashSet<String>()
-        for (host in hosts) {
-            for (session in host.sessions) {
-                if (!session.isBotMain || session.prepared != null || !session.isWaitingUser) continue
-                if (session.archivedAt != null || session.id in host.archivedSessionIds) continue
-                if (resolveBot(host.hostId, session)?.second?.chatForSessionId(session.id)?.archived == true) continue
-                for (request in waitingResolver?.invoke(host.hostId, session.id).orEmpty()) {
-                    if (request !is ThreadRequest.BotWorkRequest) continue
-                    val work = request.entry
-                    passedOn.add(requestToken(work.workHostId ?: host.hostId, work.workSessionId, request))
+        val activeBotChats = buildList {
+            for (host in hosts) {
+                for (session in host.sessions) {
+                    if (!session.isBotMain || session.prepared != null || !session.isWaitingUser) continue
+                    if (session.archivedAt != null || session.id in host.archivedSessionIds) continue
+                    if (resolveBot(host.hostId, session)?.second?.chatForSessionId(session.id)?.archived == true) continue
+                    add(host.hostId to session.id)
+                }
+                for (bot in host.bots) {
+                    val isWaitingBot = bot.needsYouCount > 0 || bot.effectiveStatus == BotStatus.NEEDS_YOU
+                    if (!isWaitingBot) continue
+                    val mainChat = bot.defaultChat
+                    if (mainChat?.archived == true) continue
+                    val mainSid = mainChat?.sessionId ?: bot.mainSessionId ?: continue
+                    if (mainSid in host.archivedSessionIds) continue
+                    add(host.hostId to mainSid)
                 }
             }
+        }
+        val passedOn = collectPassedOnBotWorkTokens(activeBotChats) { hostId, sessionId ->
+            waitingResolver?.invoke(hostId, sessionId).orEmpty()
         }
 
         for (host in hosts) {
@@ -240,7 +246,7 @@ internal object HomeNeedsYouAggregator {
                 if (!session.isWaitingUser) continue
                 if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
                 val asks = waitingResolver?.invoke(hostId, session.id).orEmpty()
-                val own = asks.filterNot { requestToken(hostId, session.id, it) in passedOn }
+                val own = unpassedBotWorkRequests(hostId, session.id, asks, passedOn)
                 if (asks.isNotEmpty() && own.isEmpty()) continue
                 val sessionToken = "$hostId/${session.id}"
                 if (!seenSessions.add(sessionToken)) continue

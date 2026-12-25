@@ -219,6 +219,36 @@ internal data class WaitingRequestEntry(
     }
 }
 
+/** Identifies a request within its session so a Bot's work and its chat can be matched. */
+internal fun passedOnBotWorkToken(hostId: String, sessionId: String, request: ThreadRequest): String =
+    "$hostId/$sessionId/${request.answerKey}"
+
+/**
+ * Tokens of requests that a Bot's work asked for and that the Bot passed on to one of its active
+ * waiting chats, where they are answered. [waitingRequests] must include requests answered on this
+ * device a moment ago so answering in the chat does not bring the work row back before refresh.
+ */
+internal fun collectPassedOnBotWorkTokens(
+    activeBotChats: Iterable<Pair<String, String>>,
+    waitingRequests: (hostId: String, sessionId: String) -> List<ThreadRequest>,
+): Set<String> = buildSet {
+    for ((hostId, sessionId) in activeBotChats) {
+        for (request in waitingRequests(hostId, sessionId)) {
+            if (request !is ThreadRequest.BotWorkRequest) continue
+            val work = request.entry
+            add(passedOnBotWorkToken(work.workHostId ?: hostId, work.workSessionId, request))
+        }
+    }
+}
+
+/** Returns requests of a Bot's work session not already passed on to one of its active chats. */
+internal fun unpassedBotWorkRequests(
+    hostId: String,
+    sessionId: String,
+    requests: List<ThreadRequest>,
+    passedOn: Set<String>,
+): List<ThreadRequest> = requests.filterNot { passedOnBotWorkToken(hostId, sessionId, it) in passedOn }
+
 /**
  * Expands session/task/run [NeedItem]s into one [WaitingRequestEntry] per individual waiting
  * request using the `sessions.requests` snapshot and local optimistic answers.
@@ -227,6 +257,7 @@ internal fun expandWaitingRequestEntries(
     needItems: List<NeedItem>,
     answersByHost: Map<String, Map<String, SessionAnswers>>,
     snapshot: RequestStore.Snapshot,
+    passedOn: Set<String> = emptySet(),
 ): List<WaitingRequestEntry> {
     val out = mutableListOf<WaitingRequestEntry>()
     val seenIds = HashSet<String>()
@@ -273,7 +304,13 @@ internal fun expandWaitingRequestEntries(
         }
 
         val liveBotRequests = item.host.state.value.botRequests
-        val waiting = snapshot.waitingRequestsFor(item.host.id, sid, sessionAnswers, liveBotRequests)
+        val visibleWaiting = snapshot.waitingRequestsFor(item.host.id, sid, sessionAnswers, liveBotRequests)
+        val isBotWork = (item.kind as? NeedItem.Kind.Session)?.summary?.isBotWork == true
+        val waiting = if (isBotWork && passedOn.isNotEmpty()) {
+            unpassedBotWorkRequests(item.host.id, sid, visibleWaiting, passedOn)
+        } else {
+            visibleWaiting
+        }
         val waitingSuggestions = open.suggestions
             ?.filter {
                 it.purpose != WorkflowSuggestion.Purpose.UNKNOWN &&
@@ -758,11 +795,20 @@ class RequestStore(
         answersByHost: Map<String, Map<String, SessionAnswers>>,
         snapshot: Snapshot = _state.value,
     ): List<NeedItem> {
-        val raw = collectAllRawItems(hosts, hostStates, snapshot)
+        val passedOn = collectPassedOnTokens(hosts, hostStates, snapshot)
+        val raw = collectAllRawItems(hosts, hostStates, snapshot, passedOn = passedOn)
         return raw.filter { item ->
             val sid = item.sessionId ?: return@filter true
             val ans = answersByHost[item.host.id]?.get(sid) ?: SessionAnswers()
-            !snapshot.allAnsweredHere(item.host.id, sid, ans)
+            val liveBotReqs = hostStates[item.host.id]?.botRequests.orEmpty()
+            if (snapshot.allAnsweredHere(item.host.id, sid, ans, liveBotReqs)) return@filter false
+            val isBotWork = (item.kind as? NeedItem.Kind.Session)?.summary?.isBotWork == true
+            if (isBotWork && passedOn.isNotEmpty()) {
+                val all = snapshot.waitingRequestsFor(item.host.id, sid, botRequests = liveBotReqs)
+                val own = unpassedBotWorkRequests(item.host.id, sid, all, passedOn)
+                if (own.isNotEmpty() && ans.showing(own).isEmpty()) return@filter false
+            }
+            true
         }
     }
 
@@ -772,11 +818,15 @@ class RequestStore(
         hostStates: Map<String, HostUiState>,
         answersByHost: Map<String, Map<String, SessionAnswers>>,
         snapshot: Snapshot = _state.value,
-    ): List<WaitingRequestEntry> = expandWaitingRequestEntries(
-        needItems = collectItems(hosts, hostStates, answersByHost, snapshot),
-        answersByHost = answersByHost,
-        snapshot = snapshot,
-    )
+    ): List<WaitingRequestEntry> {
+        val passedOn = collectPassedOnTokens(hosts, hostStates, snapshot)
+        return expandWaitingRequestEntries(
+            needItems = collectItems(hosts, hostStates, answersByHost, snapshot),
+            answersByHost = answersByHost,
+            snapshot = snapshot,
+            passedOn = passedOn,
+        )
+    }
 
     /** Returns every session whose open requests should be fetched. */
     internal fun collectAskTargets(
@@ -784,7 +834,7 @@ class RequestStore(
         hostStates: Map<String, HostUiState>,
         snapshot: Snapshot = _state.value,
     ): List<AskTarget> =
-        collectAllRawItems(hosts, hostStates, snapshot).mapNotNull { item ->
+        collectAllRawItems(hosts, hostStates, snapshot, passedOn = null).mapNotNull { item ->
             when (val kind = item.kind) {
                 is NeedItem.Kind.Session -> AskTarget(
                     item.host,
@@ -821,10 +871,47 @@ class RequestStore(
         }
     }
 
+    private fun collectPassedOnTokens(
+        hosts: List<HostModel>,
+        hostStates: Map<String, HostUiState>,
+        snapshot: Snapshot,
+    ): Set<String> {
+        val activeBotChats = buildList {
+            for (host in hosts) {
+                val st = hostStates[host.id] ?: continue
+                for (botMainSession in st.waitingBotMainSessions) {
+                    val matchedBot = botMainSession.bot?.botId?.let { st.bot(it) }
+                        ?: st.bots.firstOrNull { b ->
+                            b.mainSessionId == botMainSession.id || b.chatForSessionId(botMainSession.id) != null
+                        }
+                    if (matchedBot?.chatForSessionId(botMainSession.id)?.archived == true) continue
+                    add(host.id to botMainSession.id)
+                }
+                for (bot in st.bots) {
+                    val isWaitingBot = bot.needsYouCount > 0 || bot.effectiveStatus == BotStatus.NEEDS_YOU
+                    if (!isWaitingBot) continue
+                    val mainChat = bot.defaultChat
+                    if (mainChat?.archived == true) continue
+                    val mainSid = mainChat?.sessionId ?: bot.mainSessionId ?: continue
+                    if (st.isSessionArchived(mainSid)) continue
+                    add(host.id to mainSid)
+                }
+            }
+        }
+        return collectPassedOnBotWorkTokens(activeBotChats) { hostId, sessionId ->
+            snapshot.waitingRequestsFor(
+                hostId = hostId,
+                sessionId = sessionId,
+                botRequests = hostStates[hostId]?.botRequests.orEmpty(),
+            )
+        }
+    }
+
     private fun collectAllRawItems(
         hosts: List<HostModel>,
         hostStates: Map<String, HostUiState>,
         snapshot: Snapshot,
+        passedOn: Set<String>? = collectPassedOnTokens(hosts, hostStates, snapshot),
     ): List<NeedItem> {
         val out = mutableListOf<NeedItem>()
         val seenIds = HashSet<String>()
@@ -888,6 +975,12 @@ class RequestStore(
             // Active waiting bot_work sessions across every paired computer
             val waitingWorkCountByBot = HashMap<String, Int>()
             for (botSession in st.waitingBotWorkSessions) {
+                if (passedOn != null && passedOn.isNotEmpty()) {
+                    val asks = snapshot.waitingRequestsFor(host.id, botSession.id, botRequests = st.botRequests)
+                    if (asks.isNotEmpty() && unpassedBotWorkRequests(host.id, botSession.id, asks, passedOn).isEmpty()) {
+                        continue
+                    }
+                }
                 addSession(host, st, node = null, summary = botSession, parentTitle = null)
                 botSession.bot?.botId?.let { bid ->
                     waitingWorkCountByBot[bid] = (waitingWorkCountByBot[bid] ?: 0) + 1
