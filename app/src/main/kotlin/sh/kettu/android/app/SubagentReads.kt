@@ -190,21 +190,28 @@ class SubagentReads internal constructor(
     private val SessionView.menus: ModelMenus get() = ModelMenus(agentId, provider, config)
 
     /** The menus a sub-agent's model is named by: its parent's, or those of the session above. */
-    suspend fun menusFor(session: SessionSummary): ModelMenus {
+    suspend fun menusFor(session: SessionSummary): ModelMenus = menusFrom(session.parentId, session.agentId)
+
+    /** The menus of a session that is open in the app. */
+    fun openMenus(sessionId: String): ModelMenus? =
+        openView(sessionId)?.menus?.takeIf { it.config.isNotEmpty() }
+
+    /** The menus of session [first], or of the next one above it that has models; none are of [agentId]. */
+    suspend fun menusFrom(first: String?, agentId: String): ModelMenus {
         val epoch = state().connectionEpoch
         if (epoch != menusEpoch) {
             menusEpoch = epoch
             menus.clear()
         }
-        var parent = session.parentId
+        var parent = first
         repeat(MODEL_MENU_LEVELS) {
-            val id = parent ?: return ModelMenus(session.agentId)
-            val above = openView(id)?.menus?.takeIf { it.config.isNotEmpty() } ?: menus[id] ?: run {
+            val id = parent ?: return ModelMenus(agentId)
+            val above = openMenus(id) ?: menus[id] ?: run {
                 client.snapshot(id, from = Int.MAX_VALUE).view().menus.also { menus[id] = it }
             }
             if (above.config.any { it.category == ConfigOption.Category.MODEL }) return above
             parent = state().session(id)?.parentId
         }
-        return ModelMenus(session.agentId)
+        return ModelMenus(agentId)
     }
 }

@@ -11,7 +11,10 @@ data class SubagentNames(
     val effort: String? = null,
     /** Where the model comes from; null for one of the agent's own account. */
     val origin: ModelOrigin? = null,
-)
+) {
+    /** All of it in one line of plain text; null without a model. */
+    val text: String? get() = model?.let { listOfNotNull(modelWords(origin?.text, it), effort).joinToString(" ") }
+}
 
 /** Pi names a sub-agent's effort behind its model, as in `provider/model (medium)`. */
 private val MODEL_WITH_EFFORT = Regex("^(\\S+) \\((off|minimal|low|medium|high|xhigh|max)\\)$")
@@ -19,10 +22,10 @@ private val CONTEXT_SUFFIX = Regex("\\[[^\\]]*\\]$")
 private val DATE_SUFFIX = Regex("-\\d{8}$")
 private val THINKING_HEADING = Regex("^thinking\\s*:\\s*", RegexOption.IGNORE_CASE)
 
-/** The model and effort a sub-agent's agent reported for it. */
+/** The model and effort a sub-agent's agent reported for it, or the Swarm it is a member of. */
 val SubagentInfo?.ran: SubagentRan
     get() {
-        val model = this?.model?.trim()?.ifEmpty { null }
+        val model = (this?.swarmMember?.model?.ifBlank { null } ?: this?.model)?.trim()?.ifEmpty { null }
         val effort = this?.effort?.trim()?.ifEmpty { null }
         val named = if (model != null && effort == null) MODEL_WITH_EFFORT.matchEntire(model) else null
         return if (named != null) SubagentRan(named.groupValues[1], named.groupValues[2]) else SubagentRan(model, effort)
@@ -47,26 +50,41 @@ fun subagentNames(
     account: AgentAccount? = null,
 ): SubagentNames {
     val id = ran.model ?: return SubagentNames()
-    val key = canonicalModel(id)
     val models = parentConfig.firstOrNull { it.category == ConfigOption.Category.MODEL }?.choices.orEmpty()
-    val choice = models.firstOrNull { it.modelId != null && canonicalModel(it.modelId) == key }
-        ?: models.firstOrNull { canonicalModel(it.value) == key }
-    val shown = choice?.shownAs?.let { alias -> models.firstOrNull { it.value == alias } } ?: choice
-    val effort = ran.effort?.let { level ->
-        val levels = parentConfig.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL }?.choices.orEmpty()
+    val levels = parentConfig.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL }?.choices.orEmpty()
+    val provider = providers.firstOrNull { it.id == providerId }
+
+    fun listed(id: String): SubagentNames? {
+        val key = canonicalModel(id)
+        val choice = models.firstOrNull { it.modelId != null && canonicalModel(it.modelId) == key }
+            ?: models.firstOrNull { canonicalModel(it.value) == key }
+        val served = listOfNotNull(choice?.value, choice?.modelId, id)
+            .firstNotNullOfOrNull { one -> provider?.models?.firstOrNull { it.id == one } }
+        if (provider != null && served != null) {
+            val name = AgentProviderRouting.displayModelName(served.id, served.name)
+            return SubagentNames(name, origin = providers.originOf(provider.id, served.id))
+        }
+        if (choice == null) return null
+        val shown = choice.shownAs?.let { alias -> models.firstOrNull { it.value == alias } } ?: choice
+        val name = shown.modelName.full.ifBlank { null } ?: choice.modelName.full.ifBlank { null } ?: id
+        return SubagentNames(name, origin = OwnModels(models, account, fallback = "").before(shown))
+    }
+
+    fun effortName(level: String): String {
         val listed = levels.firstOrNull { it.value == level }?.name.orEmpty()
         val bare = listed.replace(THINKING_HEADING, "")
-        if (bare.isNotBlank() && bare == listed) bare else bare.ifBlank { level }.replaceFirstChar { it.uppercase(Locale.ROOT) }
+        if (bare.isNotBlank() && bare == listed) return bare
+        return bare.ifBlank { level }.replaceFirstChar { it.uppercase(Locale.ROOT) }
     }
-    val provider = providers.firstOrNull { it.id == providerId }
-    val served = listOfNotNull(choice?.value, choice?.modelId, id)
-        .firstNotNullOfOrNull { one -> provider?.models?.firstOrNull { it.id == one } }
-    if (provider != null && served != null) {
-        val name = AgentProviderRouting.displayModelName(served.id, served.name)
-        return SubagentNames(name, effort, providers.originOf(provider.id, served.id))
+
+    listed(id)?.let { return it.copy(effort = ran.effort?.let(::effortName)) }
+    // The id of a Swarm worker can end with its effort, as in `gemini-4-neon-xhigh`.
+    for (level in levels) {
+        val end = "-${level.value}"
+        if (id.length <= end.length || !id.endsWith(end, ignoreCase = true)) continue
+        listed(id.dropLast(end.length))?.let { return it.copy(effort = effortName(ran.effort ?: level.value)) }
     }
-    val model = shown?.modelName?.full?.ifBlank { null } ?: choice?.modelName?.full?.ifBlank { null } ?: id
-    return SubagentNames(model, effort, shown?.let { OwnModels(models, account, fallback = "").before(it) })
+    return SubagentNames(id, ran.effort?.let(::effortName))
 }
 
 /** At work, about to be, or waiting for an answer. */

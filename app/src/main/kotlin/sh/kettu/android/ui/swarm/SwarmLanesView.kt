@@ -69,12 +69,14 @@ import sh.kettu.android.ui.common.AnnounceItemByItself
 import sh.kettu.android.ui.common.AnswerPause
 import sh.kettu.android.ui.common.AnswerPauseScope
 import sh.kettu.android.ui.common.AnswerableItem
+import sh.kettu.android.ui.common.ModelWithOrigin
 import sh.kettu.android.ui.common.answerPauseAlpha
 import sh.kettu.android.ui.common.answersPaused
 import sh.kettu.android.ui.common.dropsPausedTaps
 import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.requests.PermissionRequestDetails
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
+import sh.kettu.kit.model.SubagentNames
 import sh.kettu.kit.model.SwarmLaneAgent
 import sh.kettu.kit.model.SwarmLaneTask
 import sh.kettu.kit.model.SwarmLaneTaskStatus
@@ -98,7 +100,7 @@ private const val MINUTE_MS: Long = 60_000L
 private enum class LanesWidthTier {
     /** `< 520 dp`: 48 dp mark-only left column. */
     Compact,
-    /** `520 ..< 700 dp`: 180 dp name + model column, no state tag. */
+    /** `520 ..< 700 dp`: 200 dp name + model column, no state tag. */
     Medium,
     /** `>= 700 dp`: 200 dp name + model + state tag column. */
     Wide,
@@ -119,6 +121,7 @@ private enum class AgentLaneStatus {
 internal fun SwarmLanesCard(
     title: String,
     lanes: SwarmLanesResult,
+    modelByMember: Map<String, SubagentNames>,
     spanMs: Long,
     focusedAgentId: String?,
     activeTaskId: String?,
@@ -198,8 +201,7 @@ internal fun SwarmLanesCard(
         }
         val nameColWidth = when (tier) {
             LanesWidthTier.Compact -> 48.dp
-            LanesWidthTier.Medium -> 180.dp
-            LanesWidthTier.Wide -> 200.dp
+            LanesWidthTier.Medium, LanesWidthTier.Wide -> 200.dp
         }
         val compactHeader = tier == LanesWidthTier.Compact
 
@@ -409,6 +411,7 @@ internal fun SwarmLanesCard(
                                 // Left member identity column
                                 SwarmLaneAgentCell(
                                     agent = agent,
+                                    model = modelByMember[swarmMemberKey(agent.name)],
                                     tier = tier,
                                     status = laneStatus,
                                     width = nameColWidth,
@@ -656,6 +659,7 @@ private fun SwarmLanesHeader(
 @Composable
 private fun SwarmLaneAgentCell(
     agent: SwarmLaneAgent,
+    model: SubagentNames?,
     tier: LanesWidthTier,
     status: AgentLaneStatus,
     width: Dp,
@@ -663,8 +667,6 @@ private fun SwarmLaneAgentCell(
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
-    val shortModel = agent.model?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-
     if (tier == LanesWidthTier.Compact) {
         Box(
             modifier = Modifier
@@ -732,14 +734,21 @@ private fun SwarmLaneAgentCell(
                         }
                     }
                 }
-                if (shortModel != null) {
-                    Text(
-                        text = shortModel,
-                        style = KettuType.tag.copy(fontSize = 10.5.sp),
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                val modelName = model?.model
+                val modelStyle = KettuType.tag.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Normal)
+                if (modelName != null) {
+                    ModelWithOrigin(
+                        origin = model.origin,
+                        name = modelName,
+                        nameStyle = modelStyle.copy(fontWeight = FontWeight.Medium),
+                        quietStyle = modelStyle,
+                        quietColor = colors.ink3,
+                        nameColor = colors.ink2,
+                        effort = model.effort,
                     )
+                } else if (!agent.model.isNullOrBlank()) {
+                    // Keeps the line's place until the Coordinator's menus are read.
+                    Text(text = "", style = modelStyle)
                 }
             }
         }

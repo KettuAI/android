@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import sh.kettu.android.app.ListedModel
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
@@ -80,7 +79,7 @@ internal fun ModelWithOrigin(
     ) { measurables, constraints ->
         val gap = 5.dp.roundToPx()
         // Three or four letters.
-        val least = 34.sp.roundToPx()
+        val least = (quietStyle.fontSize * 2.4f).roundToPx()
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         fun List<Measurable>.width() = firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
         fun List<Measurable>.cutTo(width: Int) = firstOrNull()?.measure(loose.copy(maxWidth = width.coerceAtLeast(0)))
