@@ -99,4 +99,10 @@ class ModalBottomSheetScrollBarrierTest {
         assertTrue(computeSheetTopClearanceDp(0f) >= 48f)
         assertEquals(64f, computeSheetTopClearanceDp(40f), 0.001f)
     }
+
+    @Test
+    fun `host folder browser keeps 240dp floor when keyboard is closed and relaxes to 120dp when IME is open`() {
+        assertEquals(240f, hostFolderListMinHeightDp(imeVisible = false), 0.001f)
+        assertEquals(120f, hostFolderListMinHeightDp(imeVisible = true), 0.001f)
+    }
 }

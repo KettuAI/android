@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -312,7 +313,7 @@ private fun ProjectFolderBrowserContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 660.dp)
+            .heightIn(min = 420.dp, max = 660.dp)
             .imePadding()
             .navigationBarsPadding(),
     ) {
@@ -568,9 +569,8 @@ private fun ProjectFolderBrowserContent(
         // Folder list body
         Box(
             modifier = Modifier
-                .weight(1f, fill = false)
+                .weight(1f)
                 .fillMaxWidth()
-                .heightIn(min = 120.dp)
                 .sheetProtectedBody(),
         ) {
             when {
@@ -603,7 +603,7 @@ private fun ProjectFolderBrowserContent(
                     }
                 }
                 atDrives -> {
-                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(LazyListKeyUtils.deduplicateByKey(listedDrives.orEmpty()) { it }, key = { "drive:$it" }) { drive ->
                             Row(
                                 modifier = Modifier
@@ -635,7 +635,7 @@ private fun ProjectFolderBrowserContent(
                 }
                 else -> {
                     val entries = completion?.entries.orEmpty()
-                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
                         if (!editingPath && parentPath != null) {
                             item(key = "__parent") {
                                 Row(
