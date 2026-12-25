@@ -1589,16 +1589,29 @@ fun MarkdownCodeCard(
                     },
                 )
                 command.run?.let { run ->
-                    Text(
-                        text = KettuStrings.t("Run"),
-                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = colors.primaryInk,
+                    val runInteraction = remember { MutableInteractionSource() }
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.primaryBg)
-                            .clickable { onShellCommand?.invoke(run, ShellCommandAction.RUN) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(
+                                interactionSource = runInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = { onShellCommand?.invoke(run, ShellCommandAction.RUN) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = KettuStrings.t("Run"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = colors.primaryInk,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.primaryBg)
+                                .indication(runInteraction, LocalIndication.current)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                     BareIconAction(
                         icon = KettuIcon.Terminal,
                         contentDescription = KettuStrings.t("Put in terminal"),
