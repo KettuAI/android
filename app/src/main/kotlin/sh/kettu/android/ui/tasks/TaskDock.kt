@@ -60,12 +60,18 @@ import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.common.AnnounceItemByItself
+import sh.kettu.android.ui.common.AnswerPause
+import sh.kettu.android.ui.common.AnswerPauseScope
+import sh.kettu.android.ui.common.AnswerableItem
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuGlassStyle
+import sh.kettu.android.ui.common.dropsPausedTaps
 import sh.kettu.android.ui.common.kettuGlass
+import sh.kettu.android.ui.common.view
 import sh.kettu.kit.client.artifactComments
 import sh.kettu.kit.client.comment
 import sh.kettu.kit.client.markSent
@@ -234,6 +240,7 @@ internal fun TaskReviewDock(
     busy: Boolean,
     shownKey: String?,
     onShownKeyChange: (String) -> Unit,
+    pause: AnswerPause = remember(view.id) { AnswerPause() },
     onFold: (() -> Unit)? = null,
     onOpenDocument: (roundId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
@@ -247,6 +254,16 @@ internal fun TaskReviewDock(
     val need = shownTaskNeed(needs, shownKey) ?: return
     val shownIndex = needs.indexOf(need)
     val needKey = remember(need) { taskNeedKey(need) }
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    pause.show(
+        item = AnswerableItem(id = needKey, group = view.id, mayFollowAnswer = false),
+        waiting = needs.map(::taskNeedKey),
+        keyboardUp = imeBottomPx > 0,
+    )
+    pause.settle(moving = pause.whileWriting && imeBottomPx > 0, place = imeBottomPx)
+    val pauseView = pause.view()
+    AnnounceItemByItself(pauseView, taskNeedTitle(need, view, agents, localeKey))
 
     // Keep the step on screen by its key, so a list that changes elsewhere never swaps it.
     LaunchedEffect(needKey) { onShownKeyChange(needKey) }
@@ -282,9 +299,8 @@ internal fun TaskReviewDock(
     }
 
     val shape = RoundedCornerShape(24.dp)
-    val density = LocalDensity.current
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val imeBottomDp = with(density) { imeBottomPx.toDp().value }
     val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(220f)
     val preferredMaxHeight = minOf(
         sh.kettu.android.ui.requests.resolveRequestDockMaxHeightDp(screenHeightDp),
@@ -667,6 +683,8 @@ internal fun TaskReviewDock(
                 }
 
                 // Pinned bottom action bar so Approve / Send back / Retry stay visible and tappable.
+                AnswerPauseScope(pauseView) {
+                Box(modifier = Modifier.fillMaxWidth().dropsPausedTaps(pause)) {
                 when (need) {
                     is TaskNeed.Review -> {
                         val r = round
@@ -842,6 +860,8 @@ internal fun TaskReviewDock(
                     }
 
                     TaskNeed.Unknown -> Unit
+                }
+                }
                 }
             }
         }

@@ -448,7 +448,6 @@ fun BotChatScreen(
     val showsRequestDock = dockMainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode == false
     if (!showsRequestDock && sessionState?.sessionView != null) {
         dockPause.composer(
-            waiting = dockMainPendingRequests.map { it.answerKey },
             draft = sessionState.draft,
             opening = sessionsById[mainSessionId]?.status == SessionStatus.AWAITING_PERMISSION,
         )
@@ -571,8 +570,6 @@ fun BotChatScreen(
     val workPause = remember(host.id, bot.id, activeChatId) { AnswerPause() }
     if (dockWorkApprovals.isEmpty()) {
         workPause.composer(
-            // Those the chat's own dock shows too: "Reply instead" there brings them up here.
-            waiting = waitingWorkApprovals.map { it.key },
             draft = sessionState?.draft.orEmpty(),
         )
     }

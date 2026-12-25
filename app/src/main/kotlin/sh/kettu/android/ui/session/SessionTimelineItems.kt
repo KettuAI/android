@@ -131,6 +131,7 @@ import sh.kettu.android.ui.bots.botWorkPermission
 import sh.kettu.android.ui.requests.CompactDiffPreview
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.toolKindIcon
+import sh.kettu.android.ui.requests.visibleRequestText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -4220,7 +4221,8 @@ internal fun ThreadRequestTimelineCard(
                     val label = when (res.optionId) {
                         KETTU_ALLOW_BOT_MCP_OPTION_ID -> KettuStrings.t("Always allowed for this Bot")
                         KETTU_ALLOW_SESSION_OPTION_ID -> KettuStrings.t("Allowed in this session")
-                        else -> res.details?.name ?: if (allowed) KettuStrings.t("Allowed") else KettuStrings.t("Denied")
+                        else -> res.details?.name?.let(::visibleRequestText)
+                            ?: if (allowed) KettuStrings.t("Allowed") else KettuStrings.t("Denied")
                     }
                     val extra = buildList {
                         res.details?.note?.takeIf { it.isNotBlank() }?.let { add(it) }

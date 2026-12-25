@@ -111,7 +111,12 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.common.AnswerPause
+import sh.kettu.android.ui.common.AnswerPauseScope
+import sh.kettu.android.ui.common.AnswerableItem
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.dropsPausedTaps
+import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.common.deliverableFileDisplayName
 import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.ui.common.DropdownMenu
@@ -1184,6 +1189,12 @@ fun TaskDocumentScreen(
 
                 // Bottom review bar (`TaskReviewBar` in iOS `TaskDocumentScreen.swift`)
                 if (isReviewing) {
+                    val reviewPause = remember(taskRef, roundId) { AnswerPause() }
+                    reviewPause.show(
+                        item = AnswerableItem(id = roundId, group = taskRef.taskId, mayFollowAnswer = false),
+                        waiting = listOf(roundId),
+                    )
+                    val reviewPauseView = reviewPause.view()
                     val agentName = taskAgentName(currentRound, hostUi.agents)
                     val nextStepName = taskNextStepAfter(currentView, currentRound, localeKey)
                     val approveLabel = if (nextStepName != null) {
@@ -1265,8 +1276,11 @@ fun TaskDocumentScreen(
                             }
                         }
 
+                        AnswerPauseScope(reviewPauseView) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .dropsPausedTaps(reviewPause),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             KettuButton(
@@ -1321,6 +1335,7 @@ fun TaskDocumentScreen(
                                 },
                                 modifier = Modifier.weight(1f),
                             )
+                        }
                         }
                     }
                 }
@@ -1940,6 +1955,10 @@ private fun TaskTimelineContent(
         // Bottom dock overlay: iOS-style TaskReviewDock when needs await, note composer while running,
         // or TaskEndedBar once the task has finished.
         val timelineNeeds = remember(view.status, view.needs) { activeTaskNeeds(view) }
+        val timelineDockPause = remember(view.id) { AnswerPause() }
+        if (timelineNeeds.isEmpty()) {
+            timelineDockPause.composer(draft = noteDraft)
+        }
         ComposerBottomBackdrop(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1960,6 +1979,7 @@ private fun TaskTimelineContent(
                         busy = busy,
                         shownKey = dockNeedKey,
                         onShownKeyChange = onDockNeedKeyChange,
+                        pause = timelineDockPause,
                         onFold = null,
                         onOpenDocument = onOpenDocument,
                         onOpenSession = onOpenSession,
@@ -3326,6 +3346,10 @@ private fun TaskFlowchartContent(
         }
 
         // Expanded Review Dock overlay on Flowchart (tapping header folds back into Wait Pill)
+        val chartDockPause = remember(view.id) { AnswerPause() }
+        if (!dockExpanded || activeNeeds.isEmpty()) {
+            chartDockPause.show(null, emptyList())
+        }
         if (dockExpanded && activeNeeds.isNotEmpty()) {
             Box(
                 modifier = Modifier
@@ -3343,6 +3367,7 @@ private fun TaskFlowchartContent(
                     busy = busy,
                     shownKey = dockNeedKey,
                     onShownKeyChange = onDockNeedKeyChange,
+                    pause = chartDockPause,
                     onFold = { onSetDockExpanded(false) },
                     onOpenDocument = onOpenDocument,
                     onOpenSession = onOpenSession,
@@ -3427,21 +3452,37 @@ private fun FlowNodeDetailSheet(
             )
         }
 
-        needs.forEach { need ->
-            TaskNeedActionBox(
-                need = need,
-                step = step,
-                rounds = rounds,
-                busy = busy,
-                noteValue = noteValue,
-                onNoteChange = onNoteChange,
-                onOpenDocument = onOpenDocument,
-                onOpenSession = onOpenSession,
-                onReview = { roundId, approve -> onReview(roundId, approve, noteValue) },
-                onAnswer = { roundId, outcome -> onAnswer(roundId, outcome, noteValue) },
-                onRetry = { onRetry(noteValue) },
-                onPickWho = onPickAgent,
-            )
+        val sheetPause = remember(view.id, step.id) { AnswerPause() }
+        val needKeys = needs.map(::taskNeedKey)
+        sheetPause.show(
+            item = needKeys.firstOrNull()?.let { AnswerableItem(id = it, group = view.id, mayFollowAnswer = false) },
+            waiting = needKeys,
+        )
+        val sheetPauseView = sheetPause.view()
+        AnswerPauseScope(sheetPauseView) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .dropsPausedTaps(sheetPause),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                needs.forEach { need ->
+                    TaskNeedActionBox(
+                        need = need,
+                        step = step,
+                        rounds = rounds,
+                        busy = busy,
+                        noteValue = noteValue,
+                        onNoteChange = onNoteChange,
+                        onOpenDocument = onOpenDocument,
+                        onOpenSession = onOpenSession,
+                        onReview = { roundId, approve -> onReview(roundId, approve, noteValue) },
+                        onAnswer = { roundId, outcome -> onAnswer(roundId, outcome, noteValue) },
+                        onRetry = { onRetry(noteValue) },
+                        onPickWho = onPickAgent,
+                    )
+                }
+            }
         }
 
         if (rounds.isNotEmpty()) {

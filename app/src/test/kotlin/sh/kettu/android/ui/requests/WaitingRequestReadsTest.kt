@@ -29,6 +29,7 @@ import sh.kettu.android.app.answerKey
 import sh.kettu.android.app.isRequestGone
 import sh.kettu.android.testing.withComposition
 import sh.kettu.android.ui.common.ANSWER_PAUSE_MS
+import sh.kettu.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import sh.kettu.android.ui.common.AnswerPause
 import sh.kettu.kit.client.FixtureChannel
 import sh.kettu.kit.core.HostRpcException
@@ -391,6 +392,9 @@ class WaitingRequestReadsTest {
             computer.become(ConnectionState.Online)
             recompose()
             show()
+            assertTrue(pause.active)
+            time += ANSWER_PAUSE_OPEN_MS
+            val openCount = pause.count
             val before = store.shows(computer).map { it.id }
 
             overviewShown = true
@@ -398,7 +402,7 @@ class WaitingRequestReadsTest {
             show()
             assertEquals(2, computer.asks)
             assertEquals(before, store.shows(computer).map { it.id })
-            assertEquals(0, pause.count)
+            assertEquals(openCount, pause.count)
 
             computer.asks("second")
             sheetShown = true

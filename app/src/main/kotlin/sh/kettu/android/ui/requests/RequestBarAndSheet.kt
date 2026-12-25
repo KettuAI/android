@@ -109,6 +109,7 @@ import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.hosts.HostBanner
+import sh.kettu.android.ui.tasks.taskNeedKey
 import sh.kettu.kit.client.retryStep
 import sh.kettu.kit.client.reviewRound
 import sh.kettu.kit.model.SessionOrigin
@@ -233,13 +234,26 @@ internal fun rememberGlobalWaitingEntries(app: AppModel): Pair<List<WaitingReque
     return entries to hostStates
 }
 
-/** The entry as a page that can answer it sees it. */
-internal fun WaitingRequestEntry.answerable(id: String = this.id): AnswerableItem = AnswerableItem(
-    id = id,
-    group = needItem.id,
-    loading = isPlaceholder,
-    answeredHere = ::answeredHere,
-)
+/** The entry as a page that can answer it sees it, naming a task's current step after a tab. */
+internal fun WaitingRequestEntry.answerable(
+    id: String = this.id,
+    snapshot: RequestStore.Snapshot? = null,
+): AnswerableItem {
+    val taskKind = needItem.kind as? NeedItem.Kind.Task
+    val needKey = if (taskKind != null && snapshot != null) {
+        needItem.taskNeed(snapshot.taskViewFor(host.id, taskKind.task.id))?.let(::taskNeedKey)
+    } else {
+        null
+    }
+    val itemId = if (taskKind != null && snapshot != null) "$id\t${needKey.orEmpty()}" else id
+    val waitingOnTaskView = taskKind != null && snapshot != null && needKey == null
+    return AnswerableItem(
+        id = itemId,
+        group = needItem.id,
+        loading = isPlaceholder || waitingOnTaskView,
+        answeredHere = ::answeredHere,
+    )
+}
 
 /** Orders sheet entries according to an optional Inbox order, dropping any entries no longer waiting. */
 internal fun orderSheetEntries(
@@ -514,7 +528,10 @@ internal fun RequestSheetHost(
         val shownEntry = entries.firstOrNull { it.id == shownId }.takeIf { pagedIds != entryIds }
             ?: entries[pagerState.currentPage.coerceIn(0, entries.lastIndex)]
         SideEffect { pagedIds = entryIds }
-        pause.show(shownEntry.answerable(), waiting = entryIds)
+        pause.show(
+            item = shownEntry.answerable(snapshot = requestSnapshot),
+            waiting = entries.map { it.answerable(snapshot = requestSnapshot).id },
+        )
         val pauseView = pause.view()
         AnnounceItemByItself(pauseView, waitingEntrySummaryLine(shownEntry, requestSnapshot))
 

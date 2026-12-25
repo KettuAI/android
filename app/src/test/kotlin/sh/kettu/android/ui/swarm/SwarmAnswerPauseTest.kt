@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.android.ui.common.ANSWER_PAUSE_MS
+import sh.kettu.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import sh.kettu.android.ui.common.AnswerPause
 import sh.kettu.kit.model.PendingPermission
 import sh.kettu.kit.model.PermissionKind
@@ -43,9 +44,13 @@ class SwarmAnswerPauseTest {
     }
 
     @Test
-    fun `another request in the same block holds the answers for a moment`() {
+    fun `opening the dialog and replacing its request both hold answers for a moment`() {
         show(approval("first"))
+        assertTrue(pause.active)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
+        time += ANSWER_PAUSE_OPEN_MS
         assertFalse(pause.active)
+
         show(approval("second"))
         assertTrue(pause.press().dropped)
         assertEquals(ANSWER_PAUSE_MS, pause.remainingMs)
@@ -54,9 +59,12 @@ class SwarmAnswerPauseTest {
     }
 
     @Test
-    fun `the same request drawn again holds nothing`() {
+    fun `the same request drawn again after opening holds nothing more`() {
+        show(approval("first"))
+        time += ANSWER_PAUSE_OPEN_MS
+        val openCount = pause.count
         repeat(3) { show(approval("first")) }
         assertFalse(pause.active)
-        assertEquals(0, pause.count)
+        assertEquals(openCount, pause.count)
     }
 }

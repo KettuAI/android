@@ -209,7 +209,11 @@ internal fun RequestDock(
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
-        item = AnswerableItem(current.answerKey) {
+        item = AnswerableItem(
+            id = current.answerKey,
+            // Answering one request here opens the way only to the next of the session's own requests.
+            mayFollowAnswer = current !is ThreadRequest.BotWorkRequest && current !is ThreadRequest.Decision,
+        ) {
             host != null && sessionId != null && host.answers.answeredHere(sessionId, current)
         },
         waiting = requests.map { it.answerKey },
@@ -837,7 +841,7 @@ private fun PermissionRequestBody(
                         }
                         PermissionActionCardButton(
                             label = optLabel,
-                            description = opt.description,
+                            description = opt.description?.let(::visibleRequestText),
                             role = ordered.role,
                             iconOverride = optIcon,
                             onClick = {
@@ -1282,8 +1286,8 @@ private fun PlanApprovalRequestBody(
                     buildModes.forEach { mode ->
                         val (cleanLabel, labelRecommended) = splitRecommendedOptionLabel(mode.name)
                         SelectableOptionCard(
-                            title = cleanLabel,
-                            description = mode.description,
+                            title = visibleRequestText(cleanLabel),
+                            description = mode.description?.let(::visibleRequestText),
                             selected = mode.id == selectedModeId,
                             multiSelect = false,
                             recommended = labelRecommended || mode.preferred == true,
@@ -3029,7 +3033,8 @@ private fun RequestResourceRow(
             tint = colors.ink2,
             modifier = Modifier.padding(top = 2.dp),
         )
-        SelectableAsSent(title, modifier = Modifier.weight(1f)) {
+        val visibleTexts = listOfNotNull(title, subtitle).toTypedArray()
+        SelectableAsSent(*visibleTexts, modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = visibleRequestText(title),
@@ -3039,7 +3044,7 @@ private fun RequestResourceRow(
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
-                        text = subtitle,
+                        text = visibleRequestText(subtitle),
                         style = KettuType.tag,
                         color = colors.ink3,
                         softWrap = true,
@@ -3105,13 +3110,24 @@ private fun AllowUnseenDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val pause = remember { AnswerPause() }
+    pause.show(AnswerableItem("allow-unseen", mayFollowAnswer = false), listOf("allow-unseen"))
+    val pauseView = pause.view()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(KettuStrings.t("Allow without seeing it?"), style = KettuType.navTitle, color = colors.ink) },
         text = { Text(allowUnseenMessage(presentation), style = KettuType.body, color = colors.ink2) },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(KettuStrings.t("Allow anyway"), color = colors.dangerStrong)
+            AnswerPauseScope(pauseView) {
+                TextButton(
+                    onClick = { if (!pause.active) onConfirm() },
+                    enabled = !answersPaused(),
+                    modifier = Modifier
+                        .dropsPausedTaps(pause)
+                        .alpha(answerPauseAlpha()),
+                ) {
+                    Text(KettuStrings.t("Allow anyway"), color = colors.dangerStrong)
+                }
             }
         },
         dismissButton = {
@@ -3796,7 +3812,8 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
         KETTU_ALLOW_BOT_MCP_OPTION_ID -> return KettuStrings.t("Always allow for this Bot")
         KETTU_ALLOW_SESSION_OPTION_ID -> return KettuStrings.t("Always allow in this session")
     }
-    val trimmed = option.name.trim()
+    // Trim only standard ASCII whitespace so control characters like U+0008 stay visible as marks.
+    val trimmed = option.name.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
     val canonical = when (trimmed.lowercase()) {
         // A name that does not say how long the answer lasts gets the words of its kind.
         "",
@@ -3809,7 +3826,8 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
         "always deny", "always reject", "reject always", "deny always" -> "Always deny"
         else -> null
     }
-    return if (canonical != null) KettuStrings.t(canonical) else trimmed
+    if (canonical != null) return KettuStrings.t(canonical)
+    return visibleRequestText(trimmed).replace("\n", " \u21B5 ")
 }
 
 /** The desktop app's words for each kind of answer. */

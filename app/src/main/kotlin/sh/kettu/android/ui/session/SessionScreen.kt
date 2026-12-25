@@ -2129,7 +2129,6 @@ fun SessionScreen(
                 (isBotWorkSession || !sessionState.replyInsteadMode)
             if (!showsRequestDock && sessionState.sessionView != null) {
                 dockPause.composer(
-                    waiting = directPendingRequests.map { it.answerKey },
                     draft = sessionState.draft,
                     opening = summary?.status == SessionStatus.AWAITING_PERMISSION,
                 )

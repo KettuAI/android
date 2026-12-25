@@ -832,7 +832,7 @@ internal fun SshExecDockBody(
     var canaryMenuOpen by remember(entry.id) { mutableStateOf(false) }
 
     val primaryLabel = when {
-        canCanary && canary -> KettuStrings.tf("Run canary on %@", canaryAlias)
+        canCanary && canary -> KettuStrings.tf("Run canary on %@", visibleRequestText(canaryAlias))
         entry.targets.size > 1 -> KettuStrings.tf("Run on all %lld servers", entry.targets.size)
         else -> KettuStrings.t("Run SSH command action")
     }
