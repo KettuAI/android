@@ -2199,6 +2199,8 @@ class HostModel(
         var anyDataApplied = false
         var sessionsApplied = false
         var tasksApplied = false
+        val failedRetryDomains = EnumSet.noneOf(ListDomain::class.java)
+        var anyCoreFailed = false
 
         if (ListDomain.SESSIONS in domainsToApply) {
             val sessionsResult = fetched.sessions
@@ -2218,6 +2220,11 @@ class HostModel(
                 sessionsApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
+            } else if (sessionsResult != null && sessionsResult.isFailure) {
+                anyCoreFailed = true
+                if (!allowFallbackMerge) {
+                    failedRetryDomains.add(ListDomain.SESSIONS)
+                }
             }
         }
         if (ListDomain.PROJECTS in domainsToApply) {
@@ -2234,6 +2241,11 @@ class HostModel(
                 projectsUpdated = true
                 anyCoreApplied = true
                 anyDataApplied = true
+            }?.onFailure {
+                anyCoreFailed = true
+                if (!allowFallbackMerge) {
+                    failedRetryDomains.add(ListDomain.PROJECTS)
+                }
             }
             fetched.noProject?.onSuccess {
                 hostCache.loadNoProject(it)
@@ -2329,12 +2341,16 @@ class HostModel(
         if (anyCoreApplied) {
             refreshCycleHasSuccess = true
         }
+        val retryDomains = EnumSet.copyOf(conflictedDomains).apply {
+            addAll(failedRetryDomains)
+        }
         pendingConflictDomains.removeAll(domainsToApply)
-        pendingConflictDomains.addAll(conflictedDomains)
+        pendingConflictDomains.addAll(retryDomains)
         pendingConflictResetGen = resetGen
 
-        val cycleSettled = conflictedDomains.isEmpty() && pendingConflictDomains.isEmpty()
+        val cycleSettled = retryDomains.isEmpty() && pendingConflictDomains.isEmpty()
         val canFinalizeLiveSync = cycleSettled &&
+            !anyCoreFailed &&
             (anyCoreApplied || (refreshCycleHasSuccess && isOnline))
 
         if (anyDataApplied || canFinalizeLiveSync) {
@@ -2366,10 +2382,10 @@ class HostModel(
             if (canFinalizeLiveSync) return
         }
 
-        if (conflictedDomains.isNotEmpty()) {
+        if (retryDomains.isNotEmpty()) {
             if (allowImmediateRetry) {
                 refreshDomainsLocked(
-                    domains = conflictedDomains,
+                    domains = retryDomains,
                     includeProviders = false,
                     allowImmediateRetry = false,
                     allowFallbackMerge = false,
