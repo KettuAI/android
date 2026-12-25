@@ -193,6 +193,7 @@ internal fun HostPageTopBar(
     subtitle: String? = null,
     titlePlatform: String? = null,
     subtitlePlatform: String? = null,
+    subtitleOnClick: (() -> Unit)? = null,
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -206,8 +207,8 @@ internal fun HostPageTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 12.dp),
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -243,20 +244,47 @@ internal fun HostPageTopBar(
                     )
                 }
                 if (!subtitle.isNullOrBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (!subtitlePlatform.isNullOrBlank()) {
-                            HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink3)
+                    if (subtitleOnClick != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.card)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                                .clickable(onClick = subtitleOnClick)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!subtitlePlatform.isNullOrBlank()) {
+                                HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink2)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            KettuIconView(icon = KettuIcon.ChevronDown, size = 11.dp, tint = colors.ink3)
                         }
-                        Text(
-                            text = subtitle,
-                            style = KettuType.tag,
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!subtitlePlatform.isNullOrBlank()) {
+                                HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink3)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = KettuType.tag,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

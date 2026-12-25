@@ -657,7 +657,9 @@ internal fun registerRichDemoFixtures(
         "settings.get",
         """
         {
-          "general": { "sessionTitles": true },
+          "general": { "sessionTitles": true, "promptSuggestions": true, "defaultAgent": "claude-code" },
+          "terminal": { "shellPath": "/bin/zsh" },
+          "git": { "backgroundFetch": true, "worktreeRoot": "/Users/demo/Worktrees" },
           "remote": {
             "enabled": true,
             "name": "MacBook Pro",
@@ -1319,6 +1321,27 @@ internal fun createDemoLinuxChannel(nowMs: Double): FixtureChannel {
     channel.respondJson("files.list", """{ "paths": ["Cargo.toml", "src/main.rs"], "truncated": false }""")
     channel.respondJson("host.load.watch", """{ "load": { "at": $nowMs, "cpu": { "percent": 11.2, "cores": 16.0 }, "memory": { "used": 8589934592.0, "total": 34359738368.0, "state": "plenty" } } }""")
     channel.respondOk("host.load.unwatch")
+    channel.respondJson(
+        "settings.get",
+        """
+        {
+          "general": { "sessionTitles": false, "promptSuggestions": false, "defaultAgent": "codex" },
+          "terminal": { "shellPath": "/bin/bash" },
+          "git": { "backgroundFetch": false, "worktreeRoot": "/home/demo/worktrees" },
+          "remote": {
+            "enabled": true,
+            "name": "Ubuntu Workstation",
+            "direct": { "enabled": true, "web": false, "port": 42420, "addresses": [{ "host": "192.168.1.88", "port": 42420 }] },
+            "terminal": true,
+            "relay": true,
+            "discoverable": true
+          },
+          "cloud": { "enabled": true }
+        }
+        """.trimIndent(),
+    )
+    channel.respondJson("git.tools", """{ "git": true, "gh": false }""")
+    channel.respondJson("diagnostics.status", """{ "recording": false, "debugLogs": false }""")
     return channel
 }
 
