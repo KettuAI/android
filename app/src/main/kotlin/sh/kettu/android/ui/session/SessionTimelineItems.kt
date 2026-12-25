@@ -134,6 +134,7 @@ import sh.kettu.android.ui.requests.toolKindIcon
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import sh.kettu.android.ui.subagents.SubagentRow
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.issue
 import sh.kettu.kit.client.pluginLinkCard
@@ -2853,6 +2854,22 @@ internal fun SubagentCard(
     val running = child?.status?.isRunning == true
     val waiting = (child?.permissionCount ?: 0) > 0
 
+    if (child != null && child.origin == SessionOrigin.SUBAGENT) {
+        val hostState by host.state.collectAsState()
+        KettuCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, entry.sessionId))) },
+            borderColor = if (waiting) colors.attDot.copy(alpha = 0.45f) else colors.line,
+            cornerRadius = 14.dp,
+            padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            SubagentRow(host = host, hostState = hostState, session = child, chevron = true)
+        }
+        return
+    }
+
     KettuCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -2868,18 +2885,11 @@ internal fun SubagentCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val isSubagentEntry = !entry.startedSession || child?.origin == SessionOrigin.SUBAGENT
-            if (isSubagentEntry) {
-                KettuIconView(
-                    icon = KettuIcon.Subagent,
-                    size = 18.dp,
-                    tint = colors.iconInk,
-                )
-            } else if (child != null) {
+            if (child != null) {
                 AgentMark(agentId = child.agentId, size = 20.dp)
             } else {
                 KettuIconView(
-                    icon = KettuIcon.Subsession,
+                    icon = if (entry.startedSession) KettuIcon.Subsession else KettuIcon.Cells,
                     size = 18.dp,
                     tint = colors.iconInk,
                 )
@@ -3600,7 +3610,7 @@ internal fun ArtifactRow(
         if (deletedAt == null) null
         else {
             val retentionMs = 30.0 * 86_400_000.0
-            val remain = ((deletedAt + retentionMs) - System.currentTimeMillis()).coerceAtLeast(0.0)
+            val remain = ((deletedAt + retentionMs) - host.state.value.hostNow()).coerceAtLeast(0.0)
             (remain / 86_400_000.0).toInt().coerceAtLeast(1)
         }
     }

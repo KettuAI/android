@@ -100,6 +100,7 @@ import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.isBotPinned
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -129,15 +130,20 @@ import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
 import sh.kettu.android.ui.common.LocalTopBarScrollReporter
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.PinActionRunner
+import sh.kettu.android.ui.common.PinPlacesBottomSheet
+import sh.kettu.android.ui.common.PinSheetRequest
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
 import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.collectSliceAsState
+import sh.kettu.android.ui.common.isSystemAnimationEnabled
 import sh.kettu.android.ui.common.rememberClosedBottomSafeClearanceDp
 import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.rememberLazyListScrolledState
+import sh.kettu.android.ui.common.showComputerPinPlace
 import sh.kettu.android.ui.hosts.DamagedPairingsCard
 import sh.kettu.android.ui.hosts.PendingPairingBanner
 import sh.kettu.android.ui.main.ComputerDot
@@ -154,18 +160,24 @@ import sh.kettu.android.ui.requests.taskNeedSummaryLine
 import sh.kettu.kit.account.AccountStatus
 import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.HOME_BOTS_FOLD_KEY
+import sh.kettu.kit.model.HOME_PINNED_FOLD_KEY
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
 import sh.kettu.kit.model.HomeProjectStyle
 import sh.kettu.kit.model.HomeTreeProjectMeta
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.kit.model.LastTurn
+import sh.kettu.kit.model.PinMenuSpec
+import sh.kettu.kit.model.PinPlace
+import sh.kettu.kit.model.PinPlaceOption
+import sh.kettu.kit.model.PinTargetKind
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.buildPinMenuSpec
 import sh.kettu.kit.model.homeProjectFoldKey
 import sh.kettu.kit.model.resolveHomeShowBots
 import sh.kettu.kit.model.resolveHomeTreeExpanded
@@ -184,6 +196,7 @@ private data class HomeAppSlice(
     val homeFlatProjectOrder: List<String>,
     val homeBotOrder: List<String>,
     val homeFolds: Map<String, Boolean>,
+    val pinnedBots: Set<String>,
 ) {
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
 
@@ -199,6 +212,7 @@ private data class HomeAppSlice(
             homeFlatProjectOrder = state.homeFlatProjectOrder,
             homeBotOrder = state.homeBotOrder,
             homeFolds = state.homeFolds,
+            pinnedBots = state.pinnedBots,
         )
     }
 }
@@ -295,7 +309,13 @@ fun HomeScreen(
     val visiblePairs = visibleHosts.mapNotNull { h -> allHostStates[h.id]?.let { h to it } }
     val several = allHosts.size > 1 && filteredHost == null
     val isGrouped = several && appState.homeProjectLayout == HomeProjectLayout.COMPUTER
+    val showComputerPlace = showComputerPinPlace(
+        hostCount = allHosts.size,
+        hostFilter = appState.hostFilter,
+        layout = appState.homeProjectLayout,
+    )
     val isTreeStyle = appState.homeProjectStyle == HomeProjectStyle.TREE
+    val animationsEnabled = remember(context) { isSystemAnimationEnabled(context) }
 
     val allTreesByHost = remember(visiblePairs) {
         visiblePairs.associate { (h, st) -> h.id to buildHostHomeTree(h, st) }
@@ -308,6 +328,8 @@ fun HomeScreen(
         appState.homeProjectSort,
         appState.homeShowEmptyProjects,
         appState.homeFlatProjectOrder,
+        appState.homeBotOrder,
+        appState.pinnedBots,
     ) {
         HomeProjectsSnapshot.build(
             hostPairs = visiblePairs,
@@ -316,20 +338,12 @@ fun HomeScreen(
             sort = appState.homeProjectSort,
             showEmpty = appState.homeShowEmptyProjects,
             flatOrder = appState.homeFlatProjectOrder,
+            botOrder = appState.homeBotOrder,
+            localPinnedBots = appState.pinnedBots,
         )
     }
 
-    val visibleBots = remember(visiblePairs, appState.homeBotOrder) {
-        val raw = visiblePairs.flatMap { (h, st) ->
-            st.bots.map { bot -> HomeBotItem(host = h, hostState = st, bot = bot) }
-        }
-        HomeBotOrder.ordered(
-            items = raw,
-            savedOrder = appState.homeBotOrder,
-            keyOf = { it.key },
-            createdAtOf = { it.bot.createdAt },
-        )
-    }
+    val visibleBots = snapshot.unpinnedBots
 
     // Refresh relative timestamps every 30s while any visible project or Needs you item is active.
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -386,6 +400,14 @@ fun HomeScreen(
                 val connected = allHostStates[hostId]?.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
                 taskNeedSummaryLine(need, view, task, connected)
             },
+            waitingResolver = { hostId, sessionId ->
+                requestSnapshot.waitingRequestsFor(
+                    hostId,
+                    sessionId,
+                    botRequests = allHostStates[hostId]?.botRequests.orEmpty(),
+                )
+            },
+            requestSummary = { hostId, request -> requestHeadline(request, allHostStates[hostId]?.name.orEmpty()) },
         )
     }
 
@@ -413,6 +435,7 @@ fun HomeScreen(
     var removingProject by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var archiveSessionAsk by remember { mutableStateOf<ArchiveSessionAsk?>(null) }
     var peekingBot by remember { mutableStateOf<HomeBotItem?>(null) }
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
     var renamingSession by remember { mutableStateOf<Pair<HostModel, SessionSummary>?>(null) }
     var renameText by remember { mutableStateOf("") }
     var pendingDeleteSession by remember { mutableStateOf<Pair<HostModel, SessionSummary>?>(null) }
@@ -449,6 +472,7 @@ fun HomeScreen(
         hasBots = visibleBots.isNotEmpty(),
         hasOnlineHost = onlineHosts.isNotEmpty(),
     )
+    val pinnedOpen = appState.isHomeFoldOpen(HOME_PINNED_FOLD_KEY, defaultOpen = true)
     val botsOpen = appState.isHomeFoldOpen(HOME_BOTS_FOLD_KEY, defaultOpen = true)
 
     // Compute default/persisted expansion state map for Expandable Tree mode.
@@ -471,9 +495,10 @@ fun HomeScreen(
         { item: HomeProject -> homeProjectFoldKey(item.host.id, item.project?.path) }
     }
 
-    // Unified Collapse all / Expand all covers Bots, computer groups (when grouped), and non-empty
-    // project trees (when in expandable tree style).
+    // Unified Collapse all / Expand all covers Pinned, Bots, computer groups (when grouped), and
+    // non-empty project trees (when in expandable tree style).
     val collapsibleKeys = remember(
+        snapshot.pinned.isEmpty,
         showBotsSection,
         isGrouped,
         visibleHosts,
@@ -481,6 +506,7 @@ fun HomeScreen(
         nonEmptyDisplayedProjects,
     ) {
         buildList {
+            if (!snapshot.pinned.isEmpty) add(HOME_PINNED_FOLD_KEY)
             if (showBotsSection) add(HOME_BOTS_FOLD_KEY)
             if (isGrouped) {
                 visibleHosts.forEach { add(homeHostFoldKey(it.id)) }
@@ -624,16 +650,130 @@ fun HomeScreen(
             }
         }
     }
-    val onPinProjectToggle: (HomeProject) -> Unit = remember(scope) {
-        { item: HomeProject ->
-            val project = item.project
-            if (project != null) {
-                scope.launch {
-                    ProjectRpcActions.pinProject(item.host, project.path, !item.isPinned)
-                        .onFailure { item.host.reportActionError(it.message) }
-                }
-            }
+    val onPinProject: (HomeProject, PinPlace?) -> Unit = { item, place ->
+        PinActionRunner.pinProject(
+            app = app,
+            host = item.host,
+            projectPath = item.project?.path,
+            place = place,
+            showComputerPlace = showComputerPlace,
+            scope = scope,
+            listState = listState,
+            targetItemKey = homeProjectItemKey(item, isTreeStyle),
+        )
+    }
+    val onPinSession: (HostModel, SessionSummary, PinPlace?) -> Unit = { host, s, place ->
+        PinActionRunner.pinSession(
+            app = app,
+            host = host,
+            sessionId = s.id,
+            place = place,
+            showComputerPlace = showComputerPlace,
+            scope = scope,
+            listState = listState,
+            targetItemKey = "home_node_${host.id}/session/${s.id}",
+        )
+    }
+    val onPinTask: (HostModel, TaskSummary, PinPlace?) -> Unit = { host, t, place ->
+        PinActionRunner.pinTask(
+            app = app,
+            host = host,
+            taskId = t.id,
+            place = place,
+            showComputerPlace = showComputerPlace,
+            scope = scope,
+            listState = listState,
+            targetItemKey = "home_node_${host.id}/task/${t.id}",
+        )
+    }
+    val onPinBot: (HomeBotItem, PinPlace?) -> Unit = { item, place ->
+        PinActionRunner.pinBot(
+            app = app,
+            host = item.host,
+            botId = item.bot.id,
+            place = place,
+            showComputerPlace = showComputerPlace,
+            scope = scope,
+            listState = listState,
+            targetItemKey = homePinnedBotItemKey(item.host.id, item.bot.id),
+        )
+    }
+    val openPinSessionSheet: (HostModel, SessionSummary) -> Unit = { host, s ->
+        val hostState = host.state.value
+        val spec = buildPinMenuSpec(
+            kind = if (s.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+            isPinned = s.isPinned,
+            rawScope = s.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
         }
+        pinSheetRequest = PinSheetRequest(
+            title = s.displayTitle,
+            hostName = hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place -> onPinSession(host, s, place) },
+            onUnpin = { onPinSession(host, s, null) },
+        )
+    }
+    val openPinTaskSheet: (HostModel, TaskSummary) -> Unit = { host, t ->
+        val hostState = host.state.value
+        val spec = buildPinMenuSpec(
+            kind = PinTargetKind.TASK,
+            isPinned = t.isPinned,
+            rawScope = t.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
+        }
+        pinSheetRequest = PinSheetRequest(
+            title = t.title.ifBlank { t.workflowName },
+            hostName = hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place -> onPinTask(host, t, place) },
+            onUnpin = { onPinTask(host, t, null) },
+        )
+    }
+    val openPinBotSheet: (HomeBotItem) -> Unit = { item ->
+        val hostPin = item.hostState.botPins[item.bot.id]
+        val localPin = isBotPinned(appState.pinnedBots, item.host.id, item.bot.id)
+        val isPinned = hostPin != null || localPin
+        val spec = buildPinMenuSpec(
+            kind = PinTargetKind.BOT,
+            isPinned = isPinned,
+            rawScope = hostPin?.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = item.hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
+        }
+        pinSheetRequest = PinSheetRequest(
+            title = item.bot.name,
+            hostName = item.hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place -> onPinBot(item, place) },
+            onUnpin = { onPinBot(item, null) },
+        )
     }
     val onChangeProjectSessionSort: (HomeProject, SessionSort) -> Unit = remember(scope) {
         { item: HomeProject, sort: SessionSort ->
@@ -780,6 +920,221 @@ fun HomeScreen(
             }
         }
 
+        // 1.25 Cross-computer Pinned section (first section of the list; hidden when empty)
+        if (!snapshot.pinned.isEmpty) {
+            val pinnedWaiting = snapshot.pinned.bots.sumOf { item ->
+                val b = item.bot
+                if (b.totalWaitingCount > 0 || b.effectiveStatus == BotStatus.NEEDS_YOU) {
+                    maxOf(1, b.totalWaitingCount)
+                } else 0
+            } +
+                snapshot.pinned.projects.sumOf { it.waitingCount } +
+                snapshot.pinned.nodes.sumOf { if (it.needsYou) maxOf(1, it.requestsCount) else 0 }
+
+            val pinnedRunning = snapshot.pinned.bots.count {
+                it.bot.activeCount > 0 || it.bot.effectiveStatus == BotStatus.RUNNING
+            } +
+                snapshot.pinned.projects.sumOf { it.runningCount } +
+                snapshot.pinned.nodes.count { it.group == HomeGroup.Running }
+
+            val pinnedAnyOnlineRunning = snapshot.pinned.bots.any {
+                (it.bot.activeCount > 0 || it.bot.effectiveStatus == BotStatus.RUNNING) &&
+                    it.hostState.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
+            } ||
+                snapshot.pinned.projects.any {
+                    it.runningCount > 0 && it.hostState.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
+                } ||
+                snapshot.pinned.nodes.any {
+                    it.group == HomeGroup.Running && it.hostState.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
+                }
+
+            item(key = "home_pinned_header", contentType = "home_pinned_header") {
+                HomePinnedSectionHeader(
+                    count = snapshot.pinned.totalCount,
+                    collapsed = !pinnedOpen,
+                    waitingCount = pinnedWaiting,
+                    runningCount = pinnedRunning,
+                    anyOnlineRunning = pinnedAnyOnlineRunning,
+                    onToggleCollapse = { app.setHomeFold(HOME_PINNED_FOLD_KEY, !pinnedOpen) },
+                )
+            }
+
+            if (pinnedOpen) {
+                val pinnedBotsList = LazyListKeyUtils.deduplicateByKey(snapshot.pinned.bots) { it.key }
+                items(
+                    items = pinnedBotsList,
+                    key = { item -> homePinnedBotItemKey(item.host.id, item.bot.id) },
+                    contentType = { "home_pinned_bot_row" },
+                ) { botItem ->
+                    HomePinnedBotRow(
+                        item = botItem,
+                        isTreeStyle = isTreeStyle,
+                        showHostName = several,
+                        nowMs = nowMs,
+                        openedSwipeKey = openedSwipeKey,
+                        onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                        onOpenBot = { onNavigate(AppRoute.BotPage(botItem.host.id, botItem.bot.id)) },
+                        onPeekBot = { peekingBot = botItem },
+                        onSwipePinBot = { openPinBotSheet(botItem) },
+                        modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
+                    )
+                }
+
+                if (pinnedBotsList.isNotEmpty() &&
+                    (snapshot.pinned.projects.isNotEmpty() || snapshot.pinned.nodes.isNotEmpty())
+                ) {
+                    item(key = "home_pinned_gap_bots", contentType = "home_pinned_gap") {
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+
+                if (snapshot.pinned.projects.isNotEmpty()) {
+                    if (isTreeStyle) {
+                        homeTreeProjectItems(
+                            app = app,
+                            items = snapshot.pinned.projects,
+                            treeExpandedMap = treeExpandedMap,
+                            foldKeyOf = foldKeyOf,
+                            showHostPill = false,
+                            showHostSecondLine = several,
+                            preserveInputOrder = true,
+                            showComputerPlace = showComputerPlace,
+                            animationsEnabled = animationsEnabled,
+                            nowMs = nowMs,
+                            dragScopePrefix = "tree_pinned",
+                            allowDragReorder = false,
+                            allowOfflineDrag = false,
+                            reorderState = reorderState,
+                            onCommitReorder = { _, _, _, _, _ -> },
+                            openedSwipeKey = openedSwipeKey,
+                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                            onToggleExpand = { item, wasExpanded ->
+                                app.setHomeFold(foldKeyOf(item), !wasExpanded)
+                            },
+                            onOpenProject = onOpenProjectItem,
+                            onNewSession = onNewSessionForProject,
+                            onMarkAllRead = onMarkProjectRead,
+                            onPinProject = onPinProject,
+                            onChangeProjectSessionSort = onChangeProjectSessionSort,
+                            onEditProject = onEditProjectItem,
+                            onWorktreeSettings = onWorktreeSettingsItem,
+                            onImportSessions = onImportSessionsItem,
+                            onShowArchived = onShowArchivedItem,
+                            onOpenPanel = onOpenProjectPanel,
+                            onOpenTerminal = onOpenTerminalItem,
+                            onArchiveProject = onArchiveProjectItem,
+                            onRemoveProject = onRemoveProjectItem,
+                            onNavigate = onNavigate,
+                            onOpenSession = { item, sid ->
+                                onNavigate(AppRoute.Session(SessionRef(item.host.id, sid)))
+                            },
+                            onOpenTask = { item, tid ->
+                                onNavigate(AppRoute.Task(TaskRef(item.host.id, tid)))
+                            },
+                            onPinSession = { item, s, place -> onPinSession(item.host, s, place) },
+                            onOpenPinSessionSheet = { item, s -> openPinSessionSheet(item.host, s) },
+                            onMarkSessionReadToggle = { item, s -> item.host.markSessionUnread(s.id, !s.isUnread) },
+                            onRenameSession = { item, s ->
+                                renamingSession = item.host to s
+                                renameText = s.title.orEmpty()
+                            },
+                            onArchiveSessionAll = { item, s ->
+                                handleArchiveSessionRequest(app, item.host, s) { ask ->
+                                    archiveSessionAsk = ask
+                                }
+                            },
+                            onArchiveSessionOnly = { item, s ->
+                                archiveSessionWithUndo(app, item.host, s, cascadeChildren = false)
+                            },
+                            onDeleteSession = { item, s -> pendingDeleteSession = item.host to s },
+                            onPinTask = { item, t, place -> onPinTask(item.host, t, place) },
+                            onOpenPinTaskSheet = { item, t -> openPinTaskSheet(item.host, t) },
+                            onArchiveTask = { item, t -> item.host.archiveTask(t.id, true) },
+                            onDeleteTask = { item, t -> pendingDeleteTask = item.host to t },
+                        )
+                    } else {
+                        homeDrilldownProjectItems(
+                            items = snapshot.pinned.projects,
+                            several = several,
+                            showHostPill = several,
+                            preserveInputOrder = true,
+                            showComputerPlace = showComputerPlace,
+                            animationsEnabled = animationsEnabled,
+                            nowMs = nowMs,
+                            dragScopePrefix = "list_pinned",
+                            allowDragReorder = false,
+                            allowOfflineDrag = false,
+                            reorderState = reorderState,
+                            onCommitReorder = { _, _, _, _, _ -> },
+                            openedSwipeKey = openedSwipeKey,
+                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                            onOpenProject = onOpenProjectItem,
+                            onNewSession = onNewSessionForProject,
+                            onMarkAllRead = onMarkProjectRead,
+                            onPinProject = onPinProject,
+                            onChangeProjectSessionSort = onChangeProjectSessionSort,
+                            onEditProject = onEditProjectItem,
+                            onWorktreeSettings = onWorktreeSettingsItem,
+                            onImportSessions = onImportSessionsItem,
+                            onShowArchived = onShowArchivedItem,
+                            onOpenPanel = onOpenProjectPanel,
+                            onOpenTerminal = onOpenTerminalItem,
+                            onArchiveProject = onArchiveProjectItem,
+                            onRemoveProject = onRemoveProjectItem,
+                        )
+                    }
+                }
+
+                if (snapshot.pinned.projects.isNotEmpty() && snapshot.pinned.nodes.isNotEmpty()) {
+                    item(key = "home_pinned_gap_projects", contentType = "home_pinned_gap") {
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+
+                val pinnedNodesList = LazyListKeyUtils.deduplicateByKey(snapshot.pinned.nodes) { it.stableListKey }
+                items(
+                    items = pinnedNodesList,
+                    key = { node -> homePinnedNodeItemKey(node) },
+                    contentType = { node -> if (node.isTask) "home_pinned_task_row" else "home_pinned_session_row" },
+                ) { node ->
+                    HomePinnedNodeRow(
+                        app = app,
+                        node = node,
+                        isTreeStyle = isTreeStyle,
+                        showHostName = several,
+                        showComputerPlace = showComputerPlace,
+                        nowMs = nowMs,
+                        openedSwipeKey = openedSwipeKey,
+                        onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                        onNavigate = onNavigate,
+                        onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(node.host.id, sid))) },
+                        onOpenTask = { tid -> onNavigate(AppRoute.Task(TaskRef(node.host.id, tid))) },
+                        onPinSession = { s, place -> onPinSession(node.host, s, place) },
+                        onOpenPinSessionSheet = { s -> openPinSessionSheet(node.host, s) },
+                        onMarkSessionReadToggle = { s -> node.host.markSessionUnread(s.id, !s.isUnread) },
+                        onRenameSession = { s ->
+                            renamingSession = node.host to s
+                            renameText = s.title.orEmpty()
+                        },
+                        onArchiveSessionAll = { s ->
+                            handleArchiveSessionRequest(app, node.host, s) { ask ->
+                                archiveSessionAsk = ask
+                            }
+                        },
+                        onArchiveSessionOnly = { s ->
+                            archiveSessionWithUndo(app, node.host, s, cascadeChildren = false)
+                        },
+                        onDeleteSession = { s -> pendingDeleteSession = node.host to s },
+                        onPinTask = { t, place -> onPinTask(node.host, t, place) },
+                        onOpenPinTaskSheet = { t -> openPinTaskSheet(node.host, t) },
+                        onArchiveTask = { t -> node.host.archiveTask(t.id, true) },
+                        onDeleteTask = { t -> pendingDeleteTask = node.host to t },
+                        modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
+                    )
+                }
+            }
+        }
+
         // 1.5 Aggregated "Needs you" section (regular waiting sessions + waiting Bot main sessions)
         if (homeNeedsYouList.isNotEmpty()) {
             homeNeedsYouItems(
@@ -865,7 +1220,11 @@ fun HomeScreen(
                 )
             }
 
-            if (snapshot.flatItems.isEmpty() && snapshot.hiddenEmptyCount == 0 && filteredState != null) {
+            if (snapshot.flatItems.isEmpty() &&
+                snapshot.hiddenEmptyCount == 0 &&
+                filteredState != null &&
+                filteredState.projects.none { it.archivedAt == null }
+            ) {
                 item(key = "home_projects_empty_scoped", contentType = "home_projects_empty_note") {
                     Text(
                         text = if (filteredState.effectiveLinkVisual(nowMs) == HostLinkVisual.Online) {
@@ -879,10 +1238,11 @@ fun HomeScreen(
                     )
                 }
             } else if (isGrouped) {
-                // Grouped by computer with direct in-place hold-and-drag reorder per computer
+                // Grouped by computer: computer-pinned items first under each computer, then its projects
                 snapshot.groups.forEachIndexed { index, group ->
                     val foldKey = homeHostFoldKey(group.id)
                     val isOpen = appState.isHomeFoldOpen(foldKey, defaultOpen = true)
+                    val hostHasActiveProjects = group.hostState.projects.any { it.archivedAt == null }
                     item(key = "host_hdr_${group.id}", contentType = "home_host_header") {
                         HomeHostSectionHeader(
                             group = group,
@@ -897,6 +1257,191 @@ fun HomeScreen(
                         )
                     }
                     if (isOpen) {
+                        // Computer-pinned Bots, projects, and sessions/tasks stand first under this computer
+                        val hostPinnedBots = LazyListKeyUtils.deduplicateByKey(group.computerPinned.bots) { it.key }
+                        items(
+                            items = hostPinnedBots,
+                            key = { botItem -> homePinnedBotItemKey(botItem.host.id, botItem.bot.id) },
+                            contentType = { "home_computer_pinned_bot_row" },
+                        ) { botItem ->
+                            HomePinnedBotRow(
+                                item = botItem,
+                                isTreeStyle = isTreeStyle,
+                                showHostName = false,
+                                nowMs = nowMs,
+                                openedSwipeKey = openedSwipeKey,
+                                onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                onOpenBot = { onNavigate(AppRoute.BotPage(botItem.host.id, botItem.bot.id)) },
+                                onPeekBot = { peekingBot = botItem },
+                                onSwipePinBot = { openPinBotSheet(botItem) },
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
+                            )
+                        }
+
+                        if (group.computerPinned.projects.isNotEmpty()) {
+                            if (isTreeStyle) {
+                                homeTreeProjectItems(
+                                    app = app,
+                                    items = group.computerPinned.projects,
+                                    treeExpandedMap = treeExpandedMap,
+                                    foldKeyOf = foldKeyOf,
+                                    showHostPill = false,
+                                    showComputerPlace = showComputerPlace,
+                                    animationsEnabled = animationsEnabled,
+                                    nowMs = nowMs,
+                                    dragScopePrefix = "tree_host_${group.id}_cpin",
+                                    allowDragReorder = allowProjectDrag,
+                                    allowOfflineDrag = false,
+                                    reorderState = reorderState,
+                                    onCommitReorder = { isPinnedBucket, fromIdx, toIdx, initialIds, finalIds ->
+                                        commitProjectReorder(
+                                            host = group.host,
+                                            isFlatMulti = false,
+                                            isPinnedBucket = isPinnedBucket,
+                                            fromIdx = fromIdx,
+                                            toIdx = toIdx,
+                                            initialIds = initialIds,
+                                            finalIds = finalIds,
+                                        )
+                                    },
+                                    openedSwipeKey = openedSwipeKey,
+                                    onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                    onToggleExpand = { item, wasExpanded ->
+                                        app.setHomeFold(foldKeyOf(item), !wasExpanded)
+                                    },
+                                    onOpenProject = onOpenProjectItem,
+                                    onNewSession = onNewSessionForProject,
+                                    onMarkAllRead = onMarkProjectRead,
+                                    onPinProject = onPinProject,
+                                    onChangeProjectSessionSort = onChangeProjectSessionSort,
+                                    onEditProject = onEditProjectItem,
+                                    onWorktreeSettings = onWorktreeSettingsItem,
+                                    onImportSessions = onImportSessionsItem,
+                                    onShowArchived = onShowArchivedItem,
+                                    onOpenPanel = onOpenProjectPanel,
+                                    onOpenTerminal = onOpenTerminalItem,
+                                    onArchiveProject = onArchiveProjectItem,
+                                    onRemoveProject = onRemoveProjectItem,
+                                    onNavigate = onNavigate,
+                                    onOpenSession = { item, sid ->
+                                        onNavigate(AppRoute.Session(SessionRef(item.host.id, sid)))
+                                    },
+                                    onOpenTask = { item, tid ->
+                                        onNavigate(AppRoute.Task(TaskRef(item.host.id, tid)))
+                                    },
+                                    onPinSession = { item, s, place -> onPinSession(item.host, s, place) },
+                                    onOpenPinSessionSheet = { item, s -> openPinSessionSheet(item.host, s) },
+                                    onMarkSessionReadToggle = { item, s -> item.host.markSessionUnread(s.id, !s.isUnread) },
+                                    onRenameSession = { item, s ->
+                                        renamingSession = item.host to s
+                                        renameText = s.title.orEmpty()
+                                    },
+                                    onArchiveSessionAll = { item, s ->
+                                        handleArchiveSessionRequest(app, item.host, s) { ask ->
+                                            archiveSessionAsk = ask
+                                        }
+                                    },
+                                    onArchiveSessionOnly = { item, s ->
+                                        archiveSessionWithUndo(app, item.host, s, cascadeChildren = false)
+                                    },
+                                    onDeleteSession = { item, s -> pendingDeleteSession = item.host to s },
+                                    onPinTask = { item, t, place -> onPinTask(item.host, t, place) },
+                                    onOpenPinTaskSheet = { item, t -> openPinTaskSheet(item.host, t) },
+                                    onArchiveTask = { item, t -> item.host.archiveTask(t.id, true) },
+                                    onDeleteTask = { item, t -> pendingDeleteTask = item.host to t },
+                                )
+                            } else {
+                                homeDrilldownProjectItems(
+                                    items = group.computerPinned.projects,
+                                    several = several,
+                                    showHostPill = false,
+                                    showComputerPlace = showComputerPlace,
+                                    animationsEnabled = animationsEnabled,
+                                    nowMs = nowMs,
+                                    dragScopePrefix = "list_host_${group.id}_cpin",
+                                    allowDragReorder = allowProjectDrag,
+                                    allowOfflineDrag = false,
+                                    reorderState = reorderState,
+                                    onCommitReorder = { isPinnedBucket, fromIdx, toIdx, initialIds, finalIds ->
+                                        commitProjectReorder(
+                                            host = group.host,
+                                            isFlatMulti = false,
+                                            isPinnedBucket = isPinnedBucket,
+                                            fromIdx = fromIdx,
+                                            toIdx = toIdx,
+                                            initialIds = initialIds,
+                                            finalIds = finalIds,
+                                        )
+                                    },
+                                    openedSwipeKey = openedSwipeKey,
+                                    onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                    onOpenProject = onOpenProjectItem,
+                                    onNewSession = onNewSessionForProject,
+                                    onMarkAllRead = onMarkProjectRead,
+                                    onPinProject = onPinProject,
+                                    onChangeProjectSessionSort = onChangeProjectSessionSort,
+                                    onEditProject = onEditProjectItem,
+                                    onWorktreeSettings = onWorktreeSettingsItem,
+                                    onImportSessions = onImportSessionsItem,
+                                    onShowArchived = onShowArchivedItem,
+                                    onOpenPanel = onOpenProjectPanel,
+                                    onOpenTerminal = onOpenTerminalItem,
+                                    onArchiveProject = onArchiveProjectItem,
+                                    onRemoveProject = onRemoveProjectItem,
+                                )
+                            }
+                        }
+
+                        val hostPinnedNodes = LazyListKeyUtils.deduplicateByKey(group.computerPinned.nodes) { it.stableListKey }
+                        items(
+                            items = hostPinnedNodes,
+                            key = { node -> homePinnedNodeItemKey(node) },
+                            contentType = { node ->
+                                if (node.isTask) "home_computer_pinned_task_row" else "home_computer_pinned_session_row"
+                            },
+                        ) { node ->
+                            HomePinnedNodeRow(
+                                app = app,
+                                node = node,
+                                isTreeStyle = isTreeStyle,
+                                showHostName = false,
+                                showComputerPlace = showComputerPlace,
+                                nowMs = nowMs,
+                                openedSwipeKey = openedSwipeKey,
+                                onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                onNavigate = onNavigate,
+                                onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(node.host.id, sid))) },
+                                onOpenTask = { tid -> onNavigate(AppRoute.Task(TaskRef(node.host.id, tid))) },
+                                onPinSession = { s, place -> onPinSession(node.host, s, place) },
+                                onOpenPinSessionSheet = { s -> openPinSessionSheet(node.host, s) },
+                                onMarkSessionReadToggle = { s -> node.host.markSessionUnread(s.id, !s.isUnread) },
+                                onRenameSession = { s ->
+                                    renamingSession = node.host to s
+                                    renameText = s.title.orEmpty()
+                                },
+                                onArchiveSessionAll = { s ->
+                                    handleArchiveSessionRequest(app, node.host, s) { ask ->
+                                        archiveSessionAsk = ask
+                                    }
+                                },
+                                onArchiveSessionOnly = { s ->
+                                    archiveSessionWithUndo(app, node.host, s, cascadeChildren = false)
+                                },
+                                onDeleteSession = { s -> pendingDeleteSession = node.host to s },
+                                onPinTask = { t, place -> onPinTask(node.host, t, place) },
+                                onOpenPinTaskSheet = { t -> openPinTaskSheet(node.host, t) },
+                                onArchiveTask = { t -> node.host.archiveTask(t.id, true) },
+                                onDeleteTask = { t -> pendingDeleteTask = node.host to t },
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
+                            )
+                        }
+
+                        if (!group.computerPinned.isEmpty && group.items.isNotEmpty()) {
+                            item(key = "host_cpin_gap_${group.id}", contentType = "home_pinned_gap") {
+                                Spacer(Modifier.height(6.dp))
+                            }
+                        }
+
                         if (group.items.isEmpty() && group.hiddenEmptyCount > 0) {
                             item(key = "host_empty_${group.id}", contentType = "home_projects_empty_note") {
                                 HomeHostEmptyProjectsNote(
@@ -904,17 +1449,19 @@ fun HomeScreen(
                                     onShowAll = { app.setHomeShowEmptyProjects(true) },
                                 )
                             }
-                        } else if (group.items.isEmpty()) {
+                        } else if (group.items.isEmpty() && group.computerPinned.isEmpty && !hostHasActiveProjects) {
                             item(key = "host_noproj_${group.id}", contentType = "home_projects_empty_note") {
                                 HomeHostNoProjectsHint(hostState = group.hostState, nowMs = nowMs)
                             }
-                        } else if (isTreeStyle) {
+                        } else if (group.items.isNotEmpty() && isTreeStyle) {
                             homeTreeProjectItems(
                                 app = app,
                                 items = group.items,
                                 treeExpandedMap = treeExpandedMap,
                                 foldKeyOf = foldKeyOf,
                                 showHostPill = false,
+                                showComputerPlace = showComputerPlace,
+                                animationsEnabled = animationsEnabled,
                                 nowMs = nowMs,
                                 dragScopePrefix = "tree_host_${group.id}",
                                 allowDragReorder = allowProjectDrag,
@@ -939,7 +1486,7 @@ fun HomeScreen(
                                 onOpenProject = onOpenProjectItem,
                                 onNewSession = onNewSessionForProject,
                                 onMarkAllRead = onMarkProjectRead,
-                                onPinProjectToggle = onPinProjectToggle,
+                                onPinProject = onPinProject,
                                 onChangeProjectSessionSort = onChangeProjectSessionSort,
                                 onEditProject = onEditProjectItem,
                                 onWorktreeSettings = onWorktreeSettingsItem,
@@ -956,7 +1503,8 @@ fun HomeScreen(
                                 onOpenTask = { item, tid ->
                                     onNavigate(AppRoute.Task(TaskRef(item.host.id, tid)))
                                 },
-                                onPinSession = { item, s -> item.host.togglePinSession(s.id, !s.isPinned) },
+                                onPinSession = { item, s, place -> onPinSession(item.host, s, place) },
+                                onOpenPinSessionSheet = { item, s -> openPinSessionSheet(item.host, s) },
                                 onMarkSessionReadToggle = { item, s -> item.host.markSessionUnread(s.id, !s.isUnread) },
                                 onRenameSession = { item, s ->
                                     renamingSession = item.host to s
@@ -971,15 +1519,18 @@ fun HomeScreen(
                                     archiveSessionWithUndo(app, item.host, s, cascadeChildren = false)
                                 },
                                 onDeleteSession = { item, s -> pendingDeleteSession = item.host to s },
-                                onPinTask = { item, t -> item.host.togglePinTask(t.id, t.pinnedAt == null) },
+                                onPinTask = { item, t, place -> onPinTask(item.host, t, place) },
+                                onOpenPinTaskSheet = { item, t -> openPinTaskSheet(item.host, t) },
                                 onArchiveTask = { item, t -> item.host.archiveTask(t.id, true) },
                                 onDeleteTask = { item, t -> pendingDeleteTask = item.host to t },
                             )
-                        } else {
+                        } else if (group.items.isNotEmpty()) {
                             homeDrilldownProjectItems(
                                 items = group.items,
                                 several = several,
                                 showHostPill = false,
+                                showComputerPlace = showComputerPlace,
+                                animationsEnabled = animationsEnabled,
                                 nowMs = nowMs,
                                 dragScopePrefix = "list_host_${group.id}",
                                 allowDragReorder = allowProjectDrag,
@@ -1001,7 +1552,7 @@ fun HomeScreen(
                                 onOpenProject = onOpenProjectItem,
                                 onNewSession = onNewSessionForProject,
                                 onMarkAllRead = onMarkProjectRead,
-                                onPinProjectToggle = onPinProjectToggle,
+                                onPinProject = onPinProject,
                                 onChangeProjectSessionSort = onChangeProjectSessionSort,
                                 onEditProject = onEditProjectItem,
                                 onWorktreeSettings = onWorktreeSettingsItem,
@@ -1032,6 +1583,8 @@ fun HomeScreen(
                         treeExpandedMap = treeExpandedMap,
                         foldKeyOf = foldKeyOf,
                         showHostPill = several,
+                        showComputerPlace = showComputerPlace,
+                        animationsEnabled = animationsEnabled,
                         nowMs = nowMs,
                         dragScopePrefix = if (several) "tree_flat" else "tree_single_${singleHost?.id.orEmpty()}",
                         allowDragReorder = allowProjectDrag,
@@ -1056,7 +1609,7 @@ fun HomeScreen(
                         onOpenProject = onOpenProjectItem,
                         onNewSession = onNewSessionForProject,
                         onMarkAllRead = onMarkProjectRead,
-                        onPinProjectToggle = onPinProjectToggle,
+                        onPinProject = onPinProject,
                         onChangeProjectSessionSort = onChangeProjectSessionSort,
                         onEditProject = onEditProjectItem,
                         onWorktreeSettings = onWorktreeSettingsItem,
@@ -1073,7 +1626,8 @@ fun HomeScreen(
                         onOpenTask = { item, tid ->
                             onNavigate(AppRoute.Task(TaskRef(item.host.id, tid)))
                         },
-                        onPinSession = { item, s -> item.host.togglePinSession(s.id, !s.isPinned) },
+                        onPinSession = { item, s, place -> onPinSession(item.host, s, place) },
+                        onOpenPinSessionSheet = { item, s -> openPinSessionSheet(item.host, s) },
                         onMarkSessionReadToggle = { item, s -> item.host.markSessionUnread(s.id, !s.isUnread) },
                         onRenameSession = { item, s ->
                             renamingSession = item.host to s
@@ -1088,7 +1642,8 @@ fun HomeScreen(
                             archiveSessionWithUndo(app, item.host, s, cascadeChildren = false)
                         },
                         onDeleteSession = { item, s -> pendingDeleteSession = item.host to s },
-                        onPinTask = { item, t -> item.host.togglePinTask(t.id, t.pinnedAt == null) },
+                        onPinTask = { item, t, place -> onPinTask(item.host, t, place) },
+                        onOpenPinTaskSheet = { item, t -> openPinTaskSheet(item.host, t) },
                         onArchiveTask = { item, t -> item.host.archiveTask(t.id, true) },
                         onDeleteTask = { item, t -> pendingDeleteTask = item.host to t },
                     )
@@ -1097,6 +1652,8 @@ fun HomeScreen(
                         items = snapshot.flatItems,
                         several = several,
                         showHostPill = several,
+                        showComputerPlace = showComputerPlace,
+                        animationsEnabled = animationsEnabled,
                         nowMs = nowMs,
                         dragScopePrefix = if (several) "list_flat" else "list_single_${singleHost?.id.orEmpty()}",
                         allowDragReorder = allowProjectDrag,
@@ -1118,7 +1675,7 @@ fun HomeScreen(
                         onOpenProject = onOpenProjectItem,
                         onNewSession = onNewSessionForProject,
                         onMarkAllRead = onMarkProjectRead,
-                        onPinProjectToggle = onPinProjectToggle,
+                        onPinProject = onPinProject,
                         onChangeProjectSessionSort = onChangeProjectSessionSort,
                         onEditProject = onEditProjectItem,
                         onWorktreeSettings = onWorktreeSettingsItem,
@@ -1245,8 +1802,19 @@ fun HomeScreen(
 
     // Bot long-press peek & context actions sheet
     peekingBot?.let { item ->
+        val liveHostState = allHostStates[item.host.id] ?: item.hostState
+        val hostPin = liveHostState.botPins[item.bot.id]
+        val localPin = isBotPinned(appState.pinnedBots, item.host.id, item.bot.id)
+        val botPinSpec = buildPinMenuSpec(
+            kind = PinTargetKind.BOT,
+            isPinned = hostPin != null || localPin,
+            rawScope = hostPin?.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = liveHostState.supportsSidebarPins,
+        )
         BotPeekContextSheet(
-            item = item,
+            item = item.copy(hostState = liveHostState),
+            pinSpec = botPinSpec,
             onDismiss = { peekingBot = null },
             onOpenBot = { onNavigate(AppRoute.BotPage(item.host.id, item.bot.id)) },
             onNewChat = {
@@ -1259,6 +1827,8 @@ fun HomeScreen(
                     }
                 }
             },
+            onOpenPinPlaces = { openPinBotSheet(item.copy(hostState = liveHostState)) },
+            onPinDirect = { place -> onPinBot(item.copy(hostState = liveHostState), place) },
             onOpenTasks = {
                 onNavigate(AppRoute.BotPanel(item.host.id, item.bot.id, BotPanelSection.Tasks))
             },
@@ -1266,6 +1836,14 @@ fun HomeScreen(
             onOpenSettings = {
                 onNavigate(AppRoute.BotSettings(item.host.id, item.bot.id, BotSettingsTab.Brain))
             },
+        )
+    }
+
+    // Shared Pin places picker sheet opened from swipes or sheet menus
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
         )
     }
 
@@ -2459,6 +3037,9 @@ private fun LazyListScope.homeDrilldownProjectItems(
     items: List<HomeProject>,
     several: Boolean,
     showHostPill: Boolean,
+    preserveInputOrder: Boolean = false,
+    showComputerPlace: Boolean,
+    animationsEnabled: Boolean = true,
     nowMs: Long,
     dragScopePrefix: String,
     allowDragReorder: Boolean,
@@ -2470,7 +3051,7 @@ private fun LazyListScope.homeDrilldownProjectItems(
     onOpenProject: (HomeProject) -> Unit,
     onNewSession: (HomeProject) -> Unit,
     onMarkAllRead: (HomeProject) -> Unit,
-    onPinProjectToggle: (HomeProject) -> Unit,
+    onPinProject: (HomeProject, PinPlace?) -> Unit,
     onChangeProjectSessionSort: (HomeProject, SessionSort) -> Unit,
     onEditProject: (HomeProject) -> Unit,
     onWorktreeSettings: (HomeProject) -> Unit,
@@ -2481,17 +3062,26 @@ private fun LazyListScope.homeDrilldownProjectItems(
     onArchiveProject: (HomeProject) -> Unit,
     onRemoveProject: (HomeProject) -> Unit,
 ) {
-    val noProjects = items.filter { it.project == null }
-    val pinnedBase = items.filter { it.project != null && it.isPinned }
-    val unpinnedBase = items.filter { it.project != null && !it.isPinned }
-
     val pinnedGroupKey = "${dragScopePrefix}:pin"
     val unpinnedGroupKey = "${dragScopePrefix}:unpin"
-    val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, pinnedBase) { it.id }
-    val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, unpinnedBase) { it.id }
-    val pinnedKeys = orderedPinned.map { it.id }
-    val unpinnedKeys = orderedUnpinned.map { it.id }
-    val combined = LazyListKeyUtils.deduplicateByKey(noProjects + orderedPinned + orderedUnpinned) { it.id }
+    val pinnedKeys: List<String>
+    val unpinnedKeys: List<String>
+    val combined: List<HomeProject>
+
+    if (preserveInputOrder) {
+        pinnedKeys = emptyList()
+        unpinnedKeys = emptyList()
+        combined = LazyListKeyUtils.deduplicateByKey(items) { it.id }
+    } else {
+        val noProjects = items.filter { it.project == null }
+        val pinnedBase = items.filter { it.project != null && it.isPinned }
+        val unpinnedBase = items.filter { it.project != null && !it.isPinned }
+        val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, pinnedBase) { it.id }
+        val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, unpinnedBase) { it.id }
+        pinnedKeys = orderedPinned.map { it.id }
+        unpinnedKeys = orderedUnpinned.map { it.id }
+        combined = LazyListKeyUtils.deduplicateByKey(noProjects + orderedPinned + orderedUnpinned) { it.id }
+    }
 
     items(
         items = combined,
@@ -2503,6 +3093,7 @@ private fun LazyListScope.homeDrilldownProjectItems(
         val bucketKey = if (item.isPinned) pinnedGroupKey else unpinnedGroupKey
         val bucketKeys = if (item.isPinned) pinnedKeys else unpinnedKeys
         val canDragRow = allowDragReorder &&
+            !preserveInputOrder &&
             item.project != null &&
             bucketKeys.size > 1 &&
             (allowOfflineDrag || (online && item.project.canMove))
@@ -2520,13 +3111,14 @@ private fun LazyListScope.homeDrilldownProjectItems(
             },
             several = several,
             showHostPill = showHostPill,
+            showComputerPlace = showComputerPlace,
             nowMs = nowMs,
             openedSwipeKey = openedSwipeKey,
             onOpenedSwipeKeyChange = onOpenedSwipeKeyChange,
             onOpen = { onOpenProject(item) },
             onNewSession = { onNewSession(item) },
             onMarkAllRead = { onMarkAllRead(item) },
-            onPinProjectToggle = { onPinProjectToggle(item) },
+            onPinProject = { place -> onPinProject(item, place) },
             onChangeProjectSessionSort = { sort -> onChangeProjectSessionSort(item, sort) },
             onEditProject = { onEditProject(item) },
             onWorktreeSettings = { onWorktreeSettings(item) },
@@ -2538,7 +3130,7 @@ private fun LazyListScope.homeDrilldownProjectItems(
             onRemoveProject = { onRemoveProject(item) },
             modifier = Modifier
                 .zIndex(if (isDragging) 10f else 0f)
-                .then(if (isDragging) Modifier else Modifier.animateItem()),
+                .then(if (!isDragging && animationsEnabled) Modifier.animateItem() else Modifier),
         )
     }
 }
@@ -2554,13 +3146,14 @@ private fun HomeProjectRowItem(
     onCommitReorder: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     several: Boolean,
     showHostPill: Boolean,
+    showComputerPlace: Boolean,
     nowMs: Long,
     openedSwipeKey: String?,
     onOpenedSwipeKeyChange: (String?) -> Unit,
     onOpen: () -> Unit,
     onNewSession: () -> Unit,
     onMarkAllRead: () -> Unit,
-    onPinProjectToggle: () -> Unit,
+    onPinProject: (PinPlace?) -> Unit,
     onChangeProjectSessionSort: (SessionSort) -> Unit,
     onEditProject: () -> Unit,
     onWorktreeSettings: () -> Unit,
@@ -2697,9 +3290,6 @@ private fun HomeProjectRowItem(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (item.isPinned) {
-                            KettuIconView(icon = KettuIcon.Pin, size = 12.dp, tint = colors.faint)
-                        }
                         if (item.updatedAt > 0.0) {
                             val clockText = if (waits || runs) {
                                 formatShortAgo(item.updatedAt, nowMs)
@@ -2734,6 +3324,7 @@ private fun HomeProjectRowItem(
                                 line = line,
                                 visual = visual,
                                 several = several,
+                                showHostPill = showHostPill,
                                 nowMs = nowMs,
                             )
                         }
@@ -2769,11 +3360,12 @@ private fun HomeProjectRowItem(
                     expanded = contextMenuOpen,
                     showOpenProject = false,
                     online = online,
+                    showComputerPlace = showComputerPlace,
                     onDismiss = { contextMenuOpen = false },
                     onOpenProject = onOpen,
                     onNewSession = onNewSession,
                     onMarkAllRead = onMarkAllRead,
-                    onPinToggle = onPinProjectToggle,
+                    onPinPlace = onPinProject,
                     onChangeSessionSort = onChangeProjectSessionSort,
                     onEditProject = onEditProject,
                     onWorktreeSettings = onWorktreeSettings,
@@ -2795,6 +3387,7 @@ private fun HomeProjectSecondLine(
     line: HomeProject.Line,
     visual: HostLinkVisual,
     several: Boolean,
+    showHostPill: Boolean,
     nowMs: Long,
 ) {
     val colors = Palette.colors
@@ -2816,7 +3409,11 @@ private fun HomeProjectSecondLine(
         }
         several && visual == HostLinkVisual.Offline -> {
             Text(
-                text = KettuStrings.tf("%@ is offline", item.hostState.name),
+                text = if (showHostPill) {
+                    KettuStrings.t("Offline")
+                } else {
+                    KettuStrings.tf("%@ is offline", item.hostState.name)
+                },
                 style = KettuType.facts,
                 color = colors.ink3,
                 maxLines = 1,

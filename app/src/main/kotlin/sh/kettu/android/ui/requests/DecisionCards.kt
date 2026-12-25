@@ -513,7 +513,7 @@ internal fun DecisionDoneLine(
     val connected = hostState.linkVisual == HostLinkVisual.Online
 
     var nowMs by remember(entry.id) { mutableLongStateOf(System.currentTimeMillis()) }
-    val undoUntilMs = entry.answer?.undoUntil
+    val undoUntilMs = entry.answer?.undoUntil?.let(hostState::phoneTime)
     LaunchedEffect(entry.id, undoUntilMs) {
         val until = undoUntilMs ?: return@LaunchedEffect
         while (isActive && System.currentTimeMillis().toDouble() < until) {
@@ -563,7 +563,7 @@ internal fun DecisionDoneLine(
         else -> null
     }
     val deviceName = entry.answer?.device?.name?.takeIf { it.isNotBlank() && it != hostState.deviceName }
-    val canUndo = entry.canUndo(nowMs = nowMs.toDouble())
+    val canUndo = entry.canUndo(nowMs = hostState.hostNow(nowMs))
 
     KettuCard(
         modifier = modifier

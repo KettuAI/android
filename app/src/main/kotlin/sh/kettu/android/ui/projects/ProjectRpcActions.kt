@@ -9,10 +9,12 @@ import kotlinx.serialization.json.put
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.kit.client.SessionSortGroup
+import sh.kettu.kit.client.pinProject as rpcPinProject
 import sh.kettu.kit.client.setSessionSort
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.model.FieldPatch
+import sh.kettu.kit.model.PinScope
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.SessionOrigin
@@ -92,13 +94,17 @@ object ProjectRpcActions {
     }
 
     /** Pins or unpins a project (`path != null`) or the No project group (`path == null`). */
-    suspend fun pinProject(host: HostModel, path: String?, pinned: Boolean): Result<Unit> = runCatching {
-        host.client.channel.request(
-            "projects.pin",
-            buildJsonObject {
-                put("path", path?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("pinned", pinned)
-            },
+    suspend fun pinProject(
+        host: HostModel,
+        path: String?,
+        pinned: Boolean,
+        scope: PinScope? = null,
+    ): Result<Unit> = runCatching {
+        host.client.rpcPinProject(
+            path = path,
+            pinned = pinned,
+            scope = scope,
+            sidebarPins = host.state.value.supportsSidebarPins,
         )
         host.refreshAll()
     }

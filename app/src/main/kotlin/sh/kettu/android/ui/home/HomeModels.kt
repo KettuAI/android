@@ -27,6 +27,7 @@ import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.HOME_TREE_ROWS_SHOWN
 import sh.kettu.kit.model.HomeSortableProject
 import sh.kettu.kit.model.LastTurn
+import sh.kettu.kit.model.PinScope
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectSessionOrder
 import sh.kettu.kit.model.SessionAttention
@@ -150,8 +151,26 @@ internal data class HomeProject(
     /** 用于排序比较的纯文本名称（无项目返回空串，由 `isNoProject` 决定归位）。 */
     val sortName: String get() = project?.name.orEmpty()
 
-    /** Whether this project is pinned on its computer. */
-    val isPinned: Boolean get() = project?.pinnedAt != null
+    /** Pin timestamp (ms) for this project or No project; null when unpinned. */
+    val pinnedAt: Double? get() = if (project != null) project.pinnedAt else hostState.noProject?.pinnedAt
+
+    /** Pin scope (`"sidebar"` for global; absent/other means on its computer). */
+    val pinScope: PinScope? get() = if (project != null) project.pinScope else hostState.noProject?.pinScope
+
+    /** Whether this project (or No project) is pinned at any place. */
+    val isPinned: Boolean get() = pinnedAt != null
+
+    /** Whether this project (or No project) is pinned globally in Pinned. */
+    val isPinnedGlobally: Boolean get() = pinnedAt != null && pinScope == PinScope.SIDEBAR
+
+    /** Whether this project (or No project) is pinned on its computer. */
+    val isPinnedOnComputer: Boolean get() = pinnedAt != null && pinScope != PinScope.SIDEBAR
+
+    /** Returns a copy excluding sessions/tasks already lifted into Pinned or computer-pinned. */
+    fun withoutNodes(liftedNodeKeys: Set<String>): HomeProject {
+        if (liftedNodeKeys.isEmpty() || nodes.none { it.stableListKey in liftedNodeKeys }) return this
+        return copy(nodes = nodes.filterNot { it.stableListKey in liftedNodeKeys })
+    }
 
     /** Archived session count for this project (or No project). */
     val archivedCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -322,7 +341,7 @@ internal data class HomeProject(
                 else byPath.getOrPut(node.projectPath) { mutableListOf() }.add(node)
             }
             val out = ArrayList<HomeProject>(state.projects.size + 1)
-            if (scratch.isNotEmpty()) {
+            if (scratch.isNotEmpty() || state.noProject?.pinnedAt != null) {
                 out.add(
                     HomeProject(
                         host = host,

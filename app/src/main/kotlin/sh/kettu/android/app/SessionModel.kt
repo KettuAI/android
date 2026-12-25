@@ -1388,6 +1388,13 @@ class SessionModel(
         maybeAttachEarly(text)
     }
 
+    /** Puts [text] into a composer that holds nothing. False when it holds something, which stays as it is. */
+    fun fillEmptyDraft(text: String): Boolean {
+        if (_state.value.hasDraftPayload || _state.value.uploading > 0) return false
+        updateDraft(text)
+        return true
+    }
+
     /** Adds text after what the composer already holds, as a share does. */
     fun appendToDraft(text: String) {
         if (text.isBlank()) return

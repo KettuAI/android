@@ -2580,11 +2580,12 @@ fun SessionInfoSheet(
             agents = hostState.agents,
         )
     }
-    val promptCacheSnapshot = remember(view, summary, agent?.account) {
+    val promptCacheSnapshot = remember(view, summary, agent?.account, hostState.clockOffsetMs) {
         resolvePromptCacheSnapshot(
             session = view,
             summary = summary,
             account = agent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {
@@ -3222,65 +3223,71 @@ private fun ContextStackedBar(
     }
 }
 
+/** The speed of the latest request beside those before it. */
 @Composable
-private fun OutputSpeedSection(speed: OutputSpeed) {
+internal fun OutputSpeedLatest(speed: OutputSpeed) {
     val colors = Palette.colors
     val lastRate = if (speed.last.ms > 0.0) speed.last.tokens * 1000.0 / speed.last.ms else 0.0
     val topRate = max(1.0, speed.recent.maxOfOrNull { it.rate } ?: 1.0)
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "${if (speed.last.approx) "~" else ""}${lastRate.roundToInt()}",
-                        style = KettuType.hello,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = "tok/s",
-                        style = KettuType.facts,
-                        color = colors.ink3,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
-                }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
-                    text = KettuStrings.tf(
-                        "%@ tokens in %@ s",
-                        formatCompactTokenCount(speed.last.tokens),
-                        String.format(Locale.US, "%.1f", speed.last.ms / 1000.0),
-                    ),
-                    style = KettuType.tag,
+                    text = "${if (speed.last.approx) "~" else ""}${lastRate.roundToInt()}",
+                    style = KettuType.hello,
+                    color = colors.ink,
+                )
+                Text(
+                    text = "tok/s",
+                    style = KettuType.facts,
                     color = colors.ink3,
+                    modifier = Modifier.padding(bottom = 4.dp),
                 )
             }
+            Text(
+                text = KettuStrings.tf(
+                    "%@ tokens in %@ s",
+                    formatCompactTokenCount(speed.last.tokens),
+                    String.format(Locale.US, "%.1f", speed.last.ms / 1000.0),
+                ),
+                style = KettuType.tag,
+                color = colors.ink3,
+            )
+        }
 
-            // 最近 12 次速率趋势柱状图
-            Row(
-                modifier = Modifier.height(28.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                speed.recent.takeLast(12).forEachIndexed { idx, reading ->
-                    val isNewest = idx == speed.recent.takeLast(12).lastIndex
-                    val barH: Dp = max(3f, (26.0 * reading.rate / topRate).toFloat()).dp
-                    Box(
-                        modifier = Modifier
-                            .width(7.dp)
-                            .height(barH)
-                            .clip(RoundedCornerShape(1.5.dp))
-                            .background(if (isNewest) colors.ink else colors.lineStrong),
-                    )
-                }
+        // 最近 12 次速率趋势柱状图
+        Row(
+            modifier = Modifier.height(28.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            speed.recent.takeLast(12).forEachIndexed { idx, reading ->
+                val isNewest = idx == speed.recent.takeLast(12).lastIndex
+                val barH: Dp = max(3f, (26.0 * reading.rate / topRate).toFloat()).dp
+                Box(
+                    modifier = Modifier
+                        .width(7.dp)
+                        .height(barH)
+                        .clip(RoundedCornerShape(1.5.dp))
+                        .background(if (isNewest) colors.ink else colors.lineStrong),
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun OutputSpeedSection(speed: OutputSpeed) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutputSpeedLatest(speed)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
