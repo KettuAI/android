@@ -88,6 +88,8 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.resolveExportFileInDir
+import sh.kettu.android.ui.common.sanitizeExportFileName
 import sh.kettu.android.ui.common.sheetProtectedBody
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.turnsText
@@ -634,6 +636,13 @@ internal fun buildSessionExportJson(
     return ExportPrettyJson.encodeToString(JsonObject.serializer(), doc) + "\n"
 }
 
+internal fun buildSessionExportFilename(title: String, format: SessionExportFormat): String =
+    sanitizeExportFileName(
+        rawName = title,
+        extension = format.ext,
+        defaultStem = "conversation",
+    )
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SessionExportSheet(
@@ -660,12 +669,7 @@ internal fun SessionExportSheet(
         }
     }
     val safeFilename = remember(title, format) {
-        val base = title.ifBlank { "conversation" }
-            .replace(Regex("""[^\w\-. ]+"""), "_")
-            .trim()
-            .take(48)
-            .ifBlank { "conversation" }
-        "$base.${format.ext}"
+        buildSessionExportFilename(title, format)
     }
 
     val saveLauncher = rememberLauncherForActivityResult(
@@ -790,8 +794,15 @@ internal fun SessionExportSheet(
 
 private suspend fun shareTextFile(context: Context, filename: String, mimeType: String, content: String) {
     val file = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "shared-exports").apply { mkdirs() }
-        File(dir, filename).apply { writeText(content, Charsets.UTF_8) }
+        val dir = File(context.cacheDir, "shared-exports")
+        val ext = filename.substringAfterLast('.', "").ifBlank { "txt" }
+        val safeName = sanitizeExportFileName(
+            rawName = filename,
+            extension = ext,
+            defaultStem = "conversation",
+            lastSegmentOnly = true,
+        )
+        resolveExportFileInDir(dir, safeName).apply { writeText(content, Charsets.UTF_8) }
     }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val intent = Intent(Intent.ACTION_SEND).apply {

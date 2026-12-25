@@ -85,6 +85,7 @@ import sh.kettu.android.widget.WidgetSnapshotStore
 import sh.kettu.android.widget.buildWidgetPlanHostInput
 import sh.kettu.android.ui.files.FileEditorDraftStore
 import sh.kettu.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import sh.kettu.android.ui.session.ThreadMediaCache
 import sh.kettu.android.ui.newsession.NewSessionDrafts
 import sh.kettu.android.widget.resolveWidgetRequest
 import sh.kettu.kit.account.AccountAvatarStore
@@ -527,6 +528,9 @@ class AppModel(val context: Context) {
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         newSessionDrafts.store.warmUpAsync()
+        scope.launch(Dispatchers.IO) {
+            ThreadMediaCache.forCacheDir(context.cacheDir).prune()
+        }
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
@@ -3607,6 +3611,9 @@ class AppModel(val context: Context) {
     }
 
     fun cacheSizeBytes(kind: String): Long {
+        if (kind == "media") {
+            return ThreadMediaCache.forCacheDir(context.cacheDir).totalBytes()
+        }
         if (kind == "favicons") {
             return directoryBytes(File(context.cacheDir, "image_cache")) +
                 directoryBytes(File(context.cacheDir, "favicons"))
@@ -3660,7 +3667,7 @@ internal fun purgeHostLocalDraftsAndCache(
     fileEditorDrafts.removeHost(hostId)
 }
 
-/** Clears one local cache bucket or all local caches (including unsaved file-editor drafts). */
+/** Clears one local cache bucket or all local caches (including thread media and unsaved file-editor drafts). */
 internal fun clearLocalCaches(
     kind: String,
     cacheDir: File,
@@ -3671,6 +3678,7 @@ internal fun clearLocalCaches(
     when (kind) {
         "sessions" -> deviceCache.removeAll()
         "artifacts" -> File(cacheDir, "artifacts").deleteRecursively()
+        "media" -> ThreadMediaCache.forCacheDir(cacheDir).clear()
         "favicons" -> {
             File(cacheDir, "image_cache").deleteRecursively()
             File(cacheDir, "favicons").deleteRecursively()
@@ -3679,6 +3687,7 @@ internal fun clearLocalCaches(
         "all" -> {
             deviceCache.removeAll()
             File(cacheDir, "artifacts").deleteRecursively()
+            ThreadMediaCache.forCacheDir(cacheDir).clear()
             File(cacheDir, "image_cache").deleteRecursively()
             File(cacheDir, "favicons").deleteRecursively()
             fileEditorDrafts.clearAll()

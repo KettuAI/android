@@ -1,15 +1,14 @@
 package sh.kettu.android.ui.live
 
-import android.content.ContentValues
+import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.view.Surface
 import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -248,6 +247,31 @@ fun SurfacesPanelScreen(
     var activeTab by remember(host.id, sessionRef.sessionId, initialTerminalId) { mutableStateOf<ActiveSurfaceTab?>(null) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
+    var pendingLegacyScreenshot by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val pending = pendingLegacyScreenshot
+        pendingLegacyScreenshot = null
+        if (!granted) {
+            app.showToast(KettuStrings.t("Storage permission denied. Screenshot not saved."))
+            return@rememberLauncherForActivityResult
+        }
+        if (pending != null) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    saveDeviceScreenshotToGallery(context, pending.first, pending.second)
+                }
+                when (result) {
+                    ScreenshotSaveResult.Saved -> app.showToast(KettuStrings.t("Screenshot saved to Photos"))
+                    ScreenshotSaveResult.NeedsLegacyStoragePermission ->
+                        app.showToast(KettuStrings.t("Storage permission denied. Screenshot not saved."))
+                    is ScreenshotSaveResult.Failed ->
+                        app.showToast(result.message.ifBlank { KettuStrings.t("Screenshot failed") })
+                }
+            }
+        }
+    }
 
     // ---- Terminal state ----
     var terminalLocked by remember { mutableStateOf(app.lock.isTerminalLocked()) }
@@ -901,8 +925,22 @@ fun SurfacesPanelScreen(
                 scope.launch {
                     runCatching {
                         val png = host.devices.screenshot(dev.id, sessionRef.sessionId)
-                        saveDeviceScreenshot(context, dev.name, png)
-                        app.showToast(KettuStrings.t("Screenshot saved"))
+                        withContext(Dispatchers.IO) {
+                            saveDeviceScreenshotToGallery(context, dev.name, png)
+                        } to png
+                    }.onSuccess { (result, png) ->
+                        when (result) {
+                            ScreenshotSaveResult.Saved -> {
+                                app.showToast(KettuStrings.t("Screenshot saved to Photos"))
+                            }
+                            ScreenshotSaveResult.NeedsLegacyStoragePermission -> {
+                                pendingLegacyScreenshot = dev.name to png
+                                legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            }
+                            is ScreenshotSaveResult.Failed -> {
+                                app.showToast(result.message.ifBlank { KettuStrings.t("Screenshot failed") })
+                            }
+                        }
                     }.onFailure { err ->
                         app.showToast(err.message ?: KettuStrings.t("Screenshot failed"))
                     }
@@ -2385,26 +2423,6 @@ private fun deviceProblemDescription(problem: MobileDeviceProblem): String = whe
     MobileDeviceProblem.UI_AUTOMATION_OFF -> KettuStrings.t("Enable UI Automation in Developer Settings")
     MobileDeviceProblem.USB_DEBUGGING_UNAUTHORIZED -> KettuStrings.t("Allow USB debugging on the Android phone")
     MobileDeviceProblem.OFFLINE -> KettuStrings.t("Reconnect the device to the computer")
-}
-
-private fun saveDeviceScreenshot(context: Context, deviceName: String, pngBytes: ByteArray) {
-    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-    val safeName = deviceName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-    val filename = "kettu-${safeName}-$stamp.png"
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Kettu")
-        }
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.use { it.write(pngBytes) }
-            return
-        }
-    }
-    val outFile = File(context.cacheDir, filename)
-    outFile.writeBytes(pngBytes)
 }
 
 private fun Context.findHostActivity(): FragmentActivity? {
