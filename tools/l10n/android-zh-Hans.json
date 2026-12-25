@@ -3072,5 +3072,10 @@
   "This computer doesn’t take the answer from here. Open the session to answer it there.": "这台电脑不接受在这里作答，请打开会话作答。",
   "Compacts the conversation before sending": "发送前先压缩对话上下文",
   "Full (content)": "完整",
-  "only you (listing)": "仅自己"
+  "only you (listing)": "仅自己",
+  "Choose which computer's settings to view or edit.": "选择要查看或修改哪台电脑的设置。",
+  "Offline — connect this computer to view or change its settings": "离线 — 连接这台电脑后才能查看或修改设置",
+  "Connecting… — wait for connection to view or change its settings": "正在连接… — 连上后才能查看或修改设置",
+  "%@ is offline. Connect it to load or save settings, or switch to another online computer.": "%@ 已离线。连接后才能加载或保存设置，或切换到其他在线电脑。",
+  "%@ is offline. Connect it to load or save settings.": "%@ 已离线。连接后才能加载或保存设置。"
 }
