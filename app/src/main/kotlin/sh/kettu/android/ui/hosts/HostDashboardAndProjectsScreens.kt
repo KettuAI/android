@@ -691,7 +691,7 @@ fun HostDashboardScreen(
                                 val groups = hostUi.relayGroups
                                 if (groups != null) {
                                     if (sh.kettu.kit.remote.RelayGroup.OFFICIAL in groups) {
-                                        add(HostRelayPreference.PREFER_OFFICIAL to KettuStrings.t("Official Relay (Pro)"))
+                                        add(HostRelayPreference.PREFER_OFFICIAL to KettuStrings.t("Official relay"))
                                     }
                                     if (sh.kettu.kit.remote.RelayGroup.COMMUNITY in groups) {
                                         add(HostRelayPreference.PREFER_COMMUNITY to KettuStrings.t("Community pool"))

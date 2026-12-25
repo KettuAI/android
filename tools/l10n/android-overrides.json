@@ -31,7 +31,6 @@
   "Post": "发送",
   "Reads its recent output and types commands into it.": "读它最近的输出，并在里面输入命令",
   "Relay combination": "中继组合",
-  "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.": "远程桌面无法通过社区赞助节点池或主中继使用。请在同一局域网、VPN、P2P 点对点、官方中继（Pro）或自建中继下连接。",
   "Skipped": "已跳过",
   "Target": "目标",
   "Test & add relay": "测速并添加中继",

@@ -2930,12 +2930,12 @@ internal fun describePairingError(error: Throwable): String = when (error) {
     is PairingException.WrongAccount -> KettuStrings.t("This computer belongs to a different Kettu account.")
     is PairingException.DeviceLimit -> if (error.devices != null && error.maxDevices != null) {
         KettuStrings.tf(
-            "Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.",
+            "Device limit reached (%@ of %@ devices used). Remove an unused device first.",
             error.devices.toString(),
             error.maxDevices.toString(),
         )
     } else {
-        KettuStrings.t("Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.")
+        KettuStrings.t("Device limit reached for your Kettu account. Remove an unused device first.")
     }
     is PairingException.Dropped -> KettuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> KettuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))

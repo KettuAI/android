@@ -876,7 +876,7 @@ private fun OfficialRelayRestrictedCard(
             tint = AmberBannerAccent,
         )
         Text(
-            text = KettuStrings.t("Direct, Official Pro, or Self-Hosted Path Required"),
+            text = KettuStrings.t("Direct, Official, or Self-Hosted Path Required"),
             style = KettuType.navTitle,
             color = HudInk,
             textAlign = TextAlign.Center,
@@ -911,7 +911,7 @@ private fun OfficialRelayRestrictedCard(
                 color = HudInk,
             )
             GuidanceBullet(KettuStrings.t("Connect on the same LAN or over a VPN for direct access."))
-            GuidanceBullet(KettuStrings.t("Enable Official Relay (Pro) on this computer for cross-network Remote Desktop fallback."))
+            GuidanceBullet(KettuStrings.t("Enable Official Relay on this computer for cross-network Remote Desktop fallback."))
             GuidanceBullet(KettuStrings.t("Deploy a self-hosted kettu-relay for cross-network Remote Desktop streaming."))
         }
         Spacer(Modifier.height(4.dp))

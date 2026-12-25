@@ -1747,26 +1747,13 @@ private fun YouSignedInAccountCard(
                 size = 54.dp,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = account.profile.displayName,
-                        style = KettuType.navTitle.copy(fontSize = 18.sp),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    account.plan?.let { plan ->
-                        KettuTag(
-                            text = plan.name,
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
-                    }
-                }
+                Text(
+                    text = account.profile.displayName,
+                    style = KettuType.navTitle.copy(fontSize = 18.sp),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (account.profile.name != null) {
                     Text(
                         text = account.profile.email,
@@ -2418,53 +2405,37 @@ private fun AccountSettingsSubScreen(
                     }
                 }
 
-                // 套餐配额卡片
+                // 账号额度卡片：设备数与云端存储，不写套餐名
                 val plan = signedIn.plan
                 val usage = signedIn.usage
-                if (plan != null) {
+                if (plan != null && usage != null) {
                     item(key = "acct_plan") {
                         SettingsGroupSection(
-                            header = if (KettuStrings.isChinese()) "订阅方案" else "Plan",
-                            headerTrailing = {
-                                KettuTag(
-                                    text = plan.name,
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
-                            },
                             footer = KettuStrings.t("Every app signed in to your account counts as a device, your computers included."),
                             contentPadding = PaddingValues(14.dp),
                         ) {
-                            if (usage != null) {
-                                val maxDevicesLabel = plan.maxDevices?.toString() ?: "∞"
-                                val devicesValue = if (KettuStrings.isChinese()) {
-                                    "${usage.devices} / $maxDevicesLabel"
-                                } else {
-                                    "${usage.devices} of $maxDevicesLabel"
-                                }
-                                val devicesFraction = plan.maxDevices?.let {
-                                    usage.devices.toFloat() / it.coerceAtLeast(1).toFloat()
-                                } ?: if (usage.devices > 0) 0.12f else 0f
-                                AccountLimitBarView(
-                                    title = KettuStrings.t("Devices"),
-                                    value = devicesValue,
-                                    fraction = devicesFraction,
-                                    large = true,
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                AccountLimitBarView(
-                                    title = KettuStrings.t("Cloud storage"),
-                                    value = formatPlanStorage(usage.storageBytes, plan.storageBytes),
-                                    fraction = usage.storageBytes.toFloat() / plan.storageBytes.coerceAtLeast(1L).toFloat(),
-                                    large = true,
-                                )
+                            val maxDevicesLabel = plan.maxDevices?.toString() ?: "∞"
+                            val devicesValue = if (KettuStrings.isChinese()) {
+                                "${usage.devices} / $maxDevicesLabel"
                             } else {
-                                Text(
-                                    text = plan.name,
-                                    style = KettuType.rowTitle,
-                                    color = colors.ink,
-                                )
+                                "${usage.devices} of $maxDevicesLabel"
                             }
+                            val devicesFraction = plan.maxDevices?.let {
+                                usage.devices.toFloat() / it.coerceAtLeast(1).toFloat()
+                            } ?: if (usage.devices > 0) 0.12f else 0f
+                            AccountLimitBarView(
+                                title = KettuStrings.t("Devices"),
+                                value = devicesValue,
+                                fraction = devicesFraction,
+                                large = true,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            AccountLimitBarView(
+                                title = KettuStrings.t("Cloud storage"),
+                                value = formatPlanStorage(usage.storageBytes, plan.storageBytes),
+                                fraction = usage.storageBytes.toFloat() / plan.storageBytes.coerceAtLeast(1L).toFloat(),
+                                large = true,
+                            )
                         }
                     }
                 }
@@ -3088,11 +3059,6 @@ private fun OfficialRelayRegionPickerSheet(
                                     text = KettuStrings.t("Official Relay"),
                                     style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.ink2,
-                                )
-                                KettuTag(
-                                    text = KettuStrings.t("Pro"),
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
                                 )
                             }
                             KettuCard(
