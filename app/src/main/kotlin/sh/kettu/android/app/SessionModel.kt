@@ -510,15 +510,27 @@ data class SessionUiState(
             !(emptyReplyRetry?.endId == endId && emptyReplyRetry.sending)
 
     /** 返回同步了最新线程修订号与不可变条目快照的新 UI 状态。 */
-    internal fun withThread(next: ThreadState?): SessionUiState = copy(
-        thread = next,
-        threadRevision = next?.revision ?: 0L,
-        entries = next?.entries ?: emptyList(),
-        emptyReplies = next?.emptyReplies().orEmpty(),
-        sessionView = next?.session,
-        olderCursor = next?.older,
-        snapshotPlanEntry = next?.planEntry,
-    )
+    internal fun withThread(next: ThreadState?): SessionUiState {
+        val nextSession = next?.session
+        val nextNotice = if (
+            providerSwitchNotice?.mode == SessionProviderNotice.Mode.SAME_PROTOCOL &&
+            nextSession?.isActivelyRunning == true
+        ) {
+            null
+        } else {
+            providerSwitchNotice
+        }
+        return copy(
+            thread = next,
+            threadRevision = next?.revision ?: 0L,
+            entries = next?.entries ?: emptyList(),
+            emptyReplies = next?.emptyReplies().orEmpty(),
+            sessionView = nextSession,
+            olderCursor = next?.older,
+            snapshotPlanEntry = next?.planEntry,
+            providerSwitchNotice = nextNotice,
+        )
+    }
 
     /** Every request in the session that waits for an answer, workflow suggestions included. */
     val waitingRequests: List<ThreadRequest>
@@ -2414,13 +2426,16 @@ class SessionModel(
     }
 
     /**
-     * Drops the "switches on next turn" banner once a retry or continue starts that turn under the
-     * already-applied provider, matching the send path. A staged handoff notice stays: neither
-     * action sends the message that would carry the handoff, so it is still pending.
+     * Drops the "switches on next turn" banner once a retry, empty-reply retry, or continue
+     * actually starts that turn under the already-applied provider. A staged handoff notice stays
+     * because none of these actions sends the message carrying the handoff.
      */
-    private fun clearNextTurnProviderNotice() {
+    private fun clearNextTurnProviderNotice(expected: SessionProviderNotice? = null) {
         _state.update { state ->
-            if (state.providerSwitchNotice?.mode == SessionProviderNotice.Mode.SAME_PROTOCOL) {
+            val current = state.providerSwitchNotice
+            if (current?.mode == SessionProviderNotice.Mode.SAME_PROTOCOL &&
+                (expected == null || current == expected)
+            ) {
                 state.copy(providerSwitchNotice = null)
             } else {
                 state
@@ -2436,10 +2451,10 @@ class SessionModel(
         val cur = _state.value
         if (cur.retryingTurn || cur.resumingTurn) return
         _state.update { it.copy(retryingTurn = true) }
-        clearNextTurnProviderNotice()
         scope.launch {
             try {
                 host.client.retry(ref.sessionId)
+                clearNextTurnProviderNotice()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -2464,6 +2479,7 @@ class SessionModel(
             try {
                 // Held after a success: the button goes once the turn that starts is in the thread.
                 host.client.retryEmptyReply(ref.sessionId, endId, requestId)
+                clearNextTurnProviderNotice()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2490,15 +2506,21 @@ class SessionModel(
         }
         val cur = _state.value
         if (cur.retryingTurn || cur.resumingTurn) return
+        val noticeBefore = cur.providerSwitchNotice
         _state.update { it.copy(resumingTurn = true) }
-        clearNextTurnProviderNotice()
         scope.launch {
             try {
                 val text = KettuStrings.t("Continue")
                 // One for each cut turn: the thread ends elsewhere once the message has arrived.
-                host.sendOnce.send("continue:${cur.entries.lastOrNull()?.id}", ref.sessionId, listOf(text)) { requestId ->
+                host.sendOnce.send(
+                    place = "continue:${cur.entries.lastOrNull()?.id}",
+                    to = ref.sessionId,
+                    sent = listOf(text),
+                    arrived = { clearNextTurnProviderNotice(noticeBefore) },
+                ) { requestId ->
                     host.client.queue(ref.sessionId, listOf(UserContent.Text(text)), requestId = requestId)
                 }
+                clearNextTurnProviderNotice()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
