@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -695,7 +694,12 @@ private fun HostFolderBrowserContent(
         ) {
             when {
                 loading && completion == null && listedDrives == null -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         DotMatrix(size = 18.dp, color = colors.control, animated = true)
                     }
                 }
@@ -763,7 +767,7 @@ private fun HostFolderBrowserContent(
                     } else {
                         LazyColumn(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .fillMaxWidth()
                                 .padding(4.dp),
                         ) {
                             items(roots, key = { it }) { drive ->
@@ -854,7 +858,7 @@ private fun HostFolderBrowserContent(
                 else -> {
                     LazyColumn(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
                             .padding(4.dp),
                     ) {
                         items(folderItems, key = { it.path }) { item ->
