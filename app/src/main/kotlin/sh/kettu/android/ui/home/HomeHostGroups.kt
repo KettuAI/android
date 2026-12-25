@@ -786,6 +786,71 @@ private fun sortLabel(sort: HomeProjectSort): String = when (sort) {
 // 方案 H1：桌面同款轻主机分组头与组内空态提示
 // ============================================================================
 
+internal enum class HomeHostSectionTail {
+    COLLAPSED,
+    EMPTY_OR_OFFLINE_HINT,
+    DRILLDOWN_PROJECT,
+}
+
+@Immutable
+internal data class HomeHostHeaderSpacingMetrics(
+    val outerTopGap: Dp,
+    val minRowHeight: Dp,
+    val contentTopPadding: Dp,
+    val contentBottomPadding: Dp,
+)
+
+/**
+ * Shared spacing contract for grouped computer sections on Home.
+ *
+ * Keeping the inter-computer gap outside the header's `heightIn(min = 36.dp)` row prevents the
+ * minimum height constraint from absorbing asymmetric top padding on subsequent headers, so
+ * visual spacing between computers stays uniform across first/subsequent, collapsed, populated,
+ * empty, and offline sections at every font scale.
+ */
+internal object HomeHostSectionSpacing {
+    val SECTION_TOP_GAP: Dp = 10.dp
+    val HEADER_MIN_HEIGHT: Dp = 36.dp
+    val HEADER_VERTICAL_PADDING: Dp = 9.dp
+    val NOTE_TOP_PADDING: Dp = 4.dp
+    val NOTE_BOTTOM_PADDING: Dp = 9.dp
+    val DRILLDOWN_ROW_VERTICAL_PADDING: Dp = 10.dp
+
+    fun headerMetrics(isFirst: Boolean): HomeHostHeaderSpacingMetrics = HomeHostHeaderSpacingMetrics(
+        outerTopGap = if (isFirst) 0.dp else SECTION_TOP_GAP,
+        minRowHeight = HEADER_MIN_HEIGHT,
+        contentTopPadding = HEADER_VERTICAL_PADDING,
+        contentBottomPadding = HEADER_VERTICAL_PADDING,
+    )
+
+    fun measureVisualGapDp(
+        precedingIsFirst: Boolean,
+        precedingTail: HomeHostSectionTail,
+        headerTextHeightDp: Float,
+    ): Float {
+        fun visualVerticalInsets(metrics: HomeHostHeaderSpacingMetrics): Pair<Float, Float> {
+            val paddedContentHeight =
+                headerTextHeightDp + metrics.contentTopPadding.value + metrics.contentBottomPadding.value
+            val rowHeight = maxOf(metrics.minRowHeight.value, paddedContentHeight)
+            val extraSlack = ((rowHeight - paddedContentHeight) / 2f).coerceAtLeast(0f)
+            return (metrics.contentTopPadding.value + extraSlack) to
+                (metrics.contentBottomPadding.value + extraSlack)
+        }
+
+        val precedingMetrics = headerMetrics(isFirst = precedingIsFirst)
+        val nextMetrics = headerMetrics(isFirst = false)
+        val (_, precedingHeaderBottom) = visualVerticalInsets(precedingMetrics)
+        val (nextHeaderTop, _) = visualVerticalInsets(nextMetrics)
+
+        val precedingTailBottom = when (precedingTail) {
+            HomeHostSectionTail.COLLAPSED -> precedingHeaderBottom
+            HomeHostSectionTail.EMPTY_OR_OFFLINE_HINT -> NOTE_BOTTOM_PADDING.value
+            HomeHostSectionTail.DRILLDOWN_PROJECT -> DRILLDOWN_ROW_VERTICAL_PADDING.value
+        }
+        return precedingTailBottom + nextMetrics.outerTopGap.value + nextHeaderTop
+    }
+}
+
 /** 方案 H1：36dp 紧凑无分隔线主机分组头（系统图标 + 电脑名 + 项目数 + 紧跟名字的折叠箭头 + 右侧状态）。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -817,11 +882,17 @@ internal fun HomeHostSectionHeader(
         KettuStrings.t("Double-tap to collapse")
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    val spacing = HomeHostSectionSpacing.headerMetrics(isFirst = isFirst)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = spacing.outerTopGap),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 36.dp)
+                .heightIn(min = spacing.minRowHeight)
                 .combinedClickable(
                     onClick = {
                         kettuHaptics.segmentTick()
@@ -836,8 +907,8 @@ internal fun HomeHostSectionHeader(
                 .padding(
                     start = 20.dp,
                     end = 20.dp,
-                    top = if (isFirst) 2.dp else 12.dp,
-                    bottom = 2.dp,
+                    top = spacing.contentTopPadding,
+                    bottom = spacing.contentBottomPadding,
                 )
                 .semantics(mergeDescendants = true) {
                     stateDescription = foldHint
@@ -1052,7 +1123,12 @@ internal fun HomeHostEmptyProjectsNote(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(
+                start = 20.dp,
+                end = 20.dp,
+                top = HomeHostSectionSpacing.NOTE_TOP_PADDING,
+                bottom = HomeHostSectionSpacing.NOTE_BOTTOM_PADDING,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1097,7 +1173,12 @@ internal fun HomeHostNoProjectsHint(
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(
+                start = 20.dp,
+                end = 20.dp,
+                top = HomeHostSectionSpacing.NOTE_TOP_PADDING,
+                bottom = HomeHostSectionSpacing.NOTE_BOTTOM_PADDING,
+            ),
     )
 }
 

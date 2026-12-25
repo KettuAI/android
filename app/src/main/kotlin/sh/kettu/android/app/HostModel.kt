@@ -924,6 +924,10 @@ class HostModel(
     /** True until a baseline sessions.list/delta sync completes after startup, reconnect, or Resync. */
     @Volatile
     private var sessionsNeedsBaselineSync = true
+    /** True after startup, disconnect, or Resync until Bot-reply reconnect catch-up has run. */
+    @Volatile
+    private var pendingBotReplyCatchUp = true
+    private var resumedCatchUpJob: Job? = null
     private val pendingConflictDomains: EnumSet<ListDomain> = EnumSet.noneOf(ListDomain::class.java)
     private var pendingConflictResetGen = 0L
     private var conflictRetryAttempt = 0
@@ -961,6 +965,14 @@ class HostModel(
     /** Callback notified whenever a fresh [HostUpdateStatus] arrives, used by fleet updates. */
     @Volatile
     var onUpdateStatusChanged: ((HostUpdateStatus) -> Unit)? = null
+
+    /** Optional hook invoked after a connect/reconnect baseline sync finishes (tests override [app]). */
+    @Volatile
+    internal var onBotRepliesBaselineSynced: ((HostModel) -> Unit)? = null
+
+    /** Optional hook invoked when a live [SessionSummary] update arrives while synced (tests override [app]). */
+    @Volatile
+    internal var onLiveSessionSummary: ((HostModel, SessionSummary) -> Unit)? = null
 
     /** 本设备在当前主机上的稳定设备标识（由设备静态公钥派生，非远程通道时为 null）。 */
     internal val ownDeviceId: String?
@@ -1261,11 +1273,15 @@ class HostModel(
 
     /** 记录会话进入前台屏幕并去重发送 `sessions.show`，防止空闲 Agent 被主机提前释放。 */
     internal fun onSessionShown(sessionId: String) {
+        app?.onSessionSeenForCatchUp(this, sessionId)
         if (shownSessionIds.add(sessionId)) {
             syncShownSessions()
             runCatching { app?.syncWidgetsAndLiveNotifications() }
         }
     }
+
+    /** Returns a snapshot of session IDs currently shown on screen for this host. */
+    internal fun shownSessionIdsSnapshot(): Set<String> = shownSessionIds.toSet()
 
     /** 记录会话离开屏幕，更新 `sessions.show` 并顺带裁剪超限离线线程内存。 */
     internal fun onSessionHidden(sessionId: String) {
@@ -1392,6 +1408,9 @@ class HostModel(
                 refreshResetGeneration.incrementAndGet()
                 sessionsSyncEpoch.incrementAndGet()
                 sessionsNeedsBaselineSync = true
+                resumedCatchUpJob?.cancel()
+                resumedCatchUpJob = null
+                pendingBotReplyCatchUp = true
                 clearActiveEventBuffer()
                 cancelConflictRetryJob()
                 scheduleRefresh()
@@ -1407,6 +1426,18 @@ class HostModel(
                     scope.launch { refreshHostSettings() }
                 }
                 resumePendingConflictRetryIfNeeded()
+                if (pendingBotReplyCatchUp) {
+                    resumedCatchUpJob?.cancel()
+                    resumedCatchUpJob = scope.launch {
+                        // Allow replayed live attention events from the resumed stream to arrive first.
+                        delay(1_200L)
+                        if (isActive && isOnline && pendingBotReplyCatchUp && !sessionsNeedsBaselineSync && hasLiveLists) {
+                            pendingBotReplyCatchUp = false
+                            onBotRepliesBaselineSynced?.invoke(this@HostModel)
+                                ?: app?.onHostBotRepliesSynced(this@HostModel)
+                        }
+                    }
+                }
             }
             if (shownSessionIds.isNotEmpty() || lastReportedShownIds == null) {
                 syncShownSessions()
@@ -1424,6 +1455,9 @@ class HostModel(
             app?.onHostConnectedForThemes(this)
         } else {
             cancelConflictRetryJob()
+            resumedCatchUpJob?.cancel()
+            resumedCatchUpJob = null
+            pendingBotReplyCatchUp = true
             if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
                 refreshResetGeneration.incrementAndGet()
                 sessionsSyncEpoch.incrementAndGet()
@@ -1607,6 +1641,10 @@ class HostModel(
                     refreshResetGeneration.incrementAndGet()
                     sessionsSyncEpoch.incrementAndGet()
                     sessionsNeedsBaselineSync = true
+                    resumedCatchUpJob?.cancel()
+                    resumedCatchUpJob = null
+                    pendingBotReplyCatchUp = true
+                    app?.onHostForgottenForCatchUp(id)
                     clearActiveEventBuffer()
                     resetSessionSummaryMutationTracking()
                     cancelConflictRetryJob()
@@ -1639,6 +1677,9 @@ class HostModel(
             is ChannelMessage.Resync -> {
                 stayedOnlineSinceSync = false
                 sessionsNeedsBaselineSync = true
+                resumedCatchUpJob?.cancel()
+                resumedCatchUpJob = null
+                pendingBotReplyCatchUp = true
                 sessionsSyncEpoch.incrementAndGet()
                 sessionOutputsCache.invalidateStamps()
                 _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L) }
@@ -1785,6 +1826,10 @@ class HostModel(
                     }
                     app?.notifications?.sessionChanged(id, parsed.summary)
                     app?.requests?.onSessionSummary(this@HostModel, parsed.summary)
+                    if (!sessionsNeedsBaselineSync && !pendingBotReplyCatchUp) {
+                        onLiveSessionSummary?.invoke(this@HostModel, parsed.summary)
+                            ?: app?.onLiveSessionSummary(this@HostModel, parsed.summary)
+                    }
                 }
                 if (parsed is HostEventMessage.SessionRemoved) {
                     val eventRev = parsed.rev
@@ -2199,6 +2244,8 @@ class HostModel(
         var anyDataApplied = false
         var sessionsApplied = false
         var tasksApplied = false
+        val failedRetryDomains = EnumSet.noneOf(ListDomain::class.java)
+        var anyCoreFailed = false
 
         if (ListDomain.SESSIONS in domainsToApply) {
             val sessionsResult = fetched.sessions
@@ -2218,6 +2265,11 @@ class HostModel(
                 sessionsApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
+            } else if (sessionsResult != null && sessionsResult.isFailure) {
+                anyCoreFailed = true
+                if (!allowFallbackMerge) {
+                    failedRetryDomains.add(ListDomain.SESSIONS)
+                }
             }
         }
         if (ListDomain.PROJECTS in domainsToApply) {
@@ -2234,6 +2286,11 @@ class HostModel(
                 projectsUpdated = true
                 anyCoreApplied = true
                 anyDataApplied = true
+            }?.onFailure {
+                anyCoreFailed = true
+                if (!allowFallbackMerge) {
+                    failedRetryDomains.add(ListDomain.PROJECTS)
+                }
             }
             fetched.noProject?.onSuccess {
                 hostCache.loadNoProject(it)
@@ -2329,12 +2386,16 @@ class HostModel(
         if (anyCoreApplied) {
             refreshCycleHasSuccess = true
         }
+        val retryDomains = EnumSet.copyOf(conflictedDomains).apply {
+            addAll(failedRetryDomains)
+        }
         pendingConflictDomains.removeAll(domainsToApply)
-        pendingConflictDomains.addAll(conflictedDomains)
+        pendingConflictDomains.addAll(retryDomains)
         pendingConflictResetGen = resetGen
 
-        val cycleSettled = conflictedDomains.isEmpty() && pendingConflictDomains.isEmpty()
+        val cycleSettled = retryDomains.isEmpty() && pendingConflictDomains.isEmpty()
         val canFinalizeLiveSync = cycleSettled &&
+            !anyCoreFailed &&
             (anyCoreApplied || (refreshCycleHasSuccess && isOnline))
 
         if (anyDataApplied || canFinalizeLiveSync) {
@@ -2361,15 +2422,19 @@ class HostModel(
             persistLists()
             if (canFinalizeLiveSync) {
                 app?.agentInbox?.scheduleLoad(this)
+                if (isOnline && pendingBotReplyCatchUp && !sessionsNeedsBaselineSync) {
+                    pendingBotReplyCatchUp = false
+                    onBotRepliesBaselineSynced?.invoke(this) ?: app?.onHostBotRepliesSynced(this)
+                }
             }
             runCatching { app?.syncWidgetsAndLiveNotifications() }
             if (canFinalizeLiveSync) return
         }
 
-        if (conflictedDomains.isNotEmpty()) {
+        if (retryDomains.isNotEmpty()) {
             if (allowImmediateRetry) {
                 refreshDomainsLocked(
-                    domains = conflictedDomains,
+                    domains = retryDomains,
                     includeProviders = false,
                     allowImmediateRetry = false,
                     allowFallbackMerge = false,
@@ -4344,6 +4409,7 @@ class HostModel(
     /** Registers a foreground Bot screen claim and optimistically clears unread when online. */
     fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String? = null) {
         botScreens.appear(screen, botId = botId, chatSessionId = chatSessionId)
+        app?.onBotChatSeen(this, botId, chatSessionId)
         if (isOnline && hostCache.clearBotUnread(botId)) {
             publishCache()
             persistLists()
