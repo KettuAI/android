@@ -630,9 +630,18 @@ private fun DetailBranchRow(child: HomeChild, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        KettuIconView(icon = KettuIcon.Subsession, size = 15.dp, tint = colors.iconInk)
+        KettuIconView(
+            icon = if (child.startedHere) KettuIcon.Chat else KettuIcon.Subsession,
+            size = 15.dp,
+            tint = colors.iconInk,
+        )
+        val rowLabel = when {
+            child.startedHere -> KettuStrings.t("Started here")
+            child.step != null && child.roundNumber != null -> KettuStrings.tf("%@ · Round %lld", child.step.name, child.roundNumber)
+            else -> child.session?.displayTitle ?: child.step?.name ?: KettuStrings.t("Untitled")
+        }
         Text(
-            text = child.session?.displayTitle ?: child.step?.name ?: KettuStrings.t("Untitled"),
+            text = rowLabel,
             style = KettuType.facts,
             color = colors.ink,
             maxLines = 1,
@@ -675,6 +684,7 @@ private fun describeDetailTaskNeed(need: TaskNeed, view: TaskView): String {
         }
         is TaskNeed.Stuck -> need.detail?.takeIf { it.isNotBlank() } ?: KettuStrings.tf("Stuck at %@", stepName)
         is TaskNeed.EndMerge -> need.error?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Merge conflicts need attention")
+        is TaskNeed.CircuitBreaker -> KettuStrings.t("Task paused by circuit breaker")
         TaskNeed.Unknown -> KettuStrings.t("Needs your attention")
     }
 }

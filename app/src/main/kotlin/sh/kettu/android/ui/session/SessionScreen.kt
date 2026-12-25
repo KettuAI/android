@@ -122,6 +122,7 @@ import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.TaskRef
 import sh.kettu.android.app.answerKey
 import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.system.Traces
@@ -214,19 +215,23 @@ import sh.kettu.android.ui.routines.RoutineChangeTimelineCard
 import sh.kettu.kit.client.branches
 import sh.kettu.kit.client.cancelContinue
 import sh.kettu.kit.client.dismissFileAccessFallback
+import sh.kettu.kit.client.dismissInterrupted
 import sh.kettu.kit.client.downloadMediaToDir
 import sh.kettu.kit.client.find
 import sh.kettu.kit.client.outline
+import sh.kettu.kit.client.resumeInterrupted
 import sh.kettu.kit.client.retryWorktreeSetup
 import sh.kettu.kit.client.sessionContinuesAt
 import sh.kettu.kit.client.sideAgents
 import sh.kettu.kit.client.skipWorktreeSetup
+import sh.kettu.kit.client.task
 import sh.kettu.kit.client.undoMemory
 import sh.kettu.kit.client.undoSettingsChange
 import sh.kettu.kit.client.worktreeSetupLog
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.DecisionEntry
 import sh.kettu.kit.model.EditFromFacts
+import sh.kettu.kit.model.HostEventMessage
 import sh.kettu.kit.model.MediaKind
 import sh.kettu.kit.model.NoticeEntry
 import sh.kettu.kit.model.OutlineEntry
@@ -245,9 +250,15 @@ import sh.kettu.kit.model.SideChatEntry
 import sh.kettu.kit.model.SideChatView
 import sh.kettu.kit.model.SshAccessOutcome
 import sh.kettu.kit.model.SshExecPhase
+import sh.kettu.kit.model.TaskStatus
+import sh.kettu.kit.model.TaskView
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
+import sh.kettu.kit.model.WorkflowHostCapabilities
+import sh.kettu.kit.model.findOwningWorkflowTask
+import sh.kettu.kit.model.resolveSessionInterruptedBanner
+import sh.kettu.kit.model.resolveWorkflowTaskInterruption
 import sh.kettu.kit.model.computeEditFromFacts
 import sh.kettu.kit.model.editableUserEntryIds
 import sh.kettu.kit.model.knownPromptCacheExpiry
@@ -375,6 +386,125 @@ fun SessionScreen(
     }
     val sessionStatus = view?.status ?: summary?.status
     val sessionOrigin = view?.origin ?: summary?.origin
+    val localeKey = if (KettuStrings.isChinese()) "zh-CN" else "en"
+
+    // Workflow task interruption tracking (for both "Started here" origin sessions and step sessions).
+    val owningWorkflowTask = remember(hostState.tasks, sessionRef.sessionId, summary?.task) {
+        findOwningWorkflowTask(
+            tasks = hostState.tasks,
+            sessionId = sessionRef.sessionId,
+            sessionTaskRef = summary?.task,
+        )
+    }
+    var owningTaskView by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<TaskView?>(null) }
+    var workflowContinueBusy by remember(host.id, owningWorkflowTask?.id) { mutableStateOf(false) }
+    var workflowContinueError by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<String?>(null) }
+    val shouldLoadOwningTaskView = owningWorkflowTask != null &&
+        isOnline &&
+        !isArchived &&
+        (
+            owningWorkflowTask.status == TaskStatus.CANCELLED ||
+                owningWorkflowTask.error ||
+                (owningWorkflowTask.status == TaskStatus.RUNNING && owningWorkflowTask.needsYou)
+            )
+    LaunchedEffect(
+        host.id,
+        owningWorkflowTask?.id,
+        owningWorkflowTask?.status,
+        owningWorkflowTask?.error,
+        owningWorkflowTask?.needsYou,
+        owningWorkflowTask?.updatedAt,
+        shouldLoadOwningTaskView,
+    ) {
+        val taskId = owningWorkflowTask?.id
+        if (taskId == null || !shouldLoadOwningTaskView) {
+            if (taskId == null) owningTaskView = null
+            return@LaunchedEffect
+        }
+        val fetched = runCatchingActive { host.client.task(taskId) }.getOrNull()
+        if (fetched != null) {
+            owningTaskView = fetched
+            workflowContinueError = null
+        }
+    }
+    LaunchedEffect(host.id, owningWorkflowTask?.id, isOnline) {
+        val taskId = owningWorkflowTask?.id ?: return@LaunchedEffect
+        if (!isOnline) return@LaunchedEffect
+        host.channel.events.collect { raw ->
+            val msg = HostEventMessage.fromJsonOrNull(raw.payload, raw.name) ?: return@collect
+            when (msg) {
+                is HostEventMessage.TaskChanged -> {
+                    if (msg.task.id == taskId) {
+                        val fetched = runCatchingActive { host.client.task(taskId) }.getOrNull()
+                        if (fetched != null) owningTaskView = fetched
+                    }
+                }
+                is HostEventMessage.TaskRemoved -> {
+                    if (msg.taskId == taskId) owningTaskView = null
+                }
+                else -> Unit
+            }
+        }
+    }
+    val workflowInterruption = remember(
+        owningWorkflowTask,
+        owningTaskView,
+        hostState.effectiveVersion,
+        localeKey,
+        hostState.unsupportedTaskMethods,
+        isArchived,
+    ) {
+        val taskSummary = owningWorkflowTask
+        if (taskSummary == null || isArchived) {
+            null
+        } else {
+            resolveWorkflowTaskInterruption(
+                summary = taskSummary,
+                view = owningTaskView?.takeIf { it.id == taskSummary.id },
+                hostVersion = hostState.effectiveVersion,
+                localeKey = localeKey,
+                unsupportedMethods = hostState.unsupportedTaskMethods,
+            )
+        }
+    }
+
+    // Standalone interrupted-by-restart session banner (desktop `InterruptedRow` parity).
+    var sessionInterruptedDismissed by remember(host.id, sessionRef.sessionId) { mutableStateOf(false) }
+    var sessionInterruptedBusy by remember(host.id, sessionRef.sessionId) { mutableStateOf(false) }
+    var sessionInterruptedError by remember(host.id, sessionRef.sessionId) { mutableStateOf<String?>(null) }
+    val sessionInterrupted = view?.interrupted ?: summary?.interrupted
+    LaunchedEffect(sessionInterrupted) {
+        if (sessionInterrupted == null) {
+            sessionInterruptedDismissed = false
+            sessionInterruptedError = null
+        }
+    }
+    val sessionInterruptedBanner = remember(
+        sessionOrigin,
+        sessionInterrupted,
+        sessionStatus,
+        summary?.worktree?.state,
+        isArchived,
+        isOnline,
+        sessionState.isRunning,
+        hostState.unsupportedTaskMethods,
+        sessionInterruptedDismissed,
+    ) {
+        if (sessionInterruptedDismissed) {
+            null
+        } else {
+            resolveSessionInterruptedBanner(
+                origin = sessionOrigin,
+                interrupted = sessionInterrupted,
+                status = sessionStatus,
+                worktreeState = summary?.worktree?.state,
+                isArchived = isArchived,
+                isOnline = isOnline,
+                isRunning = sessionState.isRunning,
+                unsupportedMethods = hostState.unsupportedTaskMethods,
+            )
+        }
+    }
     val noticeActionsById = remember(
         sessionState.entries,
         sessionState.hasOlder,
@@ -2258,6 +2388,99 @@ fun SessionScreen(
                         .onSizeChanged { bottomTrayHeightPx = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    // Workflow interruption recovery card (states stopped step + Continue + Open step session)
+                    val wfInterruption = workflowInterruption
+                    if (wfInterruption != null && openFailure == null && !isArchived && !isSubagent && !isBotWorkSession && !showsRequestDock) {
+                        val stepRemoteHostId = wfInterruption.stepHostId?.takeIf { it.isNotBlank() }
+                        val stepTargetHostId = if (stepRemoteHostId != null && app.hostById(stepRemoteHostId) != null) {
+                            stepRemoteHostId
+                        } else {
+                            host.id
+                        }
+                        val canOpenStepSession = !wfInterruption.stepSessionId.isNullOrBlank() &&
+                            (stepRemoteHostId == null || app.hostById(stepRemoteHostId) != null)
+                        WorkflowInterruptedCard(
+                            interruption = wfInterruption,
+                            currentSessionId = sessionRef.sessionId,
+                            isOnline = isOnline,
+                            busy = workflowContinueBusy,
+                            error = workflowContinueError,
+                            canOpenStepSession = canOpenStepSession,
+                            showTaskLink = true,
+                            onContinue = {
+                                if (workflowContinueBusy) return@WorkflowInterruptedCard
+                                workflowContinueBusy = true
+                                workflowContinueError = null
+                                scope.launch {
+                                    when (val res = executeWorkflowContinue(host, wfInterruption, hostState.effectiveVersion)) {
+                                        is WorkflowContinueResult.Updated -> {
+                                            owningTaskView = res.view
+                                            app.showToast(KettuStrings.t("Continuing workflow"))
+                                        }
+                                        is WorkflowContinueResult.Failed -> {
+                                            workflowContinueError = res.message
+                                        }
+                                    }
+                                    workflowContinueBusy = false
+                                }
+                            },
+                            onOpenStepSession = {
+                                val targetSid = wfInterruption.stepSessionId ?: return@WorkflowInterruptedCard
+                                onNavigate(AppRoute.Session(SessionRef(stepTargetHostId, targetSid)))
+                            },
+                            onOpenTask = {
+                                onNavigate(AppRoute.Task(TaskRef(host.id, wfInterruption.taskId)))
+                            },
+                        )
+                    }
+
+                    // Interrupted-by-restart banner for standalone user / Bot main sessions
+                    val sessBanner = sessionInterruptedBanner
+                    if (sessBanner != null && openFailure == null && !isSubagent && !isBotWorkSession && !showsRequestDock) {
+                        SessionInterruptedCard(
+                            banner = sessBanner,
+                            busy = sessionInterruptedBusy,
+                            error = sessionInterruptedError,
+                            onContinue = {
+                                if (sessionInterruptedBusy) return@SessionInterruptedCard
+                                sessionInterruptedBusy = true
+                                sessionInterruptedError = null
+                                scope.launch {
+                                    runCatchingActive { host.client.resumeInterrupted(sessionRef.sessionId) }
+                                        .onSuccess { resumed ->
+                                            if (resumed) {
+                                                sessionInterruptedDismissed = true
+                                                host.scheduleRefresh()
+                                            } else {
+                                                host.markTaskMethodUnsupported(WorkflowHostCapabilities.METHOD_RESUME_INTERRUPTED)
+                                                sessionInterruptedError = KettuStrings.t("Kettu on that computer is too old for this.")
+                                            }
+                                        }
+                                        .onFailure { err ->
+                                            sessionInterruptedError = err.message ?: KettuStrings.t("Something went wrong")
+                                        }
+                                    sessionInterruptedBusy = false
+                                }
+                            },
+                            onDismiss = {
+                                if (sessionInterruptedBusy) return@SessionInterruptedCard
+                                sessionInterruptedBusy = true
+                                sessionInterruptedError = null
+                                scope.launch {
+                                    runCatchingActive { host.client.dismissInterrupted(sessionRef.sessionId) }
+                                        .onSuccess {
+                                            sessionInterruptedDismissed = true
+                                            host.scheduleRefresh()
+                                        }
+                                        .onFailure { err ->
+                                            sessionInterruptedError = err.message ?: KettuStrings.t("Something went wrong")
+                                        }
+                                    sessionInterruptedBusy = false
+                                }
+                            },
+                        )
+                    }
+
                     // Rate limit reached notice card above bottom tray when tightest window is exhausted
                     val limitReached = reachedLimitWindow
                     if (limitReached != null && isOnline && !isSubagent && !isBotWorkSession && pendingRequests.isEmpty()) {

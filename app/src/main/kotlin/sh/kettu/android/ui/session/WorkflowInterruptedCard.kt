@@ -1,0 +1,461 @@
+package sh.kettu.android.ui.session
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import sh.kettu.android.app.HostModel
+import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.theme.KettuIcon
+import sh.kettu.android.theme.KettuIconView
+import sh.kettu.android.theme.KettuType
+import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.KettuButton
+import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.kit.client.extendCircuitBreaker
+import sh.kettu.kit.client.isMethodUnavailable
+import sh.kettu.kit.client.reopenRound
+import sh.kettu.kit.client.retriggerStep
+import sh.kettu.kit.client.retryStep
+import sh.kettu.kit.core.HostRpcException
+import sh.kettu.kit.model.BlockedReason
+import sh.kettu.kit.model.CircuitBreakerKind
+import sh.kettu.kit.model.SessionInterruptedBannerState
+import sh.kettu.kit.model.StuckReason
+import sh.kettu.kit.model.TaskView
+import sh.kettu.kit.model.WorkflowContinueAction
+import sh.kettu.kit.model.WorkflowHostCapabilities
+import sh.kettu.kit.model.WorkflowInterruptionKind
+import sh.kettu.kit.model.WorkflowTaskInterruption
+
+/** Result of invoking the host RPC that continues an interrupted workflow task. */
+internal sealed interface WorkflowContinueResult {
+    data class Updated(val view: TaskView) : WorkflowContinueResult
+    data class Failed(val message: String) : WorkflowContinueResult
+}
+
+/**
+ * Executes the host-supported continue action for an interrupted workflow task, gracefully
+ * recording unsupported RPC methods on older hosts instead of failing silently.
+ */
+internal suspend fun executeWorkflowContinue(
+    host: HostModel,
+    interruption: WorkflowTaskInterruption,
+    hostVersion: String?,
+    note: String? = null,
+    unlimited: Boolean = false,
+): WorkflowContinueResult {
+    val action = interruption.continueAction
+        ?: return WorkflowContinueResult.Failed(KettuStrings.t("Kettu on that computer is too old for this."))
+    return try {
+        val updated = when (action) {
+            WorkflowContinueAction.RETRY_STEP -> host.client.retryStep(
+                taskId = interruption.taskId,
+                stepId = interruption.stepId,
+                note = note?.trim()?.ifEmpty { null },
+            )
+            WorkflowContinueAction.REOPEN_ROUND -> {
+                val roundId = interruption.roundId
+                    ?: return WorkflowContinueResult.Failed(KettuStrings.t("Something went wrong"))
+                host.client.reopenRound(
+                    taskId = interruption.taskId,
+                    roundId = roundId,
+                    note = note?.trim()?.ifEmpty { null },
+                )
+            }
+            WorkflowContinueAction.RETRIGGER_STEP -> {
+                val requestId = if (WorkflowHostCapabilities.supportsRetriggerRequestId(hostVersion)) {
+                    UUID.randomUUID().toString()
+                } else {
+                    null
+                }
+                host.client.retriggerStep(
+                    taskId = interruption.taskId,
+                    stepId = interruption.stepId,
+                    text = note?.trim()?.ifEmpty { null },
+                    requestId = requestId,
+                )
+            }
+            WorkflowContinueAction.EXTEND_CIRCUIT_BREAKER -> {
+                if (unlimited) {
+                    host.client.extendCircuitBreaker(
+                        taskId = interruption.taskId,
+                        unlimited = true,
+                        note = note?.trim()?.ifEmpty { null },
+                    )
+                } else if (interruption.circuitBreakerNeed?.reason == CircuitBreakerKind.MAX_DURATION) {
+                    host.client.extendCircuitBreaker(
+                        taskId = interruption.taskId,
+                        addDurationMinutes = WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES,
+                        note = note?.trim()?.ifEmpty { null },
+                    )
+                } else {
+                    host.client.extendCircuitBreaker(
+                        taskId = interruption.taskId,
+                        addRounds = WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS,
+                        note = note?.trim()?.ifEmpty { null },
+                    )
+                }
+            }
+        }
+        host.refreshAll()
+        WorkflowContinueResult.Updated(updated)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: HostRpcException) {
+        if (e.isMethodUnavailable) {
+            host.markTaskMethodUnsupported(action.rpcMethod)
+            WorkflowContinueResult.Failed(KettuStrings.t("Kettu on that computer is too old for this."))
+        } else {
+            WorkflowContinueResult.Failed(e.message ?: KettuStrings.t("Something went wrong"))
+        }
+    } catch (e: Throwable) {
+        WorkflowContinueResult.Failed(e.message ?: KettuStrings.t("Something went wrong"))
+    }
+}
+
+private fun workflowInterruptionDetail(interruption: WorkflowTaskInterruption): String? {
+    return when (interruption.kind) {
+        WorkflowInterruptionKind.STUCK -> {
+            val head = when (interruption.stuckReason) {
+                StuckReason.SEND_BACK_LIMIT -> KettuStrings.t("Send-back limit reached")
+                StuckReason.NO_REPORT -> KettuStrings.t("The agent finished without reporting an outcome")
+                StuckReason.NO_PICK -> KettuStrings.t("No agent could be chosen for the next step")
+                StuckReason.PICKS_REFUSED -> KettuStrings.t("The chosen agent could not start")
+                StuckReason.SESSION_GONE -> KettuStrings.t("The step's session is gone")
+                StuckReason.START_FAILED -> KettuStrings.t("Could not start the step")
+                StuckReason.MERGE_FAILED -> KettuStrings.t("Could not merge step branches")
+                StuckReason.PATHS_OUTSIDE -> KettuStrings.t("The step changed files outside its allowed paths.")
+                StuckReason.UNKNOWN, null -> null
+            }
+            val detail = interruption.detail?.trim()?.takeIf { it.isNotEmpty() }
+            when {
+                head != null && detail != null -> "$head: $detail"
+                head != null -> head
+                detail != null -> detail
+                else -> null
+            }
+        }
+        WorkflowInterruptionKind.BLOCKED -> when (val r = interruption.blockedReason) {
+            is BlockedReason.Limit -> KettuStrings.tf("%@ has reached its plan limit.", r.agentId)
+            is BlockedReason.Unusable -> KettuStrings.tf("%@ can't run: %@", r.agentId, r.why)
+            BlockedReason.NoAgent -> KettuStrings.t("No available agent for this step.")
+            BlockedReason.NoPicker -> KettuStrings.t("No agent is allowed to pick who runs next.")
+            is BlockedReason.Picking -> KettuStrings.t("Waiting for the previous step to pick an agent.")
+            BlockedReason.Unknown, null -> null
+        }
+        WorkflowInterruptionKind.END_MERGE -> interruption.detail?.trim()?.takeIf { it.isNotEmpty() }
+            ?: KettuStrings.t("The task's branch didn't merge at the end")
+        WorkflowInterruptionKind.CIRCUIT_BREAKER -> when (interruption.circuitBreakerNeed?.reason) {
+            CircuitBreakerKind.MAX_DURATION -> KettuStrings.t("Paused by global duration limit")
+            CircuitBreakerKind.MAX_ROUNDS -> KettuStrings.t("Paused by global round limit")
+            CircuitBreakerKind.UNKNOWN, null -> KettuStrings.t("Task paused by circuit breaker")
+        }
+        WorkflowInterruptionKind.CANCELLED,
+        WorkflowInterruptionKind.STOPPED_ROUND,
+        -> null
+    }
+}
+
+private fun workflowContinueButtonLabel(interruption: WorkflowTaskInterruption, busy: Boolean): String {
+    if (busy) return KettuStrings.t("Continuing…")
+    return when (interruption.continueAction) {
+        WorkflowContinueAction.EXTEND_CIRCUIT_BREAKER -> {
+            if (interruption.circuitBreakerNeed?.reason == CircuitBreakerKind.MAX_DURATION) {
+                KettuStrings.tf("Add %lld minutes and continue", WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES)
+            } else {
+                KettuStrings.tf("Add %lld rounds and continue", WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS)
+            }
+        }
+        else -> KettuStrings.t("Continue")
+    }
+}
+
+/**
+ * Recovery card shown inside an origin or step session (and on a cancelled task page) when a
+ * workflow task stopped mid-way. Names the step where it stopped and offers host-gated "Continue"
+ * and "Open this step’s session" actions.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WorkflowInterruptedCard(
+    interruption: WorkflowTaskInterruption,
+    currentSessionId: String?,
+    isOnline: Boolean,
+    busy: Boolean,
+    error: String?,
+    canOpenStepSession: Boolean,
+    showTaskLink: Boolean = true,
+    onContinue: () -> Unit,
+    onOpenStepSession: () -> Unit,
+    onOpenTask: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val isErrorKind = interruption.kind == WorkflowInterruptionKind.STUCK ||
+        interruption.kind == WorkflowInterruptionKind.END_MERGE
+    val accentColor = when {
+        isErrorKind -> colors.dangerStrong
+        interruption.kind == WorkflowInterruptionKind.CANCELLED ||
+            interruption.kind == WorkflowInterruptionKind.STOPPED_ROUND ||
+            interruption.kind == WorkflowInterruptionKind.CIRCUIT_BREAKER -> colors.warning
+        else -> colors.att
+    }
+    val borderColor = if (isErrorKind) colors.dangerBorder else colors.attRing
+    val title = if (interruption.kind == WorkflowInterruptionKind.CIRCUIT_BREAKER) {
+        KettuStrings.t("Task paused by circuit breaker")
+    } else {
+        KettuStrings.t("Workflow interrupted")
+    }
+    val detail = workflowInterruptionDetail(interruption)
+    val canContinue = interruption.continueAction != null && isOnline
+    val showStepSessionButton = canOpenStepSession &&
+        !interruption.stepSessionId.isNullOrBlank() &&
+        interruption.stepSessionId != currentSessionId
+    val showOpenTaskButton = showTaskLink && onOpenTask != null && !showStepSessionButton
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KettuIconView(icon = KettuIcon.AlertCircle, size = 16.dp, tint = accentColor)
+                Text(
+                    text = title,
+                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (showTaskLink && onOpenTask != null && showStepSessionButton) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenTask)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = KettuStrings.t("Open task"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink2,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        KettuIconView(icon = KettuIcon.ChevronRight, size = 12.dp, tint = colors.ink3)
+                    }
+                }
+            }
+
+            Text(
+                text = KettuStrings.tf("Stopped at %@", interruption.stepName),
+                style = KettuType.facts.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (!detail.isNullOrBlank()) {
+                Text(
+                    text = detail,
+                    style = KettuType.facts.copy(fontSize = 13.sp),
+                    color = colors.ink2,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (!error.isNullOrBlank()) {
+                Text(
+                    text = error,
+                    style = KettuType.facts.copy(fontSize = 12.5.sp),
+                    color = colors.dangerStrong,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (canContinue || showStepSessionButton || showOpenTaskButton) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (canContinue) {
+                        KettuButton(
+                            text = workflowContinueButtonLabel(interruption, busy),
+                            icon = if (busy) null else KettuIcon.Refresh,
+                            style = KettuButtonStyle.Primary,
+                            compact = true,
+                            enabled = !busy,
+                            loading = busy,
+                            maxLines = Int.MAX_VALUE,
+                            onClick = onContinue,
+                        )
+                    }
+                    if (showStepSessionButton) {
+                        KettuButton(
+                            text = KettuStrings.t("Open this step’s session"),
+                            icon = KettuIcon.Chat,
+                            style = if (canContinue) KettuButtonStyle.Subtle else KettuButtonStyle.Primary,
+                            compact = true,
+                            enabled = !busy,
+                            maxLines = Int.MAX_VALUE,
+                            onClick = onOpenStepSession,
+                        )
+                    } else if (showOpenTaskButton) {
+                        KettuButton(
+                            text = KettuStrings.t("Open task"),
+                            icon = KettuIcon.Flowchart,
+                            style = if (canContinue) KettuButtonStyle.Subtle else KettuButtonStyle.Primary,
+                            compact = true,
+                            enabled = !busy,
+                            maxLines = Int.MAX_VALUE,
+                            onClick = { onOpenTask?.invoke() },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Recovery banner for a regular or Bot main session interrupted by a computer restart, update, or
+ * unexpected exit (mirrors Desktop `InterruptedRow`).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SessionInterruptedCard(
+    banner: SessionInterruptedBannerState,
+    busy: Boolean,
+    error: String?,
+    onContinue: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val title = when (banner.interrupted.reason) {
+        "update" -> KettuStrings.t("Interrupted by update restart")
+        "crash" -> KettuStrings.t("Interrupted when Kettu exited unexpectedly")
+        else -> KettuStrings.t("Interrupted by restart")
+    }
+    val note = when {
+        banner.interrupted.waitingBackground == true -> KettuStrings.t("Its loop or timer is paused until you continue")
+        banner.interrupted.waitingForUser == true -> KettuStrings.t("It was waiting for your input")
+        else -> KettuStrings.t("Review where it left off, then continue")
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.attRing),
+        shadowElevation = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KettuIconView(icon = KettuIcon.AlertCircle, size = 16.dp, tint = colors.warning)
+                Text(
+                    text = title,
+                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Text(
+                text = note,
+                style = KettuType.facts.copy(fontSize = 13.sp),
+                color = colors.ink2,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (!error.isNullOrBlank()) {
+                Text(
+                    text = error,
+                    style = KettuType.facts.copy(fontSize = 12.5.sp),
+                    color = colors.dangerStrong,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (banner.canResume) {
+                    KettuButton(
+                        text = if (busy) KettuStrings.t("Continuing…") else KettuStrings.t("Continue"),
+                        icon = if (busy) null else KettuIcon.Refresh,
+                        style = KettuButtonStyle.Primary,
+                        compact = true,
+                        enabled = !busy,
+                        loading = busy,
+                        maxLines = Int.MAX_VALUE,
+                        onClick = onContinue,
+                    )
+                }
+                KettuButton(
+                    text = KettuStrings.t("Dismiss"),
+                    style = KettuButtonStyle.Subtle,
+                    compact = true,
+                    enabled = !busy,
+                    maxLines = Int.MAX_VALUE,
+                    onClick = onDismiss,
+                )
+            }
+        }
+    }
+}

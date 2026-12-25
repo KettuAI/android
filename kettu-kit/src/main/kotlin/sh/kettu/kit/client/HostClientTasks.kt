@@ -86,6 +86,42 @@ suspend fun HostClient.retryStep(
     if (note != null) put("note", note)
 })
 
+suspend fun HostClient.reopenRound(
+    taskId: String,
+    roundId: String,
+    note: String? = null,
+): TaskView = call("tasks.reopenRound", buildJsonObject {
+    put("taskId", taskId)
+    put("roundId", roundId)
+    if (note != null) put("note", note)
+})
+
+suspend fun HostClient.retriggerStep(
+    taskId: String,
+    stepId: String,
+    text: String? = null,
+    requestId: String? = null,
+): TaskView = call("tasks.retriggerStep", buildJsonObject {
+    put("taskId", taskId)
+    put("stepId", stepId)
+    if (text != null) put("text", text)
+    if (requestId != null) put("requestId", requestId)
+})
+
+suspend fun HostClient.extendCircuitBreaker(
+    taskId: String,
+    addRounds: Int? = null,
+    addDurationMinutes: Int? = null,
+    unlimited: Boolean? = null,
+    note: String? = null,
+): TaskView = call("tasks.extendCircuitBreaker", buildJsonObject {
+    put("taskId", taskId)
+    if (addRounds != null) put("addRounds", addRounds)
+    if (addDurationMinutes != null) put("addDurationMinutes", addDurationMinutes)
+    if (unlimited != null) put("unlimited", unlimited)
+    if (note != null) put("note", note)
+})
+
 suspend fun HostClient.cancelTask(taskId: String): TaskView =
     call("tasks.cancel", buildJsonObject { put("taskId", taskId) })
 

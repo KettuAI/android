@@ -81,6 +81,7 @@ import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.ArtifactComments
 import sh.kettu.kit.model.ArtifactTypeName
 import sh.kettu.kit.model.BlockedReason
+import sh.kettu.kit.model.CircuitBreakerKind
 import sh.kettu.kit.model.CommentAnchor
 import sh.kettu.kit.model.CommentThread
 import sh.kettu.kit.model.DiffLine
@@ -94,6 +95,7 @@ import sh.kettu.kit.model.TaskNeed
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskView
 import sh.kettu.kit.model.UserContent
+import sh.kettu.kit.model.WorkflowHostCapabilities
 import sh.kettu.kit.model.WorkflowOutcome
 import sh.kettu.kit.model.WorkflowStep
 import java.text.DateFormat
@@ -130,6 +132,7 @@ internal fun taskNeedKey(need: TaskNeed): String = when (need) {
     is TaskNeed.Blocked -> "blocked/${need.stepId}"
     is TaskNeed.Stuck -> "stuck/${need.stepId}/${need.roundId}"
     is TaskNeed.EndMerge -> "merge/${need.stepId}"
+    is TaskNeed.CircuitBreaker -> "circuit_breaker/${need.stepId}/${need.reason.rawValue}"
     TaskNeed.Unknown -> "unknown"
 }
 
@@ -182,6 +185,11 @@ internal fun taskNeedTitle(
         view.workflow.stepName(need.stepId, localeKey),
     )
     is TaskNeed.EndMerge -> KettuStrings.t("The task's branch didn't merge at the end")
+    is TaskNeed.CircuitBreaker -> when (need.reason) {
+        CircuitBreakerKind.MAX_ROUNDS -> KettuStrings.t("Paused by global round limit")
+        CircuitBreakerKind.MAX_DURATION -> KettuStrings.t("Paused by global duration limit")
+        CircuitBreakerKind.UNKNOWN -> KettuStrings.t("Task paused by circuit breaker")
+    }
     TaskNeed.Unknown -> ""
 }
 
@@ -248,6 +256,8 @@ internal fun TaskReviewDock(
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
     onRetryStep: (stepId: String, note: String) -> Unit,
+    canExtendCircuitBreaker: Boolean = false,
+    onExtendCircuitBreaker: ((addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val needs = remember(view.status, view.needs) { activeTaskNeeds(view) }
@@ -365,6 +375,7 @@ internal fun TaskReviewDock(
                         is TaskNeed.Blocked -> KettuIconView(icon = KettuIcon.Clock, size = 17.dp, tint = colors.att)
                         is TaskNeed.Stuck -> KettuIconView(icon = KettuIcon.AlertCircle, size = 17.dp, tint = colors.dangerStrong)
                         is TaskNeed.EndMerge -> KettuIconView(icon = KettuIcon.Merge, size = 17.dp, tint = colors.dangerStrong)
+                        is TaskNeed.CircuitBreaker -> KettuIconView(icon = KettuIcon.AlertCircle, size = 17.dp, tint = colors.warning)
                         TaskNeed.Unknown -> Unit
                     }
 
@@ -621,6 +632,7 @@ internal fun TaskReviewDock(
                                 StuckReason.SESSION_GONE -> KettuStrings.t("The step's session is gone.")
                                 StuckReason.START_FAILED -> KettuStrings.t("Failed to start the step session.")
                                 StuckReason.MERGE_FAILED -> KettuStrings.t("Failed to merge branch changes.")
+                                StuckReason.PATHS_OUTSIDE -> KettuStrings.t("The step changed files outside its allowed paths.")
                                 StuckReason.UNKNOWN -> KettuStrings.t("Step is stuck.")
                             }
                             Text(
@@ -676,6 +688,26 @@ internal fun TaskReviewDock(
                                 onValueChange = { note = it },
                                 placeholder = KettuStrings.t("A note for the step's agent (optional)"),
                             )
+                        }
+
+                        is TaskNeed.CircuitBreaker -> {
+                            val stepName = need.stepId.takeIf { it.isNotBlank() }?.let {
+                                view.workflow.stepName(it, localeKey)
+                            }
+                            if (stepName != null) {
+                                Text(
+                                    text = KettuStrings.tf("Stopped at %@", stepName),
+                                    style = KettuType.facts.copy(fontSize = 14.sp),
+                                    color = colors.ink2,
+                                )
+                            }
+                            if (canExtendCircuitBreaker && onExtendCircuitBreaker != null) {
+                                TaskDockNoteInput(
+                                    value = note,
+                                    onValueChange = { note = it },
+                                    placeholder = KettuStrings.t("A note for the step's agent (optional)"),
+                                )
+                            }
                         }
 
                         TaskNeed.Unknown -> Unit
@@ -857,6 +889,70 @@ internal fun TaskReviewDock(
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp),
                         )
+                    }
+
+                    is TaskNeed.CircuitBreaker -> {
+                        if (canExtendCircuitBreaker && onExtendCircuitBreaker != null) {
+                            val extendLabel = if (need.reason == CircuitBreakerKind.MAX_DURATION) {
+                                KettuStrings.tf(
+                                    "Add %lld minutes and continue",
+                                    WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES,
+                                )
+                            } else {
+                                KettuStrings.tf(
+                                    "Add %lld rounds and continue",
+                                    WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KettuButton(
+                                    text = extendLabel,
+                                    icon = KettuIcon.Refresh,
+                                    style = KettuButtonStyle.Primary,
+                                    enabled = !busy,
+                                    maxLines = Int.MAX_VALUE,
+                                    onClick = {
+                                        val sending = note
+                                        note = ""
+                                        if (need.reason == CircuitBreakerKind.MAX_DURATION) {
+                                            onExtendCircuitBreaker(
+                                                null,
+                                                WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES,
+                                                false,
+                                                sending,
+                                            )
+                                        } else {
+                                            onExtendCircuitBreaker(
+                                                WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS,
+                                                null,
+                                                false,
+                                                sending,
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                )
+                                KettuButton(
+                                    text = KettuStrings.t("Remove limit"),
+                                    style = KettuButtonStyle.Subtle,
+                                    enabled = !busy,
+                                    maxLines = Int.MAX_VALUE,
+                                    onClick = {
+                                        val sending = note
+                                        note = ""
+                                        onExtendCircuitBreaker(null, null, true, sending)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                )
+                            }
+                        }
                     }
 
                     TaskNeed.Unknown -> Unit
