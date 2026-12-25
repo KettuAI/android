@@ -134,7 +134,7 @@ class BoundedDataUrlImageCacheTest {
 
         val b2 = cache.decode(u2, DataUrlImageProfile.ICON)
         assertNotNull(b2)
-        assertEquals(2 * 16_384L, cache.currentBytes())
+        assertEquals(2 * 16_384L + u1.length + u2.length, cache.currentBytes())
 
         // Adding a third bitmap exceeds 36,000 bytes and evicts the eldest (u1).
         val b3 = cache.decode(u3, DataUrlImageProfile.ICON)
@@ -147,6 +147,105 @@ class BoundedDataUrlImageCacheTest {
         // Failed decodes are cached negatively so repeat calls do not decode again.
         assertNull(cache.decode(bad, DataUrlImageProfile.ICON))
         assertNull(cache.decode(bad, DataUrlImageProfile.ICON))
+        assertEquals(4, decodeCalls.get())
+    }
+
+    @Test
+    fun `oversized rejected URLs are not cached and never grow cache usage`() = runBlocking {
+        val decodeCalls = AtomicInteger(0)
+        val cache = BoundedDataUrlImageCache(
+            decodeDispatcher = Dispatchers.Unconfined,
+            rasterDecoder = { _, _ ->
+                decodeCalls.incrementAndGet()
+                FakeImageBitmap("never", 16, 16)
+            },
+        )
+
+        // Both strings past the encoded pre-check and strings just past maxRawBytes are rejected without caching.
+        for (i in 0 until 20) {
+            val hugeEncoded = "data:image/png;base64," + "A".repeat(DataUrlImageProfile.ICON.maxRawBytes * 2) + i
+            assertNull(cache.decode(hugeEncoded, DataUrlImageProfile.ICON))
+
+            val justOverRaw = pngDataUrl(DataUrlImageProfile.ICON.maxRawBytes + 1, seed = i.toByte())
+            assertNull(cache.decode(justOverRaw, DataUrlImageProfile.ICON))
+        }
+
+        assertEquals(0, decodeCalls.get())
+        assertEquals(0, cache.size())
+        assertEquals(0L, cache.currentBytes())
+    }
+
+    @Test
+    fun `many icons with long data URL keys stay within maxBytes for both ready and failed entries`() = runBlocking {
+        val maxBytes = 2L * 1024L * 1024L
+        val readyCache = BoundedDataUrlImageCache(
+            maxEntries = 96,
+            maxBytes = maxBytes,
+            decodeDispatcher = Dispatchers.Unconfined,
+            rasterDecoder = { _, _ -> FakeImageBitmap("small-pixels", 16, 16) },
+        )
+
+        // Each 400 KiB raw icon has a ~546 KB key, so 16 entries (~8.7 MB of keys) must evict to stay <= 2 MiB.
+        for (i in 0 until 16) {
+            val url = pngDataUrl(400 * 1024, seed = i.toByte())
+            assertNotNull(readyCache.decode(url, DataUrlImageProfile.ICON))
+            assertTrue(readyCache.currentBytes() <= maxBytes, "ready bytes=${readyCache.currentBytes()}")
+        }
+        assertTrue(readyCache.size() in 1..4, "expected eviction by key weight, size=${readyCache.size()}")
+
+        val failedCache = BoundedDataUrlImageCache(
+            maxEntries = 96,
+            maxBytes = maxBytes,
+            decodeDispatcher = Dispatchers.Unconfined,
+            rasterDecoder = { _, _ -> null },
+        )
+        for (i in 0 until 16) {
+            val url = pngDataUrl(400 * 1024, seed = (i + 32).toByte())
+            assertNull(failedCache.decode(url, DataUrlImageProfile.ICON))
+            assertTrue(failedCache.currentBytes() <= maxBytes, "failed bytes=${failedCache.currentBytes()}")
+        }
+        assertTrue(failedCache.size() in 1..4, "expected failed eviction by key weight, size=${failedCache.size()}")
+    }
+
+    @Test
+    fun `single entry over maxBytes is not stored for ready or failed outcomes while small failures stay remembered`() = runBlocking {
+        val decodeCalls = AtomicInteger(0)
+        val tinyBudget = 512L
+        val cache = BoundedDataUrlImageCache(
+            maxEntries = 10,
+            maxBytes = tinyBudget,
+            decodeDispatcher = Dispatchers.Unconfined,
+            rasterDecoder = { bytes, _ ->
+                decodeCalls.incrementAndGet()
+                if (bytes[0] == 99.toByte()) null else FakeImageBitmap("ok", 4, 4)
+            },
+        )
+
+        // Small undecodable icon fits in budget and is remembered on repeat calls.
+        val smallBad = pngDataUrl(16, seed = 99)
+        assertNull(cache.decode(smallBad, DataUrlImageProfile.ICON))
+        assertNull(cache.decode(smallBad, DataUrlImageProfile.ICON))
+        assertEquals(1, decodeCalls.get())
+        assertEquals(1, cache.size())
+        assertTrue(cache.currentBytes() <= tinyBudget)
+
+        // A ready entry whose key alone exceeds tinyBudget is returned to caller without storing or evicting smallBad.
+        val longGood = pngDataUrl(600, seed = 1)
+        assertNotNull(cache.decode(longGood, DataUrlImageProfile.ICON))
+        assertNull(cache.peek(longGood, DataUrlImageProfile.ICON))
+        assertEquals(1, cache.size())
+        assertTrue(cache.currentBytes() <= tinyBudget)
+
+        // A failed entry whose key alone exceeds tinyBudget is also not stored and does not evict smallBad.
+        val longBad = pngDataUrl(600, seed = 99)
+        assertNull(cache.decode(longBad, DataUrlImageProfile.ICON))
+        assertNull(cache.decode(longBad, DataUrlImageProfile.ICON))
+        assertEquals(4, decodeCalls.get())
+        assertEquals(1, cache.size())
+        assertTrue(cache.currentBytes() <= tinyBudget)
+
+        // Confirm smallBad is still negatively cached (no extra decode call).
+        assertNull(cache.decode(smallBad, DataUrlImageProfile.ICON))
         assertEquals(4, decodeCalls.get())
     }
 

@@ -43,25 +43,43 @@ internal enum class DataUrlImageProfile(
     ),
 }
 
+private fun maxEncodedBase64Length(maxRawBytes: Int): Long =
+    maxRawBytes.toLong() * 3L / 2L + 64L
+
+/** Fast O(1) pre-check for data URLs whose full string already exceeds the profile cap. */
+internal fun isDataUrlTooLong(dataUrl: String, maxRawBytes: Int): Boolean =
+    dataUrl.length.toLong() > maxEncodedBase64Length(maxRawBytes)
+
+private sealed interface Base64DataUrlParse {
+    data class Ok(val bytes: ByteArray) : Base64DataUrlParse
+    data object TooLong : Base64DataUrlParse
+    data object Invalid : Base64DataUrlParse
+}
+
+private fun parseBase64ImageDataUrl(dataUrl: String, maxRawBytes: Int): Base64DataUrlParse {
+    if (isDataUrlTooLong(dataUrl, maxRawBytes)) return Base64DataUrlParse.TooLong
+    if (!dataUrl.startsWith("data:image/", ignoreCase = true)) return Base64DataUrlParse.Invalid
+    val comma = dataUrl.indexOf(',')
+    if (comma <= 0) return Base64DataUrlParse.Invalid
+    val header = dataUrl.substring(0, comma).lowercase(Locale.ROOT)
+    if (header.startsWith("data:image/svg")) return Base64DataUrlParse.Invalid
+    if (!header.contains(";base64")) return Base64DataUrlParse.Invalid
+    val encodedLength = dataUrl.length - (comma + 1)
+    if (encodedLength <= 0) return Base64DataUrlParse.Invalid
+    val bytes = runCatching {
+        Base64.getMimeDecoder().decode(dataUrl.substring(comma + 1))
+    }.getOrNull() ?: return Base64DataUrlParse.Invalid
+    if (bytes.isEmpty()) return Base64DataUrlParse.Invalid
+    if (bytes.size > maxRawBytes) return Base64DataUrlParse.TooLong
+    return Base64DataUrlParse.Ok(bytes)
+}
+
 /**
  * Validates and decodes a raster base64 `data:image/...` URL up to [maxRawBytes].
  * Rejects SVG payloads and oversized strings before allocating the decoded byte array.
  */
-internal fun decodeBase64ImageDataUrl(dataUrl: String, maxRawBytes: Int): ByteArray? {
-    if (!dataUrl.startsWith("data:image/", ignoreCase = true)) return null
-    val comma = dataUrl.indexOf(',')
-    if (comma <= 0) return null
-    val header = dataUrl.substring(0, comma).lowercase(Locale.ROOT)
-    if (header.startsWith("data:image/svg")) return null
-    if (!header.contains(";base64")) return null
-    val encodedLength = dataUrl.length - (comma + 1)
-    if (encodedLength <= 0 || encodedLength.toLong() > maxRawBytes.toLong() * 3L / 2L + 64L) return null
-    val bytes = runCatching {
-        Base64.getMimeDecoder().decode(dataUrl.substring(comma + 1))
-    }.getOrNull() ?: return null
-    if (bytes.isEmpty() || bytes.size > maxRawBytes) return null
-    return bytes
-}
+internal fun decodeBase64ImageDataUrl(dataUrl: String, maxRawBytes: Int): ByteArray? =
+    (parseBase64ImageDataUrl(dataUrl, maxRawBytes) as? Base64DataUrlParse.Ok)?.bytes
 
 /** Computes a power-of-two `inSampleSize` so the decoded image stays near [targetMaxSidePx]. */
 internal fun computeDownsampleFactor(
@@ -133,15 +151,18 @@ internal class BoundedDataUrlImageCache(
     private val entries = LinkedHashMap<CacheKey, Entry>(32, 0.75f, true)
     private var totalBytes: Long = 0L
 
-    fun peek(dataUrl: String, profile: DataUrlImageProfile = DataUrlImageProfile.ICON): ImageBitmap? =
-        synchronized(lock) {
+    fun peek(dataUrl: String, profile: DataUrlImageProfile = DataUrlImageProfile.ICON): ImageBitmap? {
+        if (isDataUrlTooLong(dataUrl, profile.maxRawBytes)) return null
+        return synchronized(lock) {
             (entries[CacheKey(dataUrl, profile)] as? Entry.Ready)?.bitmap
         }
+    }
 
     suspend fun decode(
         dataUrl: String,
         profile: DataUrlImageProfile = DataUrlImageProfile.ICON,
     ): ImageBitmap? {
+        if (isDataUrlTooLong(dataUrl, profile.maxRawBytes)) return null
         val key = CacheKey(dataUrl, profile)
         when (val cached = synchronized(lock) { entries[key] }) {
             is Entry.Ready -> return cached.bitmap
@@ -154,10 +175,13 @@ internal class BoundedDataUrlImageCache(
                 Entry.Failed -> return@withContext null
                 null -> Unit
             }
-            val bytes = decodeBase64ImageDataUrl(dataUrl, profile.maxRawBytes)
-            if (bytes == null) {
-                put(key, Entry.Failed)
-                return@withContext null
+            val bytes = when (val parsed = parseBase64ImageDataUrl(dataUrl, profile.maxRawBytes)) {
+                is Base64DataUrlParse.Ok -> parsed.bytes
+                Base64DataUrlParse.TooLong -> return@withContext null
+                Base64DataUrlParse.Invalid -> {
+                    put(key, Entry.Failed)
+                    return@withContext null
+                }
             }
             val decoded = try {
                 rasterDecoder(bytes, profile)
@@ -167,10 +191,8 @@ internal class BoundedDataUrlImageCache(
                 null
             }
             if (decoded != null) {
-                val weight = maxOf(1L, decoded.width.toLong() * decoded.height.toLong() * 4L)
-                if (weight <= maxBytes) {
-                    put(key, Entry.Ready(decoded, weight))
-                }
+                val pixelBytes = maxOf(1L, decoded.width.toLong() * decoded.height.toLong() * 4L)
+                put(key, Entry.Ready(decoded, pixelBytes))
                 decoded
             } else {
                 put(key, Entry.Failed)
@@ -188,22 +210,28 @@ internal class BoundedDataUrlImageCache(
 
     internal fun currentBytes(): Long = synchronized(lock) { totalBytes }
 
-    private fun entryWeight(entry: Entry): Long = when (entry) {
-        is Entry.Ready -> entry.byteCount
-        Entry.Failed -> DATA_URL_FAILED_ENTRY_BYTES
+    private fun entryWeight(key: CacheKey, entry: Entry): Long = when (entry) {
+        is Entry.Ready -> entry.byteCount + key.dataUrl.length.toLong()
+        Entry.Failed -> DATA_URL_FAILED_ENTRY_BYTES + key.dataUrl.length.toLong()
     }
 
     private fun put(key: CacheKey, entry: Entry) = synchronized(lock) {
-        val weight = entryWeight(entry)
+        val weight = entryWeight(key, entry)
+        if (weight > maxBytes) {
+            entries.remove(key)?.let { previous ->
+                totalBytes = (totalBytes - entryWeight(key, previous)).coerceAtLeast(0L)
+            }
+            return
+        }
         val previous = entries.put(key, entry)
         if (previous != null) {
-            totalBytes -= entryWeight(previous)
+            totalBytes -= entryWeight(key, previous)
         }
         totalBytes += weight
         val iterator = entries.entries.iterator()
         while (iterator.hasNext() && (entries.size > maxEntries || totalBytes > maxBytes)) {
             val eldest = iterator.next()
-            totalBytes -= entryWeight(eldest.value)
+            totalBytes -= entryWeight(eldest.key, eldest.value)
             iterator.remove()
         }
         if (totalBytes < 0L) totalBytes = 0L
