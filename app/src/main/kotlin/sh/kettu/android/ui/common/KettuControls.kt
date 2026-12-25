@@ -940,6 +940,7 @@ fun <T> KettuSegmentedControl(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     val haptics = rememberKettuHaptics()
@@ -969,6 +970,7 @@ fun <T> KettuSegmentedControl(
 
     Box(
         modifier = modifier
+            .graphicsLayer { alpha = if (enabled) 1f else 0.55f }
             .clip(RoundedCornerShape(11.dp))
             .background(colors.subtle)
             .padding(2.dp),
@@ -977,8 +979,8 @@ fun <T> KettuSegmentedControl(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(32.dp)
-                .pointerInput(count) {
-                    if (count <= 1) return@pointerInput
+                .pointerInput(count, enabled) {
+                    if (!enabled || count <= 1) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             dragging = true
@@ -1108,6 +1110,7 @@ fun <T> KettuSegmentedControl(
                                 this.selected = isSelected
                             }
                             .clickable(
+                                enabled = enabled,
                                 interactionSource = interactionSource,
                                 indication = null,
                             ) {

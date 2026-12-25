@@ -5078,7 +5078,7 @@ class HostModel(
         routineUpdateTails.size
     }
 
-    private fun showGlobalToast(message: String) {
+    internal fun showGlobalToast(message: String) {
         val sink = onToast
         if (sink != null) {
             sink(message)
