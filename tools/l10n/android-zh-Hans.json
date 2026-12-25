@@ -3153,5 +3153,6 @@
   "Exports, shares, reports, and archives": "导出、分享、报告与压缩包",
   "App updates": "应用更新包",
   "Downloaded installers kept until installed": "正在下载或待安装的更新包，安装前保留",
-  "Kept (storage)": "保留"
+  "Kept (storage)": "保留",
+  "Cleared. Files used in the last hour or by a draft were kept.": "已清除。最近 1 小时内使用过或草稿引用的文件已保留。"
 }

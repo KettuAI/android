@@ -154,7 +154,7 @@ class LocalCacheStorageTest {
         val themeSound = writeFile(cacheDir, "theme_sounds/kettu-theme-bot-abc.wav", 1024, oldMs)
         val webViewCache = writeFile(cacheDir, "org.chromium.android_webview/data.bin", 512, oldMs)
 
-        clearLocalCaches(
+        val clearAllResult = clearLocalCaches(
             kind = "all",
             cacheDir = cacheDir,
             deviceCache = deviceCache,
@@ -162,6 +162,7 @@ class LocalCacheStorageTest {
             protectedPaths = protectedPaths,
             nowMs = nowMs,
         )
+        assertTrue(clearAllResult.keptInUseFiles, "Clear all must report kept files when recent/active/draft files remain")
 
         // Cleared caches:
         assertFalse(sessionFile.exists())
@@ -220,13 +221,102 @@ class LocalCacheStorageTest {
         val tempFile = writeFile(cacheDir, "exports/old.html", 400, oldMs)
         val artifactFile = writeFile(cacheDir, "artifacts/doc.html", 500, oldMs)
 
-        clearLocalCaches(CACHE_BUCKET_DOWNLOADS, cacheDir, deviceCache, editorDrafts, nowMs = nowMs)
+        val downloadClear = clearLocalCaches(CACHE_BUCKET_DOWNLOADS, cacheDir, deviceCache, editorDrafts, nowMs = nowMs)
+        assertFalse(downloadClear.keptInUseFiles)
         assertFalse(downloadFile.exists())
         assertTrue(tempFile.exists())
         assertTrue(artifactFile.exists())
 
-        clearLocalCaches(CACHE_BUCKET_TEMP, cacheDir, deviceCache, editorDrafts, nowMs = nowMs)
+        val tempClear = clearLocalCaches(CACHE_BUCKET_TEMP, cacheDir, deviceCache, editorDrafts, nowMs = nowMs)
+        assertFalse(tempClear.keptInUseFiles)
         assertFalse(tempFile.exists())
         assertTrue(artifactFile.exists())
+    }
+
+    @Test
+    fun `clearLocalCaches reports keptInUseFiles accurately for all removed, age-kept, draft-kept, and Clear all`(@TempDir tempDir: File) {
+        val prevLocale = KettuStrings.currentLocale
+        try {
+            val nowMs = 2_000_000_000_000L
+            val oldMs = nowMs - LOCAL_CACHE_TEMP_MIN_AGE_MS - 60_000L
+            val recentMs = nowMs - 5L * 60L * 1000L
+
+            // 1. All clearable files removed; updates and theme_sounds never count as kept.
+            val dirAllRemoved = File(tempDir, "all-removed").apply { mkdirs() }
+            val deviceCache1 = DeviceCache(File(dirAllRemoved, "kettu_device_cache"))
+            val editorDrafts1 = FileEditorDraftStore(File(tempDir, "drafts-1"))
+            writeFile(dirAllRemoved, "remote-media/photo.png", 200, recentMs)
+            writeFile(dirAllRemoved, "exports/old.html", 200, oldMs)
+            writeFile(dirAllRemoved, "updates/Kettu-9.9.9.apk", 2048, oldMs)
+            writeFile(dirAllRemoved, "theme_sounds/kettu-theme-bot-a.wav", 512, oldMs)
+
+            val tempRemoved = clearLocalCaches(CACHE_BUCKET_TEMP, dirAllRemoved, deviceCache1, editorDrafts1, nowMs = nowMs)
+            assertFalse(tempRemoved.keptInUseFiles)
+            KettuStrings.currentLocale = "en"
+            assertEquals("Cleared", clearCacheToastMessage(tempRemoved))
+            KettuStrings.currentLocale = "zh-Hans"
+            assertEquals("已清除", clearCacheToastMessage(tempRemoved))
+
+            val allRemoved = clearLocalCaches("all", dirAllRemoved, deviceCache1, editorDrafts1, nowMs = nowMs)
+            assertFalse(allRemoved.keptInUseFiles, "Updates and theme_sounds must not count as kept files")
+            KettuStrings.currentLocale = "en"
+            assertEquals("Cleared", clearCacheToastMessage(allRemoved))
+
+            // 2. Some kept because of age (recent temp file + active download .part).
+            val dirAgeKept = File(tempDir, "age-kept").apply { mkdirs() }
+            val deviceCache2 = DeviceCache(File(dirAgeKept, "kettu_device_cache"))
+            val editorDrafts2 = FileEditorDraftStore(File(tempDir, "drafts-2"))
+            writeFile(dirAgeKept, "exports/recent.pdf", 300, recentMs)
+            writeFile(dirAgeKept, "kettu-dl-cache/staging/dl-1.part", 400, recentMs)
+
+            val tempAgeKept = clearLocalCaches(CACHE_BUCKET_TEMP, dirAgeKept, deviceCache2, editorDrafts2, nowMs = nowMs)
+            assertTrue(tempAgeKept.keptInUseFiles)
+            KettuStrings.currentLocale = "en"
+            assertEquals(
+                "Cleared. Files used in the last hour or by a draft were kept.",
+                clearCacheToastMessage(tempAgeKept),
+            )
+            KettuStrings.currentLocale = "zh-Hans"
+            assertEquals(
+                "已清除。最近 1 小时内使用过或草稿引用的文件已保留。",
+                clearCacheToastMessage(tempAgeKept),
+            )
+
+            val downloadsAgeKept = clearLocalCaches(CACHE_BUCKET_DOWNLOADS, dirAgeKept, deviceCache2, editorDrafts2, nowMs = nowMs)
+            assertTrue(downloadsAgeKept.keptInUseFiles)
+
+            val allAgeKept = clearLocalCaches("all", dirAgeKept, deviceCache2, editorDrafts2, nowMs = nowMs)
+            assertTrue(allAgeKept.keptInUseFiles)
+
+            // 3. Some kept because of a draft reference (even when older than 1 hour).
+            val dirDraftKept = File(tempDir, "draft-kept").apply { mkdirs() }
+            val deviceCache3 = DeviceCache(File(dirDraftKept, "kettu_device_cache"))
+            val editorDrafts3 = FileEditorDraftStore(File(tempDir, "drafts-3"))
+            val draftFile = writeFile(dirDraftKept, "shared-in/s1/attached.png", 350, oldMs)
+
+            val tempDraftKept = clearLocalCaches(
+                kind = CACHE_BUCKET_TEMP,
+                cacheDir = dirDraftKept,
+                deviceCache = deviceCache3,
+                fileEditorDrafts = editorDrafts3,
+                protectedPaths = setOf(draftFile.path),
+                nowMs = nowMs,
+            )
+            assertTrue(tempDraftKept.keptInUseFiles)
+            assertTrue(draftFile.exists())
+
+            val allDraftKept = clearLocalCaches(
+                kind = "all",
+                cacheDir = dirDraftKept,
+                deviceCache = deviceCache3,
+                fileEditorDrafts = editorDrafts3,
+                protectedPaths = setOf(draftFile.path),
+                nowMs = nowMs,
+            )
+            assertTrue(allDraftKept.keptInUseFiles)
+            assertTrue(draftFile.exists())
+        } finally {
+            KettuStrings.currentLocale = prevLocale
+        }
     }
 }

@@ -3596,8 +3596,8 @@ class AppModel(val context: Context) {
     }
 
     /** Clears a local cache bucket on Dispatchers.IO without touching remote sessions or active files. */
-    suspend fun clearCache(kind: String) {
-        withContext(Dispatchers.IO) {
+    suspend fun clearCache(kind: String): LocalCacheClearResult {
+        val result = withContext(Dispatchers.IO) {
             clearLocalCaches(
                 kind = kind,
                 cacheDir = context.cacheDir,
@@ -3607,7 +3607,8 @@ class AppModel(val context: Context) {
                 protectedPaths = collectDraftProtectedCachePaths(),
             )
         }
-        showToast(KettuStrings.t("Cleared"))
+        showToast(clearCacheToastMessage(result))
+        return result
     }
 
     /** Measures one cache bucket under `cacheDir` (call off the main thread). */

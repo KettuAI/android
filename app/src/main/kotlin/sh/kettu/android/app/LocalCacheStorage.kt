@@ -64,10 +64,24 @@ internal fun measureAllLocalStorageBytes(cacheDir: File): Map<String, Long> = li
     CACHE_BUCKET_UPDATES to measureLocalCacheBucketBytes(CACHE_BUCKET_UPDATES, cacheDir),
 )
 
+/** Result of clearing one or all local cache buckets. */
+data class LocalCacheClearResult(
+    /** True when any clearable-bucket file was intentionally preserved (recent, active `.part`, or draft-referenced). */
+    val keptInUseFiles: Boolean = false,
+)
+
+/** Returns the localized toast message matching [result]. */
+internal fun clearCacheToastMessage(result: LocalCacheClearResult): String =
+    if (result.keptInUseFiles) {
+        KettuStrings.t("Cleared. Files used in the last hour or by a draft were kept.")
+    } else {
+        KettuStrings.t("Cleared")
+    }
+
 /**
  * Clears one local cache bucket or all clearable local caches while protecting in-use files:
  * - `updates` (in-progress or pending-install update APKs) and `theme_sounds` (active system
- *   notification sounds) are never deleted.
+ *   notification sounds) are never deleted and do not count as kept clearable files.
  * - Active download `.part` staging files modified within [LOCAL_CACHE_TEMP_MIN_AGE_MS] are kept.
  * - Temporary files (`exports`, `bot_exports`, `shared-exports`, `shared-images`, `shared-in`,
  *   `reports`, `camera-captures`, `kettu-zip-*`) are deleted only when older than
@@ -81,18 +95,28 @@ internal fun clearLocalCaches(
     onClearSiteIcons: () -> Unit = {},
     protectedPaths: Set<String> = emptySet(),
     nowMs: Long = System.currentTimeMillis(),
-) {
+): LocalCacheClearResult {
     val protectedCanonical = protectedPaths.mapNotNullTo(HashSet()) { raw ->
         raw.takeIf { it.isNotBlank() }?.let { canonicalPathOf(File(it)) }
     }
-    when (kind) {
-        CACHE_BUCKET_SESSIONS -> deviceCache.removeAll()
-        CACHE_BUCKET_ARTIFACTS -> File(cacheDir, "artifacts").deleteRecursively()
-        CACHE_BUCKET_MEDIA -> ThreadMediaCache.forCacheDir(cacheDir).clear()
+    val keptInUseFiles = when (kind) {
+        CACHE_BUCKET_SESSIONS -> {
+            deviceCache.removeAll()
+            false
+        }
+        CACHE_BUCKET_ARTIFACTS -> {
+            File(cacheDir, "artifacts").deleteRecursively()
+            false
+        }
+        CACHE_BUCKET_MEDIA -> {
+            ThreadMediaCache.forCacheDir(cacheDir).clear()
+            false
+        }
         CACHE_BUCKET_FAVICONS -> {
             File(cacheDir, "image_cache").deleteRecursively()
             File(cacheDir, "favicons").deleteRecursively()
             onClearSiteIcons()
+            false
         }
         CACHE_BUCKET_DOWNLOADS -> clearDownloadsCaches(cacheDir, protectedCanonical, nowMs)
         CACHE_BUCKET_TEMP -> clearTempCaches(cacheDir, protectedCanonical, nowMs)
@@ -102,12 +126,15 @@ internal fun clearLocalCaches(
             ThreadMediaCache.forCacheDir(cacheDir).clear()
             File(cacheDir, "image_cache").deleteRecursively()
             File(cacheDir, "favicons").deleteRecursively()
-            clearDownloadsCaches(cacheDir, protectedCanonical, nowMs)
-            clearTempCaches(cacheDir, protectedCanonical, nowMs)
+            val keptDownloads = clearDownloadsCaches(cacheDir, protectedCanonical, nowMs)
+            val keptTemp = clearTempCaches(cacheDir, protectedCanonical, nowMs)
             fileEditorDrafts.clearAll()
             onClearSiteIcons()
+            keptDownloads || keptTemp
         }
+        else -> false
     }
+    return LocalCacheClearResult(keptInUseFiles = keptInUseFiles)
 }
 
 private fun downloadsRoots(cacheDir: File): List<File> {
@@ -140,31 +167,41 @@ private fun clearDownloadsCaches(
     cacheDir: File,
     protectedCanonical: Set<String>,
     nowMs: Long,
-) {
+): Boolean {
+    var keptAny = false
     for (root in downloadsRoots(cacheDir)) {
-        deleteTreeWithFilter(
-            dir = root,
-            keepFile = { file ->
-                canonicalPathOf(file) in protectedCanonical ||
-                    (file.name.endsWith(".part") && isWithinSafeAge(file, nowMs))
-            },
-        )
+        if (!deleteTreeWithFilter(
+                dir = root,
+                keepFile = { file ->
+                    canonicalPathOf(file) in protectedCanonical ||
+                        (file.name.endsWith(".part") && isWithinSafeAge(file, nowMs))
+                },
+            )
+        ) {
+            keptAny = true
+        }
     }
+    return keptAny
 }
 
 private fun clearTempCaches(
     cacheDir: File,
     protectedCanonical: Set<String>,
     nowMs: Long,
-) {
+): Boolean {
+    var keptAny = false
     for (root in tempRoots(cacheDir)) {
-        deleteTreeWithFilter(
-            dir = root,
-            keepFile = { file ->
-                canonicalPathOf(file) in protectedCanonical || isWithinSafeAge(file, nowMs)
-            },
-        )
+        if (!deleteTreeWithFilter(
+                dir = root,
+                keepFile = { file ->
+                    canonicalPathOf(file) in protectedCanonical || isWithinSafeAge(file, nowMs)
+                },
+            )
+        ) {
+            keptAny = true
+        }
     }
+    return keptAny
 }
 
 private fun isWithinSafeAge(file: File, nowMs: Long): Boolean {
