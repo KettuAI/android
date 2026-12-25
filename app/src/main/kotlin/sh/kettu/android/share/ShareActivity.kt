@@ -39,7 +39,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,14 +51,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import sh.kettu.android.app.AppLockGate
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
@@ -69,6 +72,7 @@ import sh.kettu.android.app.MainActivity
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.SharedAttachmentUpload
+import sh.kettu.android.app.SharedFile
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -84,9 +88,9 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
-import sh.kettu.android.ui.newsession.reconcileNewSessionAgent
 import sh.kettu.android.ui.settings.createSecureScreenObserver
 import sh.kettu.kit.model.AgentStatus
+import java.io.File
 import java.net.URI
 
 /**
@@ -104,14 +108,15 @@ class ShareActivity : AppCompatActivity() {
         enableEdgeToEdge()
         secureScreen.sync()
         val app = (application as KettuApplication).appModel
-        val sharedSubject = intent?.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
-        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val sharedUris = extractSharedUris(intent)
-        copies.start(sharedUris)
+        val payload = extractSharePayload(intent, sharedUris)
+        copies.bindInitial(payload, sharedUris)
 
         setContent {
             val ui by app.state.collectAsState()
             val shared by copies.copies.collectAsState()
+            val activePayload by copies.payload.collectAsState()
+            val formState by copies.form.collectAsState()
             KettuTheme(
                 appearance = ui.appearance,
                 textSizeStep = ui.textSizeStep,
@@ -123,10 +128,10 @@ class ShareActivity : AppCompatActivity() {
                 AppLockGate(lock = app.lock, activity = this@ShareActivity) {
                     ShareSheetScreen(
                         app = app,
-                        sharedSubject = sharedSubject,
-                        initialText = sharedText,
-                        sharesFiles = sharedUris.isNotEmpty(),
+                        payload = activePayload,
+                        form = formState,
                         copies = shared,
+                        onUpdateForm = copies::updateForm,
                         onCancel = { finish() },
                         onAddToDraft = { route ->
                             copies.handedOff = true
@@ -143,6 +148,22 @@ class ShareActivity : AppCompatActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val sharedUris = extractSharedUris(intent)
+        val payload = extractSharePayload(intent, sharedUris)
+        copies.replaceWithNewShare(payload, sharedUris)
+    }
+
+    private fun extractSharePayload(intent: Intent?, uris: List<Uri>): ShareIncomingPayload =
+        ShareIncomingPayload(
+            action = intent?.action.orEmpty(),
+            subject = intent?.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty(),
+            text = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty(),
+            uriStrings = uris.map { it.toString() },
+        )
 
     override fun onStart() {
         super.onStart()
@@ -185,37 +206,243 @@ class ShareActivity : AppCompatActivity() {
 }
 
 /**
- * Copies what was shared once per share, kept while the screen is recreated. The grant to read a
- * shared address ends with the screen, so the copies are what a draft gets; those no draft took
- * are removed with the screen.
+ * Holds incoming shared file copies and share form state across configuration changes and
+ * background process death.
+ *
+ * The grant to read a shared URI ends with the share screen, so copies are staged in cache while
+ * the screen is open and discarded if no draft claims them. Form fields are saved via
+ * [SavedStateHandle], with long notes spilled to a private disk file so Binder saved state stays
+ * small.
  */
-class SharedCopiesModel(application: Application) : AndroidViewModel(application) {
+class SharedCopiesModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle,
+) : AndroidViewModel(application) {
+    private val spillStore = ShareNoteSpillStore.forContext(application)
+    private val persistence = ShareDraftPersistence(
+        store = SavedStateHandleShareStore(savedStateHandle),
+        spillStore = spillStore,
+    )
+
     private val _copies = MutableStateFlow<SharedCopies?>(null)
 
     /** Null while what was shared is read. */
     val copies: StateFlow<SharedCopies?> = _copies.asStateFlow()
 
+    private val _payload = MutableStateFlow(ShareIncomingPayload("", "", "", emptyList()))
+    internal val payload: StateFlow<ShareIncomingPayload> = _payload.asStateFlow()
+
+    private val _form = MutableStateFlow(ShareFormState())
+    internal val form: StateFlow<ShareFormState> = _form.asStateFlow()
+
     /** Set once a draft took the copies, which then removes each as it is sent. */
     var handedOff = false
 
-    private var started = false
+    private var bound = false
+    private var draftId: String? = null
+    private var payloadSignature: String = ""
+    private var copyJob: Job? = null
+    private var spillWriteJob: Job? = null
+    private val spillSyncLock = Any()
+    private var latestSpillVersion: Long = 0L
+    private var persistedSpillVersion: Long = 0L
+    private var pendingSpillText: String? = null
 
-    fun start(uris: List<Uri>) {
-        if (started) return
-        started = true
-        if (uris.isEmpty()) {
-            _copies.value = SharedCopies()
-            return
-        }
-        viewModelScope.launch {
-            _copies.value = withContext(Dispatchers.IO) { copySharedFiles(getApplication(), uris) }
+    init {
+        savedStateHandle.setSavedStateProvider(KEY_SPILL_FLUSH_PROVIDER) {
+            flushPendingSpillSync()
+            Bundle.EMPTY
         }
     }
 
+    internal fun bindInitial(incoming: ShareIncomingPayload, uris: List<Uri>) {
+        if (bound) return
+        bound = true
+        val sig = incoming.signature()
+        payloadSignature = sig
+        _payload.value = incoming
+
+        val restored = persistence.restoreOrInitialize(incoming)
+        draftId = restored.draftId
+        _form.value = restored.form
+        viewModelScope.launch(Dispatchers.IO) { spillStore.pruneStale() }
+
+        val restoredCopies = if (restored.restoredFromSavedState) restoreSavedCopies(sig) else null
+        if (restoredCopies != null) {
+            _copies.value = restoredCopies
+        } else {
+            startCopying(uris, sig)
+        }
+    }
+
+    internal fun replaceWithNewShare(incoming: ShareIncomingPayload, uris: List<Uri>) {
+        bound = true
+        copyJob?.cancel()
+        spillWriteJob?.cancel()
+        synchronized(spillSyncLock) {
+            pendingSpillText = null
+            persistedSpillVersion = latestSpillVersion
+        }
+        val oldCopies = _copies.value
+        if (!handedOff && oldCopies != null && oldCopies.files.isNotEmpty()) {
+            val ctx = getApplication<Application>()
+            CoroutineScope(Dispatchers.IO).launch {
+                oldCopies.files.forEach { runCatching { it.discard(ctx) } }
+            }
+        }
+        handedOff = false
+        clearSavedCopies()
+
+        val sig = incoming.signature()
+        payloadSignature = sig
+        _payload.value = incoming
+        val fresh = persistence.resetForNewShare(draftId, incoming)
+        draftId = fresh.draftId
+        _form.value = fresh.form
+        startCopying(uris, sig)
+    }
+
+    internal fun updateForm(transform: (ShareFormState) -> ShareFormState) {
+        val current = _form.value
+        val next = transform(current)
+        if (next == current) return
+        _form.value = next
+        val activeDraftId = draftId ?: return
+        val needsSpill = persistence.saveMetadataAndInlineState(
+            draftId = activeDraftId,
+            payloadSignature = payloadSignature,
+            form = next,
+        )
+        if (needsSpill) {
+            val version = synchronized(spillSyncLock) {
+                latestSpillVersion += 1L
+                pendingSpillText = next.note
+                latestSpillVersion
+            }
+            spillWriteJob?.cancel()
+            spillWriteJob = viewModelScope.launch(Dispatchers.IO) {
+                writePendingSpill(activeDraftId, version)
+            }
+        } else {
+            synchronized(spillSyncLock) {
+                latestSpillVersion += 1L
+                persistedSpillVersion = latestSpillVersion
+                pendingSpillText = null
+            }
+            spillWriteJob?.cancel()
+            viewModelScope.launch(Dispatchers.IO) { spillStore.delete(activeDraftId) }
+        }
+    }
+
+    private fun writePendingSpill(targetDraftId: String, targetVersion: Long) {
+        val textToWrite = synchronized(spillSyncLock) {
+            if (draftId != targetDraftId || persistedSpillVersion >= targetVersion) return
+            pendingSpillText ?: return
+        }
+        if (spillStore.write(targetDraftId, textToWrite)) {
+            synchronized(spillSyncLock) {
+                if (draftId == targetDraftId && targetVersion > persistedSpillVersion) {
+                    persistedSpillVersion = targetVersion
+                }
+            }
+        }
+    }
+
+    private fun flushPendingSpillSync() {
+        val snapshot = synchronized(spillSyncLock) {
+            val id = draftId ?: return
+            if (persistedSpillVersion >= latestSpillVersion) return
+            val text = pendingSpillText ?: return
+            Triple(id, latestSpillVersion, text)
+        }
+        if (spillStore.write(snapshot.first, snapshot.third)) {
+            synchronized(spillSyncLock) {
+                if (draftId == snapshot.first && snapshot.second > persistedSpillVersion) {
+                    persistedSpillVersion = snapshot.second
+                }
+            }
+        }
+    }
+
+    private fun startCopying(uris: List<Uri>, sig: String) {
+        if (uris.isEmpty()) {
+            val empty = SharedCopies()
+            _copies.value = empty
+            saveCopies(sig, empty)
+            return
+        }
+        _copies.value = null
+        copyJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { copySharedFiles(getApplication(), uris) }
+            if (payloadSignature == sig) {
+                _copies.value = result
+                saveCopies(sig, result)
+            } else {
+                val ctx = getApplication<Application>()
+                withContext(Dispatchers.IO) {
+                    result.files.forEach { runCatching { it.discard(ctx) } }
+                }
+            }
+        }
+    }
+
+    private fun saveCopies(sig: String, copies: SharedCopies) {
+        savedStateHandle[KEY_COPIES_SIG] = sig
+        savedStateHandle[KEY_COPIES_FILES] = copiesJson.encodeToString(copies.files)
+        savedStateHandle[KEY_COPIES_TOO_LARGE] = ArrayList(copies.tooLarge)
+        savedStateHandle[KEY_COPIES_UNREADABLE] = ArrayList(copies.unreadable)
+        savedStateHandle[KEY_COPIES_SKIPPED] = copies.skippedOverLimit
+    }
+
+    private fun clearSavedCopies() {
+        savedStateHandle.remove<String>(KEY_COPIES_SIG)
+        savedStateHandle.remove<String>(KEY_COPIES_FILES)
+        savedStateHandle.remove<ArrayList<String>>(KEY_COPIES_TOO_LARGE)
+        savedStateHandle.remove<ArrayList<String>>(KEY_COPIES_UNREADABLE)
+        savedStateHandle.remove<Int>(KEY_COPIES_SKIPPED)
+    }
+
+    private fun restoreSavedCopies(expectedSig: String): SharedCopies? {
+        if (savedStateHandle.get<String>(KEY_COPIES_SIG) != expectedSig) return null
+        val filesJson = savedStateHandle.get<String>(KEY_COPIES_FILES) ?: return null
+        val files = runCatching { copiesJson.decodeFromString<List<SharedFile>>(filesJson) }.getOrNull()
+            ?: return null
+        val root = runCatching {
+            File(getApplication<Application>().cacheDir, "shared-in").canonicalPath + File.separator
+        }.getOrNull() ?: return null
+        if (files.any { sf ->
+                val f = File(sf.path)
+                !f.isFile || !runCatching { f.canonicalPath.startsWith(root) }.getOrDefault(false)
+            }
+        ) {
+            return null
+        }
+        val tooLarge = savedStateHandle.get<ArrayList<String>>(KEY_COPIES_TOO_LARGE).orEmpty()
+        val unreadable = savedStateHandle.get<ArrayList<String>>(KEY_COPIES_UNREADABLE).orEmpty()
+        val skipped = savedStateHandle.get<Int>(KEY_COPIES_SKIPPED) ?: 0
+        return SharedCopies(
+            files = files,
+            tooLarge = tooLarge,
+            unreadable = unreadable,
+            skippedOverLimit = skipped,
+        )
+    }
+
     override fun onCleared() {
+        persistence.clearSpill(draftId)
         if (handedOff) return
         val context = getApplication<Application>()
         _copies.value?.files?.forEach { it.discard(context) }
+    }
+
+    private companion object {
+        const val KEY_SPILL_FLUSH_PROVIDER = "kettu_share_note_spill_flush"
+        const val KEY_COPIES_SIG = "kettu_share_copies_sig"
+        const val KEY_COPIES_FILES = "kettu_share_copies_files"
+        const val KEY_COPIES_TOO_LARGE = "kettu_share_copies_too_large"
+        const val KEY_COPIES_UNREADABLE = "kettu_share_copies_unreadable"
+        const val KEY_COPIES_SKIPPED = "kettu_share_copies_skipped"
+        val copiesJson = Json { ignoreUnknownKeys = true }
     }
 }
 
@@ -307,10 +534,10 @@ internal fun canSubmitShare(
 @Composable
 private fun ShareSheetScreen(
     app: AppModel,
-    sharedSubject: String,
-    initialText: String,
-    sharesFiles: Boolean,
+    payload: ShareIncomingPayload,
+    form: ShareFormState,
     copies: SharedCopies?,
+    onUpdateForm: ((ShareFormState) -> ShareFormState) -> Unit,
     onCancel: () -> Unit,
     onAddToDraft: (AppRoute) -> Unit,
 ) {
@@ -323,9 +550,8 @@ private fun ShareSheetScreen(
     val onlineHostStates = hostStates.filter { (host, _) -> host.isOnline }
     val offlineHostNames = hostStates.filter { (host, _) -> !host.isOnline }.map { (_, state) -> state.name }
 
-    val linkPreview = remember(initialText, sharedSubject) {
-        extractSharedLinkPreview(initialText, sharedSubject)
-    }
+    val linkPreview = remember(payload) { payload.linkPreview }
+    val sharesFiles = payload.sharesFiles
 
     val recentSessions = remember(onlineHostStates) {
         onlineHostStates
@@ -336,32 +562,50 @@ private fun ShareSheetScreen(
             .take(6)
     }
 
-    var targetMode by remember { mutableIntStateOf(0) } // 0: recent session, 1: new session
-    var selectedSession by remember { mutableStateOf<SessionRef?>(null) }
-    var selectedHostId by remember { mutableStateOf(onlineHostStates.firstOrNull()?.first?.id) }
-    var selectedProjectPath by remember { mutableStateOf<String?>(null) }
-    var selectedAgentId by remember { mutableStateOf<String?>(null) }
-    var agentUserSelected by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf(if (linkPreview != null) "" else initialText) }
+    val destinationSnapshot = remember(onlineHostStates, recentSessions) {
+        ShareDestinationSnapshot(
+            onlineHostIds = onlineHostStates.map { (host, _) -> host.id },
+            recentSessions = recentSessions.map { (host, _, session) -> SessionRef(host.id, session.id) },
+            projectsByHost = onlineHostStates.associate { (host, hostState) ->
+                host.id to hostState.projects
+                    .filter { it.archivedAt == null && !it.missing }
+                    .sortedByDescending { it.lastOpenedAt }
+                    .map { it.path }
+            },
+            agentsByHost = onlineHostStates.associate { (host, hostState) ->
+                host.id to selectableShareAgents(hostState.agents)
+            },
+            defaultAgentByHost = onlineHostStates.associate { (host, hostState) ->
+                host.id to hostState.defaultAgentId
+            },
+            disabledAgentsByHost = onlineHostStates.associate { (host, hostState) ->
+                host.id to hostState.disabledAgentIds
+            },
+            hostSettingsLoadedByHost = onlineHostStates.associate { (host, hostState) ->
+                host.id to hostState.hostSettingsLoaded
+            },
+        )
+    }
+    val reconciled = remember(form, destinationSnapshot) {
+        reconcileShareFormState(form, destinationSnapshot)
+    }
+    LaunchedEffect(reconciled.state, destinationSnapshot) {
+        if (reconciled.state != form) {
+            onUpdateForm { current ->
+                reconcileShareFormState(current, destinationSnapshot).state
+            }
+        }
+    }
 
-    // Keep defaults valid as hosts come online or sessions refresh.
-    val firstRecentRef = recentSessions.firstOrNull()?.let { (host, _, session) -> SessionRef(host.id, session.id) }
-    LaunchedEffect(firstRecentRef, recentSessions) {
-        if (selectedSession == null || recentSessions.none { (h, _, s) -> SessionRef(h.id, s.id) == selectedSession }) {
-            selectedSession = firstRecentRef
-        }
-    }
+    val targetMode = reconciled.state.targetMode
+    val selectedSession = reconciled.effectiveSession
+    val selectedHostId = reconciled.effectiveHostId
+    val selectedProjectPath = reconciled.state.selectedProjectPath
+    val selectedAgentId = reconciled.state.selectedAgentId
+    val agentUserSelected = reconciled.state.agentUserSelected
+    val note = form.note
+
     val selectedOnlineHost = onlineHostStates.firstOrNull { (host, _) -> host.id == selectedHostId }
-        ?: onlineHostStates.firstOrNull()
-    LaunchedEffect(selectedOnlineHost?.first?.id) {
-        val nextHostId = selectedOnlineHost?.first?.id
-        if (selectedHostId != nextHostId) {
-            selectedHostId = nextHostId
-            selectedProjectPath = null
-            selectedAgentId = null
-            agentUserSelected = false
-        }
-    }
     LaunchedEffect(selectedOnlineHost?.first?.id, selectedOnlineHost?.second?.hostSettingsLoaded) {
         val (host, hostState) = selectedOnlineHost ?: return@LaunchedEffect
         if (host.isOnline && !hostState.hostSettingsLoaded) {
@@ -377,31 +621,8 @@ private fun ShareSheetScreen(
     val activeAgents = remember(selectedOnlineHost) {
         selectableShareAgents(selectedOnlineHost?.second?.agents.orEmpty())
     }
-    LaunchedEffect(
-        selectedHostId,
-        activeProjects,
-        activeAgents,
-        selectedOnlineHost?.second?.defaultAgentId,
-        selectedOnlineHost?.second?.disabledAgentIds,
-    ) {
-        if (selectedProjectPath != null && activeProjects.none { it.path == selectedProjectPath }) {
-            selectedProjectPath = activeProjects.firstOrNull()?.path
-        } else if (selectedProjectPath == null && activeProjects.isNotEmpty() && selectedAgentId == null) {
-            selectedProjectPath = activeProjects.first().path
-        }
-        val reconciled = reconcileNewSessionAgent(
-            currentAgentId = selectedAgentId,
-            agentNeedsChoice = false,
-            agentUserSelected = agentUserSelected,
-            usableAgents = activeAgents,
-            configuredDefaultAgentId = selectedOnlineHost?.second?.defaultAgentId,
-            disabledAgentIds = selectedOnlineHost?.second?.disabledAgentIds.orEmpty(),
-        )
-        if (reconciled.agentChanged || reconciled.agentUserSelected != agentUserSelected) {
-            selectedAgentId = reconciled.agentId
-            agentUserSelected = reconciled.agentUserSelected
-        }
-    }
+    val effectiveProjectPath = selectedProjectPath?.takeIf { path -> activeProjects.any { it.path == path } }
+    val effectiveAgentId = selectedAgentId?.takeIf { id -> activeAgents.any { it.id == id } }
 
     Column(
         modifier = Modifier
@@ -522,7 +743,7 @@ private fun ShareSheetScreen(
             KettuCard(padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
                 BasicTextField(
                     value = note,
-                    onValueChange = { note = it },
+                    onValueChange = { updated -> onUpdateForm { it.copy(note = updated) } },
                     textStyle = KettuType.body.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.control),
                     modifier = Modifier.fillMaxWidth(),
@@ -543,7 +764,7 @@ private fun ShareSheetScreen(
             KettuSegmentedControl(
                 options = listOf(0 to KettuStrings.t("Recent session"), 1 to KettuStrings.t("New session")),
                 selected = targetMode,
-                onSelect = { targetMode = it },
+                onSelect = { mode -> onUpdateForm { it.copy(targetMode = mode) } },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -585,7 +806,7 @@ private fun ShareSheetScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(if (picked) colors.controlTint else colors.card)
-                                    .clickable { selectedSession = ref }
+                                    .clickable { onUpdateForm { it.copy(selectedSession = ref) } }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -627,8 +848,8 @@ private fun ShareSheetScreen(
                 var agentMenuOpen by remember { mutableStateOf(false) }
 
                 val currentHostState = selectedOnlineHost?.second
-                val currentProject = activeProjects.firstOrNull { it.path == selectedProjectPath }
-                val currentAgent = activeAgents.firstOrNull { it.id == selectedAgentId }
+                val currentProject = activeProjects.firstOrNull { it.path == effectiveProjectPath }
+                val currentAgent = activeAgents.firstOrNull { it.id == effectiveAgentId }
 
                 KettuCard(padding = PaddingValues(0.dp)) {
                     // Computer row
@@ -668,10 +889,15 @@ private fun ShareSheetScreen(
                                     },
                                     onClick = {
                                         hostMenuOpen = false
-                                        selectedHostId = host.id
-                                        selectedProjectPath = null
-                                        selectedAgentId = null
-                                        agentUserSelected = false
+                                        onUpdateForm {
+                                            it.copy(
+                                                selectedHostId = host.id,
+                                                selectedProjectPath = null,
+                                                projectUserSelected = false,
+                                                selectedAgentId = null,
+                                                agentUserSelected = false,
+                                            )
+                                        }
                                     },
                                 )
                             }
@@ -708,14 +934,19 @@ private fun ShareSheetScreen(
                                             color = colors.ink,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        if (selectedProjectPath == null) {
+                                        if (effectiveProjectPath == null) {
                                             KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control)
                                         }
                                     }
                                 },
                                 onClick = {
                                     projectMenuOpen = false
-                                    selectedProjectPath = null
+                                    onUpdateForm {
+                                        it.copy(
+                                            selectedProjectPath = null,
+                                            projectUserSelected = true,
+                                        )
+                                    }
                                 },
                             )
                             activeProjects.forEach { project ->
@@ -734,14 +965,19 @@ private fun ShareSheetScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
-                                            if (project.path == selectedProjectPath) {
+                                            if (project.path == effectiveProjectPath) {
                                                 KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control)
                                             }
                                         }
                                     },
                                     onClick = {
                                         projectMenuOpen = false
-                                        selectedProjectPath = project.path
+                                        onUpdateForm {
+                                            it.copy(
+                                                selectedProjectPath = project.path,
+                                                projectUserSelected = true,
+                                            )
+                                        }
                                     },
                                 )
                             }
@@ -783,15 +1019,19 @@ private fun ShareSheetScreen(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f),
                                                 )
-                                                if (agent.id == selectedAgentId) {
+                                                if (agent.id == effectiveAgentId) {
                                                     KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control)
                                                 }
                                             }
                                         },
                                         onClick = {
                                             agentMenuOpen = false
-                                            selectedAgentId = agent.id
-                                            agentUserSelected = true
+                                            onUpdateForm {
+                                                it.copy(
+                                                    selectedAgentId = agent.id,
+                                                    agentUserSelected = true,
+                                                )
+                                            }
                                         },
                                     )
                                 }
@@ -865,12 +1105,12 @@ private fun ShareSheetScreen(
                             AppRoute.NewSession(
                                 NewSessionTarget(
                                     hostId = selectedHostId,
-                                    projectPath = selectedProjectPath,
-                                    agentId = if (agentUserSelected) selectedAgentId else null,
+                                    projectPath = effectiveProjectPath,
+                                    agentId = if (agentUserSelected) effectiveAgentId else null,
                                     draft = finalDraft,
                                     draftIsTyped = true,
                                     sharedFiles = files,
-                                    noProject = selectedProjectPath == null,
+                                    noProject = effectiveProjectPath == null,
                                 ),
                             ),
                         )
