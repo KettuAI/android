@@ -254,7 +254,6 @@ data class ExternalNavCommand(
 data class OpenedPairingLink(
     val code: String?,
     val fromExternalLink: Boolean = false,
-    val sourceHost: String? = null,
     val id: Long = System.nanoTime(),
 )
 
@@ -2205,7 +2204,6 @@ class AppModel(val context: Context) {
         ) {
             val code = uri.encodedFragment?.takeIf { it.isNotEmpty() }
             val needsConfirm = !code.isNullOrBlank()
-            val sourceHost = uri.host?.takeIf { it.isNotBlank() }
             if (_state.value.phase == AppPhase.Welcome) {
                 // The onboarding opens it over its own step, which Back returns to.
                 _state.update {
@@ -2213,7 +2211,6 @@ class AppModel(val context: Context) {
                         openedPairingLink = OpenedPairingLink(
                             code = code,
                             fromExternalLink = needsConfirm,
-                            sourceHost = sourceHost,
                         ),
                     )
                 }
@@ -2222,7 +2219,6 @@ class AppModel(val context: Context) {
                     AppRoute.Pairing(
                         initialLink = code,
                         confirmExternalLink = needsConfirm,
-                        linkSourceHost = sourceHost,
                     ),
                 )
             }

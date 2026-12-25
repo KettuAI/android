@@ -1477,10 +1477,11 @@ private fun AddModelProviderSheet(
             claimedPresetId = initialImport?.presetId,
             endpoints = currentEndpoints,
             presets = presetsList,
+            fromImportLink = initialImport != null,
         )
     }
-    // Keep official preset identity only when every configured endpoint strictly matches the preset's origins.
-    val effectivePreset = if (endpointAssessment.matchesPresetOrigins) selectedPreset else null
+    // Keep preset identity for matching endpoints, or hand-picked local presets targeting a LAN/custom host.
+    val effectivePreset = if (endpointAssessment.preservesPresetIdentity) selectedPreset else null
 
     val mergedHeaders: Map<String, String>? = remember(effectivePreset, initialImport) {
         val combined = LinkedHashMap<String, String>()
@@ -2019,6 +2020,7 @@ private fun presetCategoryLabel(cat: ProviderPresetCategory): String = when (cat
     ProviderPresetCategory.OFFICIAL -> KettuStrings.t("Official")
     ProviderPresetCategory.CODING_PLAN -> KettuStrings.t("Coding plans")
     ProviderPresetCategory.AGGREGATOR -> KettuStrings.t("Aggregators")
+    ProviderPresetCategory.LOCAL -> KettuStrings.t("Local")
 }
 
 private fun connectionStateLabel(state: ProviderConnectionState): String = when (state) {

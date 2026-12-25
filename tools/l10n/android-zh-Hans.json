@@ -3121,7 +3121,6 @@
   "This page has no nodes yet.": "这一页还没有节点。",
   "Add a new computer?": "要添加一台新电脑吗？",
   "This pairing link was opened from outside Kettu. Continuing adds a new computer to this device so it can connect and send requests. Only continue if you created this link on your own computer.": "这条配对链接来自 Kettu 外部。继续后会在这台设备上添加一台新电脑，并与之建立连接、接收请求。仅在确认链接来自你自己的电脑时继续。",
-  "Opened from": "链接来源",
   "8-character pairing code": "8 位配对码",
   "Continue pairing": "继续配对",
   "Address does not match %@": "地址与 %@ 官方预设不一致",

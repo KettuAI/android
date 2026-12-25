@@ -84,7 +84,8 @@ private object ProviderAuthKindSerializer : KSerializer<ProviderAuthKind> {
 enum class ProviderPresetCategory(val rawValue: String) {
     OFFICIAL("official"),
     CODING_PLAN("coding_plan"),
-    AGGREGATOR("aggregator");
+    AGGREGATOR("aggregator"),
+    LOCAL("local");
 
     companion object {
         fun fromRaw(raw: String?): ProviderPresetCategory =

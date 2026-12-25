@@ -3008,7 +3008,6 @@ fun PairingScreen(
     activity: Activity,
     initialLink: String? = null,
     confirmExternalLink: Boolean = false,
-    linkSourceHost: String? = null,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onPaired: ((KnownHost) -> Unit)? = null,
@@ -3176,7 +3175,6 @@ fun PairingScreen(
     if (confirmExternalLink && !externalLinkConfirmed && !initialLink.isNullOrBlank()) {
         ExternalPairingLinkConfirmScreen(
             rawLink = initialLink,
-            sourceHost = linkSourceHost,
             relayMain = app.regions.main,
             deviceName = deviceName,
             onDeviceNameChange = { deviceName = it },
@@ -3743,7 +3741,6 @@ fun PairingScreen(
 @Composable
 private fun ExternalPairingLinkConfirmScreen(
     rawLink: String,
-    sourceHost: String?,
     relayMain: String,
     deviceName: String,
     onDeviceNameChange: (String) -> Unit,
@@ -3822,23 +3819,6 @@ private fun ExternalPairingLinkConfirmScreen(
             if (parsed != null || shortCode != null) {
                 KettuCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (!sourceHost.isNullOrBlank()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = KettuStrings.t("Opened from"),
-                                    style = KettuType.facts,
-                                    color = colors.ink3,
-                                )
-                                SelectionContainer {
-                                    Text(
-                                        text = sourceHost,
-                                        style = KettuType.mono,
-                                        color = colors.ink,
-                                    )
-                                }
-                            }
-                            HostCardDivider()
-                        }
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = KettuStrings.t("Connection"),

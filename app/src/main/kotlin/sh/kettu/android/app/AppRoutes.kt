@@ -156,7 +156,6 @@ sealed interface AppRoute {
     @Serializable data class Pairing(
         val initialLink: String? = null,
         val confirmExternalLink: Boolean = false,
-        val linkSourceHost: String? = null,
     ) : AppRoute
     @Serializable data class Host(val hostId: String) : AppRoute
     @Serializable data class HostProjects(val hostId: String) : AppRoute

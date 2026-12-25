@@ -31,6 +31,7 @@ data class ProviderEndpointAssessment(
     val mismatchedPreset: ProviderPreset?,
     val expectedOfficialHosts: List<String>,
     val matchesPresetOrigins: Boolean,
+    val preservesPresetIdentity: Boolean,
     val unencryptedHttpUrls: List<String>,
 ) {
     val hasPresetMismatch: Boolean get() = mismatchedPreset != null
@@ -159,13 +160,21 @@ object ProviderImportGuard {
         )
     }
 
-    /** Evaluates current form values for preset-endpoint mismatch and non-loopback HTTP usage. */
+    /**
+     * Evaluates current form values for preset-endpoint mismatch and non-loopback HTTP usage.
+     *
+     * When [fromImportLink] is false and the user picked a [ProviderPresetCategory.LOCAL] preset
+     * (such as Ollama, LM Studio, or vLLM) by hand, LAN or custom local addresses keep the preset
+     * identity without showing a mismatch warning; plain HTTP warnings still apply for non-loopback
+     * addresses. Links ([fromImportLink] = true) apply the strict origin check to every preset.
+     */
     fun assessEndpoints(
         selectedPreset: ProviderPreset?,
         claimedName: String,
         claimedPresetId: String?,
         endpoints: ProviderEndpoints,
         presets: List<ProviderPreset>,
+        fromImportLink: Boolean = false,
     ): ProviderEndpointAssessment {
         val urls = collectUrls(endpoints)
         val hosts = urls.mapNotNull(::hostAndPort).distinct()
@@ -185,7 +194,11 @@ object ProviderImportGuard {
             urls.isNotEmpty() &&
             urls.all { normalizedOrigin(it) in officialOrigins }
 
-        val mismatched = if (referencePreset != null && urls.isNotEmpty() && !matchesOrigins) {
+        val handPickedLocal = !fromImportLink &&
+            referencePreset?.category == ProviderPresetCategory.LOCAL
+        val preservesPresetIdentity = matchesOrigins || (handPickedLocal && urls.isNotEmpty())
+
+        val mismatched = if (referencePreset != null && urls.isNotEmpty() && !preservesPresetIdentity) {
             referencePreset
         } else {
             null
@@ -198,6 +211,7 @@ object ProviderImportGuard {
             mismatchedPreset = mismatched,
             expectedOfficialHosts = expectedHosts,
             matchesPresetOrigins = matchesOrigins,
+            preservesPresetIdentity = preservesPresetIdentity,
             unencryptedHttpUrls = unencrypted,
         )
     }
@@ -315,6 +329,7 @@ object ProviderImportGuard {
 
         val urlKeys = urls.map { normalizedUrlKey(it) ?: return null }
         val candidates = presets.filter { preset ->
+            if (preset.category == ProviderPresetCategory.LOCAL) return@filter false
             if (authKind != null && authKind != preset.authKind) return@filter false
             val officialOrigins = presetOfficialOrigins(preset)
             officialOrigins.isNotEmpty() && origins.all { it in officialOrigins }

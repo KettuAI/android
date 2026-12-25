@@ -45,7 +45,19 @@ class ProviderImportGuardTest {
         models = listOf(ProviderPresetModel(id = "gpt-5", recommended = true)),
     )
 
-    private val presets = listOf(deepSeekPreset, openAiPreset)
+    private val ollamaPreset = ProviderPreset(
+        id = "ollama",
+        name = "Ollama",
+        icon = "ollama",
+        category = ProviderPresetCategory.LOCAL,
+        endpoints = ProviderEndpoints(
+            chat = "http://127.0.0.1:11434/v1",
+        ),
+        authKind = ProviderAuthKind.NONE,
+        models = listOf(ProviderPresetModel(id = "qwen2.5-coder:32b", recommended = true)),
+    )
+
+    private val presets = listOf(deepSeekPreset, openAiPreset, ollamaPreset)
 
     @Test
     fun `keeps verified preset identity when link targets official preset or signed route`() {
@@ -93,9 +105,11 @@ class ProviderImportGuardTest {
             claimedPresetId = "deepseek",
             endpoints = mismatchById.endpoints,
             presets = presets,
+            fromImportLink = true,
         )
         assertTrue(assessment.hasPresetMismatch)
         assertFalse(assessment.matchesPresetOrigins)
+        assertFalse(assessment.preservesPresetIdentity)
         assertEquals(deepSeekPreset, assessment.mismatchedPreset)
         assertTrue(assessment.expectedOfficialHosts.contains("api.deepseek.com"))
         assertEquals(listOf("http://proxy.example.com/v1"), assessment.endpointUrls)
@@ -132,8 +146,10 @@ class ProviderImportGuardTest {
             claimedPresetId = "deepseek",
             endpoints = schemeDowngrade.endpoints,
             presets = presets,
+            fromImportLink = true,
         )
         assertTrue(downgradeAssessment.hasPresetMismatch)
+        assertFalse(downgradeAssessment.preservesPresetIdentity)
         assertTrue(downgradeAssessment.hasUnencryptedHttp)
     }
 
@@ -145,11 +161,86 @@ class ProviderImportGuardTest {
             claimedPresetId = null,
             endpoints = ProviderEndpoints(chat = "https://relay.example.net/v1"),
             presets = presets,
+            fromImportLink = false,
         )
         assertTrue(assessment.hasPresetMismatch)
         assertFalse(assessment.matchesPresetOrigins)
+        assertFalse(assessment.preservesPresetIdentity)
         assertFalse(assessment.hasUnencryptedHttp)
         assertEquals(listOf("relay.example.net"), assessment.targetHosts)
+    }
+
+    @Test
+    fun `hand-picked local preset on LAN address keeps preset identity without mismatch while keeping plain HTTP warning`() {
+        val decoded = ModelJson.decodeFromString(
+            ProviderPreset.serializer(),
+            """
+            {
+              "id": "ollama",
+              "name": "Ollama",
+              "icon": "ollama",
+              "category": "local",
+              "endpoints": { "chat": "http://127.0.0.1:11434/v1" },
+              "authKind": "none"
+            }
+            """.trimIndent(),
+        )
+        assertEquals(ProviderPresetCategory.LOCAL, decoded.category)
+
+        val lanAssessment = ProviderImportGuard.assessEndpoints(
+            selectedPreset = ollamaPreset,
+            claimedName = "Ollama",
+            claimedPresetId = null,
+            endpoints = ProviderEndpoints(chat = "http://192.168.1.5:11434/v1"),
+            presets = presets,
+            fromImportLink = false,
+        )
+        assertFalse(lanAssessment.hasPresetMismatch)
+        assertNull(lanAssessment.mismatchedPreset)
+        assertTrue(lanAssessment.preservesPresetIdentity)
+        assertTrue(lanAssessment.hasUnencryptedHttp)
+        assertEquals(listOf("http://192.168.1.5:11434/v1"), lanAssessment.unencryptedHttpUrls)
+
+        // Loopback on a hand-picked local preset has neither mismatch nor plain-HTTP warning.
+        val loopbackAssessment = ProviderImportGuard.assessEndpoints(
+            selectedPreset = ollamaPreset,
+            claimedName = "Ollama",
+            claimedPresetId = null,
+            endpoints = ProviderEndpoints(chat = "http://127.0.0.1:11434/v1"),
+            presets = presets,
+            fromImportLink = false,
+        )
+        assertFalse(loopbackAssessment.hasPresetMismatch)
+        assertTrue(loopbackAssessment.preservesPresetIdentity)
+        assertFalse(loopbackAssessment.hasUnencryptedHttp)
+    }
+
+    @Test
+    fun `import link targeting local preset on LAN address keeps strict mismatch check and drops preset identity`() {
+        val resolved = ProviderImportGuard.resolveImport(
+            ProviderImportLink(
+                presetId = "ollama",
+                name = "Ollama",
+                baseUrl = "http://192.168.1.5:11434/v1",
+            ),
+            presets,
+        )
+        assertNull(resolved.verifiedPreset)
+        assertEquals(ollamaPreset, resolved.mismatchedPreset)
+
+        val assessment = ProviderImportGuard.assessEndpoints(
+            selectedPreset = resolved.verifiedPreset,
+            claimedName = resolved.name,
+            claimedPresetId = "ollama",
+            endpoints = resolved.endpoints,
+            presets = presets,
+            fromImportLink = true,
+        )
+        assertTrue(assessment.hasPresetMismatch)
+        assertEquals(ollamaPreset, assessment.mismatchedPreset)
+        assertFalse(assessment.preservesPresetIdentity)
+        assertTrue(assessment.hasUnencryptedHttp)
+        assertEquals(listOf("http://192.168.1.5:11434/v1"), assessment.unencryptedHttpUrls)
     }
 
     @Test

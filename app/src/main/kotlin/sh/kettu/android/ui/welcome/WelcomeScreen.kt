@@ -222,7 +222,6 @@ fun WelcomeScreen(
     var scannerVisible by remember { mutableStateOf(false) }
     var scannerInitialLink by remember { mutableStateOf<String?>(null) }
     var scannerConfirmExternal by remember { mutableStateOf(false) }
-    var scannerLinkSourceHost by remember { mutableStateOf<String?>(null) }
     var scannerOpens by remember { mutableIntStateOf(0) }
 
     // Notifications step preferences (4 switches matching g13-system/notify.html)
@@ -239,11 +238,9 @@ fun WelcomeScreen(
     fun openScanner(
         initialLink: String? = null,
         confirmExternalLink: Boolean = false,
-        linkSourceHost: String? = null,
     ) {
         scannerInitialLink = initialLink
         scannerConfirmExternal = confirmExternalLink
-        scannerLinkSourceHost = linkSourceHost
         scannerOpens++
         scannerVisible = true
     }
@@ -363,7 +360,6 @@ fun WelcomeScreen(
         openScanner(
             initialLink = link.code,
             confirmExternalLink = link.fromExternalLink,
-            linkSourceHost = link.sourceHost,
         )
     }
 
@@ -652,24 +648,20 @@ fun WelcomeScreen(
                     activity = activity,
                     initialLink = scannerInitialLink,
                     confirmExternalLink = scannerConfirmExternal,
-                    linkSourceHost = scannerLinkSourceHost,
                     onBack = {
                         scannerVisible = false
                         scannerInitialLink = null
                         scannerConfirmExternal = false
-                        scannerLinkSourceHost = null
                     },
                     onNavigate = {
                         scannerVisible = false
                         scannerInitialLink = null
                         scannerConfirmExternal = false
-                        scannerLinkSourceHost = null
                     },
                     onPaired = {
                         scannerVisible = false
                         scannerInitialLink = null
                         scannerConfirmExternal = false
-                        scannerLinkSourceHost = null
                         pairingInput = ""
                         pairingError = null
                         if (step == WelcomeStep.Welcome) app.finishWelcome()
