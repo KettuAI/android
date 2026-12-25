@@ -71,6 +71,10 @@ class KettuNotificationManager(
         fun sessionNotificationId(hostId: String, sessionId: String): Int =
             "$hostId:$sessionId".hashCode()
 
+        /** Stable notification ID for the per-host summary grouping caught-up Bot replies. */
+        fun botRepliesSummaryNotificationId(hostId: String): Int =
+            "bot_replies_summary:$hostId".hashCode()
+
         /**
          * The id of the notification that keeps an answer typed for a request. It is not the
          * session's own, so nothing that shows or withdraws that one takes the text away.
@@ -583,6 +587,8 @@ class KettuNotificationManager(
         soundScenario: KettuNotificationSoundScenario = ThemeSoundManager.scenarioFor(kind),
         backgroundTasks: Int = 0,
         silent: Boolean = false,
+        groupKey: String? = null,
+        groupAlertBehavior: Int? = null,
     ) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
@@ -610,14 +616,134 @@ class KettuNotificationManager(
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(updatesChannelId, hostName, activity, pi))
             .setSilent(silent)
-            .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
+            .apply {
+                if (!subText.isNullOrBlank()) setSubText(subText)
+                if (!groupKey.isNullOrBlank()) {
+                    setGroup(groupKey)
+                    if (groupAlertBehavior != null) {
+                        setGroupAlertBehavior(groupAlertBehavior)
+                    }
+                }
+            }
             .build()
         post(hostId, sessionId, kind, notif)
         if (backgroundTasks > 0) {
             shown[key(hostId, sessionId)]?.settle = {
                 showSessionNotification(
-                    hostId, hostName, sessionId, title, body, kind, details, agentName, soundScenario, silent = true,
+                    hostId = hostId,
+                    hostName = hostName,
+                    sessionId = sessionId,
+                    title = title,
+                    body = body,
+                    kind = kind,
+                    details = details,
+                    agentName = agentName,
+                    soundScenario = soundScenario,
+                    silent = true,
+                    groupKey = groupKey,
+                    groupAlertBehavior = groupAlertBehavior,
                 )
+            }
+        }
+    }
+
+    /**
+     * Posts one or grouped catch-up notifications for unseen Bot replies that arrived while
+     * disconnected. Multiple replies alert once via a per-host group summary with silent children,
+     * and every notification opens its exact Bot conversation and respects lock-screen privacy.
+     */
+    internal fun showCaughtUpBotReplies(
+        hostId: String,
+        hostName: String,
+        plan: BotReplyNotificationPlan,
+        details: Boolean = true,
+        agentNamesBySession: Map<String, String> = emptyMap(),
+    ) {
+        if (!enabled || !hasPermission()) return
+        ensureChannels()
+        when (plan) {
+            is BotReplyNotificationPlan.Single -> {
+                val item = plan.item
+                showSessionNotification(
+                    hostId = hostId,
+                    hostName = hostName,
+                    sessionId = item.sessionId,
+                    title = item.title,
+                    body = item.body,
+                    kind = HostAttention.Kind.TURN_ENDED,
+                    details = details,
+                    agentName = agentNamesBySession[item.sessionId],
+                    soundScenario = KettuNotificationSoundScenario.BOT,
+                    backgroundTasks = item.backgroundTasks,
+                    silent = false,
+                )
+            }
+            is BotReplyNotificationPlan.Grouped -> {
+                for (child in plan.children) {
+                    showSessionNotification(
+                        hostId = hostId,
+                        hostName = hostName,
+                        sessionId = child.sessionId,
+                        title = child.title,
+                        body = child.body,
+                        kind = HostAttention.Kind.TURN_ENDED,
+                        details = details,
+                        agentName = agentNamesBySession[child.sessionId],
+                        soundScenario = KettuNotificationSoundScenario.BOT,
+                        backgroundTasks = child.backgroundTasks,
+                        silent = true,
+                        groupKey = plan.groupKey,
+                        groupAlertBehavior = NotificationCompat.GROUP_ALERT_SUMMARY,
+                    )
+                }
+                val showsDetails = details && showLockScreenDetails
+                val summaryId = botRepliesSummaryNotificationId(hostId)
+                val latestChild = plan.children.last()
+                val summaryPi = openAppPendingIntent(
+                    context,
+                    summaryId,
+                    sessionIntent(context, hostId, latestChild.sessionId),
+                )
+                val updatesChannelId = resolveChannelForScenario(
+                    defaultChannelId = CHANNEL_UPDATES,
+                    channelTitle = KettuStrings.t("Session updates"),
+                    channelDescription = KettuStrings.t("Finished turns and errors"),
+                    importance = NotificationManager.IMPORTANCE_DEFAULT,
+                    scenario = KettuNotificationSoundScenario.BOT,
+                )
+                val title = if (showsDetails) plan.summaryTitle else plan.redactedTitle
+                val body = if (showsDetails) plan.summaryBody else plan.redactedBody
+                val style: NotificationCompat.Style = if (showsDetails && plan.summaryLines.isNotEmpty()) {
+                    NotificationCompat.InboxStyle()
+                        .setBigContentTitle(title)
+                        .also { inbox -> plan.summaryLines.forEach { line -> inbox.addLine(line) } }
+                } else {
+                    NotificationCompat.BigTextStyle().bigText(body)
+                }
+                val summaryNotification = NotificationCompat.Builder(context, updatesChannelId)
+                    .setSmallIcon(R.drawable.ic_notification_icon)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(style)
+                    .setAutoCancel(true)
+                    .setContentIntent(summaryPi)
+                    .setGroup(plan.groupKey)
+                    .setGroupSummary(true)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(
+                        lockScreenVersion(
+                            channel = updatesChannelId,
+                            title = plan.redactedTitle,
+                            body = plan.redactedBody,
+                            contentIntent = summaryPi,
+                        ),
+                    )
+                    .apply {
+                        if (showsDetails && hostName.isNotBlank()) setSubText(hostName)
+                    }
+                    .build()
+                runCatching { NotificationManagerCompat.from(context).notify(summaryId, summaryNotification) }
             }
         }
     }
@@ -662,7 +788,26 @@ class KettuNotificationManager(
     fun cancelForSession(hostId: String, sessionId: String) {
         shown.remove(key(hostId, sessionId))
         PendingWidgetApprovalCache.remove(hostId, sessionId)
-        NotificationManagerCompat.from(context).cancel(notificationId(hostId, sessionId))
+        val nm = NotificationManagerCompat.from(context)
+        val childId = notificationId(hostId, sessionId)
+        nm.cancel(childId)
+        // Withdraw the per-host Bot replies group summary once no child notifications remain in that group.
+        val groupKey = BotReplyCatchUpTracker.groupKeyForHost(hostId)
+        val summaryId = botRepliesSummaryNotificationId(hostId)
+        runCatching {
+            val active = nm.activeNotifications
+            val hasSummary = active.any { it.id == summaryId }
+            if (hasSummary) {
+                val hasRemainingChildren = active.any { sbn ->
+                    sbn.id != summaryId &&
+                        sbn.id != childId &&
+                        sbn.notification.group == groupKey
+                }
+                if (!hasRemainingChildren) {
+                    nm.cancel(summaryId)
+                }
+            }
+        }
     }
 
     /** Posts a high-priority notification for a same-account discovery pairing request. */

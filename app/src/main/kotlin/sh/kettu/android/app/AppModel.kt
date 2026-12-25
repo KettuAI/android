@@ -42,6 +42,8 @@ import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.BackgroundTaskHold
 import sh.kettu.android.system.BackgroundWords
+import sh.kettu.android.system.BotReplyCatchUpTracker
+import sh.kettu.android.system.BotWorkKeepAliveCounts
 import sh.kettu.android.system.CachedPendingApproval
 import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KeepAlivePolicy
@@ -59,6 +61,7 @@ import sh.kettu.android.system.NoticeWords
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.system.NotificationReplySupport
 import sh.kettu.android.system.PendingWidgetApprovalCache
+import sh.kettu.android.system.SharedPreferencesBotReplyCatchUpStore
 import sh.kettu.android.system.WebRtcPeerSystem
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
@@ -363,6 +366,8 @@ class AppModel(val context: Context) {
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
     val notifications = KettuNotificationManager(context, soundManager = themeStore.soundManager)
+    internal val botReplyCatchUp = BotReplyCatchUpTracker(SharedPreferencesBotReplyCatchUpStore(context))
+    private val botCatchUpJobs = HashMap<String, Job>()
     val liveUpdates = LiveUpdatesController(
         context = context,
         scope = scope,
@@ -663,11 +668,17 @@ class AppModel(val context: Context) {
                 HostAttention.Kind.ROUTINE_ENDED -> choices.routines
             }
             if (!wanted || attention.sessionId in choices.muted) return@launch
-            if (foregroundState.isInForeground() && host.isShowing(attention.sessionId)) return@launch
             val summary = host.sessionSummary(attention.sessionId)
+            val isReplyAttention = attention.kind == HostAttention.Kind.TURN_ENDED ||
+                attention.kind == HostAttention.Kind.ERROR
+            if (foregroundState.isInForeground() && host.isShowing(attention.sessionId)) {
+                if (isReplyAttention) botReplyCatchUp.markLiveNotified(host.id, attention.sessionId, summary)
+                return@launch
+            }
             if (attention.kind == HostAttention.Kind.TURN_ENDED &&
                 summary != null && summary.attention != SessionAttention.UNREAD
             ) {
+                botReplyCatchUp.markLiveNotified(host.id, attention.sessionId, summary)
                 return@launch
             }
             val hostName = host.state.value.name
@@ -734,8 +745,99 @@ class AppModel(val context: Context) {
                     soundScenario = soundScenario,
                     backgroundTasks = BackgroundWords.left(attention, summary),
                 )
+                if (isReplyAttention) {
+                    botReplyCatchUp.markLiveNotified(host.id, attention.sessionId, summary)
+                }
             }
             if (summary != null) notifications.sessionChanged(host.id, summary)
+        }
+    }
+
+    /** Records a live session update already seen elsewhere so reconnect catch-up skips it. */
+    internal fun onLiveSessionSummary(host: HostModel, summary: SessionSummary) {
+        botReplyCatchUp.markSeenOrHandledOnline(host.id, summary)
+    }
+
+    /** Marks a locally opened session as seen for Bot reply catch-up deduplication. */
+    internal fun onSessionSeenForCatchUp(host: HostModel, sessionId: String) {
+        botReplyCatchUp.markSessionSeen(host.id, sessionId, host.sessionSummary(sessionId))
+    }
+
+    /** Marks a locally opened Bot chat as seen for Bot reply catch-up deduplication. */
+    internal fun onBotChatSeen(host: HostModel, botId: String, chatSessionId: String?) {
+        val resolvedSessionId = chatSessionId?.takeIf { it.isNotBlank() }
+            ?: host.state.value.bot(botId)?.let { it.defaultChat?.sessionId ?: it.mainSessionId }
+            ?: return
+        botReplyCatchUp.markSessionSeen(host.id, resolvedSessionId, host.sessionSummary(resolvedSessionId))
+    }
+
+    /** Clears persisted Bot reply catch-up state when a host is removed or forgotten. */
+    internal fun onHostForgottenForCatchUp(hostId: String) {
+        botCatchUpJobs.remove(hostId)?.cancel()
+        botReplyCatchUp.forgetHost(hostId)
+    }
+
+    /**
+     * Reconciles Bot replies after a host connects or reconnects, posting a one-time single or
+     * grouped notification for unseen replies that arrived while disconnected.
+     */
+    internal fun onHostBotRepliesSynced(host: HostModel) {
+        botCatchUpJobs.remove(host.id)?.cancel()
+        botCatchUpJobs[host.id] = scope.launch {
+            val choices = host.notificationChoices()
+            val hostState = host.state.value
+            val snapshots = BotReplyCatchUpTracker.collectSnapshots(
+                sessions = hostState.sessions,
+                bots = hostState.bots,
+                mutedSessionIds = choices.muted.toSet(),
+                shownSessionIds = host.shownSessionIdsSnapshot(),
+                shownBotIds = host.botScreens.shownBotIds,
+                appInForeground = foregroundState.isInForeground(),
+            )
+            val caughtUp = botReplyCatchUp.reconcileOnReconnect(
+                hostId = host.id,
+                snapshots = snapshots,
+                notificationsAllowed = notifications.enabled && notifications.hasPermission(),
+                hostTurnEndedAllowed = choices.turnEnded,
+            )
+            if (caughtUp.isEmpty()) return@launch
+
+            val showsDetails = choices.details && notifications.showLockScreenDetails
+            val fetchedBodies = HashMap<String, String>()
+            if (showsDetails) {
+                for (reply in caughtUp.take(5)) {
+                    val cachedReply = host.sessionOutputs.value[reply.sessionId]?.reply
+                    val text = if (!cachedReply.isNullOrBlank()) {
+                        cachedReply
+                    } else if (host.isOnline) {
+                        kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                            runCatching { host.client.sessionOutputs(reply.sessionId).reply }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                    if (!text.isNullOrBlank()) {
+                        fetchedBodies[reply.sessionId] = text
+                    }
+                }
+            }
+
+            val plan = BotReplyCatchUpTracker.buildNotificationPlan(
+                hostId = host.id,
+                hostName = hostState.name,
+                replies = caughtUp,
+                fetchedBodiesBySession = fetchedBodies,
+                showsDetails = showsDetails,
+            ) ?: return@launch
+
+            val agentNamesBySession = caughtUp.associate { it.sessionId to hostState.agentName(it.agentId) }
+            notifications.showCaughtUpBotReplies(
+                hostId = host.id,
+                hostName = hostState.name,
+                plan = plan,
+                details = choices.details,
+                agentNamesBySession = agentNamesBySession,
+            )
         }
     }
 
@@ -2561,6 +2663,7 @@ class AppModel(val context: Context) {
 
     /** Removes a paired host, clears its offline caches, and unregisters its own relay from probing. */
     fun removeHost(hostId: String) {
+        onHostForgottenForCatchUp(hostId)
         pairingRequests.onHostDropped(hostId)
         requests.removeHost(hostId)
         agentInbox.removeHost(hostId)
@@ -2619,7 +2722,9 @@ class AppModel(val context: Context) {
         val shouldReconcileLive = liveUpdates.hasActiveNotification() ||
             liveUpdateReducer.hasActiveTracking ||
             hostModels.values.any { h ->
-                h.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks }
+                val hostState = h.state.value
+                hostState.sessions.any { it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks } ||
+                    KeepAlivePolicy.hasActiveBotWork(hostState.bots, hostState.botRequests)
             }
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
         val hosts = hostModels.values.toList()
@@ -2796,6 +2901,34 @@ class AppModel(val context: Context) {
         for ((h, s) in liveEligibleWaitingSessions) {
             keepAliveWaitingCountByHost[h.id] = (keepAliveWaitingCountByHost[h.id] ?: 0) + s.permissionCount
         }
+        val keepAliveBotWorkByHost = HashMap<String, BotWorkKeepAliveCounts>()
+        for (h in allHosts) {
+            if (!isHostEligibleForLiveBackground(h)) continue
+            val hostState = h.state.value
+            val localRunningIds = liveEligibleKeepAliveRunningSessions
+                .asSequence()
+                .filter { it.first.id == h.id }
+                .mapTo(HashSet()) { it.second.id }
+            val localWaitingIds = liveEligibleWaitingSessions
+                .asSequence()
+                .filter { it.first.id == h.id }
+                .mapTo(HashSet()) { it.second.id }
+            val localBotOwners = hostState.sessions
+                .asSequence()
+                .mapNotNull { s -> s.bot?.botId?.let { botId -> s.id to botId } }
+                .toMap()
+            val counts = KeepAlivePolicy.countActiveBotWork(
+                bots = hostState.bots,
+                botRequests = hostState.botRequests,
+                localRunningSessionIds = localRunningIds,
+                localWaitingSessionIds = localWaitingIds,
+                localBotSessionOwners = localBotOwners,
+            )
+            if (counts.total > 0) {
+                keepAliveBotWorkByHost[h.id] = counts
+            }
+        }
+        val liveEligibleTotalBotWork = keepAliveBotWorkByHost.values.sumOf { it.total }
         val snapshots = ArrayList<LiveSessionSnapshot>()
         val presentKeys = LinkedHashSet<String>()
         val waitingKeys = LinkedHashSet<String>()
@@ -2905,6 +3038,7 @@ class AppModel(val context: Context) {
                 hostEligible = hostEligible,
                 manuallyStopped = manuallyStopped,
                 holdsForBackgroundTasks = h.id in backgroundHoldHosts,
+                hostActiveBotWork = keepAliveBotWorkByHost[h.id]?.total ?: 0,
             )
             if (!hostKeepAlive && !appInForeground) releasedHosts += h.id
             h.setBackgroundKeepAlive(hostKeepAlive)
@@ -2994,6 +3128,7 @@ class AppModel(val context: Context) {
             holdsForBackgroundTasks = backgroundHoldHosts.isNotEmpty(),
             waitingRequests = liveEligibleTotalWaiting,
             manuallyStopped = manuallyStopped,
+            activeBotWork = liveEligibleTotalBotWork,
         )
 
         val waitingTasks = allHosts.flatMap { h ->
