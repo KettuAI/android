@@ -439,15 +439,25 @@ data class ProviderPresetModel(
 }
 
 @Serializable
+data class ProviderPresetRoute(
+    val id: String,
+    val label: String = "",
+    val zhLabel: String? = null,
+    val endpoints: ProviderEndpoints = ProviderEndpoints(),
+)
+
+@Serializable
 data class ProviderPreset(
     val id: String,
     val name: String,
+    val zhName: String? = null,
     val icon: String = "",
     val category: ProviderPresetCategory = ProviderPresetCategory.OFFICIAL,
     val currency: String? = null,
     val keyUrl: String? = null,
     val isCodingPlan: Boolean? = null,
     val endpoints: ProviderEndpoints = ProviderEndpoints(),
+    val routes: List<ProviderPresetRoute> = emptyList(),
     val authKind: ProviderAuthKind = ProviderAuthKind.BEARER,
     val headers: Map<String, String>? = null,
     val balance: ProviderBalanceSpec? = null,

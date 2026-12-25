@@ -453,6 +453,7 @@ object SplashThemeSync {
  * chosen icon as a start from the launcher does.
  */
 internal fun openAppPendingIntent(context: Context, requestCode: Int, intent: Intent): PendingIntent {
+    InternalIntentAuth.sign(context, intent)
     val options = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         ActivityOptions.makeBasic().setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_ICON).toBundle()
     } else {

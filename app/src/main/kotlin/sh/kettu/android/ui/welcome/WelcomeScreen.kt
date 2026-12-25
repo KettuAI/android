@@ -221,6 +221,8 @@ fun WelcomeScreen(
     // Full-screen camera QR scanner state
     var scannerVisible by remember { mutableStateOf(false) }
     var scannerInitialLink by remember { mutableStateOf<String?>(null) }
+    var scannerConfirmExternal by remember { mutableStateOf(false) }
+    var scannerLinkSourceHost by remember { mutableStateOf<String?>(null) }
     var scannerOpens by remember { mutableIntStateOf(0) }
 
     // Notifications step preferences (4 switches matching g13-system/notify.html)
@@ -234,8 +236,14 @@ fun WelcomeScreen(
     var pairingInput by remember { mutableStateOf("") }
     var pairingError by remember { mutableStateOf<String?>(null) }
 
-    fun openScanner(initialLink: String? = null) {
+    fun openScanner(
+        initialLink: String? = null,
+        confirmExternalLink: Boolean = false,
+        linkSourceHost: String? = null,
+    ) {
         scannerInitialLink = initialLink
+        scannerConfirmExternal = confirmExternalLink
+        scannerLinkSourceHost = linkSourceHost
         scannerOpens++
         scannerVisible = true
     }
@@ -348,11 +356,15 @@ fun WelcomeScreen(
         }
     }
 
-    // Open an incoming pairing deep link immediately over onboarding.
+    // Open an incoming pairing deep link over onboarding (external links ask for confirmation first).
     LaunchedEffect(ui.openedPairingLink) {
         val link = ui.openedPairingLink ?: return@LaunchedEffect
         app.consumeOpenedPairingLink()
-        openScanner(link.code)
+        openScanner(
+            initialLink = link.code,
+            confirmExternalLink = link.fromExternalLink,
+            linkSourceHost = link.sourceHost,
+        )
     }
 
     // Poll account computers on Computers or Install (account mode), matching iOS OnboardingInstall.watch().
@@ -639,17 +651,25 @@ fun WelcomeScreen(
                     app = app,
                     activity = activity,
                     initialLink = scannerInitialLink,
+                    confirmExternalLink = scannerConfirmExternal,
+                    linkSourceHost = scannerLinkSourceHost,
                     onBack = {
                         scannerVisible = false
                         scannerInitialLink = null
+                        scannerConfirmExternal = false
+                        scannerLinkSourceHost = null
                     },
                     onNavigate = {
                         scannerVisible = false
                         scannerInitialLink = null
+                        scannerConfirmExternal = false
+                        scannerLinkSourceHost = null
                     },
                     onPaired = {
                         scannerVisible = false
                         scannerInitialLink = null
+                        scannerConfirmExternal = false
+                        scannerLinkSourceHost = null
                         pairingInput = ""
                         pairingError = null
                         if (step == WelcomeStep.Welcome) app.finishWelcome()
