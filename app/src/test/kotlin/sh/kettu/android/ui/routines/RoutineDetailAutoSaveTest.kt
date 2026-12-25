@@ -29,9 +29,14 @@ import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostEvent
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.KettuJson
+import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.PermissionScope
 import sh.kettu.kit.model.Routine
+import sh.kettu.kit.model.RoutineOption
 import sh.kettu.kit.model.RoutineTrigger
 import sh.kettu.kit.model.Schedule
+import sh.kettu.kit.remote.ChannelMessage
+import sh.kettu.kit.remote.ConnectionState
 import sh.kettu.kit.remote.KnownHost
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -82,12 +87,22 @@ class RoutineDetailAutoSaveTest {
         name: String = "Morning triage",
         prompt: String = "Check open issues",
         enabled: Boolean = true,
+        projectPath: String? = null,
+        agentId: String = "claude-code",
+        options: List<RoutineOption> = emptyList(),
+        schedule: Schedule = Schedule.STANDARD,
+        scope: PermissionScope = PermissionScope.STANDARD,
+        timeLimitMinutes: Int = 60,
     ): Routine = Routine(
         id = id,
         name = name,
         prompt = prompt,
-        agentId = "claude-code",
-        trigger = RoutineTrigger(schedule = Schedule.STANDARD),
+        agentId = agentId,
+        projectPath = projectPath,
+        options = options,
+        trigger = RoutineTrigger(schedule = schedule),
+        scope = scope,
+        timeLimitMinutes = timeLimitMinutes,
         enabled = enabled,
     )
 
@@ -640,5 +655,210 @@ class RoutineDetailAutoSaveTest {
             "预览与校验按此手机时区（Asia/Tokyo）计算。",
             scheduleZoneFootnote(null, fallbackZone),
         )
+    }
+
+    @Test
+    fun `offline non-text updates revert to saved state, toast offline, and do not submit on reconnect`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val savedOptions = listOf(RoutineOption("model", ConfigValue.Text("claude-sonnet-4")))
+        val savedSchedule = Schedule.Weekly(days = listOf(1, 2, 3, 4, 5), time = "09:00")
+        val savedScope = PermissionScope(level = PermissionScope.Level.EDIT, web = false)
+        val saved = sampleRoutine(
+            enabled = true,
+            projectPath = "/work/kettu",
+            agentId = "claude-code",
+            options = savedOptions,
+            schedule = savedSchedule,
+            scope = savedScope,
+            timeLimitMinutes = 60,
+        )
+        val channel = FakeRoutineChannel(saved) { _, _, changes, current ->
+            applyJsonChanges(current, changes)
+        }
+        val toasts = mutableListOf<String>()
+        val host = testHost(channel, dispatcher, toasts)
+        val pageScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val coordinator = RoutineDetailAutoSaveCoordinator(
+                host = host,
+                routineId = "rt-1",
+                uiScope = pageScope,
+            )
+            coordinator.onRoutineSnapshot(saved, forceSyncForm = true)
+
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            runCurrent()
+            assertFalse(host.isOnline)
+
+            val nowMs = java.time.Instant.parse("2026-12-26T02:00:00Z").toEpochMilli().toDouble()
+
+            coordinator.updateEnabled(false)
+            assertEquals(true, coordinator.state.value.editEnabled)
+
+            coordinator.updateSchedule(
+                schedule = Schedule.Weekly(days = listOf(0, 1, 2, 3, 4, 5, 6), time = "10:30"),
+                nowMs = nowMs,
+            )
+            assertEquals(savedSchedule, coordinator.state.value.editSchedule)
+
+            coordinator.updateSchedule(
+                schedule = Schedule.Weekly(days = emptyList(), time = "10:30"),
+                nowMs = nowMs,
+            )
+            assertEquals(savedSchedule, coordinator.state.value.editSchedule)
+
+            coordinator.updateProjectPath("/work/other")
+            assertEquals("/work/kettu", coordinator.state.value.editProjectPath)
+
+            coordinator.updateAgent("codex")
+            assertEquals("claude-code", coordinator.state.value.editAgentId)
+            assertEquals(savedOptions, coordinator.state.value.editOptions)
+
+            coordinator.updateOptions(listOf(RoutineOption("model", ConfigValue.Text("claude-opus-4"))))
+            assertEquals(savedOptions, coordinator.state.value.editOptions)
+
+            coordinator.updateScope(PermissionScope(level = PermissionScope.Level.COMMANDS, web = true))
+            assertEquals(savedScope, coordinator.state.value.editScope)
+
+            coordinator.updateTimeLimit(120)
+            assertEquals(60, coordinator.state.value.editTimeLimit)
+
+            assertEquals(8, toasts.size)
+            assertTrue(toasts.all { it == "Computer is offline" })
+
+            KettuStrings.currentLocale = "zh-CN"
+            coordinator.updateProjectPath(null)
+            assertEquals("/work/kettu", coordinator.state.value.editProjectPath)
+            assertEquals("电脑已离线", toasts.last())
+            assertTrue(channel.recordedUpdates.isEmpty())
+
+            // Reconnecting must not emit any deferred non-text updates.
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            runCurrent()
+            assertTrue(host.isOnline)
+            coordinator.onOnlineChanged(true)
+            advanceTimeBy(2_000L)
+            advanceUntilIdle()
+
+            assertTrue(channel.recordedUpdates.isEmpty())
+            assertEquals(0, host.activeRoutineUpdateCount())
+        } finally {
+            pageScope.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `offline text edits survive rejected non-text updates and flush alone on reconnect`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val saved = sampleRoutine(
+            name = "Initial",
+            prompt = "Initial prompt",
+            projectPath = "/work/kettu",
+            agentId = "claude-code",
+            options = listOf(RoutineOption("model", ConfigValue.Text("claude-sonnet-4"))),
+        )
+        val channel = FakeRoutineChannel(saved) { _, _, changes, current ->
+            applyJsonChanges(current, changes)
+        }
+        val toasts = mutableListOf<String>()
+        val host = testHost(channel, dispatcher, toasts)
+        val pageScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val coordinator = RoutineDetailAutoSaveCoordinator(
+                host = host,
+                routineId = "rt-1",
+                uiScope = pageScope,
+            )
+            coordinator.onRoutineSnapshot(saved, forceSyncForm = true)
+
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            runCurrent()
+
+            coordinator.onNameChanged("Offline renamed")
+            coordinator.onPromptChanged("Offline prompt")
+            coordinator.updateProjectPath("/work/other")
+            coordinator.updateAgent("codex")
+
+            assertEquals("Offline renamed", coordinator.state.value.editName)
+            assertEquals("Offline prompt", coordinator.state.value.editPrompt)
+            assertEquals("/work/kettu", coordinator.state.value.editProjectPath)
+            assertEquals("claude-code", coordinator.state.value.editAgentId)
+            assertEquals(saved.options, coordinator.state.value.editOptions)
+            assertEquals(listOf("Computer is offline", "Computer is offline"), toasts)
+            assertTrue(channel.recordedUpdates.isEmpty())
+
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            runCurrent()
+            coordinator.onOnlineChanged(true)
+            advanceTimeBy(700L)
+            advanceUntilIdle()
+
+            assertEquals(1, channel.recordedUpdates.size)
+            val sentChanges = channel.recordedUpdates[0].changes
+            assertEquals("Offline renamed", sentChanges["name"]?.jsonPrimitive?.content)
+            assertEquals("Offline prompt", sentChanges["prompt"]?.jsonPrimitive?.content)
+            assertFalse("projectPath" in sentChanges)
+            assertFalse("agentId" in sentChanges)
+            assertEquals(0, host.activeRoutineUpdateCount())
+        } finally {
+            pageScope.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `online failure for non-text updates still rolls back to saved values and reports error`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val savedOptions = listOf(RoutineOption("model", ConfigValue.Text("claude-sonnet-4")))
+        val savedSchedule = Schedule.Weekly(days = listOf(1, 2, 3, 4, 5), time = "09:00")
+        val savedScope = PermissionScope(level = PermissionScope.Level.EDIT, web = false)
+        val saved = sampleRoutine(
+            enabled = true,
+            projectPath = "/work/kettu",
+            agentId = "claude-code",
+            options = savedOptions,
+            schedule = savedSchedule,
+            scope = savedScope,
+            timeLimitMinutes = 60,
+        )
+        val channel = FakeRoutineChannel(saved) { _, _, _, _ ->
+            throw HostRpcException("save_failed", "Server rejected update")
+        }
+        val toasts = mutableListOf<String>()
+        val host = testHost(channel, dispatcher, toasts)
+        val pageScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val coordinator = RoutineDetailAutoSaveCoordinator(
+                host = host,
+                routineId = "rt-1",
+                uiScope = pageScope,
+            )
+            coordinator.onRoutineSnapshot(saved, forceSyncForm = true)
+            val nowMs = java.time.Instant.parse("2026-12-26T02:00:00Z").toEpochMilli().toDouble()
+
+            coordinator.updateEnabled(false)
+            coordinator.updateSchedule(Schedule.Weekly(days = listOf(0, 1, 2, 3, 4, 5, 6), time = "10:30"), nowMs)
+            coordinator.updateProjectPath("/work/other")
+            coordinator.updateAgent("codex")
+            coordinator.updateOptions(listOf(RoutineOption("model", ConfigValue.Text("claude-opus-4"))))
+            coordinator.updateScope(PermissionScope(level = PermissionScope.Level.COMMANDS, web = true))
+            coordinator.updateTimeLimit(120)
+            advanceUntilIdle()
+
+            assertEquals(true, coordinator.state.value.editEnabled)
+            assertEquals(savedSchedule, coordinator.state.value.editSchedule)
+            assertEquals("/work/kettu", coordinator.state.value.editProjectPath)
+            assertEquals("claude-code", coordinator.state.value.editAgentId)
+            assertEquals(savedOptions, coordinator.state.value.editOptions)
+            assertEquals(savedScope, coordinator.state.value.editScope)
+            assertEquals(60, coordinator.state.value.editTimeLimit)
+            assertEquals(7, toasts.size)
+            assertTrue(toasts.all { it == "Server rejected update" })
+            assertEquals(0, host.activeRoutineUpdateCount())
+        } finally {
+            pageScope.cancel()
+            host.stop()
+        }
     }
 }

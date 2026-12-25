@@ -71,6 +71,9 @@ internal class RoutineDetailAutoSaveCoordinator(
     private val fallbackErrorMessage: () -> String = {
         if (KettuStrings.isChinese()) "保存修改失败" else "Failed to save routine"
     },
+    private val offlineErrorMessage: () -> String = {
+        KettuStrings.t("Computer is offline")
+    },
 ) {
     companion object {
         const val DEFAULT_TEXT_DEBOUNCE_MS: Long = 700L
@@ -173,6 +176,15 @@ internal class RoutineDetailAutoSaveCoordinator(
         val prevState = _state.value
         val prevSaved = prevState.routine?.schedule
         val prevEdit = prevState.editSchedule
+        if (!host.isOnline) {
+            if (schedule != prevEdit || (prevSaved != null && schedule != prevSaved)) {
+                if (prevSaved != null && prevEdit != prevSaved) {
+                    _state.update { it.copy(editSchedule = prevSaved) }
+                }
+                host.showGlobalToast(offlineErrorMessage())
+            }
+            return
+        }
         _state.update { it.copy(editSchedule = schedule) }
         val hasPendingSchedule = TrackedField.SCHEDULE in inFlightFieldTokens
         val changed = schedule != prevSaved || (hasPendingSchedule && schedule != prevEdit)
@@ -289,7 +301,17 @@ internal class RoutineDetailAutoSaveCoordinator(
     }
 
     private fun submitChanges(changes: List<RoutineChange>, observeInUi: Boolean): Boolean {
-        if (changes.isEmpty() || !host.isOnline) return false
+        if (changes.isEmpty()) return false
+        if (!host.isOnline) {
+            val nonTextFields = nonTextTrackedFields(changes)
+            if (nonTextFields.isNotEmpty()) {
+                rollbackNonTextFields(nonTextFields)
+                if (observeInUi) {
+                    host.showGlobalToast(offlineErrorMessage())
+                }
+            }
+            return false
+        }
         val token = ++nextToken
         recordInFlightFields(token, changes)
         val pending = host.updateRoutine(
@@ -347,6 +369,42 @@ internal class RoutineDetailAutoSaveCoordinator(
                 is RoutineChange.Scope -> inFlightFieldTokens[TrackedField.SCOPE] = token
                 is RoutineChange.TimeLimitMinutes -> inFlightFieldTokens[TrackedField.TIME_LIMIT] = token
             }
+        }
+    }
+
+    private fun nonTextTrackedFields(changes: List<RoutineChange>): Set<TrackedField> {
+        val fields = HashSet<TrackedField>()
+        for (change in changes) {
+            when (change) {
+                is RoutineChange.Name, is RoutineChange.Prompt -> Unit
+                is RoutineChange.Enabled -> fields.add(TrackedField.ENABLED)
+                is RoutineChange.ScheduleChange -> fields.add(TrackedField.SCHEDULE)
+                is RoutineChange.ProjectPath -> fields.add(TrackedField.PROJECT_PATH)
+                is RoutineChange.Agent -> {
+                    fields.add(TrackedField.AGENT)
+                    fields.add(TrackedField.OPTIONS)
+                }
+                is RoutineChange.Options -> fields.add(TrackedField.OPTIONS)
+                is RoutineChange.Scope -> fields.add(TrackedField.SCOPE)
+                is RoutineChange.TimeLimitMinutes -> fields.add(TrackedField.TIME_LIMIT)
+            }
+        }
+        return fields
+    }
+
+    private fun rollbackNonTextFields(fields: Set<TrackedField>) {
+        val confirmed = _state.value.routine ?: return
+        if (fields.isEmpty()) return
+        _state.update { cur ->
+            var next = cur
+            if (TrackedField.ENABLED in fields) next = next.copy(editEnabled = confirmed.enabled)
+            if (TrackedField.SCHEDULE in fields) next = next.copy(editSchedule = confirmed.schedule)
+            if (TrackedField.PROJECT_PATH in fields) next = next.copy(editProjectPath = confirmed.projectPath)
+            if (TrackedField.AGENT in fields) next = next.copy(editAgentId = confirmed.agentId)
+            if (TrackedField.OPTIONS in fields) next = next.copy(editOptions = confirmed.options)
+            if (TrackedField.SCOPE in fields) next = next.copy(editScope = confirmed.scope)
+            if (TrackedField.TIME_LIMIT in fields) next = next.copy(editTimeLimit = confirmed.timeLimitMinutes)
+            next
         }
     }
 
