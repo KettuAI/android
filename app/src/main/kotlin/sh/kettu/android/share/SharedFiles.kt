@@ -3,6 +3,10 @@ package sh.kettu.android.share
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import sh.kettu.android.app.SharedAttachmentUpload
 import sh.kettu.android.app.SharedFile
 import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
@@ -128,10 +132,13 @@ internal fun copySharedSources(
 }
 
 /** 读取已复制的分享文件并执行统一的格式探测与大图压缩，返回规范化后的字节、MIME 与文件名。 */
-internal fun SharedFile.readPrepared(context: Context): Triple<ByteArray, String, String> {
+internal fun SharedFile.readPrepared(context: Context): Triple<ByteArray, String, String> =
+    readPreparedIn(File(context.cacheDir, FOLDER))
+
+internal fun SharedFile.readPreparedIn(root: File): Triple<ByteArray, String, String> {
     val file = File(path)
-    val root = File(context.cacheDir, FOLDER).canonicalPath + File.separator
-    require(file.canonicalPath.startsWith(root)) { "Not a shared copy" }
+    val rootPath = root.canonicalPath + File.separator
+    require(file.canonicalPath.startsWith(rootPath)) { "Not a shared copy" }
     val bytes = file.readBytes()
     return preparePickedAttachmentBytes(
         bytes = bytes,
@@ -149,10 +156,32 @@ internal fun SharedFile.read(context: Context): Pair<ByteArray, String> {
 
 /** Removes a copy with its folder, once it is uploaded or no longer wanted. */
 internal fun SharedFile.discard(context: Context) {
-    val folder = File(path).parentFile ?: return
-    val root = File(context.cacheDir, FOLDER).canonicalPath + File.separator
-    if (folder.canonicalPath.startsWith(root)) folder.deleteRecursively()
+    discardIn(File(context.cacheDir, FOLDER))
 }
+
+internal fun SharedFile.discardIn(root: File) {
+    val folder = File(path).parentFile ?: return
+    val rootPath = root.canonicalPath + File.separator
+    if (folder.canonicalPath.startsWith(rootPath)) folder.deleteRecursively()
+}
+
+/** Builds an upload that only reads the copy; the caller discards it after upload succeeds. */
+internal fun SharedFile.toAttachmentUpload(context: Context): SharedAttachmentUpload =
+    toAttachmentUploadIn(File(context.cacheDir, FOLDER))
+
+internal fun SharedFile.toAttachmentUploadIn(
+    root: File,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): SharedAttachmentUpload = SharedAttachmentUpload(
+    load = {
+        if (ioDispatcher == Dispatchers.Unconfined) {
+            readPreparedIn(root)
+        } else {
+            withContext(ioDispatcher) { readPreparedIn(root) }
+        }
+    },
+    discard = { discardIn(root) },
+)
 
 /** A name the copy can take: no folders in it, and "." and ".." name folders. */
 private fun fileName(raw: String?): String {

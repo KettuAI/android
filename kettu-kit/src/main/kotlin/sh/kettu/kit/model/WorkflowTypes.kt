@@ -24,6 +24,7 @@ import sh.kettu.kit.core.double
 import sh.kettu.kit.core.int
 import sh.kettu.kit.core.jsonObjNullable
 import sh.kettu.kit.core.str
+import java.util.Locale
 
 // ============================================================================
 // Workflow 流程图、任务、轮次、建议卡片与交付物（1:1 对照 WorkflowTypes.swift / WorkflowSuggestion.swift）
@@ -952,6 +953,25 @@ data class TaskSummary(
         } else {
             null
         }
+
+    /**
+     * True when this workflow task must appear in Needs you on its own (such as a step question,
+     * review, person step, blocked/stuck state, unknown kind, or an asking step whose session is
+     * not loaded on this device), rather than being represented solely by a waiting step session.
+     */
+    fun hasOwnBlockingTaskNeed(
+        stepSessionWaits: Boolean,
+        hasUnloadedNeedsYouStep: Boolean = !stepSessionWaits,
+    ): Boolean {
+        if (archivedAt != null || status != TaskStatus.RUNNING || !needsYou) return false
+        val kinds = needKinds?.map { it.trim().lowercase(Locale.ROOT) }?.filter { it.isNotEmpty() }
+        if (!kinds.isNullOrEmpty()) {
+            if (kinds.any { it != "asking" }) return true
+            if (stepSessionWaits) return false
+            return hasUnloadedNeedsYouStep
+        }
+        return !stepSessionWaits
+    }
 }
 
 /** Collapses a multi-line workflow step question into a clean single-line list preview. */

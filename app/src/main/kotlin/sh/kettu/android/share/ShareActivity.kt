@@ -71,7 +71,6 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
-import sh.kettu.android.app.SharedAttachmentUpload
 import sh.kettu.android.app.SharedFile
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
@@ -1128,22 +1127,7 @@ private fun ShareSheetScreen(
                         val sm = host?.sessionModel(ref.sessionId)
                         if (finalDraft.isNotBlank()) sm?.appendToDraft(finalDraft)
                         if (sm != null) {
-                            sm.attachShared(
-                                files.map { file ->
-                                    SharedAttachmentUpload(
-                                        load = suspend {
-                                            withContext(Dispatchers.IO) {
-                                                try {
-                                                    file.readPrepared(appContext)
-                                                } finally {
-                                                    file.discard(appContext)
-                                                }
-                                            }
-                                        },
-                                        discard = { file.discard(appContext) },
-                                    )
-                                },
-                            )
+                            sm.attachShared(files.map { file -> file.toAttachmentUpload(appContext) })
                         } else if (files.isNotEmpty()) {
                             CoroutineScope(Dispatchers.IO).launch {
                                 files.forEach { runCatching { it.discard(appContext) } }

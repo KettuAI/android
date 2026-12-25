@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -105,7 +106,7 @@ import sh.kettu.kit.model.served
 import sh.kettu.kit.model.showing
 import sh.kettu.kit.terminal.TerminalEmulator
 
-/** One shared file upload with a cleanup hook invoked if the batch drops or cancels it. */
+/** One shared file upload with a cleanup hook invoked once uploaded, dropped, or cancelled before starting. */
 data class SharedAttachmentUpload(
     val load: suspend () -> Triple<ByteArray, String, String>,
     val discard: () -> Unit = {},
@@ -1648,7 +1649,15 @@ class SessionModel(
                 for (upload in plan.accepted) {
                     started += 1
                     val failure = uploadReturningError(upload.load)
-                    if (failure != null) errors += failure
+                    if (failure == null) {
+                        if (host.dispatcher == Dispatchers.Unconfined) {
+                            runCatching { upload.discard() }
+                        } else {
+                            withContext(NonCancellable + Dispatchers.IO) { runCatching { upload.discard() } }
+                        }
+                    } else {
+                        errors += failure
+                    }
                     left -= 1
                     _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
                 }

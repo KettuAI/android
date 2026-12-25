@@ -157,10 +157,24 @@ internal data class HomeNode(
     val scratch: Boolean
         get() = session?.scratch == true
 
+    private fun hasUnloadedNeedsYouStep(): Boolean {
+        val currentTask = task ?: return false
+        val needsYouSteps = currentTask.steps.filter { it.state == StepState.NEEDS_YOU }
+        if (needsYouSteps.isEmpty()) {
+            return children.none { it.step != null && it.session != null }
+        }
+        return needsYouSteps.any { step ->
+            children.none { child -> child.step?.id == step.id && child.isLatestRound && child.session != null }
+        }
+    }
+
     val ownWaits: Boolean
         get() = when {
             session != null -> session.isWaitingUser
-            task != null -> task.status == TaskStatus.RUNNING && task.needsYou
+            task != null -> task.hasOwnBlockingTaskNeed(
+                stepSessionWaits = children.any { it.step != null && it.asking != null },
+                hasUnloadedNeedsYouStep = hasUnloadedNeedsYouStep(),
+            )
             else -> false
         }
 
@@ -236,7 +250,7 @@ internal data class HomeNode(
         var count = 0
         for (child in children) {
             val childWaits = if (child.step != null) {
-                child.subagents.any { it.isWaitingUser }
+                child.session?.isWaitingUser != true && child.subagents.any { it.isWaitingUser }
             } else {
                 child.waits
             }
@@ -247,8 +261,12 @@ internal data class HomeNode(
         }
         when {
             session != null && session.isWaitingUser -> count += 1
-            task != null && task.status == TaskStatus.RUNNING && task.needsYou -> {
-                count += maxOf(1, task.steps.count { it.state == StepState.NEEDS_YOU })
+            task != null -> {
+                if (ownWaits) {
+                    count += maxOf(1, task.steps.count { it.state == StepState.NEEDS_YOU })
+                } else {
+                    count += children.count { it.step != null && it.session?.isWaitingUser == true }
+                }
             }
         }
         count

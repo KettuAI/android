@@ -48,9 +48,10 @@ import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.RunStatus
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSummary
-import sh.kettu.kit.model.TaskStatus
+import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.ThreadRequest
+import sh.kettu.kit.model.allTaskStepSessionIds
 import sh.kettu.kit.model.formatWorkflowQuestionPreview
 
 /** Pure host snapshot input used to aggregate Home "Needs you" rows without Android dependencies. */
@@ -191,9 +192,15 @@ internal object HomeNeedsYouAggregator {
                 session.archivedAt != null || session.id in host.archivedSessionIds
 
             // 1. Regular user & subagent waiting sessions
+            val liveSessionsById = HashMap<String, SessionSummary>(uniqueSessions.size)
+            val waitingSubagentsByParentId = HashSet<String>()
             for (session in uniqueSessions) {
                 if (session.prepared != null || isArchived(session)) continue
                 if (session.isBotMain || session.isBotWork) continue
+                liveSessionsById[session.id] = session
+                if (session.origin == SessionOrigin.SUBAGENT && session.isWaitingUser) {
+                    session.parentId?.let(waitingSubagentsByParentId::add)
+                }
                 if (!session.isWaitingUser) continue
                 if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
                 val sessionToken = "$hostId/${session.id}"
@@ -223,8 +230,27 @@ internal object HomeNeedsYouAggregator {
 
             // 2. Waiting workflow tasks
             for (task in uniqueTasks) {
-                if (task.archivedAt != null) continue
-                if (task.status != TaskStatus.RUNNING || !task.needsYou) continue
+                val stepSessionIds = allTaskStepSessionIds(task)
+                val stepSessionWaits = stepSessionIds.any { sid ->
+                    liveSessionsById[sid]?.isWaitingUser == true || sid in waitingSubagentsByParentId
+                }
+                val needsYouSteps = task.steps.filter { it.state == StepState.NEEDS_YOU }
+                val hasUnloadedNeedsYouStep = if (needsYouSteps.isEmpty()) {
+                    stepSessionIds.none { it in liveSessionsById }
+                } else {
+                    needsYouSteps.any { step ->
+                        val sid = step.sessionId?.takeIf { it.isNotBlank() }
+                            ?: step.roundSessions?.lastOrNull()?.sessionId?.takeIf { it.isNotBlank() }
+                        sid == null || sid !in liveSessionsById
+                    }
+                }
+                if (!task.hasOwnBlockingTaskNeed(
+                        stepSessionWaits = stepSessionWaits,
+                        hasUnloadedNeedsYouStep = hasUnloadedNeedsYouStep,
+                    )
+                ) {
+                    continue
+                }
                 val key = LazyListKeyUtils.scopedKey("home_needs_task_$hostId", task.id)
                 if (!seenKeys.add(key)) continue
                 val questionPreview = task.askingQuestionStep?.question?.let(::formatWorkflowQuestionPreview)
