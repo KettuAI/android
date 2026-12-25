@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -201,6 +202,7 @@ internal fun taskNeedTitle(
 internal fun TaskWaitPill(
     title: String,
     onOpen: () -> Unit,
+    dotColor: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -219,7 +221,7 @@ internal fun TaskWaitPill(
             modifier = Modifier
                 .size(7.dp)
                 .clip(CircleShape)
-                .background(colors.att),
+                .background(dotColor ?: colors.att),
         )
         Text(
             text = title,

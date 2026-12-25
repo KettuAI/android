@@ -414,21 +414,45 @@ fun TaskScreen(
             }
         }
     }
+    val localeKey = remember(langVersion) { if (KettuStrings.isChinese()) "zh-CN" else "en" }
     var interruptedContinueError by remember(taskRef) { mutableStateOf<String?>(null) }
     val onContinueInterruptedAction: (WorkflowTaskInterruption) -> Unit = { interruption ->
         if (!busy) {
             busy = true
             interruptedContinueError = null
             scope.launch {
-                when (val res = executeWorkflowContinue(host, interruption, hostUi.effectiveVersion)) {
+                when (
+                    val res = executeWorkflowContinue(
+                        host = host,
+                        interruption = interruption,
+                        hostVersion = hostUi.effectiveVersion,
+                        localeKey = localeKey,
+                        unsupportedMethods = hostUi.unsupportedTaskMethods,
+                    )
+                ) {
                     is WorkflowContinueResult.Updated -> {
                         taskView = res.view
+                        app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
                         val refreshedSessions = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrNull()
                         if (refreshedSessions != null) sessions = refreshedSessions
                         if (!removed && !taskDeleted) {
                             app.taskScreenState.saveSnapshot(taskRef, res.view, sessions)
                         }
                         app.showToast(KettuStrings.t("Continuing workflow"))
+                    }
+                    is WorkflowContinueResult.AlreadyContinued -> {
+                        val fresh = res.view
+                        if (fresh != null) {
+                            taskView = fresh
+                            app.stoppedWorkflowBanners.onTaskChanged(host.id, fresh.summary)
+                            val refreshedSessions = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrNull()
+                            if (refreshedSessions != null) sessions = refreshedSessions
+                            if (!removed && !taskDeleted) {
+                                app.taskScreenState.saveSnapshot(taskRef, fresh, sessions)
+                            }
+                        }
+                        interruptedContinueError = null
+                        app.showToast(KettuStrings.t("Already continued"))
                     }
                     is WorkflowContinueResult.Failed -> {
                         interruptedContinueError = res.message
@@ -454,7 +478,6 @@ fun TaskScreen(
             )
         }
     }
-    val localeKey = remember(langVersion) { if (KettuStrings.isChinese()) "zh-CN" else "en" }
 
     Column(
         modifier = Modifier
@@ -3479,7 +3502,9 @@ private fun TaskFlowchartContent(
 
                 Spacer(Modifier.weight(1f))
 
-                // Bottom-right Wait Pill opens the Review Dock over the Flowchart
+                // Bottom-right Wait Pill opens the Review Dock over the Flowchart; for a stopped
+                // task, show the "Workflow stopped" pill alongside TaskKeptPill so kept worktrees
+                // remain reachable.
                 if (firstNeed != null) {
                     TaskWaitPill(
                         title = taskNeedTitle(firstNeed, view, agents, localeKey),
@@ -3489,18 +3514,26 @@ private fun TaskFlowchartContent(
                         },
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                } else if (view.status == TaskStatus.CANCELLED) {
-                    TaskWaitPill(
-                        title = KettuStrings.t("Workflow interrupted"),
-                        onOpen = onShowKept,
+                } else if (view.status == TaskStatus.CANCELLED || !view.keptWorktrees.isNullOrEmpty()) {
+                    Column(
                         modifier = Modifier.weight(1f, fill = false),
-                    )
-                } else if (!view.keptWorktrees.isNullOrEmpty()) {
-                    TaskKeptPill(
-                        count = view.keptWorktrees!!.size,
-                        onOpen = onShowKept,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!view.keptWorktrees.isNullOrEmpty()) {
+                            TaskKeptPill(
+                                count = view.keptWorktrees!!.size,
+                                onOpen = onShowKept,
+                            )
+                        }
+                        if (view.status == TaskStatus.CANCELLED) {
+                            TaskWaitPill(
+                                title = KettuStrings.t("Workflow stopped"),
+                                dotColor = colors.warning,
+                                onOpen = onShowKept,
+                            )
+                        }
+                    }
                 }
             }
         }

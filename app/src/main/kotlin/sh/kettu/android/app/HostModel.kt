@@ -1821,10 +1821,12 @@ class HostModel(
                 if (parsed is HostEventMessage.TaskChanged) {
                     app?.requests?.onTaskChanged(id, parsed.task)
                     app?.taskScreenState?.syncTaskSummary(TaskRef(id, parsed.task.id), parsed.task)
+                    app?.stoppedWorkflowBanners?.onTaskChanged(id, parsed.task)
                 }
                 if (parsed is HostEventMessage.TaskRemoved) {
                     app?.requests?.evictTask(id, parsed.taskId)
                     app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
+                    app?.stoppedWorkflowBanners?.onTaskRemoved(id, parsed.taskId)
                     taskSessionsLoadedKeys.remove(parsed.taskId)
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
@@ -2433,6 +2435,7 @@ class HostModel(
                 val liveTasks = hostCache.tasks
                 app?.requests?.reconcileHostTasks(id, liveTasks)
                 app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
+                app?.stoppedWorkflowBanners?.reconcileHostTasks(id, liveTasks)
             }
             if (tasksApplied || sessionsApplied) {
                 sessionModels.values.toList().forEach { model ->

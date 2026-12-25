@@ -3,12 +3,15 @@ package sh.kettu.android.ui.session
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -16,12 +19,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.UUID
-import kotlinx.coroutines.CancellationException
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuIcon
@@ -30,12 +35,8 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
-import sh.kettu.kit.client.extendCircuitBreaker
-import sh.kettu.kit.client.isMethodUnavailable
-import sh.kettu.kit.client.reopenRound
-import sh.kettu.kit.client.retriggerStep
-import sh.kettu.kit.client.retryStep
-import sh.kettu.kit.core.HostRpcException
+import sh.kettu.kit.client.WorkflowContinueOutcome
+import sh.kettu.kit.client.continueInterruptedWorkflow
 import sh.kettu.kit.model.BlockedReason
 import sh.kettu.kit.model.CircuitBreakerKind
 import sh.kettu.kit.model.SessionInterruptedBannerState
@@ -46,89 +47,53 @@ import sh.kettu.kit.model.WorkflowHostCapabilities
 import sh.kettu.kit.model.WorkflowInterruptionKind
 import sh.kettu.kit.model.WorkflowTaskInterruption
 
-/** Result of invoking the host RPC that continues an interrupted workflow task. */
+/** Result of invoking the host RPC that continues an interrupted or stopped workflow task. */
 internal sealed interface WorkflowContinueResult {
     data class Updated(val view: TaskView) : WorkflowContinueResult
+    data class AlreadyContinued(val view: TaskView?) : WorkflowContinueResult
     data class Failed(val message: String) : WorkflowContinueResult
 }
 
 /**
- * Executes the host-supported continue action for an interrupted workflow task, gracefully
- * recording unsupported RPC methods on older hosts instead of failing silently.
+ * Executes the host-supported continue action via [continueInterruptedWorkflow], recording
+ * unsupported RPC methods on older hosts and treating stale state / retry conflicts neutrally.
  */
 internal suspend fun executeWorkflowContinue(
     host: HostModel,
     interruption: WorkflowTaskInterruption,
     hostVersion: String?,
+    localeKey: String = "en",
+    unsupportedMethods: Set<String> = emptySet(),
     note: String? = null,
     unlimited: Boolean = false,
 ): WorkflowContinueResult {
-    val action = interruption.continueAction
-        ?: return WorkflowContinueResult.Failed(KettuStrings.t("Kettu on that computer is too old for this."))
-    return try {
-        val updated = when (action) {
-            WorkflowContinueAction.RETRY_STEP -> host.client.retryStep(
-                taskId = interruption.taskId,
-                stepId = interruption.stepId,
-                note = note?.trim()?.ifEmpty { null },
-            )
-            WorkflowContinueAction.REOPEN_ROUND -> {
-                val roundId = interruption.roundId
-                    ?: return WorkflowContinueResult.Failed(KettuStrings.t("Something went wrong"))
-                host.client.reopenRound(
-                    taskId = interruption.taskId,
-                    roundId = roundId,
-                    note = note?.trim()?.ifEmpty { null },
-                )
-            }
-            WorkflowContinueAction.RETRIGGER_STEP -> {
-                val requestId = if (WorkflowHostCapabilities.supportsRetriggerRequestId(hostVersion)) {
-                    UUID.randomUUID().toString()
-                } else {
-                    null
-                }
-                host.client.retriggerStep(
-                    taskId = interruption.taskId,
-                    stepId = interruption.stepId,
-                    text = note?.trim()?.ifEmpty { null },
-                    requestId = requestId,
-                )
-            }
-            WorkflowContinueAction.EXTEND_CIRCUIT_BREAKER -> {
-                if (unlimited) {
-                    host.client.extendCircuitBreaker(
-                        taskId = interruption.taskId,
-                        unlimited = true,
-                        note = note?.trim()?.ifEmpty { null },
-                    )
-                } else if (interruption.circuitBreakerNeed?.reason == CircuitBreakerKind.MAX_DURATION) {
-                    host.client.extendCircuitBreaker(
-                        taskId = interruption.taskId,
-                        addDurationMinutes = WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES,
-                        note = note?.trim()?.ifEmpty { null },
-                    )
-                } else {
-                    host.client.extendCircuitBreaker(
-                        taskId = interruption.taskId,
-                        addRounds = WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS,
-                        note = note?.trim()?.ifEmpty { null },
-                    )
-                }
-            }
+    return when (
+        val outcome = host.client.continueInterruptedWorkflow(
+            interruption = interruption,
+            hostVersion = hostVersion,
+            localeKey = localeKey,
+            unsupportedMethods = unsupportedMethods,
+            note = note,
+            unlimited = unlimited,
+        )
+    ) {
+        is WorkflowContinueOutcome.Continued -> {
+            host.refreshAll()
+            WorkflowContinueResult.Updated(outcome.view)
         }
-        host.refreshAll()
-        WorkflowContinueResult.Updated(updated)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: HostRpcException) {
-        if (e.isMethodUnavailable) {
-            host.markTaskMethodUnsupported(action.rpcMethod)
+        is WorkflowContinueOutcome.AlreadyContinued -> {
+            host.refreshAll()
+            WorkflowContinueResult.AlreadyContinued(outcome.view)
+        }
+        is WorkflowContinueOutcome.MethodUnsupported -> {
+            if (outcome.method.isNotEmpty()) {
+                host.markTaskMethodUnsupported(outcome.method)
+            }
             WorkflowContinueResult.Failed(KettuStrings.t("Kettu on that computer is too old for this."))
-        } else {
-            WorkflowContinueResult.Failed(e.message ?: KettuStrings.t("Something went wrong"))
         }
-    } catch (e: Throwable) {
-        WorkflowContinueResult.Failed(e.message ?: KettuStrings.t("Something went wrong"))
+        is WorkflowContinueOutcome.Failed -> {
+            WorkflowContinueResult.Failed(outcome.message ?: KettuStrings.t("Something went wrong"))
+        }
     }
 }
 
@@ -190,9 +155,13 @@ private fun workflowContinueButtonLabel(interruption: WorkflowTaskInterruption, 
 }
 
 /**
- * Recovery card shown inside an origin or step session (and on a cancelled task page) when a
+ * Recovery card shown inside an origin or step session (and on a stopped task page) when a
  * workflow task stopped mid-way. Names the step where it stopped and offers host-gated "Continue"
  * and "Open this step’s session" actions.
+ *
+ * When [onDismiss] is provided (only in a session for a user-stopped `CANCELLED` workflow), a
+ * close button lets the user put the card away; stuck/blocked/limit-paused workflows always stay
+ * visible without a close button.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -207,23 +176,29 @@ internal fun WorkflowInterruptedCard(
     onContinue: () -> Unit,
     onOpenStepSession: () -> Unit,
     onOpenTask: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val isCancelled = interruption.kind == WorkflowInterruptionKind.CANCELLED
     val isErrorKind = interruption.kind == WorkflowInterruptionKind.STUCK ||
         interruption.kind == WorkflowInterruptionKind.END_MERGE
     val accentColor = when {
         isErrorKind -> colors.dangerStrong
-        interruption.kind == WorkflowInterruptionKind.CANCELLED ||
+        isCancelled ||
             interruption.kind == WorkflowInterruptionKind.STOPPED_ROUND ||
             interruption.kind == WorkflowInterruptionKind.CIRCUIT_BREAKER -> colors.warning
         else -> colors.att
     }
-    val borderColor = if (isErrorKind) colors.dangerBorder else colors.attRing
-    val title = if (interruption.kind == WorkflowInterruptionKind.CIRCUIT_BREAKER) {
-        KettuStrings.t("Task paused by circuit breaker")
-    } else {
-        KettuStrings.t("Workflow interrupted")
+    val borderColor = when {
+        isErrorKind -> colors.dangerBorder
+        isCancelled -> colors.lineStrong
+        else -> colors.attRing
+    }
+    val title = when (interruption.kind) {
+        WorkflowInterruptionKind.CANCELLED -> KettuStrings.t("Workflow stopped")
+        WorkflowInterruptionKind.CIRCUIT_BREAKER -> KettuStrings.t("Task paused by circuit breaker")
+        else -> KettuStrings.t("Workflow interrupted")
     }
     val detail = workflowInterruptionDetail(interruption)
     val canContinue = interruption.continueAction != null && isOnline
@@ -231,6 +206,7 @@ internal fun WorkflowInterruptedCard(
         !interruption.stepSessionId.isNullOrBlank() &&
         interruption.stepSessionId != currentSessionId
     val showOpenTaskButton = showTaskLink && onOpenTask != null && !showStepSessionButton
+    val dismissLabel = KettuStrings.t("Dismiss")
 
     Surface(
         modifier = modifier
@@ -278,6 +254,21 @@ internal fun WorkflowInterruptedCard(
                             softWrap = false,
                         )
                         KettuIconView(icon = KettuIcon.ChevronRight, size = 12.dp, tint = colors.ink3)
+                    }
+                }
+                if (onDismiss != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !busy, onClick = onDismiss)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = dismissLabel
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Close, size = 14.dp, tint = colors.ink3)
                     }
                 }
             }

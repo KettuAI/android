@@ -1,5 +1,7 @@
 package sh.kettu.kit.model
 
+import kotlinx.coroutines.CancellationException
+
 /**
  * A sidebar step row under a workflow task, preserving distinct historical round sessions after
  * retries or send-backs (mirrors Desktop `src/shared/workflow-step-rows.ts`).
@@ -495,6 +497,68 @@ fun resolveWorkflowTaskInterruption(
     }
 
     return null
+}
+
+/**
+ * Whether a session screen should fetch `tasks.get` for its owning workflow task.
+ * Returns false while a workflow runs normally (avoiding unnecessary reads on every update) and
+ * when the host is offline or the session is archived.
+ */
+fun shouldFetchOwningWorkflowTaskView(
+    task: TaskSummary?,
+    isOnline: Boolean,
+    isArchived: Boolean,
+): Boolean = task != null &&
+    isOnline &&
+    !isArchived &&
+    (
+        task.status == TaskStatus.CANCELLED ||
+            task.error ||
+            (task.status == TaskStatus.RUNNING && task.needsYou)
+        )
+
+/**
+ * Tracks the cached [TaskView] for an owning workflow task opened inside a session:
+ * - Clears any stale cached view immediately whenever [shouldFetchOwningWorkflowTaskView] turns
+ *   false (e.g. a stuck task was resumed elsewhere), so a later failed read can never redraw an
+ *   outdated card.
+ * - Performs zero `tasks.get` reads while a workflow runs without needing the user.
+ */
+class OwningWorkflowTaskViewTracker(
+    private val fetchTask: suspend (taskId: String) -> TaskView,
+) {
+    var view: TaskView? = null
+        private set
+
+    suspend fun sync(task: TaskSummary?, isOnline: Boolean, isArchived: Boolean): TaskView? {
+        if (!shouldFetchOwningWorkflowTaskView(task, isOnline, isArchived)) {
+            view = null
+            return null
+        }
+        val targetId = task!!.id
+        if (view?.id != targetId) {
+            view = null
+        }
+        val fetched = try {
+            fetchTask(targetId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        if (fetched != null && fetched.id == targetId) {
+            view = fetched
+        }
+        return view
+    }
+
+    fun applyFreshView(fresh: TaskView?) {
+        view = fresh
+    }
+
+    fun clear() {
+        view = null
+    }
 }
 
 /**

@@ -231,7 +231,6 @@ import sh.kettu.kit.client.worktreeSetupLog
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.DecisionEntry
 import sh.kettu.kit.model.EditFromFacts
-import sh.kettu.kit.model.HostEventMessage
 import sh.kettu.kit.model.MediaKind
 import sh.kettu.kit.model.NoticeEntry
 import sh.kettu.kit.model.OutlineEntry
@@ -244,6 +243,7 @@ import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.StopReason
 import sh.kettu.kit.model.PermissionScope
+import sh.kettu.kit.model.OwningWorkflowTaskViewTracker
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SideChatAgent
 import sh.kettu.kit.model.SideChatEntry
@@ -256,9 +256,11 @@ import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
 import sh.kettu.kit.model.WorkflowHostCapabilities
+import sh.kettu.kit.model.WorkflowInterruptionKind
 import sh.kettu.kit.model.findOwningWorkflowTask
 import sh.kettu.kit.model.resolveSessionInterruptedBanner
 import sh.kettu.kit.model.resolveWorkflowTaskInterruption
+import sh.kettu.kit.model.shouldFetchOwningWorkflowTaskView
 import sh.kettu.kit.model.computeEditFromFacts
 import sh.kettu.kit.model.editableUserEntryIds
 import sh.kettu.kit.model.knownPromptCacheExpiry
@@ -396,17 +398,18 @@ fun SessionScreen(
             sessionTaskRef = summary?.task,
         )
     }
+    val dismissedStoppedWorkflows by app.stoppedWorkflowBanners.dismissedKeys.collectAsState()
+    val owningTaskTracker = remember(host.id, owningWorkflowTask?.id) {
+        OwningWorkflowTaskViewTracker(fetchTask = { id -> host.client.task(id) })
+    }
     var owningTaskView by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<TaskView?>(null) }
     var workflowContinueBusy by remember(host.id, owningWorkflowTask?.id) { mutableStateOf(false) }
     var workflowContinueError by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<String?>(null) }
-    val shouldLoadOwningTaskView = owningWorkflowTask != null &&
-        isOnline &&
-        !isArchived &&
-        (
-            owningWorkflowTask.status == TaskStatus.CANCELLED ||
-                owningWorkflowTask.error ||
-                (owningWorkflowTask.status == TaskStatus.RUNNING && owningWorkflowTask.needsYou)
-            )
+    val shouldLoadOwningTaskView = shouldFetchOwningWorkflowTaskView(
+        task = owningWorkflowTask,
+        isOnline = isOnline,
+        isArchived = isArchived,
+    )
     LaunchedEffect(
         host.id,
         owningWorkflowTask?.id,
@@ -416,39 +419,24 @@ fun SessionScreen(
         owningWorkflowTask?.updatedAt,
         shouldLoadOwningTaskView,
     ) {
-        val taskId = owningWorkflowTask?.id
-        if (taskId == null || !shouldLoadOwningTaskView) {
-            if (taskId == null) owningTaskView = null
+        if (!shouldLoadOwningTaskView) {
+            owningTaskTracker.clear()
+            owningTaskView = null
+            workflowContinueError = null
             return@LaunchedEffect
         }
-        val fetched = runCatchingActive { host.client.task(taskId) }.getOrNull()
-        if (fetched != null) {
-            owningTaskView = fetched
-            workflowContinueError = null
-        }
-    }
-    LaunchedEffect(host.id, owningWorkflowTask?.id, isOnline) {
-        val taskId = owningWorkflowTask?.id ?: return@LaunchedEffect
-        if (!isOnline) return@LaunchedEffect
-        host.channel.events.collect { raw ->
-            val msg = HostEventMessage.fromJsonOrNull(raw.payload, raw.name) ?: return@collect
-            when (msg) {
-                is HostEventMessage.TaskChanged -> {
-                    if (msg.task.id == taskId) {
-                        val fetched = runCatchingActive { host.client.task(taskId) }.getOrNull()
-                        if (fetched != null) owningTaskView = fetched
-                    }
-                }
-                is HostEventMessage.TaskRemoved -> {
-                    if (msg.taskId == taskId) owningTaskView = null
-                }
-                else -> Unit
-            }
-        }
+        val synced = owningTaskTracker.sync(
+            task = owningWorkflowTask,
+            isOnline = isOnline,
+            isArchived = isArchived,
+        )
+        owningTaskView = synced
+        if (synced != null) workflowContinueError = null
     }
     val workflowInterruption = remember(
         owningWorkflowTask,
         owningTaskView,
+        shouldLoadOwningTaskView,
         hostState.effectiveVersion,
         localeKey,
         hostState.unsupportedTaskMethods,
@@ -458,9 +446,10 @@ fun SessionScreen(
         if (taskSummary == null || isArchived) {
             null
         } else {
+            val freshView = owningTaskView?.takeIf { shouldLoadOwningTaskView && it.id == taskSummary.id }
             resolveWorkflowTaskInterruption(
                 summary = taskSummary,
-                view = owningTaskView?.takeIf { it.id == taskSummary.id },
+                view = freshView,
                 hostVersion = hostState.effectiveVersion,
                 localeKey = localeKey,
                 unsupportedMethods = hostState.unsupportedTaskMethods,
@@ -2388,9 +2377,19 @@ fun SessionScreen(
                         .onSizeChanged { bottomTrayHeightPx = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Workflow interruption recovery card (states stopped step + Continue + Open step session)
+                    // Workflow interruption / stopped recovery card (states stopped step + Continue + Open step session)
                     val wfInterruption = workflowInterruption
-                    if (wfInterruption != null && openFailure == null && !isArchived && !isSubagent && !isBotWorkSession && !showsRequestDock) {
+                    val isStoppedBannerDismissed = wfInterruption != null &&
+                        wfInterruption.kind == WorkflowInterruptionKind.CANCELLED &&
+                        sh.kettu.android.app.StoppedWorkflowBannerStore.key(host.id, wfInterruption.taskId) in dismissedStoppedWorkflows
+                    if (wfInterruption != null &&
+                        !isStoppedBannerDismissed &&
+                        openFailure == null &&
+                        !isArchived &&
+                        !isSubagent &&
+                        !isBotWorkSession &&
+                        !showsRequestDock
+                    ) {
                         val stepRemoteHostId = wfInterruption.stepHostId?.takeIf { it.isNotBlank() }
                         val stepTargetHostId = if (stepRemoteHostId != null && app.hostById(stepRemoteHostId) != null) {
                             stepRemoteHostId
@@ -2412,10 +2411,29 @@ fun SessionScreen(
                                 workflowContinueBusy = true
                                 workflowContinueError = null
                                 scope.launch {
-                                    when (val res = executeWorkflowContinue(host, wfInterruption, hostState.effectiveVersion)) {
+                                    when (
+                                        val res = executeWorkflowContinue(
+                                            host = host,
+                                            interruption = wfInterruption,
+                                            hostVersion = hostState.effectiveVersion,
+                                            localeKey = localeKey,
+                                            unsupportedMethods = hostState.unsupportedTaskMethods,
+                                        )
+                                    ) {
                                         is WorkflowContinueResult.Updated -> {
+                                            owningTaskTracker.applyFreshView(res.view)
                                             owningTaskView = res.view
+                                            app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
                                             app.showToast(KettuStrings.t("Continuing workflow"))
+                                        }
+                                        is WorkflowContinueResult.AlreadyContinued -> {
+                                            owningTaskTracker.applyFreshView(res.view)
+                                            owningTaskView = res.view
+                                            workflowContinueError = null
+                                            if (res.view != null) {
+                                                app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
+                                            }
+                                            app.showToast(KettuStrings.t("Already continued"))
                                         }
                                         is WorkflowContinueResult.Failed -> {
                                             workflowContinueError = res.message
@@ -2430,6 +2448,11 @@ fun SessionScreen(
                             },
                             onOpenTask = {
                                 onNavigate(AppRoute.Task(TaskRef(host.id, wfInterruption.taskId)))
+                            },
+                            onDismiss = if (wfInterruption.kind == WorkflowInterruptionKind.CANCELLED) {
+                                { app.stoppedWorkflowBanners.dismiss(host.id, wfInterruption.taskId) }
+                            } else {
+                                null
                             },
                         )
                     }

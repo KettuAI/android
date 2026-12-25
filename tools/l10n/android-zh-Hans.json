@@ -3106,5 +3106,7 @@
   "Stopped at %@": "停在「%@」",
   "Task paused by circuit breaker": "任务已触发熔断暂停",
   "The step changed files outside its allowed paths.": "它改动了允许路径之外的文件。",
-  "Workflow interrupted": "工作流已中断"
+  "Workflow interrupted": "工作流已中断",
+  "Workflow stopped": "工作流已停止",
+  "Already continued": "已继续运行"
 }

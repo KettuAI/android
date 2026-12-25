@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.kit.client.FixtureChannel
 import sh.kettu.kit.client.HostClient
+import sh.kettu.kit.client.WorkflowContinueOutcome
+import sh.kettu.kit.client.continueInterruptedWorkflow
 import sh.kettu.kit.client.dismissInterrupted
 import sh.kettu.kit.client.extendCircuitBreaker
 import sh.kettu.kit.client.hostDetails
@@ -20,6 +22,7 @@ import sh.kettu.kit.client.retryStep
 import sh.kettu.kit.client.task
 import sh.kettu.kit.client.taskSessions
 import sh.kettu.kit.client.tasks
+import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.core.str
 
@@ -452,5 +455,166 @@ class WorkflowTaskRecoveryTest {
         val afterView = client.retryStep(demoTask.id, interruption.stepId, null)
         assertFalse(afterView.summary.error)
         assertNull(resolveWorkflowTaskInterruption(afterView.summary, afterView, details.version))
+    }
+
+    @Test
+    fun `owning task tracker skips tasks_get for healthy running workflows and clears stale stuck views`() = runTest {
+        var reads = 0
+        var nextFetch: suspend (String) -> TaskView = { error("unexpected read") }
+        val tracker = OwningWorkflowTaskViewTracker(
+            fetchTask = { id ->
+                reads++
+                nextFetch(id)
+            },
+        )
+
+        // Healthy running workflow -> zero tasks.get calls.
+        val healthyRunning = sampleSummary(status = TaskStatus.RUNNING, error = false, needsYou = false)
+        assertFalse(shouldFetchOwningWorkflowTaskView(healthyRunning, isOnline = true, isArchived = false))
+        assertNull(tracker.sync(healthyRunning, isOnline = true, isArchived = false))
+        assertEquals(0, reads)
+
+        // Transition to stuck -> loads the stuck TaskView.
+        val stuckSummary = sampleSummary(status = TaskStatus.RUNNING, error = true, needsYou = true)
+        val stuckView = sampleView(
+            summary = stuckSummary,
+            rounds = listOf(RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STUCK, sessionId = "sess-backend-r2")),
+            needs = listOf(TaskNeed.Stuck(stepId = "backend", roundId = "r2", reason = StuckReason.NO_REPORT)),
+        )
+        nextFetch = { stuckView }
+        assertEquals(stuckView, tracker.sync(stuckSummary, isOnline = true, isArchived = false))
+        assertEquals(1, reads)
+
+        // Task resumes running on computer -> tracker clears stale stuck view without calling tasks.get.
+        assertNull(tracker.sync(healthyRunning, isOnline = true, isArchived = false))
+        assertNull(tracker.view)
+        assertEquals(1, reads)
+
+        // Even if needsYou becomes true later (e.g. review) and tasks.get fails, the old stuck view is gone so no stuck card renders.
+        val reviewWaiting = sampleSummary(status = TaskStatus.RUNNING, error = false, needsYou = true)
+        nextFetch = { throw HostRpcException("offline", "temporary network error") }
+        assertNull(tracker.sync(reviewWaiting, isOnline = true, isArchived = false))
+        assertNull(resolveWorkflowTaskInterruption(reviewWaiting, tracker.view, hostVersion = "0.1.104"))
+        assertEquals(2, reads)
+    }
+
+    private fun taskViewJson(
+        status: String,
+        roundState: String,
+        needsJson: String = "[]",
+        error: Boolean = false,
+        needsYou: Boolean = false,
+    ): String = """
+        {
+          "id": "task-1",
+          "projectPath": "/work/app",
+          "title": "Ship feature",
+          "workflowId": "wf-1",
+          "workflowName": "Parallel Flow",
+          "status": "$status",
+          "error": $error,
+          "needsYou": $needsYou,
+          "steps": [
+            { "id": "backend", "name": "Backend API", "state": "${if (roundState == "working") "running" else "error"}", "rounds": 2, "agentId": "codex", "sessionId": "sess-backend-r2", "startedAt": 2000.0 }
+          ],
+          "text": "Do work",
+          "pace": "balanced",
+          "workflow": { "name": "Parallel Flow", "steps": [{ "id": "backend", "name": "Backend API" }] },
+          "workflowHash": "h1",
+          "rounds": [
+            { "id": "r2", "stepId": "backend", "n": 2, "state": "$roundState", "sessionId": "sess-backend-r2" }
+          ],
+          "needs": $needsJson
+        }
+    """.trimIndent()
+
+    @Test
+    fun `continueInterruptedWorkflow re-reads before retriggerStep and skips if continued elsewhere`() = runTest {
+        val cancelledSummary = sampleSummary(status = TaskStatus.CANCELLED)
+        val cancelledView = sampleView(
+            summary = cancelledSummary,
+            rounds = listOf(RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STOPPED, sessionId = "sess-backend-r2")),
+        )
+        val interruption = resolveWorkflowTaskInterruption(cancelledSummary, cancelledView, hostVersion = "0.1.104")!!
+        assertEquals(WorkflowContinueAction.RETRIGGER_STEP, interruption.continueAction)
+
+        // 1. Continued elsewhere (now running) -> retriggerStep is NOT sent, returns AlreadyContinued and card clears.
+        val alreadyRunningChannel = FixtureChannel()
+            .respondJson("tasks.get", taskViewJson(status = "running", roundState = "working"))
+            .respondJson("tasks.retriggerStep", taskViewJson(status = "running", roundState = "working"))
+        val res1 = HostClient(alreadyRunningChannel).continueInterruptedWorkflow(interruption, hostVersion = "0.1.104")
+        assertTrue(res1 is WorkflowContinueOutcome.AlreadyContinued)
+        assertFalse(alreadyRunningChannel.recorded.any { it.method == "tasks.retriggerStep" })
+        val fresh1 = (res1 as WorkflowContinueOutcome.AlreadyContinued).view!!
+        assertNull(resolveWorkflowTaskInterruption(fresh1.summary, fresh1, hostVersion = "0.1.104"))
+
+        // 2. Unchanged -> retriggerStep is sent once.
+        val unchangedChannel = FixtureChannel()
+            .respondJson("tasks.get", taskViewJson(status = "cancelled", roundState = "stopped"))
+            .respondJson("tasks.retriggerStep", taskViewJson(status = "running", roundState = "working"))
+        val res2 = HostClient(unchangedChannel).continueInterruptedWorkflow(interruption, hostVersion = "0.1.104")
+        assertTrue(res2 is WorkflowContinueOutcome.Continued)
+        assertEquals(1, unchangedChannel.recorded.count { it.method == "tasks.retriggerStep" })
+
+        // 3. Fresh tasks.get read fails -> nothing is sent, returns Failed.
+        val failingReadChannel = FixtureChannel()
+            .fail("tasks.get", "offline", "Computer disconnected")
+            .respondJson("tasks.retriggerStep", taskViewJson(status = "running", roundState = "working"))
+        val res3 = HostClient(failingReadChannel).continueInterruptedWorkflow(interruption, hostVersion = "0.1.104")
+        assertTrue(res3 is WorkflowContinueOutcome.Failed)
+        assertFalse(failingReadChannel.recorded.any { it.method == "tasks.retriggerStep" })
+    }
+
+    @Test
+    fun `continueInterruptedWorkflow re-reads before reopenRound and treats retry conflict as already continued`() = runTest {
+        val runningSummary = sampleSummary(status = TaskStatus.RUNNING)
+        val stoppedRoundView = sampleView(
+            summary = runningSummary,
+            rounds = listOf(RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STOPPED, sessionId = "sess-backend-r2")),
+        )
+        val reopenInterruption = resolveWorkflowTaskInterruption(runningSummary, stoppedRoundView, hostVersion = "0.1.104")!!
+        assertEquals(WorkflowContinueAction.REOPEN_ROUND, reopenInterruption.continueAction)
+
+        // 1. Continued elsewhere -> reopenRound is NOT sent.
+        val alreadyRunningChannel = FixtureChannel()
+            .respondJson("tasks.get", taskViewJson(status = "running", roundState = "working"))
+            .respondJson("tasks.reopenRound", taskViewJson(status = "running", roundState = "working"))
+        val reopenAlready = HostClient(alreadyRunningChannel).continueInterruptedWorkflow(reopenInterruption, hostVersion = "0.1.104")
+        assertTrue(reopenAlready is WorkflowContinueOutcome.AlreadyContinued)
+        assertFalse(alreadyRunningChannel.recorded.any { it.method == "tasks.reopenRound" })
+
+        // 2. Unchanged -> reopenRound sent once.
+        val unchangedReopen = FixtureChannel()
+            .respondJson("tasks.get", taskViewJson(status = "running", roundState = "stopped"))
+            .respondJson("tasks.reopenRound", taskViewJson(status = "running", roundState = "working"))
+        val reopenSent = HostClient(unchangedReopen).continueInterruptedWorkflow(reopenInterruption, hostVersion = "0.1.104")
+        assertTrue(reopenSent is WorkflowContinueOutcome.Continued)
+        assertEquals(1, unchangedReopen.recorded.count { it.method == "tasks.reopenRound" })
+
+        // 3. Read fails -> reopenRound NOT sent.
+        val failedReadReopen = FixtureChannel()
+            .fail("tasks.get", "offline", "Lost connection")
+            .respondJson("tasks.reopenRound", taskViewJson(status = "running", roundState = "working"))
+        val reopenFailed = HostClient(failedReadReopen).continueInterruptedWorkflow(reopenInterruption, hostVersion = "0.1.104")
+        assertTrue(reopenFailed is WorkflowContinueOutcome.Failed)
+        assertFalse(failedReadReopen.recorded.any { it.method == "tasks.reopenRound" })
+
+        // 4. RETRY_STEP receiving conflict -> treated as AlreadyContinued (not red error).
+        val stuckSummary = sampleSummary(status = TaskStatus.RUNNING, error = true, needsYou = true)
+        val stuckView = sampleView(
+            summary = stuckSummary,
+            rounds = listOf(RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STUCK, sessionId = "sess-backend-r2")),
+            needs = listOf(TaskNeed.Stuck(stepId = "backend", roundId = "r2", reason = StuckReason.NO_REPORT)),
+        )
+        val retryInterruption = resolveWorkflowTaskInterruption(stuckSummary, stuckView, hostVersion = "0.1.104")!!
+        assertEquals(WorkflowContinueAction.RETRY_STEP, retryInterruption.continueAction)
+
+        val conflictChannel = FixtureChannel()
+            .fail("tasks.retry", "conflict", "Step is no longer stuck")
+            .respondJson("tasks.get", taskViewJson(status = "running", roundState = "working"))
+        val retryConflict = HostClient(conflictChannel).continueInterruptedWorkflow(retryInterruption, hostVersion = "0.1.104")
+        assertTrue(retryConflict is WorkflowContinueOutcome.AlreadyContinued)
+        val freshAfterConflict = (retryConflict as WorkflowContinueOutcome.AlreadyContinued).view!!
+        assertNull(resolveWorkflowTaskInterruption(freshAfterConflict.summary, freshAfterConflict, hostVersion = "0.1.104"))
     }
 }
