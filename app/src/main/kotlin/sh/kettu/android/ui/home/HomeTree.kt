@@ -131,6 +131,9 @@ internal data class HomeNode(
     val projectPath: String
         get() = session?.projectPath ?: task?.projectPath ?: ""
 
+    val projectOwner: String?
+        get() = session?.projectOwner
+
     val scratch: Boolean
         get() = session?.scratch == true
 

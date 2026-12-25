@@ -1097,6 +1097,8 @@ data class SessionSummary(
     val id: String,
     val agentId: String,
     val projectPath: String,
+    /** Primary project path when [projectPath] is an additional source folder of a multi-folder project. */
+    val projectOwner: String? = null,
     val scratch: Boolean = false,
     val title: String? = null,
     val status: SessionStatus,
