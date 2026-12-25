@@ -625,6 +625,8 @@ data class RoundView(
     val sentBack: SentBack? = null,
     val stuck: Stuck? = null,
     val asking: Boolean = false,
+    val awaitingUser: Boolean = false,
+    val question: String? = null,
     val pausedByCircuitBreaker: Boolean = false,
     val merge: Merge? = null,
 ) {
@@ -750,6 +752,8 @@ sealed class TaskNeed {
         val hostId: String? = null,
         val hostName: String? = null,
         val projectPath: String? = null,
+        /** What the step waits for an answer to (from host 0.1.103+); null for ordinary session requests. */
+        val question: String? = null,
     ) : TaskNeed()
     data class Blocked(val stepId: String, val reason: BlockedReason) : TaskNeed()
     data class Stuck(val stepId: String, val roundId: String, val reason: StuckReason, val detail: String? = null) : TaskNeed()
@@ -764,6 +768,17 @@ sealed class TaskNeed {
         val maxDurationMinutes: Int? = null,
     ) : TaskNeed()
     data object Unknown : TaskNeed()
+
+    /**
+     * True when this need belongs to the task itself rather than an in-session permission/request
+     * (includes `Asking` only when the step carries its own `question`).
+     */
+    val isOwnTaskNeed: Boolean
+        get() = when (this) {
+            is Asking -> !question.isNullOrBlank()
+            Unknown -> false
+            else -> true
+        }
 
     val stepIdOrNull: String?
         get() = when (this) {
@@ -797,6 +812,7 @@ private object TaskNeedSerializer : KSerializer<TaskNeed> {
                 hostId = obj.str("hostId"),
                 hostName = obj.str("hostName"),
                 projectPath = obj.str("projectPath"),
+                question = obj.str("question")?.takeIf { it.isNotBlank() },
             )
             "blocked" -> TaskNeed.Blocked(
                 stepId = obj.str("stepId") ?: "",
@@ -863,6 +879,7 @@ data class TaskStepSummary(
     val id: String,
     val name: String,
     val state: StepState = StepState.NOT_REACHED,
+    val question: String? = null,
     val rounds: Int = 0,
     val agentId: String? = null,
     val sessionId: String? = null,
@@ -893,6 +910,7 @@ data class TaskSummary(
     val steps: List<TaskStepSummary> = emptyList(),
     val at: Int? = null,
     val needsYou: Boolean = false,
+    val needKinds: List<String>? = null,
     val error: Boolean = false,
     val running: Boolean = false,
     val branch: String? = null,
@@ -926,7 +944,22 @@ data class TaskSummary(
 
     /** True when pinned at the top of its project. */
     val isPinnedInProject: Boolean get() = pinnedAt != null && pinScope == PinScope.PROJECT
+
+    /** First step carrying a direct user question while this task is running (host 0.1.103+). */
+    val askingQuestionStep: TaskStepSummary?
+        get() = if (status == TaskStatus.RUNNING) {
+            steps.firstOrNull { !it.question.isNullOrBlank() }
+        } else {
+            null
+        }
 }
+
+/** Collapses a multi-line workflow step question into a clean single-line list preview. */
+fun formatWorkflowQuestionPreview(question: String): String =
+    question.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
 
 /** 任务完整详情视图（JSON 与 [TaskSummary] 扁平共存，1:1 对照 TaskView.swift）。 */
 @Serializable(with = TaskViewSerializer::class)

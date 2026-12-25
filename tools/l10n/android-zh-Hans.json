@@ -3108,5 +3108,9 @@
   "The step changed files outside its allowed paths.": "它改动了允许路径之外的文件。",
   "Workflow interrupted": "工作流已中断",
   "Workflow stopped": "工作流已停止",
-  "Already continued": "已继续运行"
+  "Already continued": "已继续运行",
+  "Waiting for you · %@ (step)": "等你回复 · %@",
+  "Waiting for you (step)": "等你回复",
+  "Open session to reply": "打开会话回复",
+  "Reply here and the step goes on.": "在这里回复后，这一步会接着做。"
 }

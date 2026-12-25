@@ -761,6 +761,10 @@ fun TaskScreen(
                         onOpenSession = { sid ->
                             onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
                         },
+                        onOpenRemoteSession = { targetHostId, sid ->
+                            val resolvedHostId = targetHostId?.takeIf { it.isNotBlank() && app.hostById(it) != null } ?: host.id
+                            onNavigate(AppRoute.Session(SessionRef(resolvedHostId, sid)))
+                        },
                         onPickStep = { pickingStepId = it },
                         onReviewRound = { roundId, approve, note ->
                             runTaskAction(
@@ -819,6 +823,11 @@ fun TaskScreen(
                 onOpenSession = { sid ->
                     selectedFlowStepId = null
                     onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
+                },
+                onOpenRemoteSession = { targetHostId, sid ->
+                    selectedFlowStepId = null
+                    val resolvedHostId = targetHostId?.takeIf { it.isNotBlank() && app.hostById(it) != null } ?: host.id
+                    onNavigate(AppRoute.Session(SessionRef(resolvedHostId, sid)))
                 },
                 onOpenDocument = { roundId ->
                     selectedFlowStepId = null
@@ -2059,6 +2068,7 @@ private fun TaskTimelineContent(
                         onNoteChange = { stepNotes[step.id] = it },
                         onPickWho = { onPickStep(step.id) },
                         onOpenSession = onOpenSession,
+                        onOpenRemoteSession = onOpenRemoteSession,
                         onOpenDocument = onOpenDocument,
                         onRetry = { onRetryStep(step.id, stepNotes[step.id].orEmpty()) },
                         onReview = { roundId, approve ->
@@ -2129,6 +2139,7 @@ private fun TaskTimelineContent(
                         onFold = null,
                         onOpenDocument = onOpenDocument,
                         onOpenSession = onOpenSession,
+                        onOpenRemoteSession = onOpenRemoteSession,
                         onPickStep = onPickStep,
                         onReviewRound = onReviewRound,
                         onAnswerStep = onAnswerStep,
@@ -2244,6 +2255,7 @@ private fun TaskStepCard(
     onNoteChange: (String) -> Unit,
     onPickWho: () -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onRetry: () -> Unit,
     onReview: (roundId: String, approve: Boolean) -> Unit,
@@ -2451,12 +2463,14 @@ private fun TaskStepCard(
                 TaskNeedActionBox(
                     need = need,
                     step = step,
+                    stepName = stepName,
                     rounds = rounds,
                     busy = busy,
                     noteValue = noteValue,
                     onNoteChange = onNoteChange,
                     onOpenDocument = onOpenDocument,
-                    onOpenSession = onOpenSession,
+                    onOpenSession = { sid -> onOpenRemoteSession(null, sid) },
+                    onOpenRemoteSession = onOpenRemoteSession,
                     onReview = onReview,
                     onAnswer = onAnswer,
                     onRetry = onRetry,
@@ -2533,12 +2547,14 @@ private fun TaskStepCard(
 private fun TaskNeedActionBox(
     need: TaskNeed,
     step: WorkflowStep,
+    stepName: String,
     rounds: List<RoundView>,
     busy: Boolean,
     noteValue: String,
     onNoteChange: (String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit = { _, sid -> onOpenSession(sid) },
     onReview: (roundId: String, approve: Boolean) -> Unit,
     onAnswer: (roundId: String, outcome: String) -> Unit,
     onRetry: () -> Unit,
@@ -2675,18 +2691,39 @@ private fun TaskNeedActionBox(
                 }
             }
             is TaskNeed.Asking -> {
-                Text(
-                    text = KettuStrings.t("This step's session is waiting for your answer."),
-                    style = KettuType.facts,
-                    color = colors.att,
-                )
-                KettuButton(
-                    text = KettuStrings.t("Open session"),
-                    icon = KettuIcon.External,
-                    style = KettuButtonStyle.Primary,
-                    compact = true,
-                    onClick = { onOpenSession(need.sessionId) },
-                )
+                val question = need.question?.takeIf { it.isNotBlank() }
+                if (question != null) {
+                    Text(
+                        text = KettuStrings.tf("Waiting for you · %@ (step)", stepName),
+                        style = KettuType.buttonSmall,
+                        color = colors.att,
+                    )
+                    KettuMarkdown(
+                        markdown = question,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    KettuButton(
+                        text = KettuStrings.t("Open session to reply"),
+                        icon = KettuIcon.Chat,
+                        style = KettuButtonStyle.Primary,
+                        compact = true,
+                        maxLines = Int.MAX_VALUE,
+                        onClick = { onOpenRemoteSession(need.hostId, need.sessionId) },
+                    )
+                } else {
+                    Text(
+                        text = KettuStrings.t("This step's session is waiting for your answer."),
+                        style = KettuType.facts,
+                        color = colors.att,
+                    )
+                    KettuButton(
+                        text = KettuStrings.t("Open session"),
+                        icon = KettuIcon.External,
+                        style = KettuButtonStyle.Primary,
+                        compact = true,
+                        onClick = { onOpenRemoteSession(need.hostId, need.sessionId) },
+                    )
+                }
             }
             is TaskNeed.Stuck -> {
                 SelectionContainer {
@@ -3141,6 +3178,7 @@ private fun TaskFlowchartContent(
     onSelectStep: (String) -> Unit,
     onOpenDocument: (roundId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit,
     onPickStep: (stepId: String) -> Unit,
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
@@ -3564,6 +3602,7 @@ private fun TaskFlowchartContent(
                     onFold = { onSetDockExpanded(false) },
                     onOpenDocument = onOpenDocument,
                     onOpenSession = onOpenSession,
+                    onOpenRemoteSession = onOpenRemoteSession,
                     onPickStep = onPickStep,
                     onReviewRound = onReviewRound,
                     onAnswerStep = onAnswerStep,
@@ -3593,6 +3632,7 @@ private fun FlowNodeDetailSheet(
     onNoteChange: (String) -> Unit,
     onPickAgent: () -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onRetry: (String) -> Unit,
     onReview: (roundId: String, approve: Boolean, note: String) -> Unit,
@@ -3667,12 +3707,14 @@ private fun FlowNodeDetailSheet(
                     TaskNeedActionBox(
                         need = need,
                         step = step,
+                        stepName = view.workflow.stepName(step.id, localeKey),
                         rounds = rounds,
                         busy = busy,
                         noteValue = noteValue,
                         onNoteChange = onNoteChange,
                         onOpenDocument = onOpenDocument,
                         onOpenSession = onOpenSession,
+                        onOpenRemoteSession = onOpenRemoteSession,
                         onReview = { roundId, approve -> onReview(roundId, approve, noteValue) },
                         onAnswer = { roundId, outcome -> onAnswer(roundId, outcome, noteValue) },
                         onRetry = { onRetry(noteValue) },

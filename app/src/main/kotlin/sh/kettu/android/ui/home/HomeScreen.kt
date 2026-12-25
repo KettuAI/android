@@ -101,6 +101,7 @@ import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
 import sh.kettu.android.app.isBotPinned
+import sh.kettu.android.app.resolveTaskQuestionSessionTarget
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -396,11 +397,15 @@ fun HomeScreen(
             },
             taskSummaryResolver = { hostId, task ->
                 val view = requestSnapshot.taskViewFor(hostId, task.id)
-                val need = view?.needs?.lastOrNull {
-                    it !is sh.kettu.kit.model.TaskNeed.Asking && it !is sh.kettu.kit.model.TaskNeed.Unknown
-                }
+                val need = view?.needs?.lastOrNull { it.isOwnTaskNeed }
                 val connected = allHostStates[hostId]?.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
                 taskNeedSummaryLine(need, view, task, connected)
+            },
+            taskDestinationResolver = { hostId, task ->
+                val view = requestSnapshot.taskViewFor(hostId, task.id)
+                resolveTaskQuestionSessionTarget(hostId, task, view, hostsById.keys)
+                    ?.let { AppRoute.Session(it) }
+                    ?: AppRoute.Task(TaskRef(hostId, task.id))
             },
             waitingResolver = { hostId, sessionId ->
                 requestSnapshot.waitingRequestsFor(
