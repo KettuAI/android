@@ -113,6 +113,7 @@ internal data class HomeNode(
     val task: TaskSummary? = null,
     val children: List<HomeChild> = emptyList(),
     val subagents: List<SessionSummary> = emptyList(),
+    val taskScratch: Boolean = false,
 ) : ProjectOrderItem {
     val parentId: String get() = session?.id ?: task?.id ?: ""
     val id: String get() = "${host.id}/$parentId"
@@ -154,8 +155,12 @@ internal data class HomeNode(
     val projectOwner: String?
         get() = session?.projectOwner
 
+    /** Originating top-level session adopted under this workflow task, if any. */
+    val startedHereSession: SessionSummary?
+        get() = children.firstOrNull { it.startedHere }?.session
+
     val scratch: Boolean
-        get() = session?.scratch == true
+        get() = session?.scratch ?: taskScratch
 
     private fun hasUnloadedNeedsYouStep(): Boolean {
         val currentTask = task ?: return false
@@ -442,6 +447,20 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
         state.tasks.filter { it.archivedAt == null },
     ) { it.id }
     val stepSessionIds = state.tasks.flatMap(::allTaskStepSessionIds).toSet()
+    val allSessionsById = LinkedHashMap<String, SessionSummary>(
+        state.taskSessionsById.size + state.archivedSessions.size + state.sessions.size,
+    )
+    allSessionsById.putAll(state.taskSessionsById)
+    for (s in state.archivedSessions) allSessionsById[s.id] = s
+    for (s in state.sessions) allSessionsById[s.id] = s
+
+    val registeredProjectPaths = registeredProjectPathKeys(state.projects)
+    val scratchSessionPaths = HashSet<String>()
+    for (s in allSessionsById.values) {
+        if (!s.scratch) continue
+        val normalized = normalizeProjectPathKey(s.projectPath)
+        if (normalized.isNotEmpty()) scratchSessionPaths.add(normalized)
+    }
 
     val startedFrom = mutableMapOf<String, String>()
     for (task in liveTasks.sortedByDescending { it.createdAt }) {
@@ -513,10 +532,106 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
                 childRows.addAll(collectChildren(sid, 2, seen))
             }
         }
-        nodes.add(HomeNode(host = host, hostState = state, task = task, children = childRows))
+        val scratchTask = isScratchWorkflowTask(
+            task = task,
+            origin = originSummary,
+            allSessionsById = allSessionsById,
+            registeredProjectPaths = registeredProjectPaths,
+            scratchSessionPaths = scratchSessionPaths,
+        )
+        nodes.add(
+            HomeNode(
+                host = host,
+                hostState = state,
+                task = task,
+                children = childRows,
+                taskScratch = scratchTask,
+            ),
+        )
     }
 
     return nodes.sortedByDescending { it.updatedAt }
+}
+
+/**
+ * Normalized paths belonging to every registered project on the host (active and archived),
+ * including secondary folders and discovered repositories.
+ */
+internal fun registeredProjectPathKeys(projects: List<Project>): Set<String> {
+    val keys = HashSet<String>(projects.size * 2)
+    for (project in projects) {
+        normalizeProjectPathKey(project.path).takeIf { it.isNotEmpty() }?.let(keys::add)
+        for (folder in project.folders.orEmpty()) {
+            normalizeProjectPathKey(folder).takeIf { it.isNotEmpty() }?.let(keys::add)
+        }
+        for (repo in project.repositories.orEmpty()) {
+            normalizeProjectPathKey(repo.path).takeIf { it.isNotEmpty() }?.let(keys::add)
+        }
+    }
+    return keys
+}
+
+/** Matches generated scratch folder names of the form `scratch-YYYY-MM-DD-xxxxxx`. */
+private fun isGeneratedScratchFolderName(segment: String): Boolean {
+    if (segment.length != 25) return false
+    if (!segment.startsWith("scratch-", ignoreCase = true)) return false
+    if (segment[12] != '-' || segment[15] != '-' || segment[18] != '-') return false
+    val digitIndices = intArrayOf(8, 9, 10, 11, 13, 14, 16, 17)
+    for (idx in digitIndices) {
+        if (segment[idx] !in '0'..'9') return false
+    }
+    for (idx in 19 until 25) {
+        val c = segment[idx]
+        val isHex = c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+        if (!isHex) return false
+    }
+    return true
+}
+
+/**
+ * Whether [path] matches Kettu's scratch workspace layout (`scratch-YYYY-MM-DD-xxxxxx` or a child
+ * folder inside `<Kettu userData>/scratch/...`). Used only as a fallback when no originating or
+ * sibling session summary is present and the path does not belong to a registered project.
+ */
+internal fun isScratchDirectoryPath(path: String): Boolean {
+    val normalized = normalizeProjectPathKey(path)
+    if (normalized.isEmpty()) return false
+    val segments = normalized.split('/', '\\').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return false
+    if (segments.any(::isGeneratedScratchFolderName)) return true
+    for (i in segments.indices) {
+        if (!segments[i].equals("scratch", ignoreCase = true) || i == 0 || i + 1 >= segments.size) continue
+        val parent = segments[i - 1].lowercase(Locale.ROOT)
+        if (parent == "kettu" || parent == ".kettu" || parent.startsWith("kettu-") || parent.startsWith("kettu ")) {
+            return true
+        }
+    }
+    return false
+}
+
+/**
+ * Classifies whether a workflow [task] belongs under "No project" (scratch) rather than a
+ * registered project.
+ */
+internal fun isScratchWorkflowTask(
+    task: TaskSummary,
+    origin: SessionSummary?,
+    allSessionsById: Map<String, SessionSummary>,
+    registeredProjectPaths: Set<String>,
+    scratchSessionPaths: Set<String>,
+): Boolean {
+    if (origin != null) return origin.scratch
+    task.from?.sessionId?.let { allSessionsById[it] }?.let { return it.scratch }
+
+    val normalizedPath = normalizeProjectPathKey(task.projectPath)
+    if (normalizedPath.isEmpty()) return true
+    if (normalizedPath in registeredProjectPaths) return false
+
+    for (sid in allTaskStepSessionIds(task)) {
+        if (allSessionsById[sid]?.scratch == true) return true
+    }
+    if (normalizedPath in scratchSessionPaths) return true
+    return isScratchDirectoryPath(normalizedPath)
 }
 
 /** Resolves a project's display name on this host. */

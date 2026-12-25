@@ -163,7 +163,7 @@ import sh.kettu.android.ui.main.LocalTabletSidebarDocked
 import sh.kettu.android.ui.main.LocalTabletSidebarOpen
 import sh.kettu.android.ui.main.LocalTabletSidebarToggle
 import sh.kettu.android.ui.main.TabletSidebarToggleButton
-import sh.kettu.android.ui.newsession.resolveNewSessionAgentId
+import sh.kettu.android.ui.newsession.resolveNewSessionEntryBadge
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.requestIcon
 import sh.kettu.android.ui.session.SessionBackButton
@@ -193,7 +193,6 @@ import sh.kettu.kit.model.SessionWorktree
 import sh.kettu.kit.model.deriveSwarmSidebarMembers
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskSummary
-import sh.kettu.kit.model.menuAgents
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -386,27 +385,20 @@ fun ProjectPageScreen(
 
     // Default agent + model pill for the floating ProjectNewSessionBar
     val defaultAgentBadge = remember(
+        host.id,
+        activePath,
         hostState.agents,
         hostState.agentOptions,
         hostState.defaultAgentId,
         hostState.disabledAgentIds,
+        hostState.providers,
+        hostState.agentProviders,
+        hostState.prepared,
     ) {
-        val agents = hostState.agents.menuAgents()
-        val pickedId = resolveNewSessionAgentId(
-            usableAgents = agents,
-            configuredDefaultAgentId = hostState.defaultAgentId,
-            disabledAgentIds = hostState.disabledAgentIds,
+        resolveNewSessionEntryBadge(
+            hostState = hostState,
+            projectPath = activePath,
         )
-        val picked = pickedId?.let { id -> agents.firstOrNull { it.id == id } }
-        if (picked != null) {
-            val opts = hostState.agentOptions.firstOrNull { it.agentId == picked.id }
-            val modelOpt = opts?.config?.firstOrNull { it.category == sh.kettu.kit.model.ConfigOption.Category.MODEL }
-            val modelName = modelOpt?.choices
-                ?.firstOrNull { it.value == modelOpt.stringValue }
-                ?.name
-                ?: picked.name
-            picked.id to modelName
-        } else null
     }
 
     fun switchInPlace(nextPath: String?) {
@@ -2299,7 +2291,7 @@ private fun ProjectNewSessionBar(
                         color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 120.dp),
+                        modifier = Modifier.widthIn(max = 148.dp),
                     )
                 }
             }

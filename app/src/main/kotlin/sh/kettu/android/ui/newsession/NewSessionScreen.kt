@@ -109,7 +109,6 @@ import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
-import sh.kettu.android.app.modelOrigin
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -178,7 +177,6 @@ import sh.kettu.kit.client.startTask
 import sh.kettu.kit.client.workflows
 import sh.kettu.kit.client.worktreeSettings
 import sh.kettu.kit.model.AgentDefaultProviderChoice
-import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.Attachment
 import sh.kettu.kit.model.SessionProviderArg
@@ -1830,43 +1828,23 @@ private fun NewSessionComposerBar(
                                     )
                                 }
                                 showModelPill -> {
-                                    val modelPill = pillsState.model
                                     val activeNewProv = selectedHostState?.let {
                                         newSessionProvider(form.draftProvider, it, effectiveAgentId!!)
                                     }
-                                    val activeNewProvRecord = activeNewProv?.let { ap ->
-                                        selectedHostState?.providers?.firstOrNull { it.id == ap.providerId }
-                                    }
-                                    val activeNewProvModel = activeNewProv?.let { ap ->
-                                        AgentProviderRouting.displayModelName(
-                                            ap.model,
-                                            activeNewProvRecord?.models?.firstOrNull { it.id == ap.model }?.name,
-                                        )
-                                    }
-                                    val modelOrigin = if (activeNewProv == null && agentOfficialDisabled) null else {
-                                        selectedHostState?.modelOrigin(
-                                            effectiveAgentId!!,
-                                            activeNewProv,
-                                            pillsState.modelSheetOptions,
-                                        )
-                                    }
-                                    val displayModelName = when {
-                                        activeNewProvModel != null -> activeNewProvModel
-                                        agentOfficialDisabled -> KettuStrings.t("No sources")
-                                        else -> modelPill?.modelName
-                                            ?: selectedHostState?.agents?.firstOrNull { it.id == effectiveAgentId }?.name
-                                            ?: effectiveAgentId!!
-                                    }
-                                    val effectiveNewSpeed = if (activeNewProv != null || agentOfficialDisabled) null else modelPill?.activeSpeed
-                                    val effectiveEffortLabel = if (agentOfficialDisabled && activeNewProv == null) null else modelPill?.effortLabel
-                                    val effectiveUltracodeOn = if (agentOfficialDisabled && activeNewProv == null) false else modelPill?.ultracodeOn == true
-                                    ModelComposerPill(
+                                    val display = resolveNewSessionModelDisplay(
+                                        hostState = selectedHostState,
                                         agentId = effectiveAgentId!!,
-                                        modelName = displayModelName,
-                                        origin = modelOrigin,
-                                        activeSpeed = effectiveNewSpeed,
-                                        effortLabel = effectiveEffortLabel,
-                                        ultracodeOn = effectiveUltracodeOn,
+                                        options = pillsState.modelSheetOptions,
+                                        provider = activeNewProv,
+                                        pillsState = pillsState,
+                                    )
+                                    ModelComposerPill(
+                                        agentId = display.agentId,
+                                        modelName = display.modelName,
+                                        origin = display.origin,
+                                        activeSpeed = display.activeSpeed,
+                                        effortLabel = display.effortLabel,
+                                        ultracodeOn = display.ultracodeOn,
                                         compactSpeed = compact,
                                         online = isOnline,
                                         open = form.activeSheet == NewSessionSheetKind.Model,
