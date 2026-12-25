@@ -62,6 +62,7 @@ import sh.kettu.android.ui.common.PinMenuDropdownEntry
 import sh.kettu.android.ui.common.PinPlacesDropdownMenu
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
+import sh.kettu.android.ui.common.swipeRevealSemantics
 import sh.kettu.android.ui.common.TypingDotsCapsule
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.dustAnchor
@@ -291,6 +292,7 @@ internal fun HomePinnedBotRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .swipeRevealSemantics()
                 .combinedClickable(
                     onClick = {
                         if (isRevealed || openedSwipeKey != null) {
@@ -820,6 +822,7 @@ private fun HomePinnedTreeNodeContent(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 42.dp)
+            .swipeRevealSemantics()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .alpha(if (offline) 0.5f else 1f)
             .padding(horizontal = 20.dp, vertical = 5.dp),
@@ -964,6 +967,7 @@ private fun HomePinnedDrilldownNodeContent(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .swipeRevealSemantics()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .alpha(if (offline) 0.48f else 1f)
             .padding(horizontal = 16.dp, vertical = 10.dp),

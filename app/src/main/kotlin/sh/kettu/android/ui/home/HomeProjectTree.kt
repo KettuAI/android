@@ -43,8 +43,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +74,7 @@ import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
+import sh.kettu.android.ui.common.swipeRevealSemantics
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.dustAnchor
 import sh.kettu.android.ui.common.rememberKettuHaptics
@@ -419,6 +418,7 @@ internal fun HomeTreeProjectRow(
                             onCommitReorder(cur, target, groupItemKeys, next)
                         }
                     },
+                    accessibilityStateDescription = foldStateDesc,
                 ),
         ) {
             Row(
@@ -426,12 +426,7 @@ internal fun HomeTreeProjectRow(
                     .fillMaxWidth()
                     .heightIn(min = 42.dp)
                     .alpha(if (offline) 0.5f else 1f)
-                    .padding(horizontal = 20.dp)
-                    .semantics(mergeDescendants = true) {
-                        if (foldStateDesc != null) {
-                            stateDescription = foldStateDesc
-                        }
-                    },
+                    .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -847,6 +842,7 @@ internal fun HomeTreeSessionRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 40.dp)
+                    .swipeRevealSemantics()
                     .combinedClickable(
                         onClick = {
                             if (isRevealed || openedSwipeKey != null) {

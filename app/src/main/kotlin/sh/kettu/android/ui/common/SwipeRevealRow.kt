@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -90,6 +92,45 @@ internal fun buildSwipeAccessibilityActions(
     }
 }
 
+/**
+ * Custom accessibility actions provided by an enclosing [SwipeRevealRow] so the row's clickable
+ * semantics node can expose them directly on the focused TalkBack element (and merge them with
+ * any additional custom actions such as drag-reorder steps).
+ */
+internal val LocalSwipeRevealActions = compositionLocalOf<List<CustomAccessibilityAction>> {
+    emptyList()
+}
+
+/**
+ * Merges swipe actions ahead of any extra custom accessibility actions (such as drag-reorder
+ * steps) so neither overwrites the other on the same semantics node.
+ */
+internal fun mergeSwipeAccessibilityActions(
+    swipeActions: List<CustomAccessibilityAction>,
+    extraActions: List<CustomAccessibilityAction> = emptyList(),
+): List<CustomAccessibilityAction> = when {
+    swipeActions.isEmpty() -> extraActions
+    extraActions.isEmpty() -> swipeActions
+    else -> swipeActions + extraActions
+}
+
+/**
+ * Attaches the enclosing [SwipeRevealRow]'s custom accessibility actions to the same semantics
+ * node as the row's click/tap modifier, preserving [extraActions] after the swipe actions.
+ * Leaves the modifier untouched when neither list has any actions.
+ */
+@Composable
+internal fun Modifier.swipeRevealSemantics(
+    extraActions: List<CustomAccessibilityAction> = emptyList(),
+): Modifier {
+    val merged = mergeSwipeAccessibilityActions(LocalSwipeRevealActions.current, extraActions)
+    return if (merged.isNotEmpty()) {
+        this.semantics { customActions = merged }
+    } else {
+        this
+    }
+}
+
 private val EmptySwipeClose: () -> Unit = {}
 
 private val SwipeSettleSpring = spring<Float>(
@@ -119,8 +160,10 @@ fun SwipeRevealRow(
 ) {
     // 无任何侧滑动作时走零状态、零协程、零手势直通路径，降低首页大列表组合与滚动开销
     if (leadingActions.isEmpty() && trailingActions.isEmpty()) {
-        Box(modifier = modifier.fillMaxWidth()) {
-            content(false, EmptySwipeClose)
+        CompositionLocalProvider(LocalSwipeRevealActions provides emptyList()) {
+            Box(modifier = modifier.fillMaxWidth()) {
+                content(false, EmptySwipeClose)
+            }
         }
         return
     }
@@ -267,13 +310,6 @@ fun SwipeRevealRow(
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .background(activeBg)
-                .then(
-                    if (accessibilityActions.isNotEmpty()) {
-                        Modifier.semantics { customActions = accessibilityActions }
-                    } else {
-                        Modifier
-                    },
-                )
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = dragState,
@@ -316,7 +352,9 @@ fun SwipeRevealRow(
                     },
                 ),
         ) {
-            content(isRevealed, closeSelf)
+            CompositionLocalProvider(LocalSwipeRevealActions provides accessibilityActions) {
+                content(isRevealed, closeSelf)
+            }
         }
     }
 }

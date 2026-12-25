@@ -1,11 +1,11 @@
 package sh.kettu.android.ui.common
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.android.theme.KettuIcon
-import java.io.File
 
 class SwipeRevealRowAccessibilityTest {
 
@@ -56,7 +56,7 @@ class SwipeRevealRowAccessibilityTest {
 
         assertEquals(listOf("Pin", "Mark as read", "Archive", "Delete"), actions.map { it.label })
 
-        // Invoking each accessibility action routes through the shared onInvoke callback and returns true.
+        // Invoking each accessibility action routes through the shared onInvoke callback once and returns true.
         assertTrue(actions[0].action())
         assertTrue(actions[3].action())
         assertEquals(listOf("close", "pin", "close", "delete"), log)
@@ -90,52 +90,40 @@ class SwipeRevealRowAccessibilityTest {
     }
 
     @Test
-    fun `SwipeRevealRow attaches customActions on the foreground row only when actions exist and hides buttons when idle`() {
-        val sourceFile = locateSourceFile("app/src/main/kotlin/sh/kettu/android/ui/common/SwipeRevealRow.kt")
-        val source = sourceFile.readText(Charsets.UTF_8)
-        val start = source.indexOf("fun SwipeRevealRow(")
-        assertTrue(start >= 0, "Could not find SwipeRevealRow definition")
-        val end = source.indexOf("@Composable\nprivate fun SwipeActionButton(", startIndex = start)
-            .takeIf { it > start } ?: source.length
-        val fnSource = source.substring(start, end)
-
-        // Empty-actions fast path must not attach customActions semantics.
-        val fastPathEnd = fnSource.indexOf("return", startIndex = fnSource.indexOf("leadingActions.isEmpty()"))
-        assertTrue(fastPathEnd > 0, "Expected early return when both action lists are empty")
-        val fastPath = fnSource.substring(0, fastPathEnd)
-        assertTrue(
-            !fastPath.contains("customActions"),
-            "SwipeRevealRow must not add customActions when there are no swipe actions",
+    fun `mergeSwipeAccessibilityActions places swipe actions before reorder actions without overwriting either`() {
+        val invoked = mutableListOf<String>()
+        val swipe = buildSwipeAccessibilityActions(
+            leadingActions = emptyList(),
+            trailingActions = listOf(
+                SwipeRowAction(
+                    icon = KettuIcon.CheckDouble,
+                    label = "Mark as read",
+                    backgroundColor = Color.Blue,
+                    onClick = { invoked += "mark-read" },
+                ),
+            ),
+            onInvoke = { it.onClick() },
+        )
+        val reorder = listOf(
+            CustomAccessibilityAction("Move up") {
+                invoked += "move-up"
+                true
+            },
+            CustomAccessibilityAction("Move down") {
+                invoked += "move-down"
+                true
+            },
         )
 
-        // Idle buttons must stay uncomposed until dragged so screen readers do not see duplicate actions.
-        assertTrue(
-            fnSource.contains("if (leadingActions.isNotEmpty() && showLeading)"),
-            "Leading swipe buttons must only compose when dragged open",
-        )
-        assertTrue(
-            fnSource.contains("if (trailingActions.isNotEmpty() && showTrailing)"),
-            "Trailing swipe buttons must only compose when dragged open",
-        )
+        val merged = mergeSwipeAccessibilityActions(swipe, reorder)
+        assertEquals(listOf("Mark as read", "Move up", "Move down"), merged.map { it.label })
+        assertTrue(merged[0].action())
+        assertTrue(merged[1].action())
+        assertTrue(merged[2].action())
+        assertEquals(listOf("mark-read", "move-up", "move-down"), invoked)
 
-        // Foreground row must expose customActions via the same invokeAction path only when non-empty.
-        assertTrue(
-            fnSource.contains("if (accessibilityActions.isNotEmpty())") &&
-                fnSource.contains("Modifier.semantics { customActions = accessibilityActions }"),
-            "SwipeRevealRow foreground row must expose swipe actions via semantics customActions only when non-empty",
-        )
-        assertTrue(
-            fnSource.contains("onInvoke = invokeAction") &&
-                fnSource.contains("onClick = { invokeAction(action) }"),
-            "SwipeRevealRow buttons and customActions must share the same invokeAction execution path",
-        )
-    }
-
-    private fun locateSourceFile(relativeFromRepoRoot: String): File {
-        val direct = File(relativeFromRepoRoot)
-        if (direct.exists()) return direct
-        val fromAppModule = File("..", relativeFromRepoRoot)
-        if (fromAppModule.exists()) return fromAppModule
-        error("Could not locate $relativeFromRepoRoot from ${File(".").absolutePath}")
+        assertEquals(listOf("Move up", "Move down"), mergeSwipeAccessibilityActions(emptyList(), reorder).map { it.label })
+        assertEquals(listOf("Mark as read"), mergeSwipeAccessibilityActions(swipe, emptyList()).map { it.label })
+        assertTrue(mergeSwipeAccessibilityActions(emptyList(), emptyList()).isEmpty())
     }
 }

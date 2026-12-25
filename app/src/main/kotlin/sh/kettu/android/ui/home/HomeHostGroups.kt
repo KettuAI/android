@@ -52,6 +52,8 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +77,9 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuHaptics
+import sh.kettu.android.ui.common.LocalSwipeRevealActions
 import sh.kettu.android.ui.common.kettuShadow
+import sh.kettu.android.ui.common.mergeSwipeAccessibilityActions
 import sh.kettu.android.ui.common.quantizedCyclePhase
 import sh.kettu.android.ui.common.remember30FpsTimeMsState
 import sh.kettu.android.ui.common.rememberKettuHaptics
@@ -1555,6 +1559,7 @@ internal fun Modifier.inPlaceHoldDragProject(
     onLongPressMenu: () -> Unit,
     onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     onAccessibilityStep: ((delta: Int) -> Unit)? = null,
+    accessibilityStateDescription: String? = null,
 ): Modifier = composed {
     val colors = Palette.colors
     val density = LocalDensity.current
@@ -1566,22 +1571,50 @@ internal fun Modifier.inPlaceHoldDragProject(
     val latestOnTap by rememberUpdatedState(onTap)
     val latestOnLongPressMenu by rememberUpdatedState(onLongPressMenu)
     val latestOnCommit by rememberUpdatedState(onCommit)
+    val latestOnAccessibilityStep by rememberUpdatedState(onAccessibilityStep)
     val isDragging = reorderState.draggingItemKey == itemKey
     val shape = RoundedCornerShape(12.dp)
 
-    val a11yModifier = if (dragEnabled && onAccessibilityStep != null && groupItemKeys.size > 1) {
+    val swipeActions = LocalSwipeRevealActions.current
+    val reorderActions = if (dragEnabled && onAccessibilityStep != null && groupItemKeys.size > 1) {
         val currentIdx = groupItemKeys.indexOf(itemKey)
-        val actions = buildList {
+        buildList {
             if (currentIdx > 0) {
-                add(CustomAccessibilityAction(KettuStrings.t("Move up")) { onAccessibilityStep(-1); true })
+                add(
+                    CustomAccessibilityAction(KettuStrings.t("Move up")) {
+                        latestOnAccessibilityStep?.invoke(-1)
+                        true
+                    },
+                )
             }
             if (currentIdx in 0 until groupItemKeys.lastIndex) {
-                add(CustomAccessibilityAction(KettuStrings.t("Move down")) { onAccessibilityStep(1); true })
+                add(
+                    CustomAccessibilityAction(KettuStrings.t("Move down")) {
+                        latestOnAccessibilityStep?.invoke(1)
+                        true
+                    },
+                )
             }
         }
-        Modifier.semantics { customActions = actions }
     } else {
-        Modifier
+        emptyList()
+    }
+    val mergedActions = mergeSwipeAccessibilityActions(swipeActions, reorderActions)
+    val a11yModifier = Modifier.semantics(mergeDescendants = true) {
+        if (accessibilityStateDescription != null) {
+            stateDescription = accessibilityStateDescription
+        }
+        onClick {
+            latestOnTap()
+            true
+        }
+        onLongClick {
+            latestOnLongPressMenu()
+            true
+        }
+        if (mergedActions.isNotEmpty()) {
+            customActions = mergedActions
+        }
     }
 
     this
