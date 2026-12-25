@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -24,13 +25,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -69,19 +68,22 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -109,6 +111,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -123,7 +126,9 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.rememberImeVisibleState
 import sh.kettu.android.ui.devices.DeviceVideoDecoder
+import sh.kettu.android.ui.main.LocalTerminalHardwareTypingState
 import sh.kettu.android.ui.main.RegisterTabletWorkbenchHeader
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.android.ui.main.TabletWorkbenchHeaderAction
@@ -131,6 +136,7 @@ import sh.kettu.android.ui.terminal.TERMINAL_CTRL_C
 import sh.kettu.android.ui.terminal.TERMINAL_ENTER
 import sh.kettu.android.ui.terminal.TerminalCanvasView
 import sh.kettu.android.ui.terminal.TerminalGridSize
+import sh.kettu.android.ui.terminal.TerminalHardwareKeyController
 import sh.kettu.android.ui.terminal.TerminalHiddenImeField
 import sh.kettu.android.ui.terminal.TerminalImeInputController
 import sh.kettu.android.ui.terminal.applyStickyModifiers
@@ -202,6 +208,7 @@ fun SurfacesPanelScreen(
     sessionRef: SessionRef,
     onBack: () -> Unit,
     initialFocus: SurfaceInitialFocus = SurfaceInitialFocus.Terminal,
+    initialTerminalId: String? = null,
     embedded: Boolean = false,
 ) {
     val colors = Palette.colors
@@ -209,8 +216,10 @@ fun SurfacesPanelScreen(
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val density = LocalDensity.current
-    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    val focusManager = LocalFocusManager.current
+    val rootView = LocalView.current
+    val terminalHardwareTypingState = LocalTerminalHardwareTypingState.current
+    val imeOpen by rememberImeVisibleState()
     val scope = rememberCoroutineScope()
 
     val hostUi by host.state.collectAsState()
@@ -218,7 +227,9 @@ fun SurfacesPanelScreen(
     val sessionSummary = remember(hostUi.sessions, sessionRef.sessionId) {
         hostUi.sessions.firstOrNull { it.id == sessionRef.sessionId }
     }
-    val projectPath = sessionSummary?.folder ?: hostUi.projects.firstOrNull()?.path.orEmpty()
+    val projectPath = sessionSummary?.folder
+        ?: remember(session, sessionSummary) { session.state.value.sessionView?.projectPath }
+        ?: hostUi.projects.firstOrNull()?.path.orEmpty()
     val agentName = remember(sessionSummary?.agentId, hostUi.agents) {
         hostUi.agentName(sessionSummary?.agentId)
     }
@@ -227,7 +238,7 @@ fun SurfacesPanelScreen(
     }
 
     // ---- Shared selection & menus ----
-    var activeTab by remember(host.id, sessionRef.sessionId) { mutableStateOf<ActiveSurfaceTab?>(null) }
+    var activeTab by remember(host.id, sessionRef.sessionId, initialTerminalId) { mutableStateOf<ActiveSurfaceTab?>(null) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
 
@@ -249,6 +260,10 @@ fun SurfacesPanelScreen(
     var renamingTerminal by remember { mutableStateOf<TerminalInfo?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     val terminalFocusRequester = remember { FocusRequester() }
+    val terminalHardwareFocusRequester = remember { FocusRequester() }
+    var terminalImeFocused by remember { mutableStateOf(false) }
+    var terminalHardwareFocused by remember { mutableStateOf(false) }
+    val hardwareKeyController = remember { TerminalHardwareKeyController() }
 
     // ---- Device state ----
     var allDevices by remember(host.id) { mutableStateOf<List<MobileDevice>>(emptyList()) }
@@ -369,7 +384,7 @@ fun SurfacesPanelScreen(
         val gen = if (forceReattach) coord.beginReattach() else coord.tryBeginAttach() ?: return
         try {
             val replay = host.terminals.attach(id)
-            val res = coord.completeAttach(gen, replay)
+            val res = coord.completeAttach(gen, replay.text, replay.place)
             if (res.publishFrame) bumpRevision(id)
             if (res.ackChars > 0) {
                 runCatching { host.terminals.ack(id, res.ackChars) }
@@ -437,7 +452,10 @@ fun SurfacesPanelScreen(
             is ActiveSurfaceTab.Device -> sessionDevices.any { it.id == cur.id }
             null -> false
         }
-        if (!curValid) {
+        val asked = initialTerminalId?.takeIf { id -> cur == null && terminals.any { it.id == id } }
+        if (asked != null) {
+            activeTab = ActiveSurfaceTab.Terminal(asked)
+        } else if (!curValid) {
             activeTab = when (initialFocus) {
                 SurfaceInitialFocus.Device -> {
                     sessionDevices.firstOrNull()?.let { ActiveSurfaceTab.Device(it.id) }
@@ -460,7 +478,7 @@ fun SurfacesPanelScreen(
         }
     }
 
-    LaunchedEffect(host.id, sessionRef.sessionId, projectPath, hostUi.connectionEpoch) {
+    LaunchedEffect(host.id, sessionRef.sessionId, initialTerminalId, projectPath, hostUi.connectionEpoch) {
         cancelAllTerminalFlushes()
         terminalSurface.onReconnected()
         refreshAll()
@@ -489,12 +507,12 @@ fun SurfacesPanelScreen(
                 type.startsWith("terminal.") -> {
                     when (val ev = runCatching { TerminalEvent.fromJson(obj) }.getOrNull()) {
                         is TerminalEvent.Data -> {
-                            if (coordinatorOf(ev.id).enqueueData(ev.data)) {
+                            if (coordinatorOf(ev.id).enqueueData(ev.data, raw.order)) {
                                 scheduleFlush(ev.id)
                             }
                         }
                         is TerminalEvent.Replay -> {
-                            coordinatorOf(ev.id).applyReplay(ev.replay)
+                            coordinatorOf(ev.id).applyReplay(ev.replay, raw.order)
                             bumpRevision(ev.id)
                         }
                         is TerminalEvent.Info -> {
@@ -605,13 +623,13 @@ fun SurfacesPanelScreen(
         frameGate.lost()
         frameAcks.reset()
 
-        runCatching {
+        runCatchingActive {
             val scr = host.devices.watch(devId, sessionRef.sessionId)
             deviceScreen = scr
             if (scr != null) {
                 videoDecoder.updateScreenHint(scr.width, scr.height)
             }
-            deviceAppearance = runCatching { host.devices.appearance(devId, sessionRef.sessionId) }.getOrNull()
+            deviceAppearance = runCatchingActive { host.devices.appearance(devId, sessionRef.sessionId) }.getOrNull()
         }.onFailure { err ->
             deviceStreamState = MobileDeviceStreamState.ERROR
             deviceStreamError = err.message
@@ -622,7 +640,7 @@ fun SurfacesPanelScreen(
             while (isActive) {
                 val recentHw = System.currentTimeMillis() - videoDecoder.lastRenderedTimestampMs() < 2500L
                 if (!recentHw) {
-                    runCatching { host.devices.screenshot(devId, sessionRef.sessionId) }
+                    runCatchingActive { host.devices.screenshot(devId, sessionRef.sessionId) }
                         .onSuccess { png ->
                             val bmp = withContext(Dispatchers.Default) {
                                 BitmapFactory.decodeByteArray(png, 0, png.size)?.asImageBitmap()
@@ -647,6 +665,29 @@ fun SurfacesPanelScreen(
     fun showTerminalKeyboard() {
         runCatching { terminalFocusRequester.requestFocus() }
         keyboardController?.show()
+    }
+
+    fun dismissTerminalImeFocus(canTypeNow: Boolean) {
+        if (canTypeNow) {
+            // Move focus off the hidden text field to the non-IME terminal viewport so switching
+            // terminals does not restart an IME session while hardware keyboards keep typing.
+            val moved = runCatching {
+                terminalHardwareFocusRequester.requestFocus()
+                true
+            }.getOrDefault(false)
+            if (!moved && terminalImeFocused) {
+                focusManager.clearFocus()
+            }
+        } else if (terminalImeFocused) {
+            focusManager.clearFocus()
+        }
+    }
+
+    fun hideTerminalKeyboard(canTypeNow: Boolean) {
+        keyboardController?.hide()
+        if (terminalImeFocused) {
+            dismissTerminalImeFocus(canTypeNow)
+        }
     }
 
     fun sendTerminalBytes(raw: String) {
@@ -714,6 +755,55 @@ fun SurfacesPanelScreen(
     }
 
     AllowLandscapeEffect(enabled = activeDevice != null)
+
+    val activeTerminalCanType = activeTerminal != null &&
+        !terminalLocked &&
+        terminalControlState(activeTerminal) != SurfaceControlState.AGENT &&
+        activeTerminal.id !in staleTerminalIds &&
+        activeTerminal.exitCode == null
+
+    // Dismissing the soft keyboard with Back or the system IME button must also clear focus from
+    // the hidden input field, matching the toolbar hide button.
+    var wasImeOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(imeOpen) {
+        if (wasImeOpen && !imeOpen && terminalImeFocused) {
+            dismissTerminalImeFocus(activeTerminalCanType)
+        }
+        wasImeOpen = imeOpen
+    }
+
+    // Keep the non-IME terminal viewport focused when no text editor has focus so hardware
+    // keyboards can type immediately without popping up the soft keyboard.
+    LaunchedEffect(
+        activeTerminalId,
+        activeTerminalCanType,
+        embedded,
+        renamingTerminal != null,
+        addMenuOpen,
+        moreMenuOpen,
+    ) {
+        hardwareKeyController.reset()
+        if (activeTerminalCanType &&
+            !terminalImeFocused &&
+            !terminalHardwareFocused &&
+            renamingTerminal == null &&
+            !addMenuOpen &&
+            !moreMenuOpen
+        ) {
+            val otherEditorFocused = rootView.rootView.findFocus()?.onCheckIsTextEditor() == true
+            if (!embedded || !otherEditorFocused) {
+                runCatching { terminalHardwareFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    val hardwareTypingActive = activeTerminalCanType && terminalHardwareFocused && !terminalImeFocused
+    DisposableEffect(terminalHardwareTypingState, hardwareTypingActive) {
+        terminalHardwareTypingState?.set(hardwareTypingActive)
+        onDispose {
+            terminalHardwareTypingState?.set(false)
+        }
+    }
 
     val addSurfaceDropdownMenu: @Composable () -> Unit = {
         DropdownMenu(
@@ -1202,6 +1292,34 @@ fun SurfacesPanelScreen(
                         },
                         modifier = Modifier
                             .fillMaxSize()
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (!canType || terminalImeFocused) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                val result = hardwareKeyController.onKeyEvent(
+                                    native = keyEvent.nativeKeyEvent,
+                                    encodeArrowKey = { dir -> coordinatorOf(term.id).encodeArrowKey(dir) },
+                                )
+                                if (result.consumed) {
+                                    result.bytesToSend?.let { bytes ->
+                                        terminalImeController.onExternalKeySent()
+                                        if (result.rawImmediate) {
+                                            sendTerminalRawImmediate(bytes)
+                                        } else {
+                                            sendTerminalBytes(bytes)
+                                        }
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            .focusRequester(terminalHardwareFocusRequester)
+                            .onFocusChanged {
+                                terminalHardwareFocused = it.isFocused
+                                if (!it.isFocused) hardwareKeyController.reset()
+                            }
+                            .focusable(enabled = canType)
                             .then(if (terminalLocked) Modifier.blur(12.dp) else Modifier),
                     )
 
@@ -1213,6 +1331,7 @@ fun SurfacesPanelScreen(
                             hasStickyModifier = ctrlSticky || shiftSticky || altSticky,
                             clearEpoch = imeClearEpoch,
                             onSendBytes = { bytes -> sendTerminalBytes(bytes) },
+                            onFocusChanged = { terminalImeFocused = it },
                         )
                     }
 
@@ -1354,7 +1473,7 @@ fun SurfacesPanelScreen(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (imeOpen) {
-                                    keyboardController?.hide()
+                                    hideTerminalKeyboard(canType)
                                 } else {
                                     showTerminalKeyboard()
                                 }
@@ -1766,7 +1885,14 @@ fun SurfacesPanelScreen(
                             color = colors.ink,
                         )
                         Text(
-                            text = KettuStrings.t("Open a terminal or pick a simulator, emulator, or phone from +."),
+                            text = if (initialFocus == SurfaceInitialFocus.Device) {
+                                KettuStrings.t("Open a terminal or pick a simulator, emulator, or phone from +.")
+                            } else {
+                                KettuStrings.t(
+                                    "A command you run or put in the terminal from a reply opens here. " +
+                                        "You can also open a terminal yourself.",
+                                )
+                            },
                             style = KettuType.facts,
                             color = colors.ink3,
                             textAlign = TextAlign.Center,

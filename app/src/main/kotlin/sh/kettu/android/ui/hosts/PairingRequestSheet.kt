@@ -118,11 +118,7 @@ fun PendingPairingBanner(
             names.joinToString(sep)
         }
     }
-    val prefix = if (dismissedCards.size == 1) {
-        KettuStrings.t("1 pending approval: ")
-    } else {
-        KettuStrings.tf("%lld pending approvals: ", dismissedCards.size)
-    }
+    val prefix = KettuStrings.tf("%lld pending approvals: ", dismissedCards.size)
     val detail = "${first.device.name} → $targetNames (${first.formattedCode})"
     val shape = RoundedCornerShape(14.dp)
 
@@ -208,12 +204,12 @@ internal fun PairingRequestSheet(
     var errorText by remember(card.id) { mutableStateOf<String?>(null) }
     var nowMs by remember(card.id) { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Update the countdown every second and expire the card automatically once past expiresAt.
-    LaunchedEffect(card.id, card.expiresAt) {
+    // Update the countdown every second and expire the card automatically once it ends.
+    LaunchedEffect(card.id, card.endsAt) {
         while (true) {
             val current = System.currentTimeMillis()
             nowMs = current
-            if (current.toDouble() >= card.expiresAt) {
+            if (current.toDouble() >= card.endsAt) {
                 app.pairingRequests.expire(current)
                 break
             }
@@ -227,7 +223,7 @@ internal fun PairingRequestSheet(
     val isBusy = submitting != null || authenticating
     val canAllow = card.confirmed && isNameValid && !isBusy
 
-    val remainingMs = (card.expiresAt.toLong() - nowMs).coerceAtLeast(0L)
+    val remainingMs = (card.endsAt.toLong() - nowMs).coerceAtLeast(0L)
     val countdownText = formatPairingCountdown(remainingMs)
     val subtitleMeta = remember(card.device.model, card.device.platform, card.device.kind) {
         buildList {

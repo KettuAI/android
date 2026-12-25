@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,9 +31,10 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
+import sh.kettu.android.app.collectPassedOnBotWorkTokens
+import sh.kettu.android.app.resolveTaskQuestionSessionTarget
+import sh.kettu.android.app.unpassedBotWorkRequests
 import sh.kettu.android.theme.AgentMark
-import sh.kettu.android.theme.KettuIcon
-import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
@@ -48,6 +50,8 @@ import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.ThreadRequest
+import sh.kettu.kit.model.formatWorkflowQuestionPreview
 
 /** Pure host snapshot input used to aggregate Home "Needs you" rows without Android dependencies. */
 internal data class HomeNeedsYouHostData(
@@ -110,6 +114,7 @@ internal data class HomeNeedsYouItem(
  * - Cleanly namespaces every LazyList key (`home_needs_bot_*`, `home_needs_session_*`,
  *   `home_needs_botwork_*`, `home_needs_task_*`, `home_needs_run_*`) so Bot rows never collide
  *   with regular session rows.
+ * - A request of a Bot's work that the Bot passed on to its chat has one row, the chat's.
  * - Sorts newest-first by [HomeNeedsYouItem.timestampMs] with deterministic key tie-breaking.
  */
 internal object HomeNeedsYouAggregator {
@@ -120,10 +125,15 @@ internal object HomeNeedsYouAggregator {
         askedAtResolver: ((hostId: String, sessionId: String) -> Double?)? = null,
         isAnsweredResolver: ((hostId: String, sessionId: String) -> Boolean)? = null,
         taskSummaryResolver: ((hostId: String, task: TaskSummary) -> String?)? = null,
+        taskDestinationResolver: ((hostId: String, task: TaskSummary) -> AppRoute?)? = null,
+        /** What a session waits for, also what was answered here a moment ago. */
+        waitingResolver: ((hostId: String, sessionId: String) -> List<ThreadRequest>)? = null,
+        requestSummary: ((hostId: String, request: ThreadRequest) -> String)? = null,
     ): List<HomeNeedsYouItem> {
         val out = mutableListOf<HomeNeedsYouItem>()
         val seenKeys = HashSet<String>()
         val seenSessions = HashSet<String>()
+        val knownHostIds = hosts.mapTo(HashSet()) { it.hostId }
 
         val botsByHostAndId = hosts.associate { host ->
             host.hostId to LazyListKeyUtils.deduplicateByKey(host.bots) { it.id }.associateBy { it.id }
@@ -144,6 +154,30 @@ internal object HomeNeedsYouAggregator {
                 if (matched != null) return hostId to matched
             }
             return null
+        }
+
+        // Requests of a Bot's work that its chat shows as well, where they are answered.
+        val activeBotChats = buildList {
+            for (host in hosts) {
+                for (session in host.sessions) {
+                    if (!session.isBotMain || session.prepared != null || !session.isWaitingUser) continue
+                    if (session.archivedAt != null || session.id in host.archivedSessionIds) continue
+                    if (resolveBot(host.hostId, session)?.second?.chatForSessionId(session.id)?.archived == true) continue
+                    add(host.hostId to session.id)
+                }
+                for (bot in host.bots) {
+                    val isWaitingBot = bot.needsYouCount > 0 || bot.effectiveStatus == BotStatus.NEEDS_YOU
+                    if (!isWaitingBot) continue
+                    val mainChat = bot.defaultChat
+                    if (mainChat?.archived == true) continue
+                    val mainSid = mainChat?.sessionId ?: bot.mainSessionId ?: continue
+                    if (mainSid in host.archivedSessionIds) continue
+                    add(host.hostId to mainSid)
+                }
+            }
+        }
+        val passedOn = collectPassedOnBotWorkTokens(activeBotChats) { hostId, sessionId ->
+            waitingResolver?.invoke(hostId, sessionId).orEmpty()
         }
 
         for (host in hosts) {
@@ -193,8 +227,14 @@ internal object HomeNeedsYouAggregator {
                 if (task.status != TaskStatus.RUNNING || !task.needsYou) continue
                 val key = LazyListKeyUtils.scopedKey("home_needs_task_$hostId", task.id)
                 if (!seenKeys.add(key)) continue
+                val questionPreview = task.askingQuestionStep?.question?.let(::formatWorkflowQuestionPreview)
                 val summary = taskSummaryResolver?.invoke(hostId, task)
+                    ?: questionPreview
                     ?: KettuStrings.t("Needs your attention")
+                val destination = taskDestinationResolver?.invoke(hostId, task)
+                    ?: resolveTaskQuestionSessionTarget(hostId, task, view = null, knownHostIds = knownHostIds)
+                        ?.let { AppRoute.Session(it) }
+                    ?: AppRoute.Task(TaskRef(hostId, task.id))
                 out.add(
                     HomeNeedsYouItem(
                         key = key,
@@ -204,7 +244,7 @@ internal object HomeNeedsYouAggregator {
                         summary = summary,
                         timestampMs = task.updatedAt,
                         kind = HomeNeedsYouItem.Kind.Task(task),
-                        destination = AppRoute.Task(TaskRef(hostId, task.id)),
+                        destination = destination,
                     ),
                 )
             }
@@ -215,6 +255,9 @@ internal object HomeNeedsYouAggregator {
                 if (!session.isBotWork || session.prepared != null || isArchived(session)) continue
                 if (!session.isWaitingUser) continue
                 if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
+                val asks = waitingResolver?.invoke(hostId, session.id).orEmpty()
+                val own = unpassedBotWorkRequests(hostId, session.id, asks, passedOn)
+                if (asks.isNotEmpty() && own.isEmpty()) continue
                 val sessionToken = "$hostId/${session.id}"
                 if (!seenSessions.add(sessionToken)) continue
                 val resolved = resolveBot(hostId, session)
@@ -225,7 +268,8 @@ internal object HomeNeedsYouAggregator {
                 val key = LazyListKeyUtils.scopedKey("home_needs_botwork_$hostId", session.id)
                 if (!seenKeys.add(key)) continue
                 val askedAt = askedAtResolver?.invoke(hostId, session.id) ?: session.updatedAt
-                val summary = summaryResolver?.invoke(hostId, session.id)
+                val summary = own.firstOrNull()?.takeIf { own.size < asks.size }?.let { requestSummary?.invoke(hostId, it) }
+                    ?: summaryResolver?.invoke(hostId, session.id)
                     ?: KettuStrings.t("Needs your approval")
                 val botName = resolved?.second?.name ?: session.bot?.botName ?: session.displayTitle
                 val destination = if (resolved != null) {
@@ -460,6 +504,7 @@ private fun HomeNeedsYouRow(
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val hostState = host?.state?.collectAsState()?.value
     val summaryText = if (several && item.hostName.isNotBlank()) {
         "${item.hostName} · ${item.summary}"
     } else {
@@ -508,11 +553,12 @@ private fun HomeNeedsYouRow(
                             .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (kind.isSubagent) {
-                            KettuIconView(icon = KettuIcon.Subagent, size = 18.dp, tint = colors.iconInk)
-                        } else {
-                            AgentMark(agentId = kind.agentId, size = 20.dp)
-                        }
+                        AgentMark(
+                            agentId = kind.agentId,
+                            size = 20.dp,
+                            color = hostState?.agentColor(kind.agentId),
+                            dotRingColor = colors.subtle,
+                        )
                     }
                 }
             }

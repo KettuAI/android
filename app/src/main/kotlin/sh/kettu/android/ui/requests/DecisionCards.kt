@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.requests
+import sh.kettu.android.ui.common.AnswerRow
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
@@ -83,6 +84,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalFontPreference
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.toCssFontFamily
+import sh.kettu.android.ui.artifacts.artifactKindPalette
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
@@ -198,15 +200,16 @@ internal fun DecisionPreviewView(
                 )
             }
             artifact != null -> {
+                val kindPal = artifactKindPalette(artifact!!.kind)
                 Column(
                     modifier = Modifier.padding(if (compact) 4.dp else 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 5.dp),
                 ) {
                     KettuIconView(
-                        icon = KettuIcon.Artifacts,
+                        icon = kindPal.symbolIcon,
                         size = if (compact) 13.dp else 20.dp,
-                        tint = colors.control,
+                        tint = kindPal.color,
                     )
                     if (!compact) {
                         Text(
@@ -512,7 +515,7 @@ internal fun DecisionDoneLine(
     val connected = hostState.linkVisual == HostLinkVisual.Online
 
     var nowMs by remember(entry.id) { mutableLongStateOf(System.currentTimeMillis()) }
-    val undoUntilMs = entry.answer?.undoUntil
+    val undoUntilMs = entry.answer?.undoUntil?.let(hostState::phoneTime)
     LaunchedEffect(entry.id, undoUntilMs) {
         val until = undoUntilMs ?: return@LaunchedEffect
         while (isActive && System.currentTimeMillis().toDouble() < until) {
@@ -562,7 +565,7 @@ internal fun DecisionDoneLine(
         else -> null
     }
     val deviceName = entry.answer?.device?.name?.takeIf { it.isNotBlank() && it != hostState.deviceName }
-    val canUndo = entry.canUndo(nowMs = nowMs.toDouble())
+    val canUndo = entry.canUndo(nowMs = hostState.hostNow(nowMs))
 
     KettuCard(
         modifier = modifier
@@ -757,10 +760,7 @@ internal fun DecisionDockBody(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             KettuButton(
                 text = KettuStrings.t("None of these"),
                 icon = KettuIcon.Close,

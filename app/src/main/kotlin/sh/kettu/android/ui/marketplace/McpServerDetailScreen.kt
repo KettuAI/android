@@ -57,6 +57,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -85,9 +86,6 @@ import sh.kettu.kit.client.mcpInsight
 import sh.kettu.kit.client.mcpInstances
 import sh.kettu.kit.client.mcpLogs
 import sh.kettu.kit.client.mcpTerminal
-import sh.kettu.kit.client.mcpTerminalOff
-import sh.kettu.kit.client.mcpTerminalOn
-import sh.kettu.kit.client.mcpTerminalPlan
 import sh.kettu.kit.client.mcpToolChanges
 import sh.kettu.kit.client.mcpToolDiff
 import sh.kettu.kit.client.stopMcp
@@ -582,8 +580,7 @@ fun McpServerDetailScreen(
                             else KettuStrings.t("Needs sign-in")
                         ) to "warn"
                         changeCount > 0 -> (
-                            if (changeCount == 1) KettuStrings.t("1 tool changed")
-                            else KettuStrings.tf("%lld tools changed", changeCount)
+                            KettuStrings.tf("%lld tools changed", changeCount)
                         ) to "warn"
                         missingKeys.isNotEmpty() -> KettuStrings.t("Needs keys") to "warn"
                         shownCheck is McpCheck.Error -> KettuStrings.t("Could not reach") to "danger"
@@ -649,11 +646,7 @@ fun McpServerDetailScreen(
                         }
                         changeCount > 0 -> {
                             MarketPillButton(
-                                text = if (changeCount == 1) {
-                                    KettuStrings.t("Review 1 tool change")
-                                } else {
-                                    KettuStrings.tf("Review %lld tool changes", changeCount)
-                                },
+                                text = KettuStrings.tf("Review %lld tool changes", changeCount),
                                 variant = MarketPillButtonVariant.Primary,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { showDiffSheet = true },
@@ -917,11 +910,7 @@ fun McpServerDetailScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     MarketWarningInline(
-                                        text = if (changeCount == 1) {
-                                            KettuStrings.t("1 tool changed")
-                                        } else {
-                                            KettuStrings.tf("%lld tools changed", changeCount)
-                                        },
+                                        text = KettuStrings.tf("%lld tools changed", changeCount),
                                     )
                                     Text(
                                         text = KettuStrings.t("Agents won't see them until you review"),
@@ -1368,10 +1357,12 @@ fun McpServerDetailScreen(
     // Per-target terminal apps & backups sheet
     if (showTerminalAppsSheet) {
         McpTerminalAppsSheet(
-            host = host,
             rows = terminalRows,
             agentNames = agentNames,
-            onChanged = { next -> terminalRows = next },
+            onSwitch = { row, on ->
+                showTerminalAppsSheet = false
+                terminalAction = terminalSwitchAction(row, on)
+            },
             onResolveDrift = { row ->
                 showTerminalAppsSheet = false
                 terminalAction = TerminalSheetAction.ResolveDrift(row)
@@ -1675,7 +1666,7 @@ private fun McpActivitySheet(
         loading = true
         error = null
         val since = System.currentTimeMillis() - days.toLong() * 86_400_000L
-        runCatching {
+        runCatchingActive {
             calls = host.client.mcpCalls(
                 serverId = serverId,
                 failed = failedOnly,
@@ -2201,19 +2192,15 @@ private fun McpAdvancedSettingsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun McpTerminalAppsSheet(
-    host: HostModel,
     rows: List<McpTerminalRow>,
     agentNames: Map<String, String>,
-    onChanged: (List<McpTerminalRow>) -> Unit,
+    onSwitch: (McpTerminalRow, Boolean) -> Unit,
     onResolveDrift: (McpTerminalRow) -> Unit,
     onOpenBackups: (McpTerminalRow) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -2225,7 +2212,6 @@ private fun McpTerminalAppsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             MarketSheetHeader(title = KettuStrings.t("Terminal apps & backups"), onClose = onDismiss)
-            if (!error.isNullOrBlank()) MarketBanner(text = error!!, tone = "danger")
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2266,23 +2252,9 @@ private fun McpTerminalAppsSheet(
                                 }
                                 KettuSwitch(
                                     checked = row.on,
-                                    enabled = !busy && !row.switchDisabled,
-                                    onCheckedChange = { enable ->
-                                        scope.launch {
-                                            busy = true
-                                            error = null
-                                            runCatching {
-                                                if (enable) {
-                                                    val plan = host.client.mcpTerminalPlan(row.target)
-                                                    host.client.mcpTerminalOn(row.target, plan.id)
-                                                } else {
-                                                    host.client.mcpTerminalOff(row.target)
-                                                }
-                                                onChanged(host.client.mcpTerminal())
-                                            }.onFailure { error = it.message }
-                                            busy = false
-                                        }
-                                    },
+                                    enabled = !row.switchDisabled,
+                                    // It moves once the change was confirmed and done, not here.
+                                    onCheckedChange = { on -> onSwitch(row, on) },
                                 )
                             }
                             if (row.changed > 0 || row.backedUpAt != null) {

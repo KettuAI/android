@@ -123,6 +123,7 @@ class AppShortcutsAndFluidCloudTest {
         assertEquals("01:42", runningRedacted.capsuleText)
         assertFalse(runningRedacted.body.contains("3/5"))
         assertFalse(runningRedacted.showSegmentedBar)
+        assertFalse(runningRedacted.showIndeterminateBar)
     }
 
     @Test
@@ -142,6 +143,7 @@ class AppShortcutsAndFluidCloudTest {
                 requestId = "req-1",
                 optionId = "allow_once",
             ),
+            leadApprovalSummary = "pnpm test",
             leadApprovalIsDestructive = false,
             redacted = false,
             requireBiometricForAllow = false,

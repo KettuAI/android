@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -40,9 +41,11 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import sh.kettu.android.app.KettuStrings
+import java.io.ByteArrayInputStream
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -85,7 +88,15 @@ internal sealed interface RichRenderResult {
     data class Failed(
         val message: String,
         val errorStart: Int = 0,
+        val isSyntaxError: Boolean = true,
+        val transient: Boolean = false,
     ) : RichRenderResult
+}
+
+/** Returns false for transient capture/timeout failures so they fall back to raw source without poisoning the cache. */
+internal fun shouldCacheRichRenderResult(result: RichRenderResult): Boolean = when (result) {
+    is RichRenderResult.Drawn -> true
+    is RichRenderResult.Failed -> !result.transient
 }
 
 /** Pixel dimensions and draw scale computed for an off-screen bitmap snapshot. */
@@ -132,6 +143,192 @@ internal const val MAX_MATH_CACHED_RESULTS = 1024
 internal const val MAX_MATH_CACHED_BYTES = 24L * 1024L * 1024L
 internal const val MAX_DIAGRAM_CACHED_RESULTS = 32
 internal const val MAX_DIAGRAM_CACHED_BYTES = 24L * 1024L * 1024L
+
+internal const val RENDER_SENTINEL_WIDTH_CSS = 16f
+internal const val RENDER_SENTINEL_HEIGHT_CSS = 8f
+internal const val RENDER_STAGE_TOP_CSS = 10f
+internal const val RENDER_SENTINEL_MIN_CSS_WIDTH = 24f
+internal const val RENDER_SENTINEL_MIN_CSS_HEIGHT = 12f
+internal const val RENDER_ASSET_BASE_URL = "file:///android_asset/render/"
+
+private val PURE_SPACING_LATEX_REGEX = Regex(
+    """^(?:\s|\\[,;:! ]|\\q?quad|\\enspace|\\thinspace|\\medspace|\\thickspace|\\negthinspace|\\negmedspace|\\negthickspace|\\h?phantom\{[^}]*\}|\\hspace\*?\{[^}]*\}|\\kern\s*[-+]?\d*(?:\.\d+)?[a-z]+)+$""",
+)
+
+/**
+ * Encodes a monotonic positive [nonce] into a deterministic opaque RGB sentinel color whose
+ * channels avoid transparent/black/white and jump by >= 56 per step across 13,800 unique colors.
+ */
+internal fun encodeRenderSentinelRgb(nonce: Int): Int {
+    val n = (nonce and 0x7FFF_FFFF).coerceAtLeast(1)
+    val r = 0x20 + (((n * 7) % 23) * 8)
+    val g = 0x20 + (((n * 11 + 3) % 24) * 8)
+    val b = 0x20 + (((n * 13 + 7) % 25) * 8)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+/** Formats an opaque ARGB int as `#RRGGBB` for CSS styling. */
+internal fun formatRgbHex(argb: Int): String = String.format(
+    Locale.US,
+    "#%02X%02X%02X",
+    (argb ushr 16) and 0xFF,
+    (argb ushr 8) and 0xFF,
+    argb and 0xFF,
+)
+
+/** Returns true when [actualArgb] is opaque and matches [expectedArgb] within [channelTolerance]. */
+internal fun sentinelColorMatches(
+    actualArgb: Int,
+    expectedArgb: Int,
+    channelTolerance: Int = 6,
+): Boolean {
+    if (((actualArgb ushr 24) and 0xFF) < 250) return false
+    val dr = abs(((actualArgb ushr 16) and 0xFF) - ((expectedArgb ushr 16) and 0xFF))
+    val dg = abs(((actualArgb ushr 8) and 0xFF) - ((expectedArgb ushr 8) and 0xFF))
+    val db = abs((actualArgb and 0xFF) - (expectedArgb and 0xFF))
+    return dr <= channelTolerance && dg <= channelTolerance && db <= channelTolerance
+}
+
+/** Computes the physical pixel center of `#kettu-sentinel` inside a captured bitmap. */
+internal fun computeSentinelSamplePoint(
+    pixelRatio: Float,
+    canvasScale: Float,
+    bitmapWidthPx: Int,
+    bitmapHeightPx: Int,
+): Pair<Int, Int>? {
+    if (bitmapWidthPx <= 0 || bitmapHeightPx <= 0) return null
+    val safeRatio = pixelRatio.takeIf { it.isFinite() && it > 0f } ?: 2f
+    val safeScale = canvasScale.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val pxW = (RENDER_SENTINEL_WIDTH_CSS * safeRatio * safeScale).toInt().coerceAtLeast(1)
+    val pxH = (RENDER_SENTINEL_HEIGHT_CSS * safeRatio * safeScale).toInt().coerceAtLeast(1)
+    val x = (pxW / 2).coerceIn(0, bitmapWidthPx - 1)
+    val y = (pxH / 2).coerceIn(0, bitmapHeightPx - 1)
+    return x to y
+}
+
+/**
+ * Computes the sub-pixel crop removing the top sentinel band from a single-item capture bitmap.
+ * Guarantees [MathBatchCropPlan.srcY] never overlaps `#kettu-sentinel`.
+ */
+internal fun computeSingleStageCrop(
+    leftCss: Float,
+    topCss: Float,
+    widthCss: Float,
+    heightCss: Float,
+    baselineCss: Float,
+    pixelRatio: Float,
+    canvasScale: Float,
+    captureWidthPx: Int,
+    captureHeightPx: Int,
+): MathBatchCropPlan? {
+    if (
+        !leftCss.isFinite() ||
+        !topCss.isFinite() ||
+        !widthCss.isFinite() ||
+        !heightCss.isFinite() ||
+        widthCss <= 0f ||
+        heightCss <= 0f ||
+        captureWidthPx <= 0 ||
+        captureHeightPx <= 0
+    ) {
+        return null
+    }
+    val safeRatio = pixelRatio.takeIf { it.isFinite() && it > 0f } ?: 2f
+    val safeScale = canvasScale.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val effectiveScale = safeRatio * safeScale
+    val sentinelBottomPx = ceil(RENDER_SENTINEL_HEIGHT_CSS * effectiveScale).toInt()
+    val rawSrcX = floor(leftCss * effectiveScale).toInt().coerceIn(0, captureWidthPx - 1)
+    val rawSrcY = floor(topCss * effectiveScale).toInt()
+    val srcY = max(sentinelBottomPx, rawSrcY).coerceIn(0, captureHeightPx - 1)
+    val srcRight = ceil((leftCss + widthCss) * effectiveScale).toInt().coerceIn(rawSrcX + 1, captureWidthPx)
+    val srcBottom = ceil((topCss + heightCss) * effectiveScale).toInt().coerceIn(srcY + 1, captureHeightPx)
+    val cropW = srcRight - rawSrcX
+    val cropH = srcBottom - srcY
+    if (cropW <= 0 || cropH <= 0) return null
+    val widthDp = cropW.toFloat() / effectiveScale
+    val heightDp = cropH.toFloat() / effectiveScale
+    val topOffsetDp = (topCss - srcY.toFloat() / effectiveScale).coerceAtLeast(0f)
+    val rawBaseline = if (baselineCss.isFinite()) baselineCss + topOffsetDp else heightDp
+    return MathBatchCropPlan(
+        srcX = rawSrcX,
+        srcY = srcY,
+        widthPx = cropW,
+        heightPx = cropH,
+        widthDp = widthDp,
+        heightDp = heightDp,
+        baselineDp = rawBaseline.coerceIn(0f, heightDp),
+    )
+}
+
+/**
+ * Scans a dense grid across a rendered image to detect any non-transparent pixel without
+ * missing thin glyphs like `-` or `.`. Extracted for deterministic JVM testing.
+ */
+internal fun hasVisiblePixelsInGrid(
+    width: Int,
+    height: Int,
+    getPixel: (x: Int, y: Int) -> Int,
+): Boolean {
+    if (width <= 0 || height <= 0) return false
+    val stepX = max(1, width / 48)
+    val stepY = max(1, height / 24)
+    var y = 0
+    while (y < height) {
+        var x = 0
+        while (x < width) {
+            if ((getPixel(x, y) ushr 24) != 0) return true
+            x += stepX
+        }
+        y += stepY
+    }
+    return false
+}
+
+/** Returns true when [source] should draw at least one visible non-transparent pixel. */
+internal fun formulaExpectsVisibleInk(source: String): Boolean {
+    val trimmed = source.trim()
+    if (trimmed.isEmpty()) return false
+    return !PURE_SPACING_LATEX_REGEX.matches(trimmed)
+}
+
+/** Allows only bundled `assets/render/` files and `data:` URIs; blocks all network/external URLs. */
+internal fun isAllowedRenderAssetUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    return url.startsWith(RENDER_ASSET_BASE_URL) || url.startsWith("data:")
+}
+
+/** Returns true when display density changed enough to require recreating the off-screen WebView. */
+internal fun shouldRecreateWebViewForDensityChange(
+    createdDensity: Float,
+    currentDensity: Float,
+): Boolean {
+    if (!createdDensity.isFinite() || createdDensity <= 0f) return false
+    if (!currentDensity.isFinite() || currentDensity <= 0f) return false
+    return abs(createdDensity - currentDensity) > 0.01f
+}
+
+/** Outcome of validating a captured sheet/formula bitmap against the render sentinel and ink check. */
+internal enum class CaptureValidationOutcome {
+    VALID,
+    STALE_OR_UNPAINTED_SENTINEL,
+    BLANK_FORMULA_INK,
+}
+
+/** Pure capture-validation rule shared by batch and single-item verification tests. */
+internal fun validateCapturedFrame(
+    sentinelActualArgb: Int,
+    sentinelExpectedArgb: Int,
+    expectsVisibleInk: Boolean,
+    hasVisibleInk: Boolean,
+): CaptureValidationOutcome {
+    if (!sentinelColorMatches(sentinelActualArgb, sentinelExpectedArgb)) {
+        return CaptureValidationOutcome.STALE_OR_UNPAINTED_SENTINEL
+    }
+    if (expectsVisibleInk && !hasVisibleInk) {
+        return CaptureValidationOutcome.BLANK_FORMULA_INK
+    }
+    return CaptureValidationOutcome.VALID
+}
 
 /** Target pixel bounds for resizing the shared off-screen WebView without clipping wide diagrams. */
 internal data class OffscreenViewportPlan(
@@ -339,7 +536,8 @@ internal fun shouldWaitForViewportPaint(
 internal fun buildMathBatchInvocation(
     keys: List<RichRenderKey>,
     limits: MathBatchSheetLimits,
-): String = buildString(keys.size * 64 + 64) {
+    sentinelHex: String? = null,
+): String = buildString(keys.size * 64 + 80) {
     append("window.kettuMathBatch([")
     keys.forEachIndexed { index, key ->
         if (index > 0) append(',')
@@ -357,6 +555,10 @@ internal fun buildMathBatchInvocation(
     append(limits.maxCssWidth)
     append(',')
     append(limits.maxCssHeight)
+    if (!sentinelHex.isNullOrBlank()) {
+        append(',')
+        append(toJsStringLiteral(sentinelHex))
+    }
     append(')')
 }
 
@@ -710,6 +912,7 @@ internal object RichBlockRenderer {
     private const val MIN_STAGE_LAYOUT_PX = 960
     private const val SLOT_PRUNE_THRESHOLD = 256
     private const val SLOT_PRUNE_INTERVAL = 64
+    private val SENTINEL_RETRY_DELAYS_MS = longArrayOf(24L, 48L, 96L, 160L)
 
     // Non-immediate Main dispatcher lets sibling composables in the same Compose commit finish
     // enqueueing all visible formulas before the worker pops its first batch.
@@ -717,6 +920,7 @@ internal object RichBlockRenderer {
     private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val json = Json { ignoreUnknownKeys = true }
     private val nextRequestId = AtomicInteger(1)
+    private val nextRenderNonce = AtomicInteger(1)
 
     private val cacheStore = RichRenderCacheStore()
     private val renderQueue = RichRenderQueue()
@@ -727,6 +931,7 @@ internal object RichBlockRenderer {
     private var latestContextRef: WeakReference<Context>? = null
 
     private var webView: WebView? = null
+    private var webViewDensity: Float = 0f
     private var contextWrapper: MutableContextWrapper? = null
     private var attachedHost: WeakReference<ViewGroup>? = null
     private var pageReady = false
@@ -913,7 +1118,9 @@ internal object RichBlockRenderer {
     private fun publishResults(rendered: Map<RichRenderKey, RichRenderResult>) {
         if (rendered.isEmpty()) return
         for ((key, result) in rendered) {
-            cacheStore.put(key, result)
+            if (shouldCacheRichRenderResult(result)) {
+                cacheStore.put(key, result)
+            }
         }
         if (rendered.size == 1) {
             val entry = rendered.entries.first()
@@ -958,20 +1165,27 @@ internal object RichBlockRenderer {
         if (view.width < defaultSidePx || view.height < defaultSidePx) {
             layoutWebView(view, max(view.width, defaultSidePx), max(view.height, defaultSidePx))
         }
+        resetScrollIfNeeded(view)
 
         val limits = computeMathBatchSheetLimits(
             viewportWidthPx = view.width,
             viewportHeightPx = view.height,
             pixelRatio = density,
         )
-        val jsInvocation = buildMathBatchInvocation(keys, limits)
+        val expectedSentinel = encodeRenderSentinelRgb(nextRenderNonce.getAndIncrement())
+        val sentinelHex = formatRgbHex(expectedSentinel)
+        val jsInvocation = buildMathBatchInvocation(keys, limits, sentinelHex)
         val rawResponse = evaluateRenderAsync(
             view = view,
             callExpression = jsInvocation,
             waitAnimationFrames = 1,
         ) ?: return BatchRenderOutcome.Resolved(
             results = keys.associateWith {
-                RichRenderResult.Failed(message = KettuStrings.t("Render timed out"))
+                RichRenderResult.Failed(
+                    message = KettuStrings.t("Render timed out"),
+                    isSyntaxError = false,
+                    transient = true,
+                )
             },
         )
 
@@ -1000,7 +1214,7 @@ internal object RichBlockRenderer {
             val key = keys[index]
             val itemObj = itemsArray[index] as? JsonObject
             if (itemObj == null) {
-                resolved[key] = RichRenderResult.Failed(message = "")
+                resolved[key] = RichRenderResult.Failed(message = "", isSyntaxError = false, transient = true)
                 continue
             }
             if (itemObj["deferred"]?.jsonPrimitive?.booleanOrNull == true) {
@@ -1015,7 +1229,12 @@ internal object RichBlockRenderer {
             if (!itemOk) {
                 val message = itemObj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val start = itemObj["start"]?.jsonPrimitive?.intOrNull ?: 0
-                resolved[key] = RichRenderResult.Failed(message = message, errorStart = start)
+                resolved[key] = RichRenderResult.Failed(
+                    message = message,
+                    errorStart = start,
+                    isSyntaxError = true,
+                    transient = false,
+                )
                 continue
             }
             val left = itemObj["left"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: -1f
@@ -1024,7 +1243,7 @@ internal object RichBlockRenderer {
             val height = itemObj["height"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f
             val baseline = itemObj["baseline"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: height
             if (!left.isFinite() || !top.isFinite() || width <= 0f || height <= 0f) {
-                resolved[key] = RichRenderResult.Failed(message = "")
+                resolved[key] = RichRenderResult.Failed(message = "", isSyntaxError = false, transient = true)
                 continue
             }
             drawnSpecs.add(
@@ -1047,8 +1266,8 @@ internal object RichBlockRenderer {
             )
         }
 
-        val requiredCssW = ceil(usedCssW + 1f).coerceAtLeast(1f)
-        val requiredCssH = ceil(usedCssH + 1f).coerceAtLeast(1f)
+        val requiredCssW = max(RENDER_SENTINEL_MIN_CSS_WIDTH, ceil(usedCssW + 1f))
+        val requiredCssH = max(RENDER_SENTINEL_MIN_CSS_HEIGHT, ceil(usedCssH + 1f))
         val sheetW = ceil(requiredCssW * dpr).toInt().coerceIn(1, MAX_RENDER_BITMAP_SIDE_PX)
         val sheetH = ceil(requiredCssH * dpr).toInt().coerceIn(1, MAX_RENDER_BITMAP_SIDE_PX)
 
@@ -1080,7 +1299,6 @@ internal object RichBlockRenderer {
             )
             resetScrollIfNeeded(view)
         }
-        awaitVisualState(view)
 
         val sheetGeometry = RenderBitmapGeometry(
             widthDp = requiredCssW,
@@ -1091,19 +1309,12 @@ internal object RichBlockRenderer {
             bitmapHeightPx = sheetH,
             canvasScale = 1f,
         )
-        var sheetBitmap = captureStageBitmap(view, sheetGeometry)
-        if (sheetBitmap != null && !hasVisiblePixels(sheetBitmap)) {
-            delay(60L)
-            awaitVisualState(view)
-            val retry = captureStageBitmap(view, sheetGeometry)
-            if (retry != null && hasVisiblePixels(retry)) {
-                sheetBitmap.recycle()
-                sheetBitmap = retry
-            } else {
-                retry?.recycle()
-            }
-        }
-        val finalSheet = sheetBitmap ?: return BatchRenderOutcome.FallbackSingle
+        val finalSheet = captureVerifiedStageBitmap(
+            view = view,
+            geometry = sheetGeometry,
+            pixelRatio = dpr,
+            expectedSentinelArgb = expectedSentinel,
+        ) ?: return BatchRenderOutcome.FallbackSingle
 
         try {
             for (spec in drawnSpecs) {
@@ -1118,7 +1329,7 @@ internal object RichBlockRenderer {
                     sheetHeightPx = finalSheet.height,
                 )
                 if (crop == null) {
-                    resolved[spec.key] = RichRenderResult.Failed(message = "")
+                    deferredOversized.add(spec.key)
                     continue
                 }
                 val cropped = runCatching {
@@ -1138,7 +1349,11 @@ internal object RichBlockRenderer {
                     }
                 }.getOrNull()
                 if (cropped == null) {
-                    resolved[spec.key] = RichRenderResult.Failed(message = "")
+                    deferredOversized.add(spec.key)
+                } else if (formulaExpectsVisibleInk(spec.key.source) && !hasVisiblePixels(cropped)) {
+                    // Never publish or cache an empty crop; isolate and retry via the single-formula path.
+                    cropped.recycle()
+                    deferredOversized.add(spec.key)
                 } else {
                     resolved[spec.key] = RichRenderResult.Drawn(
                         bitmap = cropped.asImageBitmap(),
@@ -1168,25 +1383,41 @@ internal object RichBlockRenderer {
         if (view.width < defaultSidePx || view.height < defaultSidePx) {
             layoutWebView(view, max(view.width, defaultSidePx), max(view.height, defaultSidePx))
         }
+        resetScrollIfNeeded(view)
 
         val isMath = key.kind.isMath
-        val jsInvocation = buildRenderInvocation(key)
+        val expectedSentinel = encodeRenderSentinelRgb(nextRenderNonce.getAndIncrement())
+        val sentinelHex = formatRgbHex(expectedSentinel)
+        val jsInvocation = buildRenderInvocation(key, sentinelHex)
         val rawResponse = evaluateRenderAsync(
             view = view,
             callExpression = jsInvocation,
             waitAnimationFrames = if (isMath) 1 else 2,
-        ) ?: return RichRenderResult.Failed(message = KettuStrings.t("Render timed out"))
+        ) ?: return RichRenderResult.Failed(
+            message = KettuStrings.t("Render timed out"),
+            isSyntaxError = false,
+            transient = true,
+        )
 
         val parsed = runCatching { json.parseToJsonElement(rawResponse) as? JsonObject }.getOrNull()
-            ?: return RichRenderResult.Failed(message = "")
+            ?: return RichRenderResult.Failed(message = "", isSyntaxError = false, transient = true)
 
         val ok = parsed["ok"]?.jsonPrimitive?.booleanOrNull == true
         if (!ok) {
+            val stale = parsed["stale"]?.jsonPrimitive?.booleanOrNull == true
             val message = parsed["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val start = parsed["start"]?.jsonPrimitive?.intOrNull ?: 0
-            return RichRenderResult.Failed(message = message, errorStart = start)
+            return RichRenderResult.Failed(
+                message = message,
+                errorStart = start,
+                isSyntaxError = !stale,
+                transient = stale,
+            )
         }
 
+        val stageLeft = parsed["left"]?.jsonPrimitive?.doubleOrNull?.toFloat()?.takeIf { it.isFinite() && it >= 0f } ?: 0f
+        val stageTop = parsed["top"]?.jsonPrimitive?.doubleOrNull?.toFloat()?.takeIf { it.isFinite() && it >= 0f }
+            ?: RENDER_STAGE_TOP_CSS
         val cssWidth = parsed["width"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f
         val cssHeight = parsed["height"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f
         val baseline = parsed["baseline"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: cssHeight
@@ -1195,18 +1426,28 @@ internal object RichBlockRenderer {
         val reportedVw = parsed["vw"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f
         val reportedVh = parsed["vh"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f
 
-        val geometry = computeRenderBitmapGeometry(
+        val stageGeometry = computeRenderBitmapGeometry(
             cssWidth = cssWidth,
             cssHeight = cssHeight,
             pixelRatio = dpr,
             isMath = isMath,
-        ) ?: return RichRenderResult.Failed(message = "")
+        ) ?: return RichRenderResult.Failed(message = "", isSyntaxError = false, transient = true)
+
+        val captureCssW = max(RENDER_SENTINEL_MIN_CSS_WIDTH, stageLeft + stageGeometry.widthDp)
+        val captureCssH = max(RENDER_SENTINEL_MIN_CSS_HEIGHT, stageTop + stageGeometry.heightDp)
+        val captureGeometry = computeRenderBitmapGeometry(
+            cssWidth = captureCssW,
+            cssHeight = captureCssH,
+            pixelRatio = dpr,
+            isMath = isMath,
+            maxCssSide = MAX_RENDER_CSS_SIDE + RENDER_STAGE_TOP_CSS + 16f,
+        ) ?: return RichRenderResult.Failed(message = "", isSyntaxError = false, transient = true)
 
         val viewportPlan = computeOffscreenViewportPx(
             currentWidthPx = view.width,
             currentHeightPx = view.height,
-            requiredWidthPx = geometry.layoutWidthPx,
-            requiredHeightPx = geometry.layoutHeightPx,
+            requiredWidthPx = captureGeometry.layoutWidthPx,
+            requiredHeightPx = captureGeometry.layoutHeightPx,
             pixelRatio = dpr,
             minSidePx = MIN_STAGE_LAYOUT_PX,
         )
@@ -1214,8 +1455,8 @@ internal object RichBlockRenderer {
             layoutWebView(view, viewportPlan.widthPx, viewportPlan.heightPx)
         }
         resetScrollIfNeeded(view)
-        val requiredCssW = ceil(geometry.widthDp).coerceAtLeast(1f)
-        val requiredCssH = ceil(geometry.heightDp).coerceAtLeast(1f)
+        val requiredCssW = ceil(captureGeometry.widthDp).coerceAtLeast(1f)
+        val requiredCssH = ceil(captureGeometry.heightDp).coerceAtLeast(1f)
         if (
             shouldWaitForViewportPaint(
                 viewportResized = viewportPlan.needsResize,
@@ -1232,46 +1473,128 @@ internal object RichBlockRenderer {
             )
             resetScrollIfNeeded(view)
         }
-        awaitVisualState(view)
 
-        var bitmap = captureStageBitmap(view, geometry)
-        // Cold-start software rasterization can occasionally flush one frame late; retry once if blank.
-        if (bitmap != null && !hasVisiblePixels(bitmap)) {
-            delay(60L)
-            awaitVisualState(view)
-            val retry = captureStageBitmap(view, geometry)
-            if (retry != null && hasVisiblePixels(retry)) {
-                bitmap.recycle()
-                bitmap = retry
+        val expectsInk = !isMath || formulaExpectsVisibleInk(key.source)
+        var finalStageBitmap: Bitmap? = null
+        var finalCropPlan: MathBatchCropPlan? = null
+        for (attempt in 0..2) {
+            val verifiedCapture = captureVerifiedStageBitmap(
+                view = view,
+                geometry = captureGeometry,
+                pixelRatio = dpr,
+                expectedSentinelArgb = expectedSentinel,
+            ) ?: break
+            val cropPlan = computeSingleStageCrop(
+                leftCss = stageLeft,
+                topCss = stageTop,
+                widthCss = stageGeometry.widthDp,
+                heightCss = stageGeometry.heightDp,
+                baselineCss = baseline,
+                pixelRatio = dpr,
+                canvasScale = captureGeometry.canvasScale,
+                captureWidthPx = verifiedCapture.width,
+                captureHeightPx = verifiedCapture.height,
+            )
+            val cropped = if (cropPlan != null) {
+                runCatching {
+                    val raw = Bitmap.createBitmap(
+                        verifiedCapture,
+                        cropPlan.srcX,
+                        cropPlan.srcY,
+                        cropPlan.widthPx,
+                        cropPlan.heightPx,
+                    )
+                    if (raw === verifiedCapture) {
+                        verifiedCapture.copy(Bitmap.Config.ARGB_8888, false)
+                    } else {
+                        raw
+                    }
+                }.getOrNull()
             } else {
-                retry?.recycle()
+                null
+            }
+            verifiedCapture.recycle()
+            if (cropped != null && (!expectsInk || hasVisiblePixels(cropped))) {
+                finalStageBitmap = cropped
+                finalCropPlan = cropPlan
+                break
+            }
+            cropped?.recycle()
+            if (attempt < 2) {
+                view.invalidate()
+                delay(SENTINEL_RETRY_DELAYS_MS[attempt + 1])
             }
         }
-        val finalBitmap = bitmap ?: return RichRenderResult.Failed(message = "")
 
+        val finalBitmap = finalStageBitmap ?: return RichRenderResult.Failed(
+            message = "",
+            isSyntaxError = false,
+            transient = true,
+        )
+        val cropPlan = finalCropPlan
         return RichRenderResult.Drawn(
             bitmap = finalBitmap.asImageBitmap(),
-            widthDp = geometry.widthDp,
-            heightDp = geometry.heightDp,
-            baselineDp = baseline.coerceIn(0f, geometry.heightDp),
+            widthDp = if (isMath && cropPlan != null) cropPlan.widthDp else stageGeometry.widthDp,
+            heightDp = if (isMath && cropPlan != null) cropPlan.heightDp else stageGeometry.heightDp,
+            baselineDp = (cropPlan?.baselineDp ?: baseline).coerceIn(
+                0f,
+                if (isMath && cropPlan != null) cropPlan.heightDp else stageGeometry.heightDp,
+            ),
             title = title,
         )
     }
 
-    private fun buildRenderInvocation(key: RichRenderKey): String = when (key.kind) {
+    private fun buildRenderInvocation(key: RichRenderKey, sentinelHex: String): String = when (key.kind) {
         RichRenderKind.INLINE_MATH ->
-            "window.kettuMath(${toJsStringLiteral(key.source)}, false, ${toJsStringLiteral(key.colorHex)}, ${key.fontSizeCss})"
+            "window.kettuMath(${toJsStringLiteral(key.source)}, false, ${toJsStringLiteral(key.colorHex)}, ${key.fontSizeCss}, ${toJsStringLiteral(sentinelHex)})"
         RichRenderKind.DISPLAY_MATH ->
-            "window.kettuMath(${toJsStringLiteral(key.source)}, true, ${toJsStringLiteral(key.colorHex)}, ${key.fontSizeCss})"
+            "window.kettuMath(${toJsStringLiteral(key.source)}, true, ${toJsStringLiteral(key.colorHex)}, ${key.fontSizeCss}, ${toJsStringLiteral(sentinelHex)})"
         RichRenderKind.MERMAID -> {
             val varsJson = diagramThemeVariables(key.dark).entries.joinToString(
                 prefix = "{",
                 postfix = "}",
             ) { (k, v) -> "${toJsStringLiteral(k)}:${toJsStringLiteral(v)}" }
-            "window.kettuMermaid(${toJsStringLiteral(key.source)}, $varsJson)"
+            "window.kettuMermaid(${toJsStringLiteral(key.source)}, $varsJson, ${toJsStringLiteral(sentinelHex)})"
         }
         RichRenderKind.SVG ->
-            "window.kettuSvg(${toJsStringLiteral(key.source)})"
+            "window.kettuSvg(${toJsStringLiteral(key.source)}, ${toJsStringLiteral(sentinelHex)})"
+    }
+
+    /**
+     * Captures a WebView frame and verifies that `#kettu-sentinel` contains [expectedSentinelArgb],
+     * retrying with short backoff if Chromium has not yet flushed the new DOM commit to software draw.
+     */
+    private suspend fun captureVerifiedStageBitmap(
+        view: WebView,
+        geometry: RenderBitmapGeometry,
+        pixelRatio: Float,
+        expectedSentinelArgb: Int,
+    ): Bitmap? {
+        val totalAttempts = SENTINEL_RETRY_DELAYS_MS.size + 1
+        for (attempt in 0 until totalAttempts) {
+            awaitVisualState(view)
+            val candidate = captureStageBitmap(view, geometry)
+            if (candidate != null) {
+                val sample = computeSentinelSamplePoint(
+                    pixelRatio = pixelRatio,
+                    canvasScale = geometry.canvasScale,
+                    bitmapWidthPx = candidate.width,
+                    bitmapHeightPx = candidate.height,
+                )
+                if (sample != null) {
+                    val actual = candidate.getPixel(sample.first, sample.second)
+                    if (sentinelColorMatches(actual, expectedSentinelArgb)) {
+                        return candidate
+                    }
+                }
+                candidate.recycle()
+            }
+            if (attempt < SENTINEL_RETRY_DELAYS_MS.size) {
+                view.invalidate()
+                delay(SENTINEL_RETRY_DELAYS_MS[attempt])
+            }
+        }
+        return null
     }
 
     private suspend fun waitForViewportPaint(view: WebView, minCssWidth: Int, minCssHeight: Int) {
@@ -1405,23 +1728,8 @@ internal object RichBlockRenderer {
         }.getOrNull()
     }
 
-    private fun hasVisiblePixels(bitmap: Bitmap): Boolean {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w <= 0 || h <= 0) return false
-        val stepX = max(1, w / 20)
-        val stepY = max(1, h / 20)
-        var y = 0
-        while (y < h) {
-            var x = 0
-            while (x < w) {
-                if ((bitmap.getPixel(x, y) ushr 24) != 0) return true
-                x += stepX
-            }
-            y += stepY
-        }
-        return false
-    }
+    private fun hasVisiblePixels(bitmap: Bitmap): Boolean =
+        hasVisiblePixelsInGrid(bitmap.width, bitmap.height) { x, y -> bitmap.getPixel(x, y) }
 
     private fun layoutWebView(view: WebView, widthPx: Int, heightPx: Int) {
         val lp = view.layoutParams
@@ -1442,7 +1750,9 @@ internal object RichBlockRenderer {
         val density = context.resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
         val defaultSidePx = defaultOffscreenViewportSidePx(density, MIN_STAGE_LAYOUT_PX)
         val existing = webView
-        if (existing != null) {
+        if (existing != null && shouldRecreateWebViewForDensityChange(webViewDensity, density)) {
+            destroyWebViewLocked(existing)
+        } else if (existing != null) {
             attachOffscreenIfPossible(existing, activity, defaultSidePx)
             if (pageReady) return existing
             val pending = pageLoadDeferred
@@ -1458,9 +1768,11 @@ internal object RichBlockRenderer {
 
         val created = runCatching {
             WebView(wrapper).apply {
-                // Software layer guarantees `draw(Canvas)` rasterizes off-screen content reliably
-                // across Android API levels without depending on an on-screen hardware surface.
-                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                // Keep LAYER_TYPE_NONE: `captureStageBitmap` already passes a software Canvas into
+                // `draw(Canvas)` directly, whereas `LAYER_TYPE_SOFTWARE` exceeds Android's
+                // `maxDrawingCacheSize` on high-DPI viewports (>= 2100x2100) and causes Android to
+                // refuse displaying/compositing the WebView altogether.
+                setLayerType(View.LAYER_TYPE_NONE, null)
                 setBackgroundColor(AndroidColor.TRANSPARENT)
                 isClickable = false
                 isFocusable = false
@@ -1477,6 +1789,7 @@ internal object RichBlockRenderer {
                     allowContentAccess = false
                     domStorageEnabled = false
                     blockNetworkLoads = true
+                    javaScriptCanOpenWindowsAutomatically = false
                     textZoom = 100
                     setSupportZoom(false)
                     builtInZoomControls = false
@@ -1487,6 +1800,22 @@ internal object RichBlockRenderer {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val url = request?.url?.toString()
                         return pageReady || url != RENDER_ASSET_URL
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString()
+                        if (isAllowedRenderAssetUrl(url)) return null
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            403,
+                            "Blocked",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0)),
+                        )
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -1500,6 +1829,7 @@ internal object RichBlockRenderer {
         }.getOrNull() ?: return null
 
         webView = created
+        webViewDensity = density
         attachOffscreenIfPossible(created, activity, defaultSidePx)
         layoutWebView(created, defaultSidePx, defaultSidePx)
 
@@ -1512,6 +1842,23 @@ internal object RichBlockRenderer {
         return if (loaded && pageReady) created else null
     }
 
+    private fun destroyWebViewLocked(view: WebView) {
+        activeJsDeferred?.complete(null)
+        activeJsDeferred = null
+        activeJsRequestId = -1
+        pageLoadDeferred?.complete(false)
+        pageLoadDeferred = null
+        pageReady = false
+        webView = null
+        webViewDensity = 0f
+        attachedHost = null
+        runCatching {
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.stopLoading()
+            view.destroy()
+        }
+    }
+
     private fun attachOffscreenIfPossible(view: WebView, activity: Activity?, initialSidePx: Int) {
         if (activity == null || activity.isFinishing || activity.isDestroyed) return
         val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
@@ -1521,6 +1868,7 @@ internal object RichBlockRenderer {
         contextWrapper?.baseContext = activity
         val params = FrameLayout.LayoutParams(initialSidePx, initialSidePx)
         contentRoot.addView(view, 0, params)
+        view.onResume()
         attachedHost = WeakReference(contentRoot)
         view.addOnAttachStateChangeListener(
             object : View.OnAttachStateChangeListener {

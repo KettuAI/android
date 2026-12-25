@@ -332,5 +332,215 @@ class RichBlockRendererTest {
         assertTrue(script.contains("\"d\":true"))
         assertTrue(script.contains("\"c\":\"#E9E9EA\""))
         assertTrue(script.contains("\"s\":18"))
+
+        val withSentinel = buildMathBatchInvocation(
+            keys = keys,
+            limits = MathBatchSheetLimits(maxCssWidth = 760, maxCssHeight = 365),
+            sentinelHex = "#5890B8",
+        )
+        assertTrue(withSentinel.endsWith("],760,365,\"#5890B8\")"))
+    }
+
+    @Test
+    fun `RichRenderKey isolates formulas by source, mode, theme, color, size, and density`() {
+        val base = mathKey("O(m)")
+        val otherFormula = mathKey("(n-1)!/2")
+        val displaySame = mathKey("O(m)", display = true)
+        val darkSame = mathKey("O(m)", dark = true)
+        val boldColor = mathKey("O(m)", colorHex = "#111111")
+        val biggerFont = mathKey("O(m)", fontSizeCss = 22)
+        val otherDensity = base.copy(densityBucket = 263)
+
+        val allKeys = listOf(base, otherFormula, displaySame, darkSame, boldColor, biggerFont, otherDensity)
+        assertEquals(allKeys.size, allKeys.toSet().size)
+
+        val store = RichRenderCacheStore()
+        store.put(base, RichRenderResult.Failed(message = "err-om", errorStart = 1))
+        store.put(otherFormula, RichRenderResult.Failed(message = "err-comb", errorStart = 2))
+        assertEquals("err-om", (store.get(base) as RichRenderResult.Failed).message)
+        assertEquals("err-comb", (store.get(otherFormula) as RichRenderResult.Failed).message)
+        assertNull(store.get(displaySame))
+        assertNull(store.get(darkSame))
+        assertNull(store.get(boldColor))
+        assertNull(store.get(biggerFont))
+        assertNull(store.get(otherDensity))
+    }
+
+    @Test
+    fun `render sentinel encodes distinct opaque RGB colors and rejects stale or transparent frames`() {
+        val seen = HashSet<Int>()
+        var prev = 0
+        for (nonce in 1..200) {
+            val rgb = encodeRenderSentinelRgb(nonce)
+            assertEquals(0xFF, (rgb ushr 24) and 0xFF, "sentinel must be fully opaque")
+            assertTrue(seen.add(rgb), "sentinel color must not collide across recent nonces")
+            assertTrue(sentinelColorMatches(rgb, rgb))
+            if (prev != 0) {
+                assertFalse(
+                    sentinelColorMatches(prev, rgb),
+                    "adjacent renders must never match a stale previous sentinel",
+                )
+            }
+            prev = rgb
+        }
+
+        val expected = encodeRenderSentinelRgb(42)
+        // Transparent unpainted frame fails validation.
+        assertEquals(
+            CaptureValidationOutcome.STALE_OR_UNPAINTED_SENTINEL,
+            validateCapturedFrame(
+                sentinelActualArgb = 0x00000000,
+                sentinelExpectedArgb = expected,
+                expectsVisibleInk = true,
+                hasVisibleInk = true,
+            ),
+        )
+        // Previous render's sentinel (stale O(m) frame) fails validation even when ink pixels exist.
+        assertEquals(
+            CaptureValidationOutcome.STALE_OR_UNPAINTED_SENTINEL,
+            validateCapturedFrame(
+                sentinelActualArgb = encodeRenderSentinelRgb(41),
+                sentinelExpectedArgb = expected,
+                expectsVisibleInk = true,
+                hasVisibleInk = true,
+            ),
+        )
+        // Fresh sentinel + completely blank cropped formula fails with BLANK_FORMULA_INK.
+        assertEquals(
+            CaptureValidationOutcome.BLANK_FORMULA_INK,
+            validateCapturedFrame(
+                sentinelActualArgb = expected,
+                sentinelExpectedArgb = expected,
+                expectsVisibleInk = true,
+                hasVisibleInk = false,
+            ),
+        )
+        // Fresh sentinel + visible ink succeeds.
+        assertEquals(
+            CaptureValidationOutcome.VALID,
+            validateCapturedFrame(
+                sentinelActualArgb = expected,
+                sentinelExpectedArgb = expected,
+                expectsVisibleInk = true,
+                hasVisibleInk = true,
+            ),
+        )
+        assertTrue(formatRgbHex(expected).matches(Regex("^#[0-9A-F]{6}$")))
+    }
+
+    @Test
+    fun `hasVisiblePixelsInGrid detects thin strokes and rejects transparent blank bitmaps`() {
+        assertFalse(hasVisiblePixelsInGrid(120, 40) { _, _ -> 0x00000000 })
+        // Thin horizontal minus sign at y=20, x in 30..60 is detected even on a wide bitmap.
+        assertTrue(
+            hasVisiblePixelsInGrid(200, 40) { x, y ->
+                if (y == 20 && x in 30..60) 0xFF1F1F1F.toInt() else 0x00000000
+            },
+        )
+        assertTrue(formulaExpectsVisibleInk("T(n) = 4T(n/2) + n"))
+        assertTrue(formulaExpectsVisibleInk("-"))
+        assertFalse(formulaExpectsVisibleInk("   "))
+        assertFalse(formulaExpectsVisibleInk("\\quad\\;"))
+    }
+
+    @Test
+    fun `transient render failures fall back to source without poisoning cache while syntax errors cache`() {
+        val syntaxErr = RichRenderResult.Failed(
+            message = "Expected '}'",
+            errorStart = 8,
+            isSyntaxError = true,
+            transient = false,
+        )
+        val transientErr = RichRenderResult.Failed(
+            message = "Render timed out",
+            isSyntaxError = false,
+            transient = true,
+        )
+        assertTrue(shouldCacheRichRenderResult(syntaxErr))
+        assertFalse(shouldCacheRichRenderResult(transientErr))
+    }
+
+    @Test
+    fun `computeSingleStageCrop excludes the top sentinel band at both native and scaled captures`() {
+        val nativeCrop = computeSingleStageCrop(
+            leftCss = 0f,
+            topCss = RENDER_STAGE_TOP_CSS,
+            widthCss = 80f,
+            heightCss = 24f,
+            baselineCss = 17f,
+            pixelRatio = 2.625f,
+            canvasScale = 1f,
+            captureWidthPx = 220,
+            captureHeightPx = 100,
+        )
+        assertNotNull(nativeCrop)
+        nativeCrop!!
+        val sentinelSample = computeSentinelSamplePoint(2.625f, 1f, 220, 100)!!
+        assertTrue(nativeCrop.srcY > sentinelSample.second, "stage crop must start strictly below sentinel")
+        assertTrue(nativeCrop.srcY >= 21, "stage crop must clear 8 CSS px sentinel at 2.625 dpr")
+
+        val scaledCrop = computeSingleStageCrop(
+            leftCss = 0f,
+            topCss = RENDER_STAGE_TOP_CSS,
+            widthCss = 3000f,
+            heightCss = 2000f,
+            baselineCss = 2000f,
+            pixelRatio = 3f,
+            canvasScale = 0.27f,
+            captureWidthPx = 2430,
+            captureHeightPx = 1629,
+        )
+        assertNotNull(scaledCrop)
+        scaledCrop!!
+        val scaledSample = computeSentinelSamplePoint(3f, 0.27f, 2430, 1629)!!
+        assertTrue(scaledCrop.srcY > scaledSample.second, "scaled stage crop must stay below sentinel")
+    }
+
+    @Test
+    fun `inlineMathPlaceholderSp scales linearly across fontScale and container width clamps nested items`() {
+        // PlaceholderSpan multiplies sp linearly by density * fontScale; verify dp round-trip is exact.
+        for (fontScale in listOf(1.0f, 1.3f, 1.5f, 2.0f)) {
+            val targetDp = 312f
+            val sp = inlineMathPlaceholderSp(targetDp, fontScale)
+            assertEquals(targetDp, sp.value * fontScale, 1e-3f, "fontScale=$fontScale")
+        }
+        assertEquals(20f, inlineMathPlaceholderSp(20f, 0f).value, 1e-3f)
+
+        // Nested bullet (294dp) and table cell (120dp) clamp below screenWidthDp - 48.
+        assertEquals(290f, computeMaxInlineMathWidthDp(containerMaxWidthDp = 294f, screenWidthDp = 360), 1e-3f)
+        assertEquals(116f, computeMaxInlineMathWidthDp(containerMaxWidthDp = 120f, screenWidthDp = 411), 1e-3f)
+        assertEquals(363f, computeMaxInlineMathWidthDp(containerMaxWidthDp = null, screenWidthDp = 411), 1e-3f)
+
+        // Content-derived inline ids stay distinct across formulas and repeated occurrences.
+        val k1 = mathKey("O(m)")
+        val k2 = mathKey("(n-1)!/2")
+        assertFalse(inlineMathContentId(k1, 0) == inlineMathContentId(k2, 0))
+        assertFalse(inlineMathContentId(k1, 0) == inlineMathContentId(k1, 1))
+    }
+
+    @Test
+    fun `full-screen math viewer HTML escapes script breakouts, disables trust, and blocks network URLs`() {
+        val malicious = "\\text{</script><img src=x onerror=alert(1)>}\\href{javascript:alert(2)}{click}"
+        val html = buildFullScreenRenderHtml(kind = "math", source = malicious, isDark = false)
+        assertFalse(html.contains("</script><img"), "raw </script> breakout must never appear in inline script")
+        assertTrue(html.contains("\\u003c\\/script\\u003e"), "closing script tag must be unicode/slash escaped")
+        assertTrue(html.contains("Content-Security-Policy"))
+        assertTrue(html.contains("default-src 'none'"))
+        assertTrue(html.contains("connect-src 'none'"))
+        assertTrue(html.contains("trust:false"))
+        assertTrue(html.contains("maxSize:20"))
+        assertTrue(html.contains("maxExpand:1000"))
+
+        assertTrue(isAllowedRenderAssetUrl("file:///android_asset/render/render.html"))
+        assertTrue(isAllowedRenderAssetUrl("file:///android_asset/render/katex/fonts/KaTeX_Main-Regular.woff2"))
+        assertTrue(isAllowedRenderAssetUrl("data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E"))
+        assertFalse(isAllowedRenderAssetUrl("https://evil.example/track.png"))
+        assertFalse(isAllowedRenderAssetUrl("http://127.0.0.1:8080/x.js"))
+        assertFalse(isAllowedRenderAssetUrl("file:///etc/hosts"))
+        assertFalse(isAllowedRenderAssetUrl("javascript:alert(1)"))
+
+        assertFalse(shouldRecreateWebViewForDensityChange(2.625f, 2.625f))
+        assertTrue(shouldRecreateWebViewForDensityChange(3.0f, 2.0f))
+        assertFalse(shouldRecreateWebViewForDensityChange(0f, 2.0f))
     }
 }

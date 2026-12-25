@@ -46,6 +46,8 @@ data class NewSessionTarget(
     val projectPath: String? = null,
     val agentId: String? = null,
     val draft: String = "",
+    /** The user wrote [draft], as with a share's note, so it is kept like what they type on the page. */
+    val draftIsTyped: Boolean = false,
     val sharedFiles: List<SharedFile> = emptyList(),
     val noProject: Boolean = false,
 )
@@ -115,7 +117,12 @@ enum class MarketTabKind {
 @Serializable
 sealed interface AppRoute {
     @Serializable data class Session(val ref: SessionRef) : AppRoute
-    @Serializable data class SessionPanel(val ref: SessionRef, val kind: SessionPanelKind) : AppRoute
+    @Serializable data class SessionPanel(
+        val ref: SessionRef,
+        val kind: SessionPanelKind,
+        /** The terminal to show first, when [kind] is [SessionPanelKind.Terminal]. */
+        val terminalId: String? = null,
+    ) : AppRoute
     @Serializable data class ProjectPanel(
         val hostId: String,
         val projectPath: String,

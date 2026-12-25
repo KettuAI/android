@@ -18,6 +18,7 @@ import sh.kettu.kit.model.ArtifactConsent
 import sh.kettu.kit.model.ArtifactContent
 import sh.kettu.kit.model.ArtifactExportFiles
 import sh.kettu.kit.model.ArtifactSummary
+import sh.kettu.kit.model.ArtifactTypeName
 import sh.kettu.kit.model.CloudflareAccountChoice
 import sh.kettu.kit.model.CloudflareConnection
 import sh.kettu.kit.model.CommentAnchor
@@ -35,8 +36,14 @@ import java.util.Base64
 // （1:1 对照 HostClient+Artifacts.swift / Sharing.swift）
 // ============================================================================
 
+private fun knownArtifactTypesJson(): JsonArray =
+    JsonArray(ArtifactTypeName.knownRawValues.map(::JsonPrimitive))
+
 suspend fun HostClient.artifacts(deleted: Boolean = false): List<ArtifactSummary> {
-    val params = if (deleted) buildJsonObject { put("deleted", true) } else JsonObject(emptyMap())
+    val params = buildJsonObject {
+        if (deleted) put("deleted", true)
+        put("types", knownArtifactTypesJson())
+    }
     val list = channel.request("artifacts.list", params) as? JsonArray ?: return emptyList()
     return list.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<ArtifactSummary>(it) }.getOrNull() }
 }
@@ -45,6 +52,7 @@ suspend fun HostClient.readArtifact(id: String, version: Int? = null): ArtifactC
     call("artifacts.read", buildJsonObject {
         put("id", id)
         if (version != null) put("version", version)
+        put("types", knownArtifactTypesJson())
     })
 
 suspend fun HostClient.artifactFile(id: String, version: Int, path: String): ByteArray {

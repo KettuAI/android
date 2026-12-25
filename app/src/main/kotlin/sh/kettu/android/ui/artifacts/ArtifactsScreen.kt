@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.artifacts
+import sh.kettu.android.app.CountForms
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Intent
@@ -82,6 +83,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -193,6 +195,14 @@ internal fun artifactKindPalette(kind: ArtifactKind): ArtifactKindPalette {
             tileIcon = KettuIcon.Table,
             symbolIcon = KettuIcon.Table,
         )
+        ArtifactKind.UNKNOWN -> ArtifactKindPalette(
+            color = Palette.colors.ink2,
+            tint = Palette.colors.subtle,
+            glowPrimary = Palette.colors.ink3,
+            glowSecondary = Palette.colors.line,
+            tileIcon = KettuIcon.Artifacts,
+            symbolIcon = KettuIcon.Artifacts,
+        )
     }
 }
 
@@ -202,6 +212,7 @@ internal fun artifactKindShortName(kind: ArtifactKind): String = when (kind) {
     ArtifactKind.DOCUMENT -> KettuStrings.t("Document")
     ArtifactKind.SLIDES -> KettuStrings.t("Slides")
     ArtifactKind.SHEET -> KettuStrings.t("Sheet")
+    ArtifactKind.UNKNOWN -> KettuStrings.t("Artifact")
 }
 
 internal fun artifactKindPluralName(kind: ArtifactKind): String = when (kind) {
@@ -210,6 +221,7 @@ internal fun artifactKindPluralName(kind: ArtifactKind): String = when (kind) {
     ArtifactKind.DOCUMENT -> KettuStrings.t("Documents")
     ArtifactKind.SLIDES -> KettuStrings.t("Slides")
     ArtifactKind.SHEET -> KettuStrings.t("Sheets")
+    ArtifactKind.UNKNOWN -> KettuStrings.t("Artifacts")
 }
 
 internal fun artifactHostProjectName(host: HostModel, projectPath: String, scratch: Boolean): String {
@@ -1507,14 +1519,18 @@ fun ArtifactsTabScreen(
                             },
                         )
                     }
-                    SheetActionRow(
-                        icon = KettuIcon.Share,
-                        title = KettuStrings.t("Share…"),
-                        onClick = {
-                            actionTarget = null
-                            openArtifactItem(item, initialSheet = "share")
-                        },
-                    )
+                    val hostSupportsSharing = buckets[item.host.id]?.sharing != null
+                    val canShareItem = hostSupportsSharing && (!item.artifact.isUnknownType || item.published != null)
+                    if (canShareItem) {
+                        SheetActionRow(
+                            icon = KettuIcon.Share,
+                            title = KettuStrings.t("Share…"),
+                            onClick = {
+                                actionTarget = null
+                                openArtifactItem(item, initialSheet = "share")
+                            },
+                        )
+                    }
                     SheetActionRow(
                         icon = KettuIcon.History,
                         title = KettuStrings.t("Version history"),
@@ -1523,14 +1539,16 @@ fun ArtifactsTabScreen(
                             openArtifactItem(item, initialSheet = "versions")
                         },
                     )
-                    SheetActionRow(
-                        icon = KettuIcon.Comment,
-                        title = KettuStrings.t("Comments"),
-                        onClick = {
-                            actionTarget = null
-                            openArtifactItem(item, initialSheet = "comments")
-                        },
-                    )
+                    if (!item.artifact.isUnknownType || item.openComments > 0) {
+                        SheetActionRow(
+                            icon = KettuIcon.Comment,
+                            title = KettuStrings.t("Comments"),
+                            onClick = {
+                                actionTarget = null
+                                openArtifactItem(item, initialSheet = "comments")
+                            },
+                        )
+                    }
                     exportFormatsForKind(item.artifact.kind).forEach { format ->
                         SheetActionRow(
                             icon = if (format == ArtifactExportFormat.PDF) KettuIcon.Pdf else KettuIcon.Download,
@@ -1628,8 +1646,11 @@ fun ArtifactsTabScreen(
             if (KettuStrings.isChinese()) {
                 "这些产物将移到「最近删除」保留 30 天。其中 $publishedCount 个已发布的链接在删除期间将无法访问。"
             } else {
-                val linkWord = if (publishedCount == 1) "1 published link" else "$publishedCount published links"
-                "They move to Recently deleted for 30 days. $linkWord will stop working while deleted."
+                CountForms.english(
+                    "They move to Recently deleted for 30 days. " +
+                        "%lld published {link|links} will stop working while deleted.",
+                    publishedCount,
+                )
             }
         } else {
             KettuStrings.t("They move to Recently deleted and stay there for 30 days before being removed for good.")
@@ -1674,7 +1695,7 @@ fun ArtifactsTabScreen(
                                     if (KettuStrings.isChinese()) {
                                         "已将 ${deleted.size} 个产物移到最近删除"
                                     } else {
-                                        "Moved ${deleted.size} artifacts to Recently deleted"
+                                        CountForms.english("Moved %lld {artifact|artifacts} to Recently deleted", deleted.size)
                                     }
                                 }
                                 app.showAsyncToast(
@@ -1828,9 +1849,9 @@ fun SessionArtifactsPanelScreen(
     LaunchedEffect(host.id, sessionRef.sessionId, reloadTick) {
         loading = true
         error = null
-        runCatching {
+        runCatchingActive {
             val list = host.client.artifacts(deleted = false)
-            val sh = runCatching { if (host.client.publishes()) host.client.sharingStatus() else null }.getOrNull()
+            val sh = runCatchingActive { if (host.client.publishes()) host.client.sharingStatus() else null }.getOrNull()
             allArtifacts = list
             sharing = sh
             // 若当前会话尚无产物但同项目下有产物，自动切到展示同项目产物，避免空屏幕
@@ -1847,7 +1868,7 @@ fun SessionArtifactsPanelScreen(
             coroutineScope {
                 relevant.take(20).map { art ->
                     async {
-                        val threads = runCatching { host.client.artifactComments(art.id) }.getOrNull()
+                        val threads = runCatchingActive { host.client.artifactComments(art.id) }.getOrNull()
                         if (threads != null) art.id to threads.count { !it.isResolved } else null
                     }
                 }.awaitAll().filterNotNull().forEach { (id, cnt) -> counts[id] = cnt }
@@ -2213,7 +2234,7 @@ private fun ArtifactGalleryCard(
                 modifier = Modifier.weight(1f),
             )
             if (inTrash && art.deletedAt != null) {
-                val daysLeft = Artifacts.daysLeft(art.deletedAt!!, System.currentTimeMillis().toDouble())
+                val daysLeft = Artifacts.daysLeft(art.deletedAt!!, item.host.state.value.hostNow())
                 Text(
                     text = KettuStrings.tf("%lld days left", daysLeft),
                     style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
@@ -2468,6 +2489,18 @@ internal fun ArtifactCardPreviewPanel(
                             )
                         }
                     }
+                }
+            }
+            ArtifactKind.UNKNOWN -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(
+                        icon = KettuIcon.Artifacts,
+                        size = 24.dp,
+                        tint = colors.ink3,
+                    )
                 }
             }
         }

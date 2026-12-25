@@ -88,6 +88,7 @@ import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.formatRelativeClock
 import sh.kettu.android.ui.home.isWaitingUser
+import sh.kettu.android.ui.artifacts.artifactKindShortName
 import sh.kettu.android.ui.home.projectDisplayName
 import sh.kettu.android.ui.home.toSegmentStates
 import sh.kettu.kit.client.artifacts
@@ -1145,7 +1146,8 @@ private fun SearchArtifactRow(
         ArtifactKind.SLIDES -> KettuIcon.Slides
         ArtifactKind.SHEET -> KettuIcon.Table
         ArtifactKind.CANVAS -> KettuIcon.Layers
-        ArtifactKind.WEB -> KettuIcon.Artifacts
+        ArtifactKind.WEB -> KettuIcon.Globe
+        ArtifactKind.UNKNOWN -> KettuIcon.Artifacts
     }
     Row(
         modifier = Modifier
@@ -1173,6 +1175,7 @@ private fun SearchArtifactRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val sub = buildList {
+                add(artifactKindShortName(item.artifact.kind))
                 if (showHost) add(item.hostName)
                 add("v${item.artifact.version}")
                 if (item.artifact.project.isNotBlank()) add(item.artifact.project.substringAfterLast('/'))

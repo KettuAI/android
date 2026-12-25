@@ -193,6 +193,7 @@ internal fun HostPageTopBar(
     subtitle: String? = null,
     titlePlatform: String? = null,
     subtitlePlatform: String? = null,
+    subtitleOnClick: (() -> Unit)? = null,
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -206,8 +207,8 @@ internal fun HostPageTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 12.dp),
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -243,20 +244,47 @@ internal fun HostPageTopBar(
                     )
                 }
                 if (!subtitle.isNullOrBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (!subtitlePlatform.isNullOrBlank()) {
-                            HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink3)
+                    if (subtitleOnClick != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.card)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                                .clickable(onClick = subtitleOnClick)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!subtitlePlatform.isNullOrBlank()) {
+                                HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink2)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            KettuIconView(icon = KettuIcon.ChevronDown, size = 11.dp, tint = colors.ink3)
                         }
-                        Text(
-                            text = subtitle,
-                            style = KettuType.tag,
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!subtitlePlatform.isNullOrBlank()) {
+                                HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink3)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = KettuType.tag,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -632,6 +660,7 @@ fun HostsListScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val knownHosts by app.knownHostStore.hostsFlow.collectAsState()
+    val pairingsReadout by app.knownHostStore.readout.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val fleetState by app.fleetUpdates.state.collectAsState()
     val localUpdateState by app.updater.state.collectAsState()
@@ -788,6 +817,11 @@ fun HostsListScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!pairingsReadout.complete) {
+                item(key = "damaged_pairings") {
+                    DamagedPairingsCard(app.knownHostStore, Modifier.padding(horizontal = 16.dp))
+                }
+            }
             if (pairingState.dismissedCards.isNotEmpty()) {
                 item(key = "pending_pairing_banner") {
                     PendingPairingBanner(
@@ -2813,6 +2847,7 @@ internal fun describeAccountPairFailure(
 ): String = when (failure) {
     AccountPairingFailure.REJECTED -> KettuStrings.tf("%@ declined this device.", name)
     AccountPairingFailure.VOID -> KettuStrings.tf("The request ended before %@ added this device.", name)
+    AccountPairingFailure.STORAGE -> pairingNotStoredWords()
     AccountPairingFailure.SIGNED_OUT -> KettuStrings.tf("Sign in to your Kettu account to pair with %@.", name)
     AccountPairingFailure.BUSY, AccountPairingFailure.COOLING_DOWN ->
         KettuStrings.tf("%@ is answering another request. Try again in a moment.", name)
@@ -2919,15 +2954,16 @@ internal fun describePairingError(error: Throwable): String = when (error) {
     is PairingException.CodeNotValid -> KettuStrings.t("This pairing code expired or was replaced. Show a new code on the computer.")
     is PairingException.Unreachable -> KettuStrings.t("Couldn't reach the computer. Check that both devices are on the same network or relay is on.")
     is PairingException.SignedOut -> KettuStrings.t("Sign in to your Kettu account to pair over the Kettu relay.")
+    is PairingException.Storage -> pairingNotStoredWords()
     is PairingException.WrongAccount -> KettuStrings.t("This computer belongs to a different Kettu account.")
     is PairingException.DeviceLimit -> if (error.devices != null && error.maxDevices != null) {
         KettuStrings.tf(
-            "Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.",
+            "Device limit reached (%@ of %@ devices used). Remove an unused device first.",
             error.devices.toString(),
             error.maxDevices.toString(),
         )
     } else {
-        KettuStrings.t("Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.")
+        KettuStrings.t("Device limit reached for your Kettu account. Remove an unused device first.")
     }
     is PairingException.Dropped -> KettuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> KettuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))

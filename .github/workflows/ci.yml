@@ -33,6 +33,29 @@ jobs:
             echo "gradle=false" >> "$GITHUB_OUTPUT"
             echo "仅包含文档或 issue 自动流转 workflow 改动，跳过 Gradle 校验。"
           fi
+      # 英文里数量为 1 的说法：新文字缺单数形式，或直接拼接数量时失败。
+      - if: steps.changes.outputs.gradle == 'true'
+        name: 数量文案检查
+        run: |
+          node --test tools/l10n/check-counts.test.mjs
+          node tools/l10n/check-counts.mjs
+      # 文案表由 iOS 文案与 tools/l10n/android-*.json 生成：来源互相冲突，或生成结果与仓库内的不一致时失败。
+      - if: steps.changes.outputs.gradle == 'true'
+        name: 读取文案所用的 iOS 提交
+        id: ios
+        run: echo "commit=$(cat tools/l10n/ios-commit)" >> "$GITHUB_OUTPUT"
+      - if: steps.changes.outputs.gradle == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: KettuAI/ios
+          ref: ${{ steps.ios.outputs.commit }}
+          path: build/ios-texts
+          sparse-checkout: |
+            Kettu/Resources
+            Packages/KettuKit/Sources/KettuKit/Resources
+      - if: steps.changes.outputs.gradle == 'true'
+        name: 文案生成检查
+        run: node tools/l10n/generate.mjs build/ios-texts --check
       - if: steps.changes.outputs.gradle == 'true'
         uses: actions/setup-java@v5
         with:
@@ -47,3 +70,9 @@ jobs:
       - if: steps.changes.outputs.gradle == 'true'
         name: Android 构建与 Lint 检查
         run: ./gradlew :app:assembleDebug :app:lintDebug
+      # 代码调用的每个 KettuStrings 键都必须有中文文案，漏译时失败。
+      - if: steps.changes.outputs.gradle == 'true'
+        name: 中文漏译检查
+        run: |
+          node --test tools/l10n/check-zh.test.mjs
+          node tools/l10n/check-zh.mjs

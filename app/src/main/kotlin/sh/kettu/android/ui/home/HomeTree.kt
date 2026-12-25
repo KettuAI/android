@@ -14,10 +14,15 @@ import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskStepSummary
 import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.allTaskStepSessionIds
+import sh.kettu.kit.model.buildWorkflowStepRows
+import sh.kettu.kit.model.waitsForTasks
+import sh.kettu.kit.model.work
 import java.util.Locale
 
 // ============================================================================
@@ -33,19 +38,28 @@ internal data class HomeChild(
     val level: Int = 1,
     val subagents: List<SessionSummary> = emptyList(),
     val startedHere: Boolean = false,
+    val roundNumber: Int? = null,
+    val isLatestRound: Boolean = true,
+    val sessionIdOverride: String? = null,
+    val agentIdOverride: String? = null,
+    val hostId: String? = null,
+    val hostName: String? = null,
 ) {
     val id: String
         get() = when {
+            step != null && roundNumber != null && !sessionIdOverride.isNullOrBlank() -> "step/${step.id}/$sessionIdOverride"
             step != null -> "step/${step.id}"
             session != null -> session.id
             else -> ""
         }
 
     val sessionId: String?
-        get() = step?.sessionId ?: session?.id
+        get() = sessionIdOverride?.takeIf { it.isNotBlank() }
+            ?: step?.sessionId?.takeIf { it.isNotBlank() }
+            ?: session?.id
 
     val agentId: String?
-        get() = session?.agentId ?: step?.agentId
+        get() = agentIdOverride ?: session?.agentId ?: step?.agentId
 
     val asking: SessionSummary? by lazy(LazyThreadSafetyMode.PUBLICATION) {
         if (session != null && session.isWaitingUser) {
@@ -55,23 +69,36 @@ internal data class HomeChild(
         }
     }
 
-    val waits: Boolean get() = asking != null
+    val waits: Boolean
+        get() = asking != null || (isLatestRound && (step?.state == StepState.NEEDS_YOU || !step?.question.isNullOrBlank()))
+
+    val failed: Boolean
+        get() = (isLatestRound && step?.state == StepState.ERROR) ||
+            session?.lastTurn?.reason == LastTurn.Reason.FAILED ||
+            session?.lastTurn?.reason == LastTurn.Reason.LIMIT
+
+    val interrupted: Boolean
+        get() = session?.isInterrupted == true
+
+    /** Its session replied and background tasks go on: neither running nor done. */
+    val waitsOnBackground: Boolean
+        get() = !waits && !running && session?.waitsForTasks == true
 
     val running: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val own = when {
-            step != null -> step.state == StepState.RUNNING
+            step != null -> (isLatestRound && step.state == StepState.RUNNING) || session?.isWorking == true
             session != null -> session.isWorking
             else -> false
         }
-        own || subagents.any { it.isWorking }
+        own || (session?.waitsForTasks != true && subagents.any { it.isWorking })
     }
 
     val isUnread: Boolean
         get() = session?.attention == SessionAttention.UNREAD
 
-    /** Whether this child row should render the unread indicator (Waiting > Running > Unread). */
+    /** Whether this child row should render the unread indicator (Waiting > Running > Failed > Interrupted > Unread). */
     val showsUnreadDot: Boolean
-        get() = isUnread && !waits && !running
+        get() = isUnread && !waits && !running && !failed && !interrupted
 }
 
 /** Priority bucket: NeedsYou > Running > Recent. */
@@ -124,6 +151,9 @@ internal data class HomeNode(
     val projectPath: String
         get() = session?.projectPath ?: task?.projectPath ?: ""
 
+    val projectOwner: String?
+        get() = session?.projectOwner
+
     val scratch: Boolean
         get() = session?.scratch == true
 
@@ -150,8 +180,13 @@ internal data class HomeNode(
     }
 
     val running: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        ownRuns || subagents.any { it.isWorking } || children.any { it.running }
+        // Sub-agents that a reply left running are its background tasks.
+        ownRuns || (session?.waitsForTasks != true && subagents.any { it.isWorking }) || children.any { it.running }
     }
+
+    /** Its session replied and background tasks go on: neither running nor done. */
+    val waitsOnBackground: Boolean
+        get() = !needsYou && !running && session?.waitsForTasks == true
 
     val ownUnread: Boolean
         get() = (session?.attention == SessionAttention.UNREAD) || (task?.unread == true)
@@ -201,7 +236,7 @@ internal data class HomeNode(
         var count = 0
         for (child in children) {
             val childWaits = if (child.step != null) {
-                child.session?.isWaitingUser == false && child.waits
+                child.subagents.any { it.isWaitingUser }
             } else {
                 child.waits
             }
@@ -239,6 +274,12 @@ internal data class HomeNode(
             addAll(children.filter { it.running }.mapNotNull { it.agentId })
         }
 
+    val isInterrupted: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        session?.isInterrupted == true ||
+            task?.status == TaskStatus.CANCELLED ||
+            children.any { it.interrupted }
+    }
+
     /** Sessions expand automatically when a sub-session is running or waiting; tasks default collapsed. */
     val defaultOpen: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         !isTask && children.any { it.running || it.waits }
@@ -262,7 +303,12 @@ internal data class HomeNode(
 internal val SessionSummary.isWaitingUser: Boolean
     get() = permissionCount > 0 || attention == SessionAttention.PERMISSION
 
+/** Whether the agent is at work; not while it only waits on background tasks. */
 internal val SessionSummary.isWorking: Boolean
+    get() = work == SessionWork.Running || status == SessionStatus.STARTING
+
+/** Whether a turn is open that can be stopped, also when it only waits on background tasks. */
+internal val SessionSummary.hasOpenTurn: Boolean
     get() = status.isRunning || status == SessionStatus.STARTING
 
 internal val SessionSummary.displayTitle: String
@@ -377,7 +423,7 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
     val liveTasks = LazyListKeyUtils.deduplicateByKey(
         state.tasks.filter { it.archivedAt == null },
     ) { it.id }
-    val stepSessionIds = state.tasks.flatMap { it.steps.mapNotNull { st -> st.sessionId } }.toSet()
+    val stepSessionIds = state.tasks.flatMap(::allTaskStepSessionIds).toSet()
 
     val startedFrom = mutableMapOf<String, String>()
     for (task in liveTasks.sortedByDescending { it.createdAt }) {
@@ -426,14 +472,25 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
             )
             childRows.addAll(collectChildren(originSummary.id, 2, seen))
         }
-        val startedSteps = task.steps
-            .filter { it.rounds > 0 && it.startedAt != null }
-            .sortedWith(compareBy<TaskStepSummary> { it.startedAt ?: 0.0 }.thenBy { it.id })
-        for (step in startedSteps) {
-            val stepSession = step.sessionId?.let { byId[it] }
-            val stepSubagents = step.sessionId?.let { agents[it].orEmpty() } ?: emptyList()
-            childRows.add(HomeChild(session = stepSession, step = step, level = 1, subagents = stepSubagents))
-            val sid = step.sessionId
+        val stepRows = buildWorkflowStepRows(task)
+        for (row in stepRows) {
+            val sid = row.sessionId
+            val stepSession = sid?.let { byId[it] ?: state.taskSessionsById[it] }
+            val stepSubagents = sid?.let { agents[it].orEmpty() } ?: emptyList()
+            childRows.add(
+                HomeChild(
+                    session = stepSession,
+                    step = row.step,
+                    level = 1,
+                    subagents = stepSubagents,
+                    roundNumber = row.roundNumber,
+                    isLatestRound = row.isLatestRound,
+                    sessionIdOverride = sid,
+                    agentIdOverride = row.agentId,
+                    hostId = row.hostId,
+                    hostName = row.hostName,
+                ),
+            )
             if (sid != null && seen.add(sid)) {
                 childRows.addAll(collectChildren(sid, 2, seen))
             }

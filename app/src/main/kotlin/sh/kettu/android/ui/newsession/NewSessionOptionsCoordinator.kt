@@ -14,27 +14,32 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.HostModel
+import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.composer.compactModeLabel
 import sh.kettu.android.ui.composer.formatModelAccessibilityLabel
 import sh.kettu.android.ui.composer.isFullAccessMode
-import sh.kettu.android.ui.composer.splitModelChoice
 import sh.kettu.kit.client.setSessionProvider
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.ActiveSpeed
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.KettuCommand
 import sh.kettu.kit.model.SessionProviderArg
+import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SlashCommand
 import sh.kettu.kit.model.activeSpeed
 import sh.kettu.kit.model.applyConfigOptionPick
 import sh.kettu.kit.model.harnessOf
 import sh.kettu.kit.model.mergedWithKettu
+import sh.kettu.kit.model.modelName
+import sh.kettu.kit.model.onOwnAccount
 import sh.kettu.kit.model.orderStartOptionIds
 import sh.kettu.kit.model.resolveCrossSpeedPick
+import sh.kettu.kit.model.served
 import sh.kettu.kit.model.showing
 import sh.kettu.kit.model.shownEffortLabel
 import sh.kettu.kit.model.switches
@@ -56,6 +61,9 @@ internal fun newSessionStartKey(
  *   update immediately after model switches and host model-list refreshes.
  * - Falls back to cached [agentOptions] (`startConfig`) before the prepared session responds or
  *   when offline / talking to an older host without `sessions.prepare`.
+ * - While [provider] serves the model, the levels are the ones the prepared session reported on it, or
+ *   until it has, the ones the provider's model offers, at the value picked;
+ *   back on the agent's own account, the models have the agent's own names.
  */
 internal fun resolveNewSessionOptions(
     prepared: SessionSummary?,
@@ -64,6 +72,8 @@ internal fun resolveNewSessionOptions(
     agentId: String?,
     agentOptions: List<AgentOptions>,
     picks: Map<String, ConfigValue>,
+    provider: SessionProviderView? = null,
+    providers: List<HostModelProvider> = emptyList(),
 ): List<ConfigOption> {
     if (agentId.isNullOrBlank()) return emptyList()
     val known = agentOptions.firstOrNull { it.agentId == agentId }
@@ -74,17 +84,34 @@ internal fun resolveNewSessionOptions(
         prepared.agentId == agentId
     ) {
         prepared.prepared?.config?.takeIf { it.isNotEmpty() }
+            ?.let { if (provider == null) it.onOwnAccount(known) else it }
     } else {
         null
     }
-    if (liveConfig != null) {
-        return liveConfig.showing(
-            picks = picks,
-            levels = known?.levels.orEmpty(),
-            noLevels = known?.noLevels.orEmpty(),
-        )
-    }
-    return known?.startConfig(picks = picks).orEmpty()
+    val own = liveConfig?.showing(
+        picks = picks,
+        levels = known?.levels.orEmpty(),
+        noLevels = known?.noLevels.orEmpty(),
+    ) ?: known?.startConfig(picks = picks).orEmpty()
+    return own.served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = known?.levels,
+        picks = picks,
+        reportedOn = prepared?.provider.takeIf { liveConfig != null },
+    )
+}
+
+/** The model provider a new session starts on: the one picked here, else the agent's default. */
+internal fun newSessionProvider(
+    draft: SessionProviderArg?,
+    host: HostUiState,
+    agentId: String,
+): SessionProviderView? {
+    val picked = draft?.takeUnless { it is SessionProviderArg.Official && host.isOfficialDisabled(agentId) }
+        ?: return host.defaultProviderView(agentId)
+    return picked.viewOrNull
 }
 
 /**
@@ -229,7 +256,7 @@ internal fun resolveNewSessionComposerPills(
         val modelName = modelOption?.let { opt ->
             val curVal = (opt.value as? ConfigValue.Text)?.value
             val choice = opt.choices?.firstOrNull { it.value == curVal }
-            if (choice != null) splitModelChoice(choice).first else opt.valueName
+            choice?.modelName?.short ?: opt.valueName
         }?.takeIf { it.isNotBlank() }
             ?: agentName?.takeIf { it.isNotBlank() }
             ?: agentId?.takeIf { it.isNotBlank() }

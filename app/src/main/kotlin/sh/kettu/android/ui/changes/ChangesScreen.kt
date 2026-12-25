@@ -71,6 +71,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -88,6 +89,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.filesText
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.files.GitStatusBadge
 import sh.kettu.android.ui.files.highlightSingleLine
@@ -509,7 +511,7 @@ fun ChangesPanelScreen(
                                         },
                                     )
                                     Text(
-                                        text = KettuStrings.tf("%lld files", files.size),
+                                        text = filesText(files.size),
                                         style = KettuType.rowTitle.copy(fontWeight = FontWeight.Medium),
                                         color = colors.ink,
                                     )
@@ -1008,7 +1010,7 @@ fun DiffViewerScreen(
     suspend fun loadDiff(path: String) {
         loading = true
         errorText = null
-        runCatching {
+        runCatchingActive {
             val raw = host.client.fileDiff(projectPath, path, oldPath = null)
             fileDiff = raw
             if (!raw.binary && !raw.tooLarge) {
@@ -1789,7 +1791,11 @@ private fun BranchCommitTreeCard(
             ) {
                 Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(colors.faint))
                 Text(
-                    text = KettuStrings.tf("%lld new commits on %@", behind, remoteName),
+                    text = if (behind == 1) {
+                        KettuStrings.tf("1 new commit on %@", remoteName)
+                    } else {
+                        KettuStrings.tf("%lld new commits on %@", behind, remoteName)
+                    },
                     style = KettuType.facts,
                     color = colors.ink3,
                     modifier = Modifier.weight(1f),
@@ -2830,7 +2836,7 @@ private fun journeyStepLabel(label: GitJourneyStep.Label): String = when (label)
 
 private fun journeyStepNote(note: GitJourneyStep.Note?): String = when (note) {
     null -> ""
-    is GitJourneyStep.Note.Files -> KettuStrings.tf("%lld files", note.count)
+    is GitJourneyStep.Note.Files -> filesText(note.count)
     is GitJourneyStep.Note.Commits -> KettuStrings.tf("%lld commits", note.count)
     GitJourneyStep.Note.Published -> KettuStrings.t("Published")
     GitJourneyStep.Note.NotPublished -> KettuStrings.t("Not published")
@@ -2858,7 +2864,11 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
     return when (step.kind) {
         GitNextStep.Kind.CONFLICTS -> {
             val title = if (step.operation != null) {
-                KettuStrings.tf("%@ stopped on %lld conflicting files", opName, v.count)
+                if (v.count == 1) {
+                    KettuStrings.tf("%@ stopped on 1 conflicting file", opName)
+                } else {
+                    KettuStrings.tf("%@ stopped on %lld conflicting files", opName, v.count)
+                }
             } else {
                 KettuStrings.tf("%lld files have conflicts", v.count)
             }
@@ -2910,9 +2920,18 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
             val note = when (step.variant) {
                 "pr" -> KettuStrings.t("Push first, then open a pull request.")
                 "updatesPr" -> KettuStrings.tf("Pull request #%lld updates with the push.", v.number)
-                else -> KettuStrings.t("They are only on this computer.")
+                else -> if (v.count == 1) {
+                    KettuStrings.t("It is only on this computer.")
+                } else {
+                    KettuStrings.t("They are only on this computer.")
+                }
             }
-            KettuStrings.tf("Push %lld commits to %@", v.count, v.remote) to note
+            val title = if (v.count == 1) {
+                KettuStrings.tf("Push 1 commit to %@", v.remote)
+            } else {
+                KettuStrings.tf("Push %lld commits to %@", v.count, v.remote)
+            }
+            title to note
         }
         GitNextStep.Kind.PUBLISH_BRANCH -> {
             KettuStrings.tf("Publish the branch to %@", v.remote) to

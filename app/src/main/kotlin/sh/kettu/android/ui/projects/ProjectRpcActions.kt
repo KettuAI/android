@@ -9,15 +9,18 @@ import kotlinx.serialization.json.put
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.kit.client.SessionSortGroup
+import sh.kettu.kit.client.pinProject as rpcPinProject
 import sh.kettu.kit.client.setSessionSort
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.model.FieldPatch
+import sh.kettu.kit.model.PinScope
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.WorktreeSavedCommits
 import sh.kettu.kit.push.NotificationsUpdate
 
 /**
@@ -38,7 +41,7 @@ object ProjectRpcActions {
         val acpId = summary.acpSessionId?.takeIf { it.isNotBlank() } ?: return null
         if ('~' in summary.agentId) return null
         val folder = summary.folder
-        val isWindows = WINDOWS_DRIVE_PREFIX.containsMatchIn(folder) || folder.startsWith("\\\\")
+        val isWindows = isWindowsPath(folder)
         val quote: (String) -> String = if (isWindows) ::quoteWindows else ::quotePosix
         val cd = "${if (isWindows) "pushd" else "cd"} ${quote(folder)} && "
         return when (summary.agentId) {
@@ -47,6 +50,17 @@ object ProjectRpcActions {
             else -> null
         }
     }
+
+    /** Tells the computer's shell by the form of a [folder] on it. */
+    private fun isWindowsPath(folder: String): Boolean =
+        WINDOWS_DRIVE_PREFIX.containsMatchIn(folder) || folder.startsWith("\\\\")
+
+    /** What brings the commits a removal saved back on a branch, run in a terminal on the computer. */
+    fun restoreCommand(saved: List<WorktreeSavedCommits>): String = saved.mapIndexed { index, entry ->
+        val name = if (index == 0) "recovered" else "recovered-${index + 1}"
+        val repo = if (isWindowsPath(entry.repo)) quoteWindows(entry.repo) else quotePosix(entry.repo)
+        "git -C $repo branch $name ${entry.ref}"
+    }.joinToString("\n")
 
     private fun quotePosix(arg: String): String =
         if (POSIX_SAFE_ARG.matches(arg)) arg else "'${arg.replace("'", "'\\''")}'"
@@ -80,13 +94,17 @@ object ProjectRpcActions {
     }
 
     /** Pins or unpins a project (`path != null`) or the No project group (`path == null`). */
-    suspend fun pinProject(host: HostModel, path: String?, pinned: Boolean): Result<Unit> = runCatching {
-        host.client.channel.request(
-            "projects.pin",
-            buildJsonObject {
-                put("path", path?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("pinned", pinned)
-            },
+    suspend fun pinProject(
+        host: HostModel,
+        path: String?,
+        pinned: Boolean,
+        scope: PinScope? = null,
+    ): Result<Unit> = runCatching {
+        host.client.rpcPinProject(
+            path = path,
+            pinned = pinned,
+            scope = scope,
+            sidebarPins = host.state.value.supportsSidebarPins,
         )
         host.refreshAll()
     }

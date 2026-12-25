@@ -34,6 +34,7 @@ import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostEvent
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.KettuJson
+import sh.kettu.kit.core.PlacedAnswer
 import sh.kettu.kit.core.arr
 import sh.kettu.kit.core.binaryUploadRef
 import sh.kettu.kit.core.binaryUploadRefKey
@@ -329,6 +330,8 @@ class RemoteChannel private constructor(
         var pendingResult: JsonElement? = null,
         val waitingStreams: MutableSet<UInt> = HashSet(),
         val receivedStreams: MutableMap<UInt, ByteArray> = HashMap(),
+        /** The events read before its answer started. */
+        var place: Long = 0L,
     )
 
     /** 接收中的字节流类型：常规回答内的二进制字段流，或整条流式大 JSON 回答（`response.stream`）。 */
@@ -365,6 +368,8 @@ class RemoteChannel private constructor(
     // 桌面端 outbox 允许最多 1024 条排队 + 256 条在途回放；扩大缓冲避免突发流式补丁或重连回放时静默丢弃列表/状态消息
     private val _messages = MutableSharedFlow<ChannelMessage>(replay = 0, extraBufferCapacity = 4096)
     private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 4096)
+    /** Counts the events read, over every connection of this channel. */
+    private var eventsRead: Long = 0L
 
     /** 实时连接状态流（五种状态：Online / Connecting / Reconnecting / Failed / Offline）。 */
     val connectionState: StateFlow<ConnectionState>
@@ -685,6 +690,8 @@ class RemoteChannel private constructor(
     override suspend fun request(method: String, params: JsonObject): JsonElement? =
         requestValue(method, params)
 
+    override suspend fun requestPlaced(method: String, params: JsonObject): PlacedAnswer = ask(method, params)
+
     override suspend fun requestNull(method: String): JsonElement? =
         requestValue(method, JsonNull)
 
@@ -699,10 +706,17 @@ class RemoteChannel private constructor(
         method: String,
         params: JsonElement = JsonNull,
         binaryUploads: Map<String, ByteArray> = emptyMap(),
-    ): JsonElement? {
+    ): JsonElement? = ask(method, params, binaryUploads).result
+
+    private suspend fun ask(
+        method: String,
+        params: JsonElement,
+        binaryUploads: Map<String, ByteArray> = emptyMap(),
+    ): PlacedAnswer {
         start()
         val deferred = CompletableDeferred<JsonElement?>()
         val callId: Int
+        val call: PendingCall
         synchronized(lock) {
             val canAccept = !stopped && !ended && (
                 _connectionState.value is ConnectionState.Connecting ||
@@ -715,13 +729,14 @@ class RemoteChannel private constructor(
                 throw offlineError()
             }
             callId = nextCallId++
-            calls[callId] = PendingCall(
+            call = PendingCall(
                 id = callId,
                 method = method,
                 params = params,
                 deferred = deferred,
                 binaryUploads = binaryUploads,
             )
+            calls[callId] = call
             if (session != null && !holdsRequestsLocked()) {
                 sendCallLocked(callId)
             } else {
@@ -729,7 +744,8 @@ class RemoteChannel private constructor(
             }
         }
         return try {
-            deferred.await()
+            val result = deferred.await()
+            PlacedAnswer(result, call.place)
         } catch (e: CancellationException) {
             cancelCall(callId)
             throw e
@@ -3714,6 +3730,7 @@ class RemoteChannel private constructor(
                                 val wire = value.int("id")
                                 val callId = wire?.let { inFlightByWire.remove(it) }
                                 if (callId != null) {
+                                    calls[callId]?.place = eventsRead
                                     onResponseLocked((value as? JsonObject)?.get("result") ?: JsonNull, callId)
                                 }
                             }
@@ -3721,6 +3738,8 @@ class RemoteChannel private constructor(
                                 val wire = value.int("id")
                                 val callId = wire?.let { inFlightByWire.remove(it) }
                                 if (callId != null) {
+                                    // Its place is where it starts: events come between its parts, and are not in it.
+                                    calls[callId]?.place = eventsRead
                                     onResponseStreamLocked(value, callId)
                                 }
                             }
@@ -3752,7 +3771,8 @@ class RemoteChannel private constructor(
                                 val payload = (value as? JsonObject)?.get("event") ?: JsonNull
                                 emitMessage(ChannelMessage.Event(payload))
                                 val eventName = payload.str("type") ?: "event"
-                                _events.tryEmit(HostEvent(name = eventName, payload = payload))
+                                eventsRead++
+                                _events.tryEmit(HostEvent(name = eventName, payload = payload, order = eventsRead))
                             }
                             "addresses" -> {
                                 rememberAddressesLocked(Welcome.parseAddresses((value as? JsonObject)?.get("addresses")), active.directAddress)
@@ -4769,10 +4789,12 @@ class RemoteChannel private constructor(
                 sendP2pMessage(msg, expectedConnection = currentConn)
             }
         }
-        val offer = PeerOffer(system = system, label = P2pChannelLabel.DATA) { msg ->
-            outbound.trySend(msg)
+        // The offer starts as it is made; sending takes the lock too, so no answer comes before it is listed.
+        val offer = synchronized(lock) {
+            PeerOffer(system = system, label = P2pChannelLabel.DATA) { msg ->
+                outbound.trySend(msg)
+            }.also { p2pOffers[it.id] = it }
         }
-        synchronized(lock) { p2pOffers[offer.id] = offer }
 
         try {
             val transport = offer.waitForOpen()

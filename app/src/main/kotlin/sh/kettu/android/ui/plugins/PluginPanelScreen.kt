@@ -57,6 +57,7 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -160,7 +161,7 @@ fun PluginPanelScreen(
             loading = true
             transportError = null
         }
-        runCatching {
+        runCatchingActive {
             if (plugin == null) {
                 plugin = host.client.installedPanelPlugins().firstOrNull { it.id == panelId.pluginId }
             }

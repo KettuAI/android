@@ -1,4 +1,5 @@
 package sh.kettu.android.ui.main
+import sh.kettu.android.ui.common.ProvideThreadRefs
 import sh.kettu.android.ui.common.rememberTopSafeInsetDp
 import sh.kettu.android.ui.common.topSafeInsetPadding
 
@@ -177,6 +178,7 @@ import sh.kettu.android.ui.search.SearchScreen
 import sh.kettu.android.ui.session.LocalSessionActionBridge
 import sh.kettu.android.ui.session.SessionActionBridge
 import sh.kettu.android.ui.session.SessionScreen
+import sh.kettu.android.ui.session.WorktreeRemovalSheetHost
 import sh.kettu.android.ui.settings.YouScreen
 import sh.kettu.android.ui.settings.YouSubPageScreen
 import sh.kettu.android.ui.swarm.SwarmPanelScreen
@@ -254,6 +256,7 @@ fun KettuAppRoot(
         app = app,
         isMainPhase = ui.phase == AppPhase.Main,
         readingRequests = routeReadsRequests,
+        overviewShown = activeRoute is AppRoute.Overview,
     )
 
     // 使用 remember 稳定顶层导航回调，避免每次 AppUiState 刷新都生成新 lambda 引发子树重组
@@ -529,6 +532,9 @@ fun KettuAppRoot(
 
         // Global same-account discovery pairing approval sheet above all tabs and overlays.
         PairingRequestSheetHost(app = app, activity = activity)
+
+        // The question about removing a worktree, wherever it was asked.
+        WorktreeRemovalSheetHost(app = app)
 
         // Global host action error alert isolated so host streaming updates never recompose KettuAppRoot.
         HostActionErrorDialogHost(hosts = ui.hosts)
@@ -2493,22 +2499,24 @@ private fun SessionRouteWithWorkbenchHost(
         }
     }
 
-    SessionScreen(
-        app = app,
-        host = host,
-        sessionRef = sessionRef,
-        routineRun = routineRun,
-        onBack = onBack,
-        onNavigate = onNavigate,
-        onOpenWorkbench = {
-            if (tabletWorkbench != null) {
-                tabletWorkbench.toggle()
-            } else {
-                phoneWorkbenchOpen = true
-            }
-        },
-        onOpenSwarm = openSwarm,
-    )
+    ProvideThreadRefs(app = app, host = host, onNavigate = onNavigate) {
+        SessionScreen(
+            app = app,
+            host = host,
+            sessionRef = sessionRef,
+            routineRun = routineRun,
+            onBack = onBack,
+            onNavigate = onNavigate,
+            onOpenWorkbench = {
+                if (tabletWorkbench != null) {
+                    tabletWorkbench.toggle()
+                } else {
+                    phoneWorkbenchOpen = true
+                }
+            },
+            onOpenSwarm = openSwarm,
+        )
+    }
 
     if (phoneWorkbenchOpen && tabletWorkbench == null) {
         val hostUi by host.state.collectAsState()

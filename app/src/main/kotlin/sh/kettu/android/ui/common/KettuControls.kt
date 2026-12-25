@@ -743,6 +743,18 @@ fun ConcentricLimitRings(
     }
 }
 
+/** The color a context has when [share] of it is used. */
+@Composable
+internal fun contextColor(share: Float): Color {
+    val colors = Palette.colors
+    return when {
+        share >= 0.95f -> colors.usageRed
+        share >= 0.80f -> colors.usageOrange
+        share >= 0.50f -> colors.usageBlue
+        else -> colors.usageGreen
+    }
+}
+
 /** 上下文占用四档色饼图（<50% 绿，<80% 蓝，<95% 橙，≥95% 红）。 */
 @Composable
 fun ContextPie(
@@ -750,14 +762,8 @@ fun ContextPie(
     modifier: Modifier = Modifier,
     size: Dp = 14.dp,
 ) {
-    val colors = Palette.colors
     val clamped = fraction.coerceIn(0f, 1f)
-    val fill = when {
-        clamped >= 0.95f -> colors.usageRed
-        clamped >= 0.80f -> colors.usageOrange
-        clamped >= 0.50f -> colors.usageBlue
-        else -> colors.usageGreen
-    }
+    val fill = contextColor(clamped)
     Canvas(modifier = modifier.size(size)) {
         drawCircle(color = fill.copy(alpha = 0.20f))
         if (clamped > 0f) {
@@ -813,9 +819,10 @@ fun KettuButton(
         if (compact) 8.dp else 12.dp
     }
     val shape = RoundedCornerShape(buttonRadius)
-    val interactive = enabled && !loading
-    val effectiveAlpha = if (enabled) 1f else 0.45f
-    val allowMultiLine = maxLines > 1
+    val interactive = enabled && !loading && !answersPaused()
+    val effectiveAlpha = if (enabled) answerPauseAlpha() else 0.45f
+    val labelLines = if (LocalWholeButtonLabels.current) Int.MAX_VALUE else maxLines
+    val allowMultiLine = labelLines > 1
 
     Surface(
         modifier = modifier
@@ -856,7 +863,7 @@ fun KettuButton(
                 color = fg.copy(alpha = effectiveAlpha),
                 textAlign = textAlign,
                 softWrap = allowMultiLine,
-                maxLines = maxLines,
+                maxLines = labelLines,
                 overflow = if (allowMultiLine) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
         }
@@ -1428,6 +1435,8 @@ data class KettuToast(
     val message: String,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
+    /** Whether a tap anywhere on the message does [onAction], instead of putting the message away. */
+    val actsOnTap: Boolean = false,
 )
 
 @Composable
@@ -1439,6 +1448,13 @@ fun KettuToastBar(
     val colors = Palette.colors
     var upwardDrag by remember(toast.id) { mutableFloatStateOf(0f) }
     var actionTriggered by remember(toast.id) { mutableStateOf(false) }
+    val act: () -> Unit = {
+        if (!actionTriggered) {
+            actionTriggered = true
+            onDismiss()
+            toast.onAction?.invoke()
+        }
+    }
     val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = modifier
@@ -1463,7 +1479,7 @@ fun KettuToastBar(
                     upwardDrag = 0f
                 },
             )
-            .clickable(onClick = onDismiss),
+            .clickable(onClick = if (toast.actsOnTap) act else onDismiss),
         shape = shape,
         color = colors.toast,
         shadowElevation = 0.dp,
@@ -1479,7 +1495,8 @@ fun KettuToastBar(
                     text = toast.message,
                     style = KettuType.buttonSmall,
                     color = colors.toastInk,
-                    maxLines = 2,
+                    // Two at the usual text size; the largest needs the others.
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1490,13 +1507,7 @@ fun KettuToastBar(
                     color = colors.control,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            if (!actionTriggered) {
-                                actionTriggered = true
-                                onDismiss()
-                                toast.onAction.invoke()
-                            }
-                        }
+                        .clickable(onClick = act)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }

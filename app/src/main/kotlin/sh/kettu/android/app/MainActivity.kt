@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import sh.kettu.android.BuildConfig
+import sh.kettu.android.system.AppIconSwitcher
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppShortcutsController
 import sh.kettu.android.system.AppUpdateDownloadService
@@ -35,6 +36,7 @@ import sh.kettu.android.system.KettuLockCoverScreen
 import sh.kettu.android.system.KettuNotificationManager
 import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.RecentsPrivacyBlurOverlay
+import sh.kettu.android.system.SplashThemeSync
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.KettuTheme
 import sh.kettu.android.theme.Palette
@@ -73,6 +75,7 @@ class MainActivity : AppCompatActivity() {
             super.onCreate(savedInstanceState)
             // 手机默认锁定竖屏，仅在查看器内动态放开横屏；平板自由旋转（对齐 iOS OrientationLock）
             AppOrientationLock.apply(this)
+            AppIconSwitcher.onStart(applicationContext, launchedFrom = intent.component)
             enableEdgeToEdge()
             secureScreen.sync()
             loadDemoHost(intent)
@@ -90,6 +93,7 @@ class MainActivity : AppCompatActivity() {
 
         setContent {
             val ui by appModel.state.collectAsState()
+            LaunchedEffect(ui.appIcon) { SplashThemeSync.sync(this@MainActivity, ui.appIcon) }
 
             KettuTheme(
                 appearance = ui.appearance,
@@ -230,6 +234,12 @@ class MainActivity : AppCompatActivity() {
         }
         val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID)
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
+            val typed = intent.getStringExtra(KettuNotificationManager.EXTRA_TYPED_ANSWER)
+            val requestId = intent.getStringExtra(KettuNotificationManager.EXTRA_REQUEST_ID)
+            if (typed != null && requestId != null) {
+                appModel.openTypedAnswer(hostId, sessionId, requestId, typed)
+                return
+            }
             appModel.openExternalSession(hostId, sessionId)
         }
     }

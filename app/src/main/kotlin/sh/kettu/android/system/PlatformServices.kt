@@ -1,12 +1,18 @@
 package sh.kettu.android.system
 
+import android.app.Activity
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.window.SplashScreen
+import androidx.annotation.StyleRes
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -23,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import sh.kettu.android.BuildConfig
+import sh.kettu.android.R
 import sh.kettu.android.app.KettuStrings
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -71,7 +78,7 @@ class AndroidSecureStore(private val context: Context) {
             if (recreateIfPermanentlyBroken) {
                 resetBrokenMasterKey(ks)
             } else {
-                throw IllegalStateException("AndroidKeyStore alias $alias exists but returned null key")
+                throw IllegalStateException("AndroidKeyStore alias $alias exists but returned null key") // not a count: a name
             }
         }
         return generateMasterKey()
@@ -264,12 +271,13 @@ object BiometricHelper {
     }
 }
 
-/** Selectable launcher app icon variants across the Classic and Origami sets. */
+/** Selectable launcher app icon variants across the Classic, Origami and Curled Fox sets. */
 enum class KettuAppIcon(
     val key: String,
     val label: String,
     val aliasName: String,
     val isOrigami: Boolean = false,
+    val isCurled: Boolean = false,
 ) {
     Default("kettu", "Kettu", "sh.kettu.android.launcher.DefaultIcon"),
     Ink("ink", "Ink", "sh.kettu.android.launcher.InkIcon"),
@@ -285,42 +293,178 @@ enum class KettuAppIcon(
     OrigamiNight("origami-night", "Origami Night", "sh.kettu.android.launcher.OrigamiNightIcon", true),
     OrigamiSage("origami-sage", "Origami Sage", "sh.kettu.android.launcher.OrigamiSageIcon", true),
     OrigamiIndigo("origami-indigo", "Origami Indigo", "sh.kettu.android.launcher.OrigamiIndigoIcon", true),
-    OrigamiRose("origami-rose", "Origami Rose", "sh.kettu.android.launcher.OrigamiRoseIcon", true);
+    OrigamiRose("origami-rose", "Origami Rose", "sh.kettu.android.launcher.OrigamiRoseIcon", true),
+    CurledWarm("curled-warm", "Curled Warm", "sh.kettu.android.launcher.CurledWarmIcon", isCurled = true),
+    CurledNight("curled-night", "Curled Night", "sh.kettu.android.launcher.CurledNightIcon", isCurled = true),
+    CurledSnow("curled-snow", "Curled Snow", "sh.kettu.android.launcher.CurledSnowIcon", isCurled = true),
+    CurledInk("curled-ink", "Curled Ink", "sh.kettu.android.launcher.CurledInkIcon", isCurled = true);
 
     companion object {
-        val classicEntries: List<KettuAppIcon> = entries.filterNot { it.isOrigami }
+        val classicEntries: List<KettuAppIcon> = entries.filterNot { it.isOrigami || it.isCurled }
         val origamiEntries: List<KettuAppIcon> = entries.filter { it.isOrigami }
+        val curledEntries: List<KettuAppIcon> = entries.filter { it.isCurled }
 
         fun fromKey(key: String?): KettuAppIcon = entries.firstOrNull { it.key == key } ?: Default
     }
 }
 
-object AppIconSwitcher {
-    fun current(context: Context): KettuAppIcon {
-        val pm = context.packageManager
-        return KettuAppIcon.entries.firstOrNull { icon ->
-            val state = pm.getComponentEnabledSetting(ComponentName(context, icon.aliasName))
-            state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                (icon == KettuAppIcon.Default && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-        } ?: KettuAppIcon.Default
+/** The app's entries in the launcher, one for each icon, and the icon that was chosen last. */
+internal interface LauncherEntries {
+    var chosen: KettuAppIcon?
+    fun isOn(icon: KettuAppIcon): Boolean
+    fun turn(icon: KettuAppIcon, on: Boolean)
+}
+
+/** The icon in use: the chosen one, and for an install from before the choice was kept, the entry that is on. */
+internal fun LauncherEntries.current(): KettuAppIcon =
+    chosen?.takeIf(::isOn) ?: KettuAppIcon.entries.firstOrNull(::isOn) ?: KettuAppIcon.Default
+
+/** Shows [icon] in the launcher. The entry before it stays on until [turnOffOthers]. */
+internal fun LauncherEntries.choose(icon: KettuAppIcon) {
+    chosen = icon
+    if (!isOn(icon)) turn(icon, true)
+}
+
+/**
+ * Leaves the icon in use as the only entry; when none is on, turns it on. [except] stays: the entry
+ * the app on screen was started from, as the system closes the app that goes with an entry turned
+ * off. True when no other entry is left on.
+ */
+internal fun LauncherEntries.turnOffOthers(except: KettuAppIcon? = null): Boolean {
+    val current = current()
+    if (!isOn(current)) turn(current, true)
+    val others = KettuAppIcon.entries.filter { it != current && isOn(it) }
+    others.filter { it != except }.forEach { turn(it, false) }
+    return except == null || except !in others
+}
+
+private class PackageLauncherEntries(private val context: Context) : LauncherEntries {
+    private val prefs = context.getSharedPreferences("kettu_app_icon_prefs", Context.MODE_PRIVATE)
+
+    override var chosen: KettuAppIcon?
+        get() = prefs.getString(KEY_CHOSEN, null)?.let { key -> KettuAppIcon.entries.firstOrNull { it.key == key } }
+        set(value) {
+            prefs.edit().putString(KEY_CHOSEN, value?.key).commit()
+        }
+
+    override fun isOn(icon: KettuAppIcon): Boolean {
+        val state = context.packageManager.getComponentEnabledSetting(ComponentName(context, icon.aliasName))
+        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+            (icon == KettuAppIcon.Default && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
     }
 
+    override fun turn(icon: KettuAppIcon, on: Boolean) {
+        context.packageManager.setComponentEnabledSetting(
+            ComponentName(context, icon.aliasName),
+            if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+    }
+
+    private companion object {
+        const val KEY_CHOSEN = "chosen"
+    }
+}
+
+/**
+ * Changes the launcher icon. Turning off the entry the app was started from closes the app, so the
+ * old one goes once the app is no longer on screen, or at its next start.
+ */
+object AppIconSwitcher {
+    @Volatile
+    private var othersLeft = false
+
+    fun current(context: Context): KettuAppIcon = PackageLauncherEntries(context).current()
+
     fun apply(context: Context, target: KettuAppIcon) {
-        val pm = context.packageManager
-        KettuAppIcon.entries.forEach { icon ->
-            val nextState = if (icon == target) {
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            }
-            pm.setComponentEnabledSetting(
-                ComponentName(context, icon.aliasName),
-                nextState,
-                PackageManager.DONT_KILL_APP,
-            )
-        }
+        PackageLauncherEntries(context).choose(target)
+        othersLeft = true
         AppShortcutsController.refreshForActiveLauncherIcon(context)
     }
+
+    /** At a start, [launchedFrom] being the entry or the activity that was opened. */
+    fun onStart(context: Context, launchedFrom: ComponentName?) {
+        val from = KettuAppIcon.entries.firstOrNull { it.aliasName == launchedFrom?.className }
+        othersLeft = !PackageLauncherEntries(context).turnOffOthers(except = from)
+    }
+
+    fun onLeftScreen(context: Context) {
+        if (!othersLeft) return
+        othersLeft = !PackageLauncherEntries(context).turnOffOthers()
+        // The shortcuts belong to an entry, so they are published again for the one that stays.
+        AppShortcutsController.refreshForActiveLauncherIcon(context)
+    }
+}
+
+/** The splash theme that draws this launcher icon. */
+@StyleRes
+internal fun KettuAppIcon.splashThemeRes(): Int = when (this) {
+    KettuAppIcon.Default -> R.style.Theme_Kettu_Splash
+    KettuAppIcon.Ink -> R.style.Theme_Kettu_Splash_Ink
+    KettuAppIcon.Paper -> R.style.Theme_Kettu_Splash_Paper
+    KettuAppIcon.OrangeFlat -> R.style.Theme_Kettu_Splash_OrangeFlat
+    KettuAppIcon.InkSheets -> R.style.Theme_Kettu_Splash_InkSheets
+    KettuAppIcon.PaperSheets -> R.style.Theme_Kettu_Splash_PaperSheets
+    KettuAppIcon.OrigamiKettu -> R.style.Theme_Kettu_Splash_OrigamiKettu
+    KettuAppIcon.OrigamiWarm -> R.style.Theme_Kettu_Splash_OrigamiWarm
+    KettuAppIcon.OrigamiOrange -> R.style.Theme_Kettu_Splash_OrigamiOrange
+    KettuAppIcon.OrigamiInk -> R.style.Theme_Kettu_Splash_OrigamiInk
+    KettuAppIcon.OrigamiPaper -> R.style.Theme_Kettu_Splash_OrigamiPaper
+    KettuAppIcon.OrigamiNight -> R.style.Theme_Kettu_Splash_OrigamiNight
+    KettuAppIcon.OrigamiSage -> R.style.Theme_Kettu_Splash_OrigamiSage
+    KettuAppIcon.OrigamiIndigo -> R.style.Theme_Kettu_Splash_OrigamiIndigo
+    KettuAppIcon.OrigamiRose -> R.style.Theme_Kettu_Splash_OrigamiRose
+    KettuAppIcon.CurledWarm -> R.style.Theme_Kettu_Splash_CurledWarm
+    KettuAppIcon.CurledNight -> R.style.Theme_Kettu_Splash_CurledNight
+    KettuAppIcon.CurledSnow -> R.style.Theme_Kettu_Splash_CurledSnow
+    KettuAppIcon.CurledInk -> R.style.Theme_Kettu_Splash_CurledInk
+}
+
+/**
+ * Keeps the system splash screen on the chosen launcher icon.
+ *
+ * The system reads the splash theme from the activity an alias targets, never from the alias, so
+ * the chosen theme is handed to the platform, which keeps it for every later cold start of the app:
+ * from the launcher, a notification, a shortcut, a widget or a link. It is not used for a task that
+ * outlived its process; `Theme.Kettu.Splash.Launch` covers that. Android 11 and earlier have no such
+ * call and keep the manifest theme.
+ */
+object SplashThemeSync {
+    private const val PREFS = "kettu_splash_prefs"
+    private const val KEY_APPLIED_THEME = "appliedTheme"
+
+    fun sync(activity: Activity, icon: KettuAppIcon) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val theme = icon.splashThemeRes()
+        // By name, as the platform stores it: resource ids change between builds.
+        val name = activity.resources.getResourceEntryName(theme)
+        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_APPLIED_THEME, null) == name) return
+        activity.splashScreen.setSplashScreenTheme(theme)
+        prefs.edit().putString(KEY_APPLIED_THEME, name).apply()
+    }
+}
+
+/**
+ * Opens the app from a notification.
+ *
+ * System UI asks for a splash screen without an icon when a notification is tapped, whatever the
+ * theme says. The style set here by the intent's creator takes its place, so a cold start shows the
+ * chosen icon as a start from the launcher does.
+ */
+internal fun openAppPendingIntent(context: Context, requestCode: Int, intent: Intent): PendingIntent {
+    val options = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ActivityOptions.makeBasic().setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_ICON).toBundle()
+    } else {
+        null
+    }
+    return PendingIntent.getActivity(
+        context,
+        requestCode,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        options,
+    )
 }
 
 /** Visual privacy cover state matching iOS `AppLock.Cover`. */
@@ -591,7 +735,7 @@ internal fun packDiagnosticBundle(
         .take(MAX_REPORT_SCREENSHOTS)
     for (shot in validScreenshots) {
         require(shot.bytes.size <= MAX_REPORT_SCREENSHOT_BYTES) {
-            "Screenshot attachment exceeds $MAX_REPORT_SCREENSHOT_BYTES bytes (${shot.bytes.size})"
+            "Screenshot attachment exceeds $MAX_REPORT_SCREENSHOT_BYTES bytes (${shot.bytes.size})" // not a count: a limit
         }
     }
 

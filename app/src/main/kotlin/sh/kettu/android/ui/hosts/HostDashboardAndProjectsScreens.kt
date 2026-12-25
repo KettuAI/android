@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -69,6 +70,7 @@ import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -80,6 +82,7 @@ import sh.kettu.android.ui.bots.BotWorkAttributionChip
 import sh.kettu.android.ui.bots.resolveBotSessionSourceLabel
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionCountBadge
+import sh.kettu.android.ui.common.BackgroundTasksMark
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.HostLinkVisual
@@ -92,10 +95,20 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.sheetProtectedBody
+import sh.kettu.android.ui.common.PinActionRunner
+import sh.kettu.android.ui.common.PinPlacesBottomSheet
+import sh.kettu.android.ui.common.PinSheetRequest
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
+import sh.kettu.android.ui.common.showsComputerPinPlace
+import sh.kettu.kit.model.PinMenuSpec
+import sh.kettu.kit.model.PinPlaceOption
+import sh.kettu.kit.model.PinTargetKind
+import sh.kettu.kit.model.buildPinMenuSpec
 import sh.kettu.android.ui.remotedesktop.RemoteDesktopHostNavEntry
 import sh.kettu.android.ui.remotedesktop.rememberRemoteDesktopStatus
+import sh.kettu.android.ui.remotedesktop.remoteDesktopPathText
 import sh.kettu.kit.client.addProject
 import sh.kettu.kit.client.completePath
 import sh.kettu.kit.client.diagnosticsStatus
@@ -123,7 +136,10 @@ import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectWorktreeSettings
 import sh.kettu.kit.model.RemoteAccessStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.model.SessionWork
 import sh.kettu.kit.model.UsageTotal
+import sh.kettu.kit.model.waitsForTasks
+import sh.kettu.kit.model.work
 import sh.kettu.kit.remote.HostReach
 import sh.kettu.kit.remote.HostRelayPreference
 import sh.kettu.kit.remote.OwnRelay
@@ -623,12 +639,14 @@ fun HostDashboardScreen(
                                 value = routeStatus.normalPreviewText,
                             )
                         }
-                        HostCardDivider()
-                        HostConnectionDetailRow(
-                            label = KettuStrings.t("Remote Desktop path"),
-                            value = routeStatus.rdStatusText,
-                            muted = !routeStatus.rdAllowed,
-                        )
+                        remoteDesktopPathText(routeStatus, remoteDesktopStatus)?.let { path ->
+                            HostCardDivider()
+                            HostConnectionDetailRow(
+                                label = KettuStrings.t("Remote Desktop path"),
+                                value = path,
+                                muted = !routeStatus.rdAllowed,
+                            )
+                        }
                         if (directAddr != null) {
                             HostCardDivider()
                             HostConnectionDetailRow(
@@ -675,7 +693,7 @@ fun HostDashboardScreen(
                                 val groups = hostUi.relayGroups
                                 if (groups != null) {
                                     if (sh.kettu.kit.remote.RelayGroup.OFFICIAL in groups) {
-                                        add(HostRelayPreference.PREFER_OFFICIAL to KettuStrings.t("Official Relay (Pro)"))
+                                        add(HostRelayPreference.PREFER_OFFICIAL to KettuStrings.t("Official relay"))
                                     }
                                     if (sh.kettu.kit.remote.RelayGroup.COMMUNITY in groups) {
                                         add(HostRelayPreference.PREFER_COMMUNITY to KettuStrings.t("Community pool"))
@@ -899,7 +917,7 @@ fun HostDashboardScreen(
                         title = KettuStrings.t("Routines"),
                         icon = KettuIcon.Routines,
                         value = activeRoutinesCount?.let {
-                            if (it == 0) KettuStrings.t("None") else KettuStrings.tf("%lld on", it)
+                            if (it == 0) KettuStrings.t("None (value)") else KettuStrings.tf("%lld on", it)
                         },
                         enabled = online,
                         onClick = { onNavigate(AppRoute.Routines(host.id)) },
@@ -959,7 +977,7 @@ fun HostDashboardScreen(
                         enabled = online,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Memory)) },
                     )
-                    if (remoteDesktopStatus?.supported == true) {
+                    if (remoteDesktopStatus?.isOffered == true) {
                         HostCardDivider()
                         RemoteDesktopHostNavEntry(
                             status = remoteDesktopStatus,
@@ -2015,7 +2033,7 @@ private fun AddProjectPathBrowserSheet(
     LaunchedEffect(typed) {
         delay(180)
         loading = true
-        runCatching { host.client.completePath(typed.ifBlank { "~/" }) }
+        runCatchingActive { host.client.completePath(typed.ifBlank { "~/" }) }
             .onSuccess {
                 completion = it
                 errorText = null
@@ -2031,6 +2049,7 @@ private fun AddProjectPathBrowserSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .imePadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2104,7 +2123,8 @@ private fun AddProjectPathBrowserSheet(
         KettuCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(230.dp),
+                .height(230.dp)
+                .sheetProtectedBody(),
             padding = PaddingValues(0.dp),
         ) {
             if (loading && folders.isEmpty()) {
@@ -2690,6 +2710,7 @@ fun HostSessionsScreen(
     val _recomposeGuard = langVersion
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
 
     var currentFilter by remember(filter) {
         mutableStateOf(
@@ -2703,7 +2724,7 @@ fun HostSessionsScreen(
     val filtered = remember(hostUi.sessions, currentFilter) {
         val visible = hostUi.visibleSessions
         val list = when (currentFilter) {
-            "running" -> visible.filter { it.status.isRunning }
+            "running" -> visible.filter { it.work == SessionWork.Running }
             "waiting" -> visible.filter { it.permissionCount > 0 }
             else -> visible
         }
@@ -2771,6 +2792,7 @@ fun HostSessionsScreen(
                     } else {
                         hostUi.projects.firstOrNull { it.path == session.projectPath }
                     }
+                    val canPin = session.parentId == null && !session.isBotWork && !session.isBotMain
                     KettuCard(
                         modifier = Modifier.fillMaxWidth(),
                         padding = PaddingValues(0.dp),
@@ -2780,13 +2802,66 @@ fun HostSessionsScreen(
                             projectName = matchedProject?.name,
                             projectIcon = matchedProject?.icon,
                             onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, session.id))) },
-                            onTogglePin = { host.togglePinSession(session.id, !session.isPinned) },
+                            onTogglePin = if (canPin) {
+                                {
+                                    val showComputerPlace = app.state.value.showsComputerPinPlace()
+                                    val spec = buildPinMenuSpec(
+                                        kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+                                        isPinned = session.isPinned,
+                                        rawScope = session.pinScope,
+                                        showComputerPlace = showComputerPlace,
+                                        hostSupportsSidebarPins = hostUi.supportsSidebarPins,
+                                    )
+                                    val placesSpec = when (spec) {
+                                        is PinMenuSpec.Places -> spec
+                                        is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                                            options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                                            showUnpin = spec.isPinned,
+                                            currentPlace = if (spec.isPinned) spec.targetPlace else null,
+                                        )
+                                    }
+                                    pinSheetRequest = PinSheetRequest(
+                                        title = session.title?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Untitled session"),
+                                        hostName = hostUi.name,
+                                        spec = placesSpec,
+                                        onPickPlace = { place ->
+                                            PinActionRunner.pinSession(
+                                                app = app,
+                                                host = host,
+                                                sessionId = session.id,
+                                                place = place,
+                                                showComputerPlace = showComputerPlace,
+                                                alwaysShowToast = true,
+                                            )
+                                        },
+                                        onUnpin = {
+                                            PinActionRunner.pinSession(
+                                                app = app,
+                                                host = host,
+                                                sessionId = session.id,
+                                                place = null,
+                                                showComputerPlace = showComputerPlace,
+                                                alwaysShowToast = true,
+                                            )
+                                        },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             onArchive = { host.archiveSession(session.id) },
                         )
                     }
                 }
             }
         }
+    }
+
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
+        )
     }
 }
 
@@ -2861,8 +2936,10 @@ private fun HostSessionRow(
         }
         if (session.permissionCount > 0) {
             AttentionCountBadge(count = session.permissionCount)
-        } else if (session.status.isRunning) {
+        } else if (session.work == SessionWork.Running) {
             DotMatrix(size = 13.dp, color = colors.fox)
+        } else if (session.waitsForTasks) {
+            BackgroundTasksMark(session = session, size = 13.dp)
         }
         if (onTogglePin != null) {
             Box(
@@ -2873,9 +2950,9 @@ private fun HostSessionRow(
                 contentAlignment = Alignment.Center,
             ) {
                 KettuIconView(
-                    icon = if (session.isPinned) KettuIcon.Unpin else KettuIcon.Pin,
+                    icon = KettuIcon.Pin,
                     size = 15.dp,
-                    tint = colors.ink3,
+                    tint = if (session.isPinned) colors.usageOrange else colors.ink3,
                 )
             }
         }
