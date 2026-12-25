@@ -9,7 +9,6 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
-import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -74,6 +73,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.FocusManagedVideoView
+import sh.kettu.android.system.MediaAudioFocusController
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -92,24 +93,6 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-/** Ensures only one inline audio player in the thread plays at a time. */
-private object ThreadAudioPlaybackCoordinator {
-    private var activeStopper: (() -> Unit)? = null
-
-    @Synchronized
-    fun claim(stopper: () -> Unit) {
-        if (activeStopper !== stopper) {
-            activeStopper?.invoke()
-            activeStopper = stopper
-        }
-    }
-
-    @Synchronized
-    fun release(stopper: () -> Unit) {
-        if (activeStopper === stopper) activeStopper = null
-    }
-}
 
 private val AUDIO_SPEED_STEPS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
 
@@ -160,16 +143,52 @@ internal fun ThreadAudioPlayerCard(
     val speed = AUDIO_SPEED_STEPS[speedIndex % AUDIO_SPEED_STEPS.size]
     val displayTitle = ref.name?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Audio")
 
-    val stopSelf = remember(mediaKey) {
-        {
-            runCatching {
-                val mp = player
-                if (mp != null && mp.isPlaying) {
-                    mp.pause()
+    val focusController = remember(mediaKey, context) {
+        lateinit var controller: MediaAudioFocusController
+        controller = MediaAudioFocusController(
+            context = context,
+            isVideo = false,
+            supportsDucking = true,
+            onPause = {
+                runCatching {
+                    val mp = player
+                    if (mp != null && mp.isPlaying) {
+                        mp.pause()
+                    }
                 }
-            }
-            isPlaying = false
-        }
+                isPlaying = false
+            },
+            onResume = {
+                val mp = player
+                if (mp != null && !unsupportedPlayback) {
+                    runCatching {
+                        val currentSpeed = AUDIO_SPEED_STEPS[speedIndex % AUDIO_SPEED_STEPS.size]
+                        applyPlaybackSpeed(mp, currentSpeed)
+                        mp.setVolume(MediaAudioFocusController.FULL_VOLUME, MediaAudioFocusController.FULL_VOLUME)
+                        mp.start()
+                        isPlaying = true
+                    }.onFailure {
+                        unsupportedPlayback = true
+                        isPlaying = false
+                        controller.onPlaybackError()
+                    }
+                } else {
+                    isPlaying = false
+                    controller.onPlaybackError()
+                }
+            },
+            onDuck = {
+                runCatching {
+                    player?.setVolume(MediaAudioFocusController.DUCK_VOLUME, MediaAudioFocusController.DUCK_VOLUME)
+                }
+            },
+            onRestoreVolume = {
+                runCatching {
+                    player?.setVolume(MediaAudioFocusController.FULL_VOLUME, MediaAudioFocusController.FULL_VOLUME)
+                }
+            },
+        )
+        controller
     }
 
     // Load bytes to a local cache file when cached on disk, inline data exists, or host connects.
@@ -237,9 +256,10 @@ internal fun ThreadAudioPlayerCard(
 
     DisposableEffect(mediaKey) {
         onDispose {
-            ThreadAudioPlaybackCoordinator.release(stopSelf)
+            focusController.release()
             runCatching { player?.release() }
             player = null
+            isPlaying = false
         }
     }
 
@@ -251,29 +271,48 @@ internal fun ThreadAudioPlayerCard(
             if (isPlaying) {
                 runCatching { existing.pause() }
                 isPlaying = false
+                focusController.onUserPause()
             } else {
-                ThreadAudioPlaybackCoordinator.claim(stopSelf)
+                if (!focusController.requestStart()) {
+                    isPlaying = false
+                    return
+                }
                 runCatching {
                     applyPlaybackSpeed(existing, speed)
+                    existing.setVolume(MediaAudioFocusController.FULL_VOLUME, MediaAudioFocusController.FULL_VOLUME)
                     existing.start()
                     isPlaying = true
                 }.onFailure {
                     unsupportedPlayback = true
+                    isPlaying = false
+                    focusController.onPlaybackError()
                 }
             }
             return
         }
-        ThreadAudioPlaybackCoordinator.claim(stopSelf)
+        if (!focusController.requestStart()) {
+            isPlaying = false
+            return
+        }
         runCatching {
             val mp = MediaPlayer().apply {
+                setAudioAttributes(focusController.audioAttributes)
                 setDataSource(file.absolutePath)
                 prepare()
                 if (duration > 0) durationMs = duration.toLong()
                 applyPlaybackSpeed(this, speed)
+                setVolume(MediaAudioFocusController.FULL_VOLUME, MediaAudioFocusController.FULL_VOLUME)
                 setOnCompletionListener {
                     isPlaying = false
                     positionMs = 0L
                     runCatching { seekTo(0) }
+                    focusController.onPlaybackCompleted()
+                }
+                setOnErrorListener { _, _, _ ->
+                    isPlaying = false
+                    unsupportedPlayback = true
+                    focusController.onPlaybackError()
+                    true
                 }
                 start()
             }
@@ -282,6 +321,7 @@ internal fun ThreadAudioPlayerCard(
         }.onFailure {
             unsupportedPlayback = true
             isPlaying = false
+            focusController.onPlaybackError()
         }
     }
 
@@ -702,11 +742,20 @@ internal fun FullscreenVideoDialog(
     // Unlock landscape rotation while fullscreen video player is active.
     AllowLandscapeEffect(enabled = true)
 
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var isPlaying by remember { mutableStateOf(true) }
+    var videoViewRef by remember { mutableStateOf<FocusManagedVideoView?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(file) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            videoViewRef?.releaseAudioFocus()
+            videoViewRef = null
+            isPlaying = false
+        }
+    }
 
     val saveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(mimeType.ifBlank { "video/mp4" }),
@@ -763,13 +812,16 @@ internal fun FullscreenVideoDialog(
         ) {
             AndroidView(
                 factory = { ctx ->
-                    VideoView(ctx).apply {
+                    FocusManagedVideoView(
+                        context = ctx,
+                        isVideo = true,
+                        onPlaybackStateChanged = { playing -> isPlaying = playing },
+                    ).apply {
                         setVideoPath(file.absolutePath)
                         setOnPreparedListener { mp ->
                             mp.isLooping = false
                             if (mp.duration > 0) durationMs = mp.duration.toLong()
                             start()
-                            isPlaying = true
                         }
                         setOnCompletionListener {
                             isPlaying = false
@@ -777,6 +829,7 @@ internal fun FullscreenVideoDialog(
                         videoViewRef = this
                     }
                 },
+                onRelease = { it.stopPlayback() },
                 modifier = Modifier
                     .fillMaxSize()
                     .align(Alignment.Center),
@@ -882,11 +935,10 @@ internal fun FullscreenVideoDialog(
                                 val vv = videoViewRef ?: return@clickable
                                 if (vv.isPlaying) {
                                     vv.pause()
-                                    isPlaying = false
                                 } else {
                                     vv.start()
-                                    isPlaying = true
                                 }
+                                isPlaying = vv.isPlaying
                             },
                         contentAlignment = Alignment.Center,
                     ) {

@@ -4,7 +4,6 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.MediaController
-import android.widget.VideoView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -47,8 +46,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +89,7 @@ import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.system.ApkInstallFailureReason
 import sh.kettu.android.system.ApkInstaller
+import sh.kettu.android.system.FocusManagedVideoView
 import sh.kettu.android.system.ApkValidationResult
 import sh.kettu.android.theme.KettuColors
 import sh.kettu.android.theme.KettuIcon
@@ -2254,6 +2256,16 @@ internal fun InlineMediaPlayer(
     onSaveOrShare: () -> Unit,
 ) {
     val colors = Palette.colors
+    var videoViewRef by remember(file, isAudio) { mutableStateOf<FocusManagedVideoView?>(null) }
+
+    DisposableEffect(file, isAudio) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            videoViewRef?.releaseAudioFocus()
+            videoViewRef = null
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (isAudio) {
             Column(
@@ -2274,39 +2286,47 @@ internal fun InlineMediaPlayer(
                 }
                 Text(text = title, style = KettuType.navTitle, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(text = subtitle, style = KettuType.facts, color = colors.ink3)
+                key(file, isAudio) {
+                    AndroidView(
+                        factory = { ctx ->
+                            FocusManagedVideoView(context = ctx, isVideo = false).apply {
+                                val controller = MediaController(ctx)
+                                controller.setAnchorView(this)
+                                setMediaController(controller)
+                                setVideoPath(file.absolutePath)
+                                setOnPreparedListener { start() }
+                                videoViewRef = this
+                            }
+                        },
+                        onRelease = { it.stopPlayback() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp),
+                    )
+                }
+            }
+        } else {
+            key(file, isAudio) {
                 AndroidView(
                     factory = { ctx ->
-                        VideoView(ctx).apply {
+                        FocusManagedVideoView(context = ctx, isVideo = true).apply {
                             val controller = MediaController(ctx)
                             controller.setAnchorView(this)
                             setMediaController(controller)
                             setVideoPath(file.absolutePath)
-                            setOnPreparedListener { start() }
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = false
+                                start()
+                            }
+                            videoViewRef = this
                         }
                     },
+                    onRelease = { it.stopPlayback() },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(64.dp),
+                        .fillMaxSize()
+                        .align(Alignment.Center),
                 )
             }
-        } else {
-            AndroidView(
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        val controller = MediaController(ctx)
-                        controller.setAnchorView(this)
-                        setMediaController(controller)
-                        setVideoPath(file.absolutePath)
-                        setOnPreparedListener { mp ->
-                            mp.isLooping = false
-                            start()
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .align(Alignment.Center),
-            )
         }
         Row(
             modifier = Modifier
