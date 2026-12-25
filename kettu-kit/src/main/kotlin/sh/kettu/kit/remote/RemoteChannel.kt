@@ -497,6 +497,7 @@ class RemoteChannel private constructor(
     private var aside: AsideConnection? = null
     private var standby: AsideConnection? = null
     private var joiningStandby: Boolean = false
+    private var standbyJoinEpoch: Long = 0L
     private var joinTimerJob: Job? = null
     private var sentPrefer: JsonObject? = null
 
@@ -971,6 +972,7 @@ class RemoteChannel private constructor(
             } else {
                 _host = _host.copy(relayRoutePreference = preference)
                 _hostState.value = _host
+                standbyJoinEpoch += 1L
                 keepLocked()
                 emitMessage(ChannelMessage.Host(_host))
                 true
@@ -1075,6 +1077,7 @@ class RemoteChannel private constructor(
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped || ended) return
+            standbyJoinEpoch += 1L
             if (relay?.allowed() != false && relay?.isSignedIn() != false) {
                 // Re-enabling the relay mirrors a network transition: probe active or redial.
                 if (session == null) {
@@ -1124,6 +1127,7 @@ class RemoteChannel private constructor(
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped) return
+            standbyJoinEpoch += 1L
             val signedIn = clientProvider().account
             val signedInNow = relay?.isSignedIn() ?: (signedIn != null)
             val hostBelongsElsewhere = _host.accountId != null && _host.accountId != signedIn
@@ -3012,19 +3016,36 @@ class RemoteChannel private constructor(
                     candidates.add(Candidate(fallbackKey = null, open = alt))
                 }
             }
-            val keptStandby = standby?.takeIf { it.isStanding }
+            val rawStandby = standby?.takeIf { it.isStanding }
+            var staleStandby: AsideConnection? = null
+            val keptStandby = if (rawStandby != null && !standbyReachAllowedLocked(rawStandby.reach)) {
+                standby = null
+                staleStandby = rawStandby
+                null
+            } else {
+                rawStandby
+            }
             if (candidates.isEmpty() && keptStandby == null) {
                 if (attemptedHigherFailback) {
                     lastFailbackCheckMs = nowMonotonicMs()
                     scheduleFailbackCheckLocked()
                 }
+                staleStandby?.let { toDrop ->
+                    scope.launch { toDrop.close() }
+                }
                 return false
             }
-            val key = try { deviceKey() } catch (_: Throwable) { return false }
+            val key = try { deviceKey() } catch (_: Throwable) {
+                staleStandby?.let { toDrop ->
+                    scope.launch { toDrop.close() }
+                }
+                return false
+            }
             comparing = true
             lastCompareAtMs = nowMonotonicMs()
-            ComparePrep(fromConn, currentReach, candidates, keptStandby, _host.publicKey, key, attemptedHigherFailback)
+            ComparePrep(fromConn, currentReach, candidates, keptStandby, _host.publicKey, key, attemptedHigherFailback, staleStandby)
         }
+        prep.staleStandbyToClose?.close()
 
         var chosenOpened: OpenedRoute? = null
         var promoteStandby: AsideConnection? = null
@@ -3091,7 +3112,10 @@ class RemoteChannel private constructor(
                     return PathRef(reach, penaltyMs = penalties[normalized] ?: 0)
                 }
                 val currentPath = makePathRef(prep.currentReach)
-                val keptPath = prep.keptStandby?.let { makePathRef(it.reach) }
+                val validKeptStandby = prep.keptStandby?.takeIf {
+                    it === standby && it.isStanding && standbyReachAllowedLocked(it.reach)
+                }
+                val keptPath = validKeptStandby?.let { makePathRef(it.reach) }
                 val paths = ArrayList<PathRef>()
                 paths.add(currentPath)
                 if (keptPath != null) paths.add(keptPath)
@@ -3178,7 +3202,7 @@ class RemoteChannel private constructor(
                     if (i == chosenIdx) chosenOpened = opened[i] else toClose.add(opened[i].transport)
                 }
                 if (chosenOpened == null && target != null && target.key == keptPath?.key) {
-                    promoteStandby = prep.keptStandby
+                    promoteStandby = validKeptStandby
                 }
             }
         } finally {
@@ -3221,6 +3245,7 @@ class RemoteChannel private constructor(
         val hostKey: ByteArray,
         val deviceKey: NoiseKeyPair,
         val attemptedHigherFailback: Boolean = false,
+        val staleStandbyToClose: AsideConnection? = null,
     )
 
     private suspend fun probeCandidates(
@@ -3345,14 +3370,23 @@ class RemoteChannel private constructor(
     }
 
     private suspend fun takeOverStandby(kept: AsideConnection, fromConn: Int): Boolean {
-        synchronized(lock) {
+        var disallowedToClose: AsideConnection? = null
+        val allowed = synchronized(lock) {
             if (stopped || connectionId != fromConn || session == null || holdsRequestsLocked() || kept !== standby) {
-                return false
+                false
+            } else if (!standbyReachAllowedLocked(kept.reach)) {
+                standby = null
+                disallowedToClose = kept
+                false
+            } else {
+                standby = null
+                moving = true
+                moveGate = CompletableDeferred()
+                true
             }
-            standby = null
-            moving = true
-            moveGate = CompletableDeferred()
         }
+        disallowedToClose?.close()
+        if (!allowed) return false
         var oldTransport: Transport? = null
         var moveHandedOff = false
         var promotedMove: PendingMove? = null
@@ -3479,28 +3513,111 @@ class RemoteChannel private constructor(
         return null
     }
 
+    private data class StandbyPrep(
+        val fromConn: Int,
+        val fromEpoch: Long,
+        val fromAccount: String?,
+        val route: suspend () -> Pair<Transport, HostReach>,
+        val hostKey: ByteArray,
+        val deviceKey: NoiseKeyPair,
+    )
+
+    /**
+     * Checks whether any relay route is currently permitted for a standby connection before
+     * dialing (host still has a relay, and official relay is allowed and signed in unless an own
+     * relay is configured).
+     */
+    private fun hasAllowedStandbyRouteLocked(): Boolean {
+        val access = relay ?: return false
+        val hostRelay = _host.relay ?: return false
+        val active = session ?: return false
+        if (active.reach.isRelay) return false
+        val mainOrigin = access.main
+        val isOfficial: (String) -> Boolean = { isOfficialOrigin(it, mainOrigin) }
+        if (hostRelay.ownEndpoints(mainOrigin, isOfficial).isNotEmpty()) return true
+        if (!access.allowed() || !access.isSignedIn()) return false
+        val signedIn = clientProvider().account
+        if (_host.accountId != null && _host.accountId != signedIn) return false
+        return hostRelay.hasCloudRelays(mainOrigin, isOfficial)
+    }
+
+    /**
+     * Checks whether [reach] is currently permitted as a standby relay under the active host relay
+     * configuration, official-relay toggle, sign-in state, and allowed origins.
+     */
+    private fun standbyReachAllowedLocked(reach: HostReach): Boolean {
+        val relayReach = reach as? HostReach.Relay ?: return false
+        val access = relay ?: return false
+        val hostRelay = _host.relay ?: return false
+        val active = session ?: return false
+        if (active.reach.isRelay) return false
+        val mainOrigin = access.main
+        val isOfficial: (String) -> Boolean = { isOfficialOrigin(it, mainOrigin) }
+        val normalizedOrigin = Relay.origin(relayReach.origin) ?: relayReach.origin
+
+        if (onKettuRelay(relayReach)) {
+            if (!access.allowed() || !access.isSignedIn()) return false
+            val signedIn = clientProvider().account
+            if (_host.accountId != null && _host.accountId != signedIn) return false
+            if (!hostRelay.hasCloudRelays(mainOrigin, isOfficial)) return false
+            val groups = hostRelay.groups
+            if (groups != null) {
+                val tier = cloudRelayTier(normalizedOrigin, mainOrigin)
+                val groupAllowed = when (tier) {
+                    CloudRelayTier.OFFICIAL -> RelayGroup.OFFICIAL in groups
+                    CloudRelayTier.COMMUNITY, CloudRelayTier.MAIN -> RelayGroup.COMMUNITY in groups
+                }
+                if (!groupAllowed) return false
+            }
+            val namedOfficial = Relay.relays(hostRelay, mainOrigin, _host.lastRelay)
+                .any { (Relay.origin(it) ?: it) == normalizedOrigin }
+            val knownRegion = access.regions?.isOfficialOrigin(normalizedOrigin) == true
+            return namedOfficial || knownRegion
+        }
+
+        return hostRelay.ownEndpoints(mainOrigin, isOfficial)
+            .any { (Relay.origin(it.url) ?: it.url) == normalizedOrigin }
+    }
+
     private suspend fun joinStandby() {
         val prep = synchronized(lock) {
             val active = session
             if (stopped || ended || !foreground || joiningStandby || standby != null || aside != null ||
                 holdsRequestsLocked() || active == null || active.reach.isRelay ||
-                STANDBY_FEATURE !in active.features || resumeToken == null
+                STANDBY_FEATURE !in active.features || resumeToken == null ||
+                !hasAllowedStandbyRouteLocked()
             ) {
                 return
             }
             val route = buildRelayRouteLocked(excluding = null) ?: return
             val key = try { deviceKey() } catch (_: Throwable) { return }
             joiningStandby = true
-            Triple(connectionId, route, _host.publicKey to key)
+            StandbyPrep(
+                fromConn = connectionId,
+                fromEpoch = standbyJoinEpoch,
+                fromAccount = clientProvider().account,
+                route = route,
+                hostKey = _host.publicKey,
+                deviceKey = key,
+            )
         }
-        val (fromConn, route, keyPair) = prep
         try {
             val opened = withTimeoutOrNull(timing.attemptMs) {
                 var transport: Transport? = null
                 try {
-                    val (tr, reach) = route()
+                    val (tr, reach) = prep.route()
                     transport = tr
-                    shake(tr, reach, keyPair.first, keyPair.second, null)
+                    val allowedBeforeShake = synchronized(lock) {
+                        !stopped && connectionId == prep.fromConn && standbyJoinEpoch == prep.fromEpoch &&
+                            session != null && standby == null && aside == null &&
+                            (!onKettuRelay(reach) || clientProvider().account == prep.fromAccount) &&
+                            standbyReachAllowedLocked(reach)
+                    }
+                    if (!allowedBeforeShake) {
+                        tr.close()
+                        return@withTimeoutOrNull null
+                    }
+                    shake(tr, reach, prep.hostKey, prep.deviceKey, null)
                 } catch (e: CancellationException) {
                     transport?.close()
                     throw e
@@ -3515,8 +3632,11 @@ class RemoteChannel private constructor(
                 synchronized(lock) {
                     val handoff = opened.transport as? HandoffTransport
                     val token = resumeToken
-                    if (stopped || connectionId != fromConn || session == null || standby != null || aside != null ||
-                        handoff == null || token == null
+                    if (stopped || connectionId != prep.fromConn || standbyJoinEpoch != prep.fromEpoch ||
+                        session == null || standby != null || aside != null ||
+                        handoff == null || token == null ||
+                        (onKettuRelay(opened.reach) && clientProvider().account != prep.fromAccount) ||
+                        !standbyReachAllowedLocked(opened.reach)
                     ) {
                         return@synchronized
                     }
@@ -3547,7 +3667,19 @@ class RemoteChannel private constructor(
                 if (!handedOff) opened.transport.close()
             }
         } finally {
-            synchronized(lock) { joiningStandby = false }
+            var retryStandby = false
+            synchronized(lock) {
+                joiningStandby = false
+                if (!stopped && !ended && foreground && connectionId == prep.fromConn &&
+                    standbyJoinEpoch != prep.fromEpoch && standby == null && aside == null &&
+                    hasAllowedStandbyRouteLocked() && buildRelayRouteLocked(excluding = null) != null
+                ) {
+                    retryStandby = true
+                }
+            }
+            if (retryStandby) {
+                scope.launch { joinStandby() }
+            }
         }
     }
 
@@ -3580,9 +3712,13 @@ class RemoteChannel private constructor(
                 AsideConnection.Event.StandingBy -> {
                     if (kept === aside && kept.isOpen) {
                         aside = null
-                        val previous = standby
-                        standby = kept
-                        if (previous != null && previous !== kept) oldToClose = previous
+                        if (!standbyReachAllowedLocked(kept.reach)) {
+                            oldToClose = kept
+                        } else {
+                            val previous = standby
+                            standby = kept
+                            if (previous != null && previous !== kept) oldToClose = previous
+                        }
                     }
                 }
                 AsideConnection.Event.Ended -> {
@@ -3597,6 +3733,7 @@ class RemoteChannel private constructor(
     }
 
     private fun clearAsidesLocked(): List<AsideConnection> {
+        standbyJoinEpoch += 1L
         val list = listOfNotNull(aside, standby)
         aside = null
         standby = null
@@ -3845,8 +3982,22 @@ class RemoteChannel private constructor(
                                         )
                                         if (nextRelay != curRelay) {
                                             _host = _host.copy(relay = nextRelay)
+                                            standbyJoinEpoch += 1L
                                             keepLocked()
                                             _hostState.value = _host
+                                            val dropped = ArrayList<AsideConnection>()
+                                            aside?.takeIf { !standbyReachAllowedLocked(it.reach) }?.let {
+                                                aside = null
+                                                dropped.add(it)
+                                            }
+                                            standby?.takeIf { !standbyReachAllowedLocked(it.reach) }?.let {
+                                                standby = null
+                                                dropped.add(it)
+                                            }
+                                            if (dropped.isNotEmpty()) {
+                                                asidesToCloseOnRelayMove = asidesToCloseOnRelayMove + dropped
+                                                rejoinStandbyOnRelayMove = !active.reach.isRelay
+                                            }
                                             emitMessage(ChannelMessage.Host(_host))
                                         }
                                     }
