@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -48,7 +50,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.kettu.android.app.HostModel
+import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.ModelMenus
+import sh.kettu.android.app.RunsOn
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionUiState
 import sh.kettu.android.theme.AgentMark
@@ -60,6 +65,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.ContextPie
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.ModelWithOrigin
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.contextColor
 import sh.kettu.android.ui.common.findProjectForPath
@@ -74,21 +80,25 @@ import sh.kettu.kit.model.SubagentNames
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ran
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
-import sh.kettu.kit.model.subagentNames
 import kotlin.math.roundToInt
 
 /** The names of what the open sub-agent runs on, from its own session, which is live. */
 @Composable
-private fun rememberOwnNames(host: HostModel, session: SessionSummary?, state: SessionUiState): SubagentNames? {
+private fun rememberOwnNames(
+    host: HostModel,
+    hostState: HostUiState,
+    session: SessionSummary?,
+    state: SessionUiState,
+): SubagentNames? {
     val ran = state.sessionView?.subagent.ran
-    val kept = session?.let { host.subagentReads.reads.value[it.id]?.names }
-    var names by remember(session?.id) { mutableStateOf(kept) }
+    val kept = session?.let { host.subagentReads.reads.value[it.id]?.runsOn }
+    var runsOn by remember(session?.id) { mutableStateOf(kept) }
     LaunchedEffect(host, session?.id, session?.parentId, ran) {
         if (session == null || ran.model == null) return@LaunchedEffect
-        val menus = runCatching { host.subagentReads.menusFor(session) }.getOrDefault(emptyList())
-        names = subagentNames(menus, ran)
+        val menus = runCatching { host.subagentReads.menusFor(session) }.getOrDefault(ModelMenus(session.agentId))
+        runsOn = RunsOn(menus, ran)
     }
-    return names
+    return rememberNames(hostState, runsOn)
 }
 
 /** The context as the composer shows it: only once the agent told, which is with its first reply. */
@@ -110,7 +120,7 @@ internal fun SubagentPageBar(
     val sessionState by sessionModel.state.collectAsState()
     val hostState by host.state.collectAsState()
     val session = sessionState.summary
-    val names = rememberOwnNames(host, session, sessionState)
+    val names = rememberOwnNames(host, hostState, session, sessionState)
     val read = session?.let { rememberSubagentRead(host, it) }
     val state = when {
         session != null -> subagentState(session, read)
@@ -241,13 +251,26 @@ private fun SubagentFooter(names: SubagentNames?, usage: SessionUsage?, onClick:
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = modelText(names, colors.ink, colors.ink3) ?: buildAnnotatedString {},
-            style = style,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        val model = names?.model
+        when {
+            model == null -> Spacer(Modifier.weight(1f))
+            LocalDensity.current.fontScale >= WRAPS_FROM_SCALE -> Text(
+                text = modelText(names, colors.ink, colors.ink3) ?: AnnotatedString(model),
+                style = style,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
+            )
+            else -> ModelWithOrigin(
+                origin = names.origin,
+                name = model,
+                nameStyle = style.copy(fontWeight = FontWeight.Medium),
+                quietStyle = style,
+                quietColor = colors.ink3,
+                effort = names.effort,
+                modifier = Modifier.weight(1f),
+            )
+        }
         if (usage != null) {
             val percent = (usage.share * 100).roundToInt()
             val spoken = KettuStrings.tf("Context %lld%% used", percent)
@@ -279,7 +302,7 @@ internal fun SubagentInfoSheet(sessionModel: SessionModel, host: HostModel, onDi
     val hostState by host.state.collectAsState()
     val session = sessionState.summary
     val view = sessionState.sessionView
-    val names = rememberOwnNames(host, session, sessionState)
+    val names = rememberOwnNames(host, hostState, session, sessionState)
     val agentId = view?.agentId ?: session?.agentId.orEmpty()
     val usage = sessionState.sessionUsage.told()
     var requests by remember { mutableStateOf<Int?>(null) }

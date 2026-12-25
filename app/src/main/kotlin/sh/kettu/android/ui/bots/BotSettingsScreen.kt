@@ -1376,8 +1376,8 @@ private fun BotModelSettingsCard(
                     origin = modelLabel.origin,
                     name = modelLabel.name,
                     nameStyle = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                    originStyle = KettuType.facts,
-                    originColor = colors.ink3,
+                    quietStyle = KettuType.facts,
+                    quietColor = colors.ink3,
                 )
                 if (modelChoices.isNotEmpty()) {
                     KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)

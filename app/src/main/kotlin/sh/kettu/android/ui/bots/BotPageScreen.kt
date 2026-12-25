@@ -774,9 +774,9 @@ fun BotPageScreen(
                                     origin = defaultModel.origin,
                                     name = defaultModel.name,
                                     nameStyle = KettuType.buttonSmall,
-                                    originStyle = KettuType.buttonSmall.copy(fontWeight = FontWeight.Normal),
-                                    originColor = colors.ink3,
-                                    modifier = Modifier.widthIn(max = 136.dp),
+                                    quietStyle = KettuType.buttonSmall.copy(fontWeight = FontWeight.Normal),
+                                    quietColor = colors.ink3,
+                                    modifier = Modifier.widthIn(max = 200.dp),
                                 )
                             }
                         }

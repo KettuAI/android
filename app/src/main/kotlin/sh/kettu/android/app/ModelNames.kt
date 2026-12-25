@@ -3,11 +3,13 @@ package sh.kettu.android.app
 import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.HostModelProvider
+import sh.kettu.kit.model.ModelOrigin
 import sh.kettu.kit.model.OwnModels
 import sh.kettu.kit.model.ProviderConnectionState
 import sh.kettu.kit.model.ProviderFormat
 import sh.kettu.kit.model.ProviderModel
 import sh.kettu.kit.model.SessionProviderView
+import sh.kettu.kit.model.SubagentNames
 import sh.kettu.kit.model.modelName
 import sh.kettu.kit.model.modelWords
 import sh.kettu.kit.model.offeredModels
@@ -15,6 +17,8 @@ import sh.kettu.kit.model.officialModels
 import sh.kettu.kit.model.originItems
 import sh.kettu.kit.model.originOf
 import sh.kettu.kit.model.resolveModelOrigins
+import sh.kettu.kit.model.shownEffortLabel
+import sh.kettu.kit.model.subagentNames
 
 /** Why none of the provider's models can be used, or null when they can. */
 fun HostModelProvider.trouble(): String? = when (status.state) {
@@ -40,26 +44,29 @@ fun HostUiState.ownModels(agentId: String, options: List<ConfigOption>? = null):
  * What stands before the name of the model in use: `source · upstream` for a model provider or a gateway, and
  * null for a model of the agent's own account, whose name is enough.
  */
-fun HostUiState.modelOriginLabel(
+fun HostUiState.modelOrigin(
     agentId: String,
     provider: SessionProviderView?,
     options: List<ConfigOption>,
-): String? {
-    if (provider != null) return providerOriginLabel(agentId, provider.providerId, provider.model)
+): ModelOrigin? {
+    if (provider != null) return providerOrigin(agentId, provider.providerId, provider.model)
     val value = options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }?.stringValue
     val own = ownModels(agentId, options)
-    return own.choices.firstOrNull { it.value == value }?.let(own::before)?.ifBlank { null }
+    return own.choices.firstOrNull { it.value == value }?.let(own::before)
 }
 
-private fun HostUiState.providerOriginLabel(agentId: String, providerId: String, modelId: String): String {
+/** The model providers the agent has in its menu, with [providerId] when a session is still on it. */
+private fun HostUiState.menuProviders(agentId: String, providerId: String?): List<HostModelProvider> {
     val used = boundProviders(agentId).map { it.provider }
-    val menu = if (used.any { it.id == providerId }) used else used + providers.filter { it.id == providerId }
-    return menu.originOf(providerId, modelId)?.text ?: providerId
+    return if (used.any { it.id == providerId }) used else used + providers.filter { it.id == providerId }
 }
+
+private fun HostUiState.providerOrigin(agentId: String, providerId: String, modelId: String): ModelOrigin =
+    menuProviders(agentId, providerId).originOf(providerId, modelId) ?: ModelOrigin(providerId, "")
 
 /** A model in one line: `source · upstream`, which is null for the agent's own account, and its name. */
-data class ModelLabel(val origin: String?, val name: String) {
-    val text: String get() = modelWords(origin, name)
+data class ModelLabel(val origin: ModelOrigin?, val name: String) {
+    val text: String get() = modelWords(origin?.text, name)
 }
 
 /** A stored model, an agent's own or a `kettu-provider:` one. */
@@ -69,12 +76,12 @@ fun HostUiState.modelLabel(agentId: String, rawValue: String?): ModelLabel? {
     if (decoded == null) {
         val own = ownModels(agentId)
         val choice = own.choices.firstOrNull { it.value == value } ?: return ModelLabel(null, value)
-        return ModelLabel(own.before(choice).ifBlank { null }, choice.modelName.full)
+        return ModelLabel(own.before(choice), choice.modelName.full)
     }
     val (providerId, modelId) = decoded
     val provider = providers.firstOrNull { it.id == providerId } ?: return ModelLabel(null, modelId)
     return ModelLabel(
-        providerOriginLabel(agentId, providerId, modelId),
+        providerOrigin(agentId, providerId, modelId),
         AgentProviderRouting.displayModelName(modelId, provider.models.firstOrNull { it.id == modelId }?.name),
     )
 }
@@ -115,21 +122,35 @@ private fun listed(own: OwnModels?, bound: List<HostModel.BoundProvider>): List<
 
 /** Where the model a session switches to comes from; [modelId] is the value of one of the agent's own models. */
 fun HostUiState.switchOrigin(agentId: String, provider: SessionProviderView?, modelId: String): String {
-    if (provider != null) return providerOriginLabel(agentId, provider.providerId, provider.model)
+    if (provider != null) return providerOrigin(agentId, provider.providerId, provider.model).text
     val own = ownModels(agentId)
     return (resolveModelOrigins(own.items)[modelId]?.text ?: own.sourceName)
 }
 
-/** The session's model in one line, with where it comes from. */
-fun SessionUiState.modelLine(host: HostUiState): String? {
-    val view = sessionView ?: return null
-    val provider = baseProvider
-    val option = view.config.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+/** The model that [options] run on: that of the model provider in use, else the one chosen in them. */
+fun HostUiState.modelLabel(agentId: String, provider: SessionProviderView?, options: List<ConfigOption>): ModelLabel? {
+    val option = options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     val name = if (provider != null) {
-        val listed = host.providers.firstOrNull { it.id == provider.providerId }?.models.orEmpty()
+        val listed = providers.firstOrNull { it.id == provider.providerId }?.models.orEmpty()
         AgentProviderRouting.displayModelName(provider.model, listed.firstOrNull { it.id == provider.model }?.name)
     } else {
         option?.choices?.firstOrNull { it.value == option.stringValue }?.modelName?.full ?: option?.valueName
     }
-    return name?.let { modelWords(host.modelOriginLabel(view.agentId, provider, view.config), it) }
+    return name?.ifBlank { null }?.let { ModelLabel(modelOrigin(agentId, provider, options), it) }
+}
+
+/** The session's model in one line, with where it comes from. */
+fun SessionUiState.modelLine(host: HostUiState): String? =
+    sessionView?.let { host.modelLabel(it.agentId, baseProvider, it.config)?.text }
+
+/** What a sub-agent or a sub-session runs on, in the names of the menus it is read with. */
+fun HostUiState.names(on: RunsOn): SubagentNames {
+    val (agentId, provider, config) = on.menus
+    if (on.ran != null) {
+        val account = agents.firstOrNull { it.id == agentId }?.account
+        return subagentNames(config, on.ran, provider?.providerId, menuProviders(agentId, provider?.providerId), account)
+    }
+    val label = modelLabel(agentId, provider, config) ?: return SubagentNames()
+    val effort = config.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL }
+    return SubagentNames(label.name, effort?.let { shownEffortLabel(it) }, label.origin)
 }

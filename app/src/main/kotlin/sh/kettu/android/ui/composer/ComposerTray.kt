@@ -121,7 +121,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionProviderNotice
 import sh.kettu.android.app.SessionUiState
-import sh.kettu.android.app.modelOriginLabel
+import sh.kettu.android.app.modelOrigin
 import sh.kettu.android.app.resolvePendingSwitchOptions
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
@@ -165,6 +165,7 @@ import sh.kettu.kit.model.ComposerGitHubChip
 import sh.kettu.kit.model.ComposerTrayFoldPolicy
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.ModelOrigin
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.GitHubIssue
@@ -961,7 +962,7 @@ fun ComposerTray(
                 val targetSummary = remember(pendingSwitchConfig, hostState, activeProvider, activeProviderModelName) {
                     formatPendingSwitchConfigSummary(
                         options = pendingSwitchConfig,
-                        origin = hostState.modelOriginLabel(switchTargetId, activeProvider, pendingSwitchConfig),
+                        origin = hostState.modelOrigin(switchTargetId, activeProvider, pendingSwitchConfig)?.text,
                         providerModel = activeProviderModelName,
                     )
                 }
@@ -1486,7 +1487,7 @@ fun ComposerTray(
                 }
                 val chipSpeed = if (activeProvider != null || hideOfficialModelLabel) null else activeSpeed
                 val modelOrigin = remember(hostState, effectiveAgentId, activeProvider, effectiveOptions) {
-                    hostState.modelOriginLabel(effectiveAgentId, activeProvider, effectiveOptions)
+                    hostState.modelOrigin(effectiveAgentId, activeProvider, effectiveOptions)
                 }.takeUnless { hideOfficialModelLabel }
 
                 BoxWithConstraints(
@@ -3216,8 +3217,8 @@ internal fun formatModelAccessibilityLabel(
 
 /**
  * Bare composer model trigger (transparent at rest, subtle `colors.hover` fill only when pressed
- * or open): online agent mark, muted [origin] (`source · upstream`) before the medium ink model name,
- * speed indicator, muted effort or Ultracode suffix, and always-visible trailing chevron.
+ * or open): online agent mark, muted [origin] before the medium ink model name, speed indicator, muted effort
+ * or Ultracode suffix, and always-visible trailing chevron. [ModelWithOrigin] says what gives way in a narrow one.
  */
 @Composable
 internal fun ModelComposerPill(
@@ -3229,7 +3230,7 @@ internal fun ModelComposerPill(
     compactSpeed: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    origin: String? = null,
+    origin: ModelOrigin? = null,
     online: Boolean = true,
     open: Boolean = false,
     enabled: Boolean = true,
@@ -3241,7 +3242,7 @@ internal fun ModelComposerPill(
         modelName = modelName,
         activeSpeed = activeSpeed,
         effortLabel = if (ultracodeOn) "Ultracode" else effortLabel,
-        origin = origin,
+        origin = origin?.text,
     )
     val displayEffort = effortLabel?.takeIf { it.isNotBlank() }?.let(::compactComposerEffortLabel)
     val modelTextStyle = KettuType.facts.copy(
@@ -3276,38 +3277,31 @@ internal fun ModelComposerPill(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         OnlineAgentMark(agentId = agentId, size = 16.dp, online = online)
-        Row(
+        ModelWithOrigin(
+            origin = origin,
+            name = modelName,
+            nameStyle = modelTextStyle,
+            quietStyle = effortTextStyle,
+            quietColor = colors.threadMuted,
             modifier = Modifier.weight(1f, fill = false),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            effort = displayEffort?.takeUnless { ultracodeOn },
         ) {
-            ModelWithOrigin(
-                origin = origin,
-                name = modelName,
-                nameStyle = modelTextStyle,
-                originStyle = effortTextStyle,
-                originColor = colors.threadMuted,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (activeSpeed != null) {
-                SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
-            }
-            if (ultracodeOn) {
-                Text(
-                    text = "Ultracode",
-                    style = modelTextStyle,
-                    color = colors.ultra,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            } else if (!displayEffort.isNullOrBlank()) {
-                Text(
-                    text = displayEffort,
-                    style = effortTextStyle,
-                    color = colors.threadMuted,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+            if (activeSpeed != null || ultracodeOn) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (activeSpeed != null) SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
+                    if (ultracodeOn) {
+                        Text(
+                            text = "Ultracode",
+                            style = modelTextStyle,
+                            color = colors.ultra,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
         KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.threadFaint)

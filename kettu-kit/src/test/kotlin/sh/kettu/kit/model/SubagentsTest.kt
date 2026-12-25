@@ -58,6 +58,36 @@ class SubagentsTest {
         assertEquals(SubagentNames(), subagentNames(menus, SubagentRan(null, "high")))
     }
 
+    @Test
+    fun `tells where a model comes from by the models of the session above`() {
+        val magpie = HostModelProvider(
+            id = "p1", name = "Magpie",
+            models = listOf(
+                ProviderModel("opencode/deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+                ProviderModel("workbuddy/deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+            ),
+        )
+        val ran = SubagentRan("workbuddy/deepseek-v4.1-flash", "high")
+        assertEquals(
+            SubagentNames("DeepSeek V4.1 Flash", "High", ModelOrigin("Magpie", "workbuddy")),
+            subagentNames(menus, ran, "p1", listOf(magpie)),
+        )
+        // On no provider, or on one without the model, it is one of the agent's own.
+        val account = AgentAccount("account", "Max")
+        assertEquals(SubagentNames("Sonnet 4.5"), subagentNames(menus, SubagentRan("sonnet"), "p1", listOf(magpie), account))
+        assertNull(subagentNames(menus, ran, null, listOf(magpie), account).origin)
+
+        val gateway: List<ConfigOption> = ModelJson.decodeFromString(
+            """[{"id":"model","name":"Model","category":"model","type":"select","value":"opencode/glm-5","choices":[
+                {"value":"opencode/glm-5","name":"GLM-5 · opencode","description":"via magpie"},
+                {"value":"workbuddy/glm-5","name":"GLM-5 · workbuddy","description":"via magpie"}]}]""",
+        )
+        assertEquals(
+            SubagentNames("GLM-5", origin = ModelOrigin("Magpie", "opencode")),
+            subagentNames(gateway, SubagentRan("opencode/glm-5")),
+        )
+    }
+
     private fun session(id: String, parent: String?, status: String, more: String = ""): SessionSummary =
         ModelJson.decodeFromString(
             """{"id":"$id","agentId":"a","projectPath":"/p","status":"$status","createdAt":1000

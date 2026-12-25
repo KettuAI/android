@@ -870,7 +870,7 @@ class HostModel(
         client = client,
         scope = scope,
         state = { _state.value },
-        openConfig = { sessionModels[it]?.state?.value?.sessionView?.config },
+        openView = { sessionModels[it]?.state?.value?.sessionView },
     )
     private val shownSessionIds = LinkedHashSet<String>()
     private var lastReportedShownIds: List<String>? = null

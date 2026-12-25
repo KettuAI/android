@@ -176,15 +176,17 @@ class OwnModels(
     /** What the source is called when the agent names no account. */
     fallback: String,
 ) {
-    private val gateway = account?.kind == "gateway"
-    private val ownProviders =
-        !gateway && choices.filterNot { it.isDefaultModel }.map { it.ownProvider }.toSet().size > 1
-
     /** The name the gateway gives itself at the end of its models' descriptions, or null when it gives none. */
-    private val gatewayName: String? = if (!gateway) null else {
+    private val gatewayName: String? = if (account != null && account.kind != "gateway") null else {
         choices.mapNotNull { choice -> VIA_GATEWAY.find(choice.description.orEmpty())?.groupValues?.get(1)?.trim() }
             .toSet().singleOrNull()?.replaceFirstChar { it.uppercase() }
     }
+
+    /** Read from the models while the account is not known. */
+    private val gateway = if (account != null) account.kind == "gateway" else gatewayName != null
+    private val ownProviders =
+        !gateway && choices.filterNot { it.isDefaultModel }.map { it.ownProvider }.toSet().size > 1
+
     /** What the agent's account or gateway is called. */
     val sourceName: String = gatewayName
         ?: account?.takeIf { it.kind != "none" }?.let { it.planName ?: it.label }?.ifBlank { null }
@@ -203,12 +205,13 @@ class OwnModels(
 
     /**
      * What stands before the model's name where it is shown alone, such as on the composer's button: nothing
-     * for a model of the agent's one account.
+     * for a model of the agent's own account.
      */
-    fun before(choice: ConfigOption.Choice): String {
-        if (choice.isDefaultModel || !(gateway || ownProviders)) return ""
-        val origin = resolveModelOrigins(items)[choice.value] ?: return ""
-        return if (gateway && gatewayName == null) origin.upstream else origin.text
+    fun before(choice: ConfigOption.Choice): ModelOrigin? {
+        if (choice.isDefaultModel || !gateway && (!ownProviders || choice.ownProvider.isEmpty())) return null
+        val origin = resolveModelOrigins(items)[choice.value] ?: return null
+        val told = if (gateway && gatewayName == null) origin.copy(source = "") else origin
+        return told.takeIf { it.text.isNotEmpty() }
     }
 
     /** The line under the model's name; the agent's Default stands for no one model and says what it does. */

@@ -17,23 +17,37 @@ import kotlinx.coroutines.withContext
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.SessionSnapshot
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionView
-import sh.kettu.kit.model.SubagentNames
 import sh.kettu.kit.model.SubagentProgress
+import sh.kettu.kit.model.SubagentRan
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ran
-import sh.kettu.kit.model.shownEffortLabel
-import sh.kettu.kit.model.subagentNames
 import sh.kettu.kit.model.subagentProgress
 import sh.kettu.kit.model.subagentRunning
+
+/** What a session offers and runs on, for the names of its models. */
+data class ModelMenus(
+    val agentId: String,
+    val provider: SessionProviderView? = null,
+    val config: List<ConfigOption> = emptyList(),
+)
+
+/** What a sub-agent or sub-session runs on, by the ids its host told; [HostUiState.names] names it. */
+data class RunsOn(
+    /** Those of the session a sub-agent works for, and a sub-session's own. */
+    val menus: ModelMenus,
+    /** What a sub-agent ran; null for a sub-session, whose own options say it. */
+    val ran: SubagentRan? = null,
+)
 
 /** What the row of a sub-agent or sub-session shows beyond its summary. */
 data class SubagentRead(
     /** The state of the summary it was read for. */
     val stamp: String,
-    val names: SubagentNames,
+    val runsOn: RunsOn,
     val progress: SubagentProgress,
     /** The agent's own word for how it ended. */
     val stopReason: String? = null,
@@ -47,8 +61,8 @@ class SubagentReads internal constructor(
     private val client: HostClient,
     private val scope: CoroutineScope,
     private val state: () -> HostUiState,
-    /** The config of a session that is open in the app, which needs no read. */
-    private val openConfig: (String) -> List<ConfigOption>?,
+    /** A session that is open in the app, which needs no read. */
+    private val openView: (String) -> SessionView?,
 ) {
     private companion object {
         const val TAG = "SubagentReads"
@@ -79,7 +93,7 @@ class SubagentReads internal constructor(
     private val readAt = HashMap<String, Long>()
 
     private var menusEpoch = -1L
-    private val menus = HashMap<String, List<ConfigOption>>()
+    private val menus = HashMap<String, ModelMenus>()
 
     private fun stampOf(session: SessionSummary): String =
         "${session.status.rawValue}:${session.updatedAt}:${session.lastTurn?.endedAt}"
@@ -96,7 +110,7 @@ class SubagentReads internal constructor(
             running[session.id]?.await()
             if (!start(session, stamp).await()) return
         }
-        if (session.subagentRunning || _reads.value[session.id]?.names?.effort != null) return
+        if (session.subagentRunning || _reads.value[session.id]?.let { state().names(it.runsOn).effort } != null) return
         val settlesIn = session.updatedAt + SETTLES_IN_MS - state().hostNow()
         if (settlesIn <= 0.0) return
         delay(settlesIn.toLong())
@@ -136,7 +150,8 @@ class SubagentReads internal constructor(
                 Count(start + whole.entries.size, subagentProgress(parse(whole), complete = whole.older == null))
             }
         }
-        val names = if (isSubagent) subagentNames(menusFor(session), view.subagent.ran) else ownNames(view)
+        val runsOn = if (isSubagent) RunsOn(menusFor(session), view.subagent.ran) else RunsOn(view.menus)
+        val named = state().names(runsOn).model != null
         counts[id] = count
         readAt[id] = System.currentTimeMillis()
         _reads.update { cur ->
@@ -146,7 +161,7 @@ class SubagentReads internal constructor(
             next[id] = SubagentRead(
                 stamp = stamp,
                 // A name that was there stays until another takes its place.
-                names = if (names.model == null && kept != null) kept.names else names,
+                runsOn = if (!named && kept != null) kept.runsOn else runsOn,
                 progress = count.progress,
                 stopReason = view.subagent?.stopReason,
             )
@@ -172,15 +187,10 @@ class SubagentReads internal constructor(
         )
     }
 
-    private fun ownNames(view: SessionView): SubagentNames {
-        val model = view.config.firstOrNull { it.category == ConfigOption.Category.MODEL }?.valueName?.ifBlank { null }
-            ?: return SubagentNames()
-        val effort = view.config.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL }
-        return SubagentNames(model, effort?.let { shownEffortLabel(it) })
-    }
+    private val SessionView.menus: ModelMenus get() = ModelMenus(agentId, provider, config)
 
-    /** The model menu a sub-agent's model is named by: its parent's, or that of the session above. */
-    suspend fun menusFor(session: SessionSummary): List<ConfigOption> {
+    /** The menus a sub-agent's model is named by: its parent's, or those of the session above. */
+    suspend fun menusFor(session: SessionSummary): ModelMenus {
         val epoch = state().connectionEpoch
         if (epoch != menusEpoch) {
             menusEpoch = epoch
@@ -188,13 +198,13 @@ class SubagentReads internal constructor(
         }
         var parent = session.parentId
         repeat(MODEL_MENU_LEVELS) {
-            val id = parent ?: return emptyList()
-            val config = openConfig(id)?.ifEmpty { null } ?: menus[id] ?: run {
-                client.snapshot(id, from = Int.MAX_VALUE).view().config.also { menus[id] = it }
+            val id = parent ?: return ModelMenus(session.agentId)
+            val above = openView(id)?.menus?.takeIf { it.config.isNotEmpty() } ?: menus[id] ?: run {
+                client.snapshot(id, from = Int.MAX_VALUE).view().menus.also { menus[id] = it }
             }
-            if (config.any { it.category == ConfigOption.Category.MODEL }) return config
+            if (above.config.any { it.category == ConfigOption.Category.MODEL }) return above
             parent = state().session(id)?.parentId
         }
-        return emptyList()
+        return ModelMenus(session.agentId)
     }
 }

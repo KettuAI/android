@@ -6,7 +6,12 @@ import java.util.Locale
 data class SubagentRan(val model: String? = null, val effort: String? = null)
 
 /** What a sub-agent runs on, by the names of its parent's menus. There is no effort without a model. */
-data class SubagentNames(val model: String? = null, val effort: String? = null)
+data class SubagentNames(
+    val model: String? = null,
+    val effort: String? = null,
+    /** Where the model comes from; null for one of the agent's own account. */
+    val origin: ModelOrigin? = null,
+)
 
 /** Pi names a sub-agent's effort behind its model, as in `provider/model (medium)`. */
 private val MODEL_WITH_EFFORT = Regex("^(\\S+) \\((off|minimal|low|medium|high|xhigh|max)\\)$")
@@ -30,22 +35,38 @@ private fun canonicalModel(id: String): String =
 /**
  * Names [ran] as the menus in [parentConfig] do. A model that is on no menu keeps its id, and
  * nothing of the parent's own model or effort is ever filled in.
+ *
+ * It comes from the model provider the parent is on, [providerId] of the [providers] its agent has in the
+ * menu, when that lists the model, and else from the agent's own models under its [account].
  */
-fun subagentNames(parentConfig: List<ConfigOption>, ran: SubagentRan): SubagentNames {
+fun subagentNames(
+    parentConfig: List<ConfigOption>,
+    ran: SubagentRan,
+    providerId: String? = null,
+    providers: List<HostModelProvider> = emptyList(),
+    account: AgentAccount? = null,
+): SubagentNames {
     val id = ran.model ?: return SubagentNames()
     val key = canonicalModel(id)
     val models = parentConfig.firstOrNull { it.category == ConfigOption.Category.MODEL }?.choices.orEmpty()
     val choice = models.firstOrNull { it.modelId != null && canonicalModel(it.modelId) == key }
         ?: models.firstOrNull { canonicalModel(it.value) == key }
     val shown = choice?.shownAs?.let { alias -> models.firstOrNull { it.value == alias } } ?: choice
-    val model = shown?.name?.ifBlank { null } ?: choice?.name?.ifBlank { null } ?: id
     val effort = ran.effort?.let { level ->
         val levels = parentConfig.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL }?.choices.orEmpty()
         val listed = levels.firstOrNull { it.value == level }?.name.orEmpty()
         val bare = listed.replace(THINKING_HEADING, "")
         if (bare.isNotBlank() && bare == listed) bare else bare.ifBlank { level }.replaceFirstChar { it.uppercase(Locale.ROOT) }
     }
-    return SubagentNames(model, effort)
+    val provider = providers.firstOrNull { it.id == providerId }
+    val served = listOfNotNull(choice?.value, choice?.modelId, id)
+        .firstNotNullOfOrNull { one -> provider?.models?.firstOrNull { it.id == one } }
+    if (provider != null && served != null) {
+        val name = AgentProviderRouting.displayModelName(served.id, served.name)
+        return SubagentNames(name, effort, providers.originOf(provider.id, served.id))
+    }
+    val model = shown?.modelName?.full?.ifBlank { null } ?: choice?.modelName?.full?.ifBlank { null } ?: id
+    return SubagentNames(model, effort, shown?.let { OwnModels(models, account, fallback = "").before(it) })
 }
 
 /** At work, about to be, or waiting for an answer. */

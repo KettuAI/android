@@ -1,7 +1,6 @@
 package sh.kettu.android.ui.subagents
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -26,9 +27,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,7 +39,9 @@ import kotlinx.coroutines.flow.map
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.RunsOn
 import sh.kettu.android.app.SubagentRead
+import sh.kettu.android.app.names
 import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
@@ -49,6 +52,7 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.BackgroundTasksMark
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.ModelWithOrigin
 import sh.kettu.android.ui.home.isWorking
 import sh.kettu.android.ui.swarm.SwarmMemberMark
 import sh.kettu.kit.model.LastTurn
@@ -63,7 +67,7 @@ import sh.kettu.kit.model.subagentElapsedMs
 import sh.kettu.kit.model.waitsForTasks
 
 /** From this text size on, a line that is too long wraps instead of leaving parts out. */
-private const val WRAPS_FROM_SCALE = 1.25f
+internal const val WRAPS_FROM_SCALE = 1.25f
 
 internal enum class SubagentState { RUNNING, WAITING, BACKGROUND, DONE, FAILED, STOPPED }
 
@@ -141,10 +145,18 @@ internal fun subagentTime(hostState: HostUiState, session: SessionSummary, read:
     return ms?.let(::formatSubagentTime)
 }
 
-/** The model, and its effort in a quieter ink; null without a model. */
+/** The names of what [runsOn] tells, by the model providers and accounts the app knows now. */
+@Composable
+internal fun rememberNames(hostState: HostUiState, runsOn: RunsOn?): SubagentNames? {
+    val account = hostState.agents.firstOrNull { it.id == runsOn?.menus?.agentId }?.account
+    return remember(runsOn, account, hostState.providers, hostState.agentProviders) { runsOn?.let(hostState::names) }
+}
+
+/** The model with its origin before it and its effort behind it in a quieter ink; null without a model. */
 internal fun modelText(names: SubagentNames?, ink: Color, quiet: Color): AnnotatedString? {
     val model = names?.model ?: return null
     return buildAnnotatedString {
+        names.origin?.let { withStyle(SpanStyle(color = quiet)) { append("${it.text} ") } }
         withStyle(SpanStyle(color = ink, fontWeight = FontWeight.Medium)) { append(model) }
         names.effort?.let { withStyle(SpanStyle(color = quiet)) { append(" $it") } }
     }
@@ -174,6 +186,7 @@ internal fun SubagentRow(
     val colors = Palette.colors
     var visible by remember(session.id) { mutableStateOf(false) }
     val read = rememberSubagentRead(host, session, visible)
+    val names = rememberNames(hostState, read?.runsOn)
     val state = subagentState(session, read)
     val now = rememberSecond(ticking = visible && state == SubagentState.RUNNING)
     val large = LocalDensity.current.fontScale >= WRAPS_FROM_SCALE
@@ -199,8 +212,9 @@ internal fun SubagentRow(
     val spoken = listOfNotNull(
         hostState.agentName(session.agentId),
         title,
-        read?.names?.model,
-        read?.names?.effort,
+        names?.origin?.text,
+        names?.model,
+        names?.effort,
         state.word().takeIf { it != word && state != SubagentState.BACKGROUND },
         word,
         asks?.text,
@@ -244,7 +258,7 @@ internal fun SubagentRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 SubagentLine(
-                    model = modelText(read?.names, colors.ink2, colors.ink3),
+                    names = names?.takeIf { it.model != null },
                     word = word,
                     wordColor = when (state) {
                         SubagentState.WAITING -> colors.att
@@ -287,12 +301,12 @@ private fun SubagentStateMark(state: SubagentState, session: SessionSummary) {
 }
 
 /**
- * `Opus 5.6 Xhigh · 14 tools · 2m 10s`. Where that is too long the time goes first, then the
- * tools, and the model is cut last; in large text it wraps after the model instead.
+ * `Magpie · opencode GLM-5.2 High · 14 tools · 2m 10s`. Where that is too long the time goes first, then the
+ * tools, and then what [ModelWithOrigin] gives up; in large text it wraps after the model instead.
  */
 @Composable
 private fun SubagentLine(
-    model: AnnotatedString?,
+    names: SubagentNames?,
     word: String?,
     wordColor: Color,
     tools: String?,
@@ -302,12 +316,11 @@ private fun SubagentLine(
 ) {
     val colors = Palette.colors
     val style = KettuType.facts.tabular
-    if (model == null && word == null && tools == null && time == null) {
+    if (names == null && word == null && tools == null && time == null) {
         // Keeps the row's height for what is still to come.
         if (reading) Text(text = "", style = style)
         return
     }
-    val measurer = rememberTextMeasurer()
 
     fun rest(vararg parts: String?): AnnotatedString = buildAnnotatedString {
         for (part in parts) {
@@ -317,47 +330,65 @@ private fun SubagentLine(
         }
     }
 
-    BoxWithConstraints {
-        val room = constraints.maxWidth
-        fun width(text: AnnotatedString) = measurer.measure(text, style, maxLines = 1, softWrap = false).size.width
-        fun fits(rest: AnnotatedString): Boolean {
-            val line = buildAnnotatedString {
-                if (model != null) append(model)
-                if (model != null && rest.isNotEmpty()) append(DOT)
-                append(rest)
+    val all = rest(word, tools, time)
+    val rests = listOf(all, rest(word, tools), rest(word)).filter { it.isNotEmpty() }.distinct()
+    Layout(
+        contents = listOf(
+            {
+                names?.model?.let { model ->
+                    ModelWithOrigin(
+                        origin = names.origin,
+                        name = model,
+                        nameStyle = style.copy(fontWeight = FontWeight.Medium),
+                        quietStyle = style,
+                        quietColor = colors.ink3,
+                        nameColor = colors.ink2,
+                        effort = names.effort,
+                    )
+                }
+            },
+            {
+                for (rest in rests) {
+                    Text(
+                        text = if (names != null) buildAnnotatedString { append(DOT); append(rest) } else rest,
+                        style = style,
+                        color = colors.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            {
+                if (wraps) {
+                    modelText(names, colors.ink2, colors.ink3)?.let { Text(text = it, style = style, color = colors.ink3) }
+                    if (all.isNotEmpty()) Text(text = all, style = style, color = colors.ink3)
+                }
+            },
+        ),
+    ) { (models, facts, lines), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val room = loose.maxWidth
+        val model = models.firstOrNull()
+        val modelWidth = model?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
+        fun fits(fact: Measurable?) = modelWidth + (fact?.maxIntrinsicWidth(Constraints.Infinity) ?: 0) <= room
+        if (lines.isNotEmpty() && !fits(facts.firstOrNull())) {
+            val placed = lines.map { it.measure(loose) }
+            return@Layout layout(placed.maxOf { it.width }, placed.sumOf { it.height }) {
+                var y = 0
+                for (line in placed) {
+                    line.placeRelative(0, y)
+                    y += line.height
+                }
             }
-            return width(line) <= room
         }
-
-        val all = rest(word, tools, time)
-        if (wraps && !fits(all)) {
-            Column {
-                if (model != null) Text(text = model, style = style, color = colors.ink3)
-                if (all.isNotEmpty()) Text(text = all, style = style, color = colors.ink3)
-            }
-            return@BoxWithConstraints
-        }
-        val shown = listOf(all, rest(word, tools)).firstOrNull { fits(it) } ?: rest(word)
-        Row {
-            if (model != null) {
-                Text(
-                    text = model,
-                    style = style,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
-            if (shown.isNotEmpty()) {
-                Text(
-                    text = if (model != null) buildAnnotatedString { append(DOT); append(shown) } else shown,
-                    style = style,
-                    color = colors.ink3,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        // The state's word always stays, and so does the last fact where there is no model.
+        val shown = facts.firstOrNull(::fits) ?: facts.lastOrNull().takeIf { word != null || model == null }
+        val end = shown?.measure(loose)
+        val start = model?.measure(loose.copy(maxWidth = (room - (end?.width ?: 0)).coerceAtLeast(0)))
+        val width = (start?.width ?: 0) + (end?.width ?: 0)
+        layout(width, maxOf(start?.height ?: 0, end?.height ?: 0)) {
+            start?.placeRelative(0, 0)
+            end?.placeRelative(start?.width ?: 0, 0)
         }
     }
 }

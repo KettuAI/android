@@ -134,7 +134,7 @@ import sh.kettu.android.app.answerKey
 import sh.kettu.android.app.botEffortPicks
 import sh.kettu.android.app.draftWithQuote
 import sh.kettu.android.app.failureWords
-import sh.kettu.android.app.modelOriginLabel
+import sh.kettu.android.app.modelOrigin
 import sh.kettu.android.app.resolveBotActiveModelLabel
 import sh.kettu.android.app.resolveBotComposerOptions
 import sh.kettu.android.app.resolveBotModeOption
@@ -171,6 +171,7 @@ import sh.kettu.kit.model.BotHostProjectMode
 import sh.kettu.kit.model.BotPermissionMode
 import sh.kettu.kit.model.BotTargetMode
 import sh.kettu.kit.model.ComposerTrayFoldPolicy
+import sh.kettu.kit.model.ModelOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import java.util.UUID
@@ -888,7 +889,7 @@ fun BotChatScreen(
         activeBotProvider == null &&
         !(hasMainSession && switchTargetId == null && sessionState?.baseProvider == null && sessionState?.hasTurns == true)
     val activeModelOrigin = remember(hostState, composerAgentId, activeBotProvider, resolvedModelOptions) {
-        hostState.modelOriginLabel(composerAgentId, activeBotProvider, resolvedModelOptions)
+        hostState.modelOrigin(composerAgentId, activeBotProvider, resolvedModelOptions)
     }.takeUnless { hideOfficialBotModelLabel }
     val activeModelLabel = remember(
         bot,
@@ -2478,7 +2479,7 @@ fun BotChatScreen(
                         }
                     }
                     val switchModelSummary = remember(pendingSwitchConfig, activeModelOrigin, activeBotProviderModelName) {
-                        formatPendingSwitchConfigSummary(pendingSwitchConfig, activeModelOrigin, activeBotProviderModelName)
+                        formatPendingSwitchConfigSummary(pendingSwitchConfig, activeModelOrigin?.text, activeBotProviderModelName)
                     }
                     BotComposerBar(
                         composerKey = "${host.id}:${bot.id}:$activeChatId:$mainSessionId",
@@ -3665,7 +3666,7 @@ private fun BotComposerBar(
     onOpenModePicker: () -> Unit,
     onCancelPendingMode: (() -> Unit)? = null,
     modelLabel: String,
-    modelOrigin: String? = null,
+    modelOrigin: ModelOrigin? = null,
     modelPickerOpen: Boolean,
     activeSpeed: ActiveSpeed?,
     effortLabel: String?,

@@ -94,7 +94,7 @@ class ModelOriginsTest {
         val own = OwnModels(listOf(flash, glm), AgentAccount(kind = "gateway", label = "Gateway"), "Official")
         assertEquals(ModelName("DeepSeek V4.1 Flash", "DeepSeek V4.1 Flash", ""), flash.modelName)
         assertEquals(ModelName("GLM-5.4 (beta)", "GLM-5.4", "beta"), glm.modelName)
-        assertEquals("Magpie · opencode", own.before(flash))
+        assertEquals(ModelOrigin("Magpie", "opencode"), own.before(flash))
         val origins = resolveModelOrigins(own.items)
         assertEquals(
             listOf("Magpie · opencode · 1M", "Magpie · workbuddy · Beta"),
@@ -105,10 +105,26 @@ class ModelOriginsTest {
     }
 
     @Test
+    fun `a gateway is read from its models while the account is not known, and never against it`() {
+        val flash = choice("opencode/deepseek-v4.1-flash", "DeepSeek V4.1 Flash · opencode", "via magpie")
+        val glm = choice("workbuddy/glm-5.4", "GLM-5.4 · workbuddy", "via magpie")
+        val unread = OwnModels(listOf(flash, glm), account = null, fallback = "Official")
+        assertEquals("Magpie", unread.sourceName)
+        assertEquals(listOf("Magpie · opencode", "Magpie · workbuddy"), listOf(flash, glm).map { unread.before(it)?.text })
+        val opus = choice("opus", "Opus 5.6", "For complex work")
+        assertEquals("Official", OwnModels(listOf(opus), account = null, fallback = "Official").sourceName)
+        assertEquals("Pro", OwnModels(listOf(flash), AgentAccount("account", "Pro"), "Official").sourceName)
+        val unnamed = OwnModels(
+            listOf(flash, glm).map { it.copy(description = null) }, AgentAccount("gateway", "Gateway"), "Official",
+        )
+        assertEquals(ModelOrigin("", "opencode"), unnamed.before(flash))
+    }
+
+    @Test
     fun `a model of the agent's account needs no origin, and one of its several providers does`() {
         val opus = choice("opus", "Opus 5.6 (1M context)", "For complex work · $5 / $25", "claude-opus-5-6")
         val plan = OwnModels(listOf(opus), AgentAccount("account", "Claude Max", tier = "20x"), "Official")
-        assertEquals("", plan.before(opus))
+        assertEquals(null, plan.before(opus))
         assertEquals("Claude Ultra", plan.items.single().sourceName)
         val origin = resolveModelOrigins(plan.items).getValue("opus")
         assertEquals("1M context", plan.line(opus, origin, severalSources = false))
@@ -121,6 +137,6 @@ class ModelOriginsTest {
         )
         val own = OwnModels(several, null, "Official")
         assertEquals(listOf("Claude Opus 5.6", "GLM-5"), several.map { it.modelName.full })
-        assertEquals(listOf("Anthropic", "OpenRouter"), several.map(own::before))
+        assertEquals(listOf("Anthropic", "OpenRouter"), several.map { own.before(it)?.text })
     }
 }

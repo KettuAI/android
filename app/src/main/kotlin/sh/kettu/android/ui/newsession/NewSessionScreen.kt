@@ -110,7 +110,7 @@ import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
-import sh.kettu.android.app.modelOriginLabel
+import sh.kettu.android.app.modelOrigin
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -1842,7 +1842,7 @@ private fun NewSessionComposerBar(
                                 )
                             }
                             val modelOrigin = if (activeNewProv == null && agentOfficialDisabled) null else {
-                                selectedHostState?.modelOriginLabel(
+                                selectedHostState?.modelOrigin(
                                     effectiveAgentId!!,
                                     activeNewProv,
                                     pillsState.modelSheetOptions,
