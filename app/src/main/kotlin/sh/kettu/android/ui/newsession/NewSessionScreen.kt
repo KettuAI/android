@@ -14,7 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -134,10 +133,10 @@ import sh.kettu.android.ui.common.rememberKettuHazeState
 import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.ComposerAttachmentCardsStrip
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
+import sh.kettu.android.ui.composer.ComposerModeAndModel
 import sh.kettu.android.ui.composer.ComposerModeIconButton
 import sh.kettu.android.ui.composer.ComposerPlusButton
 import sh.kettu.android.ui.composer.ComposerSendFace
-import sh.kettu.android.ui.composer.HorizontalFitOrCompact
 import sh.kettu.android.ui.composer.InlineSlashCommandPopup
 import sh.kettu.android.ui.composer.KettuGlassComposerTray
 import sh.kettu.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
@@ -1784,16 +1783,6 @@ private fun NewSessionComposerBar(
                         Spacer(Modifier.width(4.dp))
                     }
 
-                    pillsState.mode?.let { modePill ->
-                        ComposerModeIconButton(
-                            modeValue = modePill.value,
-                            modeName = modePill.rawLabel,
-                            open = form.activeSheet == NewSessionSheetKind.Mode,
-                            enabled = !form.submitting && isOnline,
-                            onClick = { form.activeSheet = NewSessionSheetKind.Mode },
-                        )
-                    }
-
                     val agentOfficialDisabled = effectiveAgentId != null &&
                         selectedHostState?.isOfficialDisabled(effectiveAgentId) == true
                     val agentBoundProviders = if (effectiveAgentId != null) {
@@ -1805,65 +1794,72 @@ private fun NewSessionComposerBar(
                         pillsState.model != null ||
                             (form.composeKind == ComposeKind.Session && (agentBoundProviders.isNotEmpty() || agentOfficialDisabled))
                         )
-                    when {
-                        form.composeKind == ComposeKind.Session && form.agentNeedsChoice -> {
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                text = KettuStrings.t("Choose agent"),
-                                style = KettuType.buttonSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                color = colors.control,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { form.activeSheet = NewSessionSheetKind.Agent }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
-                        }
-                        form.composeKind == ComposeKind.Session && noAgent -> {
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                text = KettuStrings.t("No agent"),
-                                style = KettuType.buttonSmall,
-                                color = colors.faint,
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                            )
-                        }
-                        showModelPill -> {
-                            val modelPill = pillsState.model
-                            val activeNewProv = selectedHostState?.let {
-                                newSessionProvider(form.draftProvider, it, effectiveAgentId!!)
-                            }
-                            val activeNewProvRecord = activeNewProv?.let { ap ->
-                                selectedHostState?.providers?.firstOrNull { it.id == ap.providerId }
-                            }
-                            val activeNewProvModel = activeNewProv?.let { ap ->
-                                AgentProviderRouting.displayModelName(
-                                    ap.model,
-                                    activeNewProvRecord?.models?.firstOrNull { it.id == ap.model }?.name,
+                    ComposerModeAndModel(
+                        modifier = Modifier.weight(1f),
+                        mode = { showLabel ->
+                            pillsState.mode?.let { modePill ->
+                                ComposerModeIconButton(
+                                    modeValue = modePill.value,
+                                    modeName = modePill.rawLabel,
+                                    open = form.activeSheet == NewSessionSheetKind.Mode,
+                                    enabled = !form.submitting && isOnline,
+                                    showShortLabel = showLabel,
+                                    onClick = { form.activeSheet = NewSessionSheetKind.Mode },
                                 )
                             }
-                            val modelOrigin = if (activeNewProv == null && agentOfficialDisabled) null else {
-                                selectedHostState?.modelOrigin(
-                                    effectiveAgentId!!,
-                                    activeNewProv,
-                                    pillsState.modelSheetOptions,
-                                )
-                            }
-                            val displayModelName = when {
-                                activeNewProvModel != null -> activeNewProvModel
-                                agentOfficialDisabled -> KettuStrings.t("No sources")
-                                else -> modelPill?.modelName
-                                    ?: selectedHostState?.agents?.firstOrNull { it.id == effectiveAgentId }?.name
-                                    ?: effectiveAgentId!!
-                            }
-                            val effectiveNewSpeed = if (activeNewProv != null || agentOfficialDisabled) null else modelPill?.activeSpeed
-                            val effectiveEffortLabel = if (agentOfficialDisabled && activeNewProv == null) null else modelPill?.effortLabel
-                            val effectiveUltracodeOn = if (agentOfficialDisabled && activeNewProv == null) false else modelPill?.ultracodeOn == true
-                            BoxWithConstraints(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterEnd,
-                            ) {
-                                val availableWidth = maxWidth
-                                val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
+                        },
+                        model = { compact ->
+                            when {
+                                form.composeKind == ComposeKind.Session && form.agentNeedsChoice -> {
+                                    Text(
+                                        text = KettuStrings.t("Choose agent"),
+                                        style = KettuType.buttonSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                        color = colors.control,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { form.activeSheet = NewSessionSheetKind.Agent }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    )
+                                }
+                                form.composeKind == ComposeKind.Session && noAgent -> {
+                                    Text(
+                                        text = KettuStrings.t("No agent"),
+                                        style = KettuType.buttonSmall,
+                                        color = colors.faint,
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                    )
+                                }
+                                showModelPill -> {
+                                    val modelPill = pillsState.model
+                                    val activeNewProv = selectedHostState?.let {
+                                        newSessionProvider(form.draftProvider, it, effectiveAgentId!!)
+                                    }
+                                    val activeNewProvRecord = activeNewProv?.let { ap ->
+                                        selectedHostState?.providers?.firstOrNull { it.id == ap.providerId }
+                                    }
+                                    val activeNewProvModel = activeNewProv?.let { ap ->
+                                        AgentProviderRouting.displayModelName(
+                                            ap.model,
+                                            activeNewProvRecord?.models?.firstOrNull { it.id == ap.model }?.name,
+                                        )
+                                    }
+                                    val modelOrigin = if (activeNewProv == null && agentOfficialDisabled) null else {
+                                        selectedHostState?.modelOrigin(
+                                            effectiveAgentId!!,
+                                            activeNewProv,
+                                            pillsState.modelSheetOptions,
+                                        )
+                                    }
+                                    val displayModelName = when {
+                                        activeNewProvModel != null -> activeNewProvModel
+                                        agentOfficialDisabled -> KettuStrings.t("No sources")
+                                        else -> modelPill?.modelName
+                                            ?: selectedHostState?.agents?.firstOrNull { it.id == effectiveAgentId }?.name
+                                            ?: effectiveAgentId!!
+                                    }
+                                    val effectiveNewSpeed = if (activeNewProv != null || agentOfficialDisabled) null else modelPill?.activeSpeed
+                                    val effectiveEffortLabel = if (agentOfficialDisabled && activeNewProv == null) null else modelPill?.effortLabel
+                                    val effectiveUltracodeOn = if (agentOfficialDisabled && activeNewProv == null) false else modelPill?.ultracodeOn == true
                                     ModelComposerPill(
                                         agentId = effectiveAgentId!!,
                                         modelName = displayModelName,
@@ -1871,25 +1867,15 @@ private fun NewSessionComposerBar(
                                         activeSpeed = effectiveNewSpeed,
                                         effortLabel = effectiveEffortLabel,
                                         ultracodeOn = effectiveUltracodeOn,
-                                        compactSpeed = compactSpeed,
+                                        compactSpeed = compact,
                                         online = isOnline,
                                         open = form.activeSheet == NewSessionSheetKind.Model,
                                         onClick = { form.activeSheet = NewSessionSheetKind.Model },
                                     )
                                 }
-                                if (effectiveNewSpeed?.isSelect == true) {
-                                    HorizontalFitOrCompact(
-                                        availableWidth = availableWidth,
-                                        full = { modelChip(false) },
-                                        compact = { modelChip(true) },
-                                    )
-                                } else {
-                                    modelChip(false)
-                                }
                             }
-                        }
-                        else -> Spacer(Modifier.weight(1f))
-                    }
+                        },
+                    )
 
                     val sendLabel = if (form.composeKind == ComposeKind.Workflow) {
                         KettuStrings.t("Start task")

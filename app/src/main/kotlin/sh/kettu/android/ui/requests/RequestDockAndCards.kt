@@ -4052,20 +4052,70 @@ private fun BotWorkRequestBody(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BotDeliveryRequestBody(
+internal fun BotDeliveryRequestBody(
     request: ThreadRequest.BotDelivery,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    showResourceRow: Boolean = true,
 ) {
+    val colors = Palette.colors
     val entry = request.entry
     val delivery = entry.delivery
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        RequestResourceRow(
-            icon = KettuIcon.Bot,
-            title = entry.title.ifBlank { entry.projectName },
-            subtitle = entry.branch,
-        )
+        if (showResourceRow) {
+            RequestResourceRow(
+                icon = KettuIcon.Bot,
+                title = entry.title.ifBlank { entry.projectName },
+                subtitle = entry.branch,
+            )
+        }
+        val showBranchTag = !showResourceRow && !entry.branch.isNullOrBlank()
+        val hasStats = showBranchTag ||
+            (delivery.files ?: 0) > 0 ||
+            (delivery.added ?: 0) > 0 ||
+            (delivery.removed ?: 0) > 0
+        if (hasStats) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (showBranchTag) {
+                    val branchLabel = if (!delivery.base.isNullOrBlank()) {
+                        "${entry.branch} → ${delivery.base}"
+                    } else {
+                        entry.branch!!
+                    }
+                    sh.kettu.android.ui.bots.BotMiniTag(
+                        text = branchLabel,
+                        fg = colors.ink2,
+                        bg = colors.subtle,
+                    )
+                }
+                delivery.files?.takeIf { it > 0 }?.let { f ->
+                    sh.kettu.android.ui.bots.BotMiniTag(
+                        text = sh.kettu.android.ui.common.filesText(f),
+                        fg = colors.ink2,
+                        bg = colors.subtle,
+                    )
+                }
+                delivery.added?.takeIf { it > 0 }?.let { a ->
+                    sh.kettu.android.ui.bots.BotMiniTag(
+                        text = "+$a",
+                        fg = colors.success,
+                        bg = colors.successTint,
+                    )
+                }
+                delivery.removed?.takeIf { it > 0 }?.let { r ->
+                    sh.kettu.android.ui.bots.BotMiniTag(
+                        text = "-$r",
+                        fg = colors.dangerStrong,
+                        bg = colors.dangerTint,
+                    )
+                }
+            }
+        }
         if (delivery.summary.isNotBlank()) RequestReasonQuote(delivery.summary)
         AnswerRow {
             KettuButton(

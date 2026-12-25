@@ -47,8 +47,9 @@ internal fun ModelMenuText(model: ListedModel, modifier: Modifier = Modifier) {
 
 /**
  * A model in one line: its origin muted before its name, then its [badge] and effort. When room is short the
- * source is cut first and then left out, next goes the effort, then the upstream is cut and left out, and the
- * name is cut last. Without an upstream the source stands in for it. A screen reader reads all of it.
+ * source is cut first and then left out, next the effort shortens (when [shortEffort] is shorter) and then
+ * drops, then the upstream is cut and left out, and the name is cut last. Without an upstream the source
+ * stands in for it. A screen reader always reads the full origin, model name, and effort.
  */
 @Composable
 internal fun ModelWithOrigin(
@@ -60,10 +61,12 @@ internal fun ModelWithOrigin(
     modifier: Modifier = Modifier,
     nameColor: Color = Palette.colors.ink,
     effort: String? = null,
+    shortEffort: String? = null,
     badge: @Composable () -> Unit = {},
 ) {
     val source = origin?.source.orEmpty()
     val upstream = origin?.upstream.orEmpty()
+    val compactEffort = shortEffort?.takeIf { it.isNotBlank() && it != effort }
     val quiet: @Composable (String) -> Unit = { if (it.isNotEmpty()) CutText(it, quietStyle, quietColor) }
     val spoken = listOfNotNull(modelWords(origin?.text, name), effort).joinToString(" ")
     Layout(
@@ -71,6 +74,7 @@ internal fun ModelWithOrigin(
             { CutText(name, nameStyle, nameColor) },
             badge,
             { quiet(effort.orEmpty()) },
+            { quiet(compactEffort.orEmpty()) },
             { quiet(source) },
             { if (source.isNotEmpty() && upstream.isNotEmpty()) quiet(" \u00B7 $upstream") },
             { quiet(upstream) },
@@ -83,12 +87,21 @@ internal fun ModelWithOrigin(
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         fun List<Measurable>.width() = firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
         fun List<Measurable>.cutTo(width: Int) = firstOrNull()?.measure(loose.copy(maxWidth = width.coerceAtLeast(0)))
-        val (nameText, badgeRow, effortText, sourceText, tailText) = measurables
-        val upstreamText = measurables[5]
+        val nameText = measurables[0]
+        val badgeRow = measurables[1]
+        val effortText = measurables[2]
+        val shortEffortText = measurables[3]
+        val sourceText = measurables[4]
+        val tailText = measurables[5]
+        val upstreamText = measurables[6]
 
         val badgeAt = badgeRow.firstOrNull()?.measure(loose)
         val alone = nameText.width() + (badgeAt?.let { it.width + gap } ?: 0)
-        val whole = alone + if (effortText.isEmpty()) 0 else effortText.width() + gap
+        val fullEffortCost = if (effortText.isEmpty()) 0 else effortText.width() + gap
+        val shortEffortCost = if (shortEffortText.isEmpty()) fullEffortCost else shortEffortText.width() + gap
+        val hasShortEffort = shortEffortText.isNotEmpty() && shortEffortCost < fullEffortCost
+        val whole = alone + fullEffortCost
+        val wholeShort = alone + shortEffortCost
         val nearest = upstreamText.ifEmpty { sourceText }
         val cutSource = minOf(least, sourceText.width())
         val tail = tailText.width()
@@ -96,33 +109,63 @@ internal fun ModelWithOrigin(
         // No more than all of it takes, for a parent that asks without a limit.
         val room = minOf(loose.maxWidth, whole + if (nearest.isEmpty()) 0 else originWidth + gap)
         val besideWhole = room - whole - gap
+        val besideWholeShort = room - wholeShort - gap
         val besideAlone = room - alone - gap
 
+        // 0 = omit effort, 1 = short effort, 2 = full effort.
         val lead: List<Placeable>
-        val withEffort: Boolean
+        val effortTier: Int
         when {
             nearest.isEmpty() -> {
                 lead = emptyList()
-                withEffort = whole <= room
+                effortTier = when {
+                    whole <= room -> 2
+                    hasShortEffort && wholeShort <= room -> 1
+                    else -> 0
+                }
             }
             sourceText.isNotEmpty() && cutSource + tail <= besideWhole -> {
                 lead = listOfNotNull(sourceText.cutTo(besideWhole - tail), tailText.cutTo(tail))
-                withEffort = true
+                effortTier = 2
             }
             upstreamText.isNotEmpty() && upstreamText.width() <= besideWhole -> {
                 lead = listOfNotNull(upstreamText.cutTo(besideWhole))
-                withEffort = true
+                effortTier = 2
+            }
+            hasShortEffort && sourceText.isNotEmpty() && cutSource + tail <= besideWholeShort -> {
+                lead = listOfNotNull(sourceText.cutTo(besideWholeShort - tail), tailText.cutTo(tail))
+                effortTier = 1
+            }
+            hasShortEffort && upstreamText.isNotEmpty() && upstreamText.width() <= besideWholeShort -> {
+                lead = listOfNotNull(upstreamText.cutTo(besideWholeShort))
+                effortTier = 1
+            }
+            hasShortEffort && minOf(least, nearest.width()) <= besideWholeShort -> {
+                lead = listOfNotNull(nearest.cutTo(besideWholeShort))
+                effortTier = 1
             }
             minOf(least, nearest.width()) <= besideAlone -> {
                 lead = listOfNotNull(nearest.cutTo(besideAlone))
-                withEffort = false
+                effortTier = 0
+            }
+            whole <= room -> {
+                lead = emptyList()
+                effortTier = 2
+            }
+            hasShortEffort && wholeShort <= room -> {
+                lead = emptyList()
+                effortTier = 1
             }
             else -> {
                 lead = emptyList()
-                withEffort = whole <= room
+                effortTier = 0
             }
         }
-        val effortAt = if (withEffort) effortText.cutTo(room) else null
+        val effortAt = when (effortTier) {
+            2 -> effortText.cutTo(room)
+            1 -> shortEffortText.cutTo(room)
+            else -> null
+        }
         val leadWidth = lead.sumOf { it.width }
         val start = if (lead.isEmpty()) 0 else leadWidth + gap
         val after = listOfNotNull(badgeAt, effortAt)

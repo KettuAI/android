@@ -153,6 +153,7 @@ import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.android.ui.common.rememberBottomRowHorizontalPadding
 import sh.kettu.android.ui.common.rememberImeVisibleState
 import sh.kettu.android.ui.marketplace.MarketIconTile
+import sh.kettu.android.ui.requests.usesBlockingBottomDock
 import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.client.searchMentions
@@ -404,6 +405,7 @@ fun ComposerTray(
     modifier: Modifier = Modifier,
     onOpenLink: (String) -> Unit = {},
     applyBottomInsets: Boolean = true,
+    topStrip: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -865,8 +867,9 @@ fun ComposerTray(
     ) {
 
         // 1. 「Reply instead」返回请求卡片提示条
+        val hasBlockingPendingRequests = sessionState.pendingRequests.any { it.usesBlockingBottomDock }
         AnimatedVisibility(
-            visible = sessionState.replyInsteadMode && sessionState.pendingRequests.isNotEmpty(),
+            visible = sessionState.replyInsteadMode && hasBlockingPendingRequests,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -1199,6 +1202,8 @@ fun ComposerTray(
             )
         }
 
+        topStrip?.invoke()
+
         KettuGlassComposerTray(
             modifier = Modifier.padding(top = 4.dp),
             folded = foldFooterForSoftIme,
@@ -1278,7 +1283,7 @@ fun ComposerTray(
                     hasAttachments = sessionState.attachments.isNotEmpty() || hasSecondaryChips,
                     isRunning = isRunning,
                     isDisabled = isArchived || !isOnline,
-                    hasPendingRequests = sessionState.pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode,
+                    hasPendingRequests = hasBlockingPendingRequests && !sessionState.replyInsteadMode,
                     isHeldOut = view?.heldOutside == true,
                     isSwitchingAgent = switchTargetId != null,
                     isRewound = sessionState.rewound != null,
@@ -2811,9 +2816,10 @@ internal fun ComposerModeIconButton(
         }
         Box(
             modifier = modifier
-                .height(40.dp)
+                .heightIn(min = 40.dp)
+                .widthIn(min = 40.dp)
                 .alpha(if (enabled) 1f else 0.45f)
-                .semantics(mergeDescendants = true) {
+                .clearAndSetSemantics {
                     contentDescription = a11yLabel
                     role = Role.Button
                 }
@@ -2827,7 +2833,7 @@ internal fun ComposerModeIconButton(
         ) {
             Row(
                 modifier = Modifier
-                    .height(34.dp)
+                    .heightIn(min = 34.dp)
                     .kettuPressScale(
                         pressedScale = 0.94f,
                         enabled = enabled,
@@ -2835,7 +2841,7 @@ internal fun ComposerModeIconButton(
                     )
                     .clip(RoundedCornerShape(10.dp))
                     .background(bg)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -2868,9 +2874,9 @@ internal fun ComposerModeIconButton(
 
     Box(
         modifier = modifier
-            .size(width = 34.dp, height = 40.dp)
+            .size(width = 40.dp, height = 40.dp)
             .alpha(if (enabled) 1f else 0.45f)
-            .semantics {
+            .clearAndSetSemantics {
                 contentDescription = a11yLabel
                 role = Role.Button
             }
@@ -2920,13 +2926,16 @@ internal fun ComposerModeIconButton(
 }
 
 /**
- * The mode button at the start of the room between the other buttons, and the model's at its end. Where they do
- * not both fit whole, the mode leaves out its label, then the speed its word, and then the model's button decides.
+ * Shared composer middle row (used identically across Session, New Session, and Bot Chat):
+ * mode button at the start and model trigger at the end. When width is tight, mode collapses to
+ * icon-only first (preserving its touch target and full accessibility label), then the model
+ * trigger compacts speed/padding and lets [ModelWithOrigin] shorten effort and trim origin before
+ * truncating the model name last.
  */
 @Composable
-private fun ComposerModeAndModel(
+internal fun ComposerModeAndModel(
     mode: @Composable (label: Boolean) -> Unit,
-    model: @Composable (compactSpeed: Boolean) -> Unit,
+    model: @Composable (compact: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Layout(
@@ -2939,11 +2948,11 @@ private fun ComposerModeAndModel(
         val modeFits = labelled.width() + gap + whole.width() <= loose.maxWidth
         val start = (if (modeFits) labelled else icon).firstOrNull()?.measure(loose)
         val room = (loose.maxWidth - (start?.let { it.width + gap } ?: 0)).coerceAtLeast(0)
-        val end = (if (whole.width() <= room) whole else compact).first().measure(loose.copy(maxWidth = room))
-        val height = maxOf(start?.height ?: 0, end.height)
+        val end = (if (whole.width() <= room) whole else compact).firstOrNull()?.measure(loose.copy(maxWidth = room))
+        val height = maxOf(start?.height ?: 0, end?.height ?: 0)
         layout(loose.maxWidth, height) {
             start?.placeRelative(0, (height - start.height) / 2)
-            end.placeRelative(loose.maxWidth - end.width, (height - end.height) / 2)
+            end?.placeRelative(loose.maxWidth - end.width, (height - end.height) / 2)
         }
     }
 }
@@ -2976,12 +2985,20 @@ internal fun OnlineAgentMark(
     }
 }
 
-/** Shortens verbose effort labels for the compact composer model trigger (e.g. "Extra high" -> "Extra"). */
+/** Shortens verbose effort labels when the composer model trigger is width-constrained. */
 internal fun compactComposerEffortLabel(raw: String): String {
     val trimmed = raw.trim()
     return when {
-        trimmed.equals("Extra high", ignoreCase = true) -> "Extra"
-        trimmed.equals("Extra-high", ignoreCase = true) -> "Extra"
+        trimmed.equals("Extra high", ignoreCase = true) -> "XHigh"
+        trimmed.equals("Extra-high", ignoreCase = true) -> "XHigh"
+        trimmed.equals("Xhigh", ignoreCase = true) -> "XHigh"
+        trimmed.equals("Medium", ignoreCase = true) -> "Med"
+        trimmed.equals("Minimal", ignoreCase = true) -> "Min"
+        trimmed.equals("Maximum", ignoreCase = true) -> "Max"
+        trimmed.equals("Standard", ignoreCase = true) -> "Std"
+        trimmed.equals("Balanced", ignoreCase = true) -> "Bal"
+        trimmed.equals("Extended", ignoreCase = true) -> "Ext"
+        trimmed == "中等" -> "中"
         else -> trimmed
     }
 }
@@ -3261,7 +3278,8 @@ internal fun ModelComposerPill(
         effortLabel = if (ultracodeOn) "Ultracode" else effortLabel,
         origin = origin?.text,
     )
-    val displayEffort = effortLabel?.takeIf { it.isNotBlank() }?.let(::compactComposerEffortLabel)
+    val fullEffort = effortLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val shortEffort = fullEffort?.let(::compactComposerEffortLabel)?.takeIf { it != fullEffort }
     val modelTextStyle = KettuType.facts.copy(
         fontSize = 14.sp,
         lineHeight = 18.sp,
@@ -3272,10 +3290,12 @@ internal fun ModelComposerPill(
         lineHeight = 18.sp,
         fontWeight = FontWeight.Normal,
     )
+    val horizontalPad = if (compactSpeed) 4.dp else 8.dp
+    val itemSpacing = if (compactSpeed) 4.dp else 6.dp
 
     Row(
         modifier = modifier
-            .height(34.dp)
+            .heightIn(min = 34.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (isPressed || open) colors.hover else Color.Transparent)
             .alpha(if (enabled) 1f else 0.5f)
@@ -3289,9 +3309,9 @@ internal fun ModelComposerPill(
                 enabled = enabled,
                 onClick = onClick,
             )
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = horizontalPad, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(itemSpacing),
     ) {
         OnlineAgentMark(agentId = agentId, size = 16.dp, online = online)
         ModelWithOrigin(
@@ -3301,7 +3321,8 @@ internal fun ModelComposerPill(
             quietStyle = effortTextStyle,
             quietColor = colors.threadMuted,
             modifier = Modifier.weight(1f, fill = false),
-            effort = displayEffort?.takeUnless { ultracodeOn },
+            effort = fullEffort?.takeUnless { ultracodeOn },
+            shortEffort = shortEffort?.takeUnless { ultracodeOn },
         ) {
             if (activeSpeed != null || ultracodeOn) {
                 Row(
@@ -3311,7 +3332,7 @@ internal fun ModelComposerPill(
                     if (activeSpeed != null) SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
                     if (ultracodeOn) {
                         Text(
-                            text = "Ultracode",
+                            text = if (compactSpeed) "Ultra" else "Ultracode",
                             style = modelTextStyle,
                             color = colors.ultra,
                             maxLines = 1,
@@ -4729,7 +4750,7 @@ internal fun compactModeLabel(raw: String): String {
         "bypass" in lower || "full" in lower || "danger" in lower -> KettuStrings.t("Bypass")
         "accept" in lower && "edit" in lower -> KettuStrings.t("Auto-edit")
         "plan" in lower -> KettuStrings.t("Plan")
-        "default" in lower || "ask" in lower -> KettuStrings.t("Ask")
+        "default" in lower || "ask" in lower -> KettuStrings.t("Ask (permission)")
         else -> raw
     }
 }

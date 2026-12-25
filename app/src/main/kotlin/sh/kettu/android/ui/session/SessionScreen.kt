@@ -204,7 +204,10 @@ import sh.kettu.android.ui.main.LocalTabletWorkbenchState
 import sh.kettu.android.ui.requests.DecisionCompareSheet
 import sh.kettu.android.ui.requests.DecisionThreadCard
 import sh.kettu.android.ui.requests.InlineQuestionsThreadCard
+import sh.kettu.android.ui.requests.PendingDeliveryDock
 import sh.kettu.android.ui.requests.RequestDock
+import sh.kettu.android.ui.requests.partitionBottomDockRequests
+import sh.kettu.android.ui.requests.reconcileDeliveryDockState
 import sh.kettu.android.ui.requests.rememberProblemReportCardController
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.routines.RoutineChangeTimelineCard
@@ -416,6 +419,7 @@ fun SessionScreen(
     cardsPause.watch(answerableCards(pendingRequests, host.answers, sessionRef.sessionId))
     val cardsPauseView = cardsPause.view()
     val dockPause = remember(sessionRef) { AnswerPause() }
+    val deliveryPause = remember(sessionRef) { AnswerPause() }
 
     // Track brief "Back online" transition in the top bar subtitle after reconnecting.
     var prevLinkVisual by remember(sessionRef) { mutableStateOf(hostState.linkVisual) }
@@ -2119,12 +2123,17 @@ fun SessionScreen(
             } else {
                 emptyList()
             }
-            // Questions are answered inline inside the thread card (g5-requests); keep them out of the bottom dock.
-            val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+            // Questions stay inline in the thread; pending deliveries sit in the collapsible bar above the composer.
+            val directSource = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
                 pendingRequests.filterNot { it.isBotWorkHostRestricted }
             } else {
                 pendingRequests
-            }).filterNot { it is ThreadRequest.Questions }
+            }
+            val dockPartition = remember(directSource) {
+                partitionBottomDockRequests(directSource)
+            }
+            val directPendingRequests = dockPartition.blockingRequests
+            val pendingDeliveries = dockPartition.deliveries
             val showsRequestDock = directPendingRequests.isNotEmpty() &&
                 (isBotWorkSession || !sessionState.replyInsteadMode)
             if (!showsRequestDock && sessionState.sessionView != null) {
@@ -2132,6 +2141,25 @@ fun SessionScreen(
                     draft = sessionState.draft,
                     opening = summary?.status == SessionStatus.AWAITING_PERMISSION,
                 )
+            }
+            var deliveryExpanded by rememberSaveable(scrollStateKey) { mutableStateOf(false) }
+            var selectedDeliveryId by rememberSaveable(scrollStateKey) { mutableStateOf<String?>(null) }
+            val composerAvailableForDelivery = openFailure == null && !isArchived && !isSubagent && !isBotWorkSession
+            val deliveryDock = reconcileDeliveryDockState(
+                deliveries = if (composerAvailableForDelivery) pendingDeliveries else emptyList(),
+                hasBlockingApproval = directPendingRequests.isNotEmpty() || botWorkFallbackRequests.isNotEmpty(),
+                expanded = deliveryExpanded,
+                selectedId = selectedDeliveryId,
+            )
+            LaunchedEffect(deliveryDock.expanded, deliveryDock.selectedId) {
+                if (deliveryExpanded != deliveryDock.expanded) deliveryExpanded = deliveryDock.expanded
+                if (selectedDeliveryId != deliveryDock.selectedId) selectedDeliveryId = deliveryDock.selectedId
+            }
+            if (!deliveryDock.visible) {
+                deliveryPause.composer(draft = sessionState.draft)
+            }
+            BackHandler(enabled = deliveryDock.visible && deliveryDock.expanded) {
+                deliveryExpanded = false
             }
             val firstWaitingTarget = remember(timelineItems, pendingRequests, topHeaderCount) {
                 findFirstWaitingCardTarget(
@@ -2155,6 +2183,7 @@ fun SessionScreen(
             }
             val isFirstWaitingDockedAtBottom = firstWaitingTarget?.request?.let { req ->
                 req in directPendingRequests ||
+                    (deliveryDock.visible && req in pendingDeliveries) ||
                     (isBotWorkSession && botSessionRef != null && req in botWorkFallbackRequests)
             } ?: false
             val jumpControl = resolveThreadJumpControl(
@@ -2461,6 +2490,30 @@ fun SessionScreen(
                                 },
                                 onOpenLink = { url -> handleMarkdownLink(url) },
                                 applyBottomInsets = true,
+                                topStrip = if (deliveryDock.visible) {
+                                    {
+                                        PendingDeliveryDock(
+                                            deliveries = pendingDeliveries,
+                                            pause = deliveryPause,
+                                            expanded = deliveryDock.expanded,
+                                            activeIndex = deliveryDock.activeIndex,
+                                            draft = sessionState.draft,
+                                            onToggleExpanded = { deliveryExpanded = it },
+                                            onSelectIndex = { idx ->
+                                                selectedDeliveryId = pendingDeliveries.getOrNull(idx)?.id
+                                            },
+                                            onAnswer = { req, decision, payload ->
+                                                sessionModel.answerRequest(req, decision, payload)
+                                            },
+                                            failure = { req -> sessionState.answers.failure(req) },
+                                            hostState = hostState,
+                                            sessionId = sessionRef.sessionId,
+                                            host = host,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }

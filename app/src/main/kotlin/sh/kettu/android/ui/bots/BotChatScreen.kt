@@ -8,6 +8,7 @@ import sh.kettu.android.ui.common.topSafeInsetPadding
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -145,6 +146,7 @@ import sh.kettu.android.ui.composer.ComposerActionControls
 import sh.kettu.android.ui.composer.ComposerFooterMetric
 import sh.kettu.android.ui.composer.ComposerFooterMetricsRow
 import sh.kettu.android.ui.composer.ComposerFooterMetricsTier
+import sh.kettu.android.ui.composer.ComposerModeAndModel
 import sh.kettu.android.ui.composer.ComposerModeIconButton
 import sh.kettu.android.ui.composer.ComposerPlusButton
 import sh.kettu.android.ui.composer.HostSystemIconWithSignal
@@ -215,7 +217,6 @@ import sh.kettu.android.ui.composer.AttachmentPickMode
 import sh.kettu.android.ui.composer.ComposerAttachmentCardsStrip
 import sh.kettu.android.ui.composer.ComposerBottomBackdrop
 import sh.kettu.android.ui.composer.ComposerContextChips
-import sh.kettu.android.ui.composer.HorizontalFitOrCompact
 import sh.kettu.android.ui.composer.KettuGlassComposerTray
 import sh.kettu.android.ui.composer.ModelComposerPill
 import sh.kettu.android.ui.composer.ModelPickerSheet
@@ -232,8 +233,11 @@ import sh.kettu.android.ui.hosts.shareOrOpenExportedFile
 import sh.kettu.android.ui.requests.DecisionCompareSheet
 import sh.kettu.android.ui.requests.DecisionThreadCard
 import sh.kettu.android.ui.requests.InlineQuestionsThreadCard
+import sh.kettu.android.ui.requests.PendingDeliveryDock
 import sh.kettu.android.ui.requests.RequestDock
 import sh.kettu.android.ui.requests.RequestInteractiveContent
+import sh.kettu.android.ui.requests.partitionBottomDockRequests
+import sh.kettu.android.ui.requests.reconcileDeliveryDockState
 import sh.kettu.android.ui.requests.rememberProblemReportCardController
 import sh.kettu.android.ui.routines.RoutineChangeTimelineCard
 import sh.kettu.android.ui.session.AgentReplyBlock
@@ -438,13 +442,16 @@ fun BotChatScreen(
     }
 
     val mainPendingRequests = sessionState?.pendingRequestsWith(hostState.botRequests).orEmpty()
-    val dockMainPendingRequests = remember(mainPendingRequests) {
-        mainPendingRequests.filterNot { it is ThreadRequest.Questions }
+    val mainDockPartition = remember(mainPendingRequests) {
+        partitionBottomDockRequests(mainPendingRequests)
     }
+    val dockMainPendingRequests = mainDockPartition.blockingRequests
+    val pendingDeliveries = mainDockPartition.deliveries
     val cardsPause = remember(host.id, mainSessionId) { AnswerPause() }
     cardsPause.watch(answerableCards(mainPendingRequests, host.answers, mainSessionId.orEmpty()))
     val cardsPauseView = cardsPause.view()
     val dockPause = remember(host.id, mainSessionId) { AnswerPause() }
+    val deliveryPause = remember(host.id, bot.id, activeChatId, mainSessionId) { AnswerPause() }
     val showsRequestDock = dockMainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode == false
     if (!showsRequestDock && sessionState?.sessionView != null) {
         dockPause.composer(
@@ -2262,8 +2269,27 @@ fun BotChatScreen(
                     )
                 }
             }
+            var deliveryExpanded by rememberSaveable(scrollStateKey) { mutableStateOf(false) }
+            var selectedDeliveryId by rememberSaveable(scrollStateKey) { mutableStateOf<String?>(null) }
+            val deliveryDock = reconcileDeliveryDockState(
+                deliveries = if (sessionModel != null && sessionState != null) pendingDeliveries else emptyList(),
+                hasBlockingApproval = dockMainPendingRequests.isNotEmpty() || dockWorkApprovals.isNotEmpty(),
+                expanded = deliveryExpanded,
+                selectedId = selectedDeliveryId,
+            )
+            LaunchedEffect(deliveryDock.expanded, deliveryDock.selectedId) {
+                if (deliveryExpanded != deliveryDock.expanded) deliveryExpanded = deliveryDock.expanded
+                if (selectedDeliveryId != deliveryDock.selectedId) selectedDeliveryId = deliveryDock.selectedId
+            }
+            if (!deliveryDock.visible) {
+                deliveryPause.composer(draft = activeDraft)
+            }
+            BackHandler(enabled = deliveryDock.visible && deliveryDock.expanded) {
+                deliveryExpanded = false
+            }
+
             val isFirstWaitingDockedAtBottom = firstWaitingTarget?.request?.let { req ->
-                req in dockMainPendingRequests
+                req in dockMainPendingRequests || (deliveryDock.visible && req in pendingDeliveries)
             } ?: false
             val botJumpControl = resolveThreadJumpControl(
                 hasTimelineItems = timelineItems.isNotEmpty(),
@@ -2523,7 +2549,7 @@ fun BotChatScreen(
                         isHeldOut = sessionState?.sessionView?.heldOutside == true,
                         isRewound = sessionState?.rewound != null,
                         isChatArchived = currentChat?.archived == true,
-                        hasBlockingPendingRequests = mainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode != true,
+                        hasBlockingPendingRequests = dockMainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode != true,
                         onSendSuggestion = { raw ->
                             sessionModel?.sendSuggestion(raw, runningMode = appState.runningSendMode)
                             jumpToBottom(animated = true)
@@ -2564,7 +2590,7 @@ fun BotChatScreen(
                         sending = preSessionState.sending,
                         isRunning = isMainRunning,
                         isOnline = host.isOnline,
-                        replyInsteadBanner = sessionState?.replyInsteadMode == true && mainPendingRequests.isNotEmpty(),
+                        replyInsteadBanner = sessionState?.replyInsteadMode == true && dockMainPendingRequests.isNotEmpty(),
                         onBackToRequestCard = { sessionModel?.setReplyInstead(false) },
                         unsentMessages = activeUnsent,
                         onSendUnsentNow = {
@@ -2643,6 +2669,30 @@ fun BotChatScreen(
                             }
                         },
                         applyBottomInsets = true,
+                        topStrip = if (deliveryDock.visible && sessionModel != null && sessionState != null) {
+                            {
+                                PendingDeliveryDock(
+                                    deliveries = pendingDeliveries,
+                                    pause = deliveryPause,
+                                    expanded = deliveryDock.expanded,
+                                    activeIndex = deliveryDock.activeIndex,
+                                    draft = activeDraft,
+                                    onToggleExpanded = { deliveryExpanded = it },
+                                    onSelectIndex = { idx ->
+                                        selectedDeliveryId = pendingDeliveries.getOrNull(idx)?.id
+                                    },
+                                    onAnswer = { req, decision, payload ->
+                                        sessionModel.answerRequest(req, decision, payload)
+                                    },
+                                    failure = { req -> sessionState.answers.failure(req) },
+                                    hostState = hostState,
+                                    sessionId = mainSessionId,
+                                    host = host,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                     )
                 }
                 }
@@ -3725,6 +3775,7 @@ private fun BotComposerBar(
     onSend: (steerNow: Boolean) -> Unit,
     onStop: () -> Unit,
     applyBottomInsets: Boolean = true,
+    topStrip: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val haptics = rememberKettuHaptics()
@@ -3898,6 +3949,8 @@ private fun BotComposerBar(
                 )
             }
         }
+
+        topStrip?.invoke()
 
         // 4. Concentric 30dp / 25dp Liquid Glass composer tray with Bot bottom tray row
         KettuGlassComposerTray(
@@ -4116,26 +4169,25 @@ private fun BotComposerBar(
                     onClick = onOpenAttachMenu,
                 )
 
-                if (modeOption != null) {
-                    val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                    val modeName = modeOption.valueName
-                    ComposerModeIconButton(
-                        modeValue = modeValue,
-                        modeName = modeName,
-                        pending = modeOption.pending,
-                        pendingModeName = modeOption.pendingValueName,
-                        open = modePickerOpen,
-                        enabled = isOnline,
-                        onClick = onOpenModePicker,
-                    )
-                }
-
-                BoxWithConstraints(
+                ComposerModeAndModel(
                     modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    val availableWidth = maxWidth
-                    val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
+                    mode = { showLabel ->
+                        if (modeOption != null) {
+                            val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
+                            val modeName = modeOption.valueName
+                            ComposerModeIconButton(
+                                modeValue = modeValue,
+                                modeName = modeName,
+                                pending = modeOption.pending,
+                                pendingModeName = modeOption.pendingValueName,
+                                open = modePickerOpen,
+                                enabled = isOnline,
+                                showShortLabel = showLabel,
+                                onClick = onOpenModePicker,
+                            )
+                        }
+                    },
+                    model = { compact ->
                         ModelComposerPill(
                             agentId = agentId,
                             modelName = modelLabel,
@@ -4143,23 +4195,14 @@ private fun BotComposerBar(
                             activeSpeed = activeSpeed,
                             effortLabel = effortLabel,
                             ultracodeOn = ultracodeOn,
-                            compactSpeed = compactSpeed,
+                            compactSpeed = compact,
                             online = isOnline,
                             open = modelPickerOpen,
                             enabled = isOnline,
                             onClick = onOpenModelPicker,
                         )
-                    }
-                    if (activeSpeed?.isSelect == true) {
-                        HorizontalFitOrCompact(
-                            availableWidth = availableWidth,
-                            full = { modelChip(false) },
-                            compact = { modelChip(true) },
-                        )
-                    } else {
-                        modelChip(false)
-                    }
-                }
+                    },
+                )
 
                 if (sending) {
                     Box(
