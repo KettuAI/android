@@ -225,9 +225,12 @@ fun FileEditorScreen(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
 
-    val draftStore = remember(context) { FileEditorDraftStore.forContext(context) }
+    val draftStore = app.fileEditorDrafts
     val ownDraftId = rememberSaveable(host.id, projectPath, filePath) { FileEditorDraftStore.newDraftId() }
     val activeDraftId = draftId ?: ownDraftId
+    val draftSession = remember(draftStore, activeDraftId, host.id) {
+        draftStore.beginSession(activeDraftId, host.id)
+    }
 
     val restoredDraft = remember(activeDraftId, host.id, projectPath, filePath) {
         draftStore.readMatching(
@@ -301,7 +304,7 @@ fun FileEditorScreen(
     fun persistDraftSnapshot(snap: DraftPersistSnapshot) {
         if (draftGuard.closed || snap == draftGuard.lastSaved) return
         val saved = draftStore.save(
-            activeDraftId,
+            draftSession,
             FileEditorDraft(
                 hostId = host.id,
                 projectPath = projectPath,
@@ -338,7 +341,7 @@ fun FileEditorScreen(
         draftGuard.debounceJob?.cancel()
         draftGuard.debounceJob = null
         draftGuard.lastSaved = null
-        draftStore.delete(activeDraftId)
+        draftStore.closeAndDelete(activeDraftId)
     }
 
     LaunchedEffect(draftStore) {
@@ -460,8 +463,9 @@ fun FileEditorScreen(
                     draftGuard.debounceJob?.cancel()
                     draftGuard.debounceJob = null
                     draftGuard.lastSaved = null
+                    draftStore.markClosed(activeDraftId)
                     withContext(NonCancellable + Dispatchers.IO) {
-                        draftStore.delete(activeDraftId)
+                        draftStore.closeAndDelete(activeDraftId)
                     }
                     app.showToast(KettuStrings.t("Saved"))
                 } else {

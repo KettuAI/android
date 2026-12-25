@@ -83,6 +83,7 @@ import sh.kettu.android.widget.WidgetSessionItem
 import sh.kettu.android.widget.WidgetSessionsSnapshot
 import sh.kettu.android.widget.WidgetSnapshotStore
 import sh.kettu.android.widget.buildWidgetPlanHostInput
+import sh.kettu.android.ui.files.FileEditorDraftStore
 import sh.kettu.android.ui.newsession.AndroidNewSessionAttachmentStorage
 import sh.kettu.android.ui.newsession.NewSessionDrafts
 import sh.kettu.android.widget.resolveWidgetRequest
@@ -350,6 +351,7 @@ class AppModel(val context: Context) {
     internal val newSessionDrafts = NewSessionDraftStore(File(context.filesDir, "new-session")).let { store ->
         NewSessionDrafts(store, AndroidNewSessionAttachmentStorage(context, store.filesFolder), scope)
     }
+    internal val fileEditorDrafts = FileEditorDraftStore.forContext(context)
     val siteIcons: SiteIconStore = run {
         val validator: (ByteArray) -> Boolean = { bytes ->
             runCatching {
@@ -2811,10 +2813,14 @@ class AppModel(val context: Context) {
             it.stopSavingDrafts()
             it.stop()
         }
-        knownHostStore.remove(hostId)
-        deviceCache.remove(hostId)
-        drafts.remove(hostId)
-        newSessionDrafts.store.removeHost(hostId)
+        purgeHostLocalDraftsAndCache(
+            hostId = hostId,
+            knownHostStore = knownHostStore,
+            deviceCache = deviceCache,
+            drafts = drafts,
+            newSessionDraftStore = newSessionDrafts.store,
+            fileEditorDrafts = fileEditorDrafts,
+        )
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
@@ -3590,15 +3596,13 @@ class AppModel(val context: Context) {
 
     /** Clears a local cache bucket (only local copies; never affects remote sessions or settings). */
     fun clearCache(kind: String) {
-        when (kind) {
-            "sessions" -> deviceCache.removeAll()
-            "artifacts" -> File(context.cacheDir, "artifacts").deleteRecursively()
-            "favicons" -> {
-                File(context.cacheDir, "image_cache").deleteRecursively()
-                File(context.cacheDir, "favicons").deleteRecursively()
-                scope.launch { SiteIconRegistry.clear() }
-            }
-        }
+        clearLocalCaches(
+            kind = kind,
+            cacheDir = context.cacheDir,
+            deviceCache = deviceCache,
+            fileEditorDrafts = fileEditorDrafts,
+            onClearSiteIcons = { scope.launch { SiteIconRegistry.clear() } },
+        )
         showToast(KettuStrings.t("Cleared"))
     }
 
@@ -3637,6 +3641,49 @@ class AppModel(val context: Context) {
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
         private const val COLD_START_LINK_WAIT_MS = 2_500L
         private val PAIRING_HOSTS = setOf("kettu.sh", "app.kettu.sh")
+    }
+}
+
+/** Removes all per-host offline caches and persisted drafts when a computer is removed. */
+internal fun purgeHostLocalDraftsAndCache(
+    hostId: String,
+    knownHostStore: KnownHostStore,
+    deviceCache: DeviceCache,
+    drafts: DraftStore,
+    newSessionDraftStore: NewSessionDraftStore,
+    fileEditorDrafts: FileEditorDraftStore,
+) {
+    knownHostStore.remove(hostId)
+    deviceCache.remove(hostId)
+    drafts.remove(hostId)
+    newSessionDraftStore.removeHost(hostId)
+    fileEditorDrafts.removeHost(hostId)
+}
+
+/** Clears one local cache bucket or all local caches (including unsaved file-editor drafts). */
+internal fun clearLocalCaches(
+    kind: String,
+    cacheDir: File,
+    deviceCache: DeviceCache,
+    fileEditorDrafts: FileEditorDraftStore,
+    onClearSiteIcons: () -> Unit = {},
+) {
+    when (kind) {
+        "sessions" -> deviceCache.removeAll()
+        "artifacts" -> File(cacheDir, "artifacts").deleteRecursively()
+        "favicons" -> {
+            File(cacheDir, "image_cache").deleteRecursively()
+            File(cacheDir, "favicons").deleteRecursively()
+            onClearSiteIcons()
+        }
+        "all" -> {
+            deviceCache.removeAll()
+            File(cacheDir, "artifacts").deleteRecursively()
+            File(cacheDir, "image_cache").deleteRecursively()
+            File(cacheDir, "favicons").deleteRecursively()
+            fileEditorDrafts.clearAll()
+            onClearSiteIcons()
+        }
     }
 }
 

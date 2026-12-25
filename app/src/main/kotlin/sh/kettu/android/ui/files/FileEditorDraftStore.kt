@@ -83,6 +83,14 @@ internal fun resolveFileEditorInitialState(
     )
 }
 
+/** Captures the host and global wipe generations at the time an editor session starts. */
+internal data class FileEditorDraftSession(
+    val draftId: String,
+    val hostId: String,
+    val hostEpoch: Long = 0L,
+    val globalEpoch: Long = 0L,
+)
+
 /**
  * Private disk store for unsaved file-editor drafts.
  *
@@ -94,45 +102,168 @@ internal class FileEditorDraftStore(
     private val maxDraftFileBytes: Long = DEFAULT_MAX_DRAFT_FILE_BYTES,
 ) {
     private val lock = Any()
+    private val closedDraftIds = LinkedHashSet<String>()
+    private val hostEpochs = HashMap<String, Long>()
+    private var globalEpoch: Long = 0L
 
-    /** Writes [draft] atomically under [draftId]; never logs draft content or file paths. */
+    /** Captures the current wipe generations so stale editors cannot write back after removal/wipe. */
+    fun beginSession(draftId: String, hostId: String): FileEditorDraftSession = synchronized(lock) {
+        FileEditorDraftSession(
+            draftId = draftId,
+            hostId = hostId,
+            hostEpoch = hostEpochs[hostId] ?: 0L,
+            globalEpoch = globalEpoch,
+        )
+    }
+
+    /** Writes [draft] atomically under [session]'s draft ID unless the draft, host, or store was closed/wiped. */
+    fun save(session: FileEditorDraftSession, draft: FileEditorDraft): Boolean {
+        if (!isValidDraftId(session.draftId) || draft.hostId != session.hostId) return false
+        return synchronized(lock) {
+            if (session.draftId in closedDraftIds) return@synchronized false
+            if ((hostEpochs[session.hostId] ?: 0L) != session.hostEpoch) return@synchronized false
+            if (globalEpoch != session.globalEpoch) return@synchronized false
+            writeLocked(session.draftId, draft)
+        }
+    }
+
+    /** Writes [draft] atomically under [draftId] unless [draftId] was closed; never logs draft content or file paths. */
     fun save(draftId: String, draft: FileEditorDraft): Boolean {
         if (!isValidDraftId(draftId)) return false
         return synchronized(lock) {
-            runCatching {
-                ensurePrivateDir()
-                val target = draftFile(draftId)
-                val tmp = File(dir, "$draftId.$TMP_SUFFIX")
-                val encoded = draftJson.encodeToString(draft)
-                val bytes = encoded.toByteArray(Charsets.UTF_8)
-                if (bytes.size.toLong() > maxDraftFileBytes) {
-                    return@runCatching false
-                }
-                tmp.writeBytes(bytes)
-                restrictPrivateFile(tmp)
+            if (draftId in closedDraftIds) return@synchronized false
+            writeLocked(draftId, draft)
+        }
+    }
+
+    private fun writeLocked(draftId: String, draft: FileEditorDraft): Boolean =
+        runCatching {
+            ensurePrivateDir()
+            val target = draftFile(draftId)
+            val tmp = File(dir, "$draftId.$TMP_SUFFIX")
+            val encoded = draftJson.encodeToString(draft)
+            val bytes = encoded.toByteArray(Charsets.UTF_8)
+            if (bytes.size.toLong() > maxDraftFileBytes) {
+                return@runCatching false
+            }
+            tmp.writeBytes(bytes)
+            restrictPrivateFile(tmp)
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: Throwable) {
                 try {
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
+                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 } catch (_: Throwable) {
-                    try {
-                        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                    } catch (_: Throwable) {
+                    if (!tmp.renameTo(target)) {
+                        target.delete()
                         if (!tmp.renameTo(target)) {
-                            target.delete()
-                            if (!tmp.renameTo(target)) {
-                                tmp.delete()
-                                return@runCatching false
-                            }
+                            tmp.delete()
+                            return@runCatching false
                         }
                     }
                 }
-                restrictPrivateFile(target)
-                true
-            }.getOrDefault(false)
+            }
+            restrictPrivateFile(target)
+            true
+        }.getOrDefault(false)
+
+    /** Marks [draftId] closed inside [lock] so no concurrent or later [save] can write it back. */
+    fun markClosed(draftId: String) {
+        if (!isValidDraftId(draftId)) return
+        synchronized(lock) {
+            rememberClosedLocked(draftId)
+        }
+    }
+
+    /**
+     * Atomically marks [draftId] closed and deletes its persisted draft and temp file so an
+     * in-flight background write cannot resurrect the file after the editor closes.
+     */
+    fun closeAndDelete(draftId: String) {
+        if (!isValidDraftId(draftId)) return
+        synchronized(lock) {
+            rememberClosedLocked(draftId)
+            runCatching { draftFile(draftId).delete() }
+            runCatching { File(dir, "$draftId.$TMP_SUFFIX").delete() }
+        }
+    }
+
+    /** Removes all persisted drafts belonging to [hostId] and invalidates pre-removal sessions for it. */
+    fun removeHost(hostId: String) {
+        synchronized(lock) {
+            hostEpochs[hostId] = (hostEpochs[hostId] ?: 0L) + 1L
+            if (!dir.isDirectory) return
+            val files = dir.listFiles().orEmpty()
+            val removedIds = HashSet<String>()
+            for (file in files) {
+                if (!file.isFile || !file.name.endsWith(DRAFT_EXT)) continue
+                val parsed = runCatching {
+                    draftJson.decodeFromString<FileEditorDraft>(file.readText(Charsets.UTF_8))
+                }.getOrNull()
+                if (parsed?.hostId == hostId) {
+                    val stem = file.name.removeSuffix(DRAFT_EXT)
+                    removedIds.add(stem)
+                    if (isValidDraftId(stem)) rememberClosedLocked(stem)
+                    runCatching { file.delete() }
+                }
+            }
+            for (file in files) {
+                if (!file.isFile || !file.name.endsWith(".$TMP_SUFFIX")) continue
+                val stem = file.name.removeSuffix(".$TMP_SUFFIX")
+                val matchesHost = stem in removedIds || runCatching {
+                    draftJson.decodeFromString<FileEditorDraft>(file.readText(Charsets.UTF_8)).hostId == hostId
+                }.getOrDefault(false)
+                if (matchesHost) {
+                    if (isValidDraftId(stem)) rememberClosedLocked(stem)
+                    runCatching { file.delete() }
+                }
+            }
+        }
+    }
+
+    /** Removes every persisted draft across all hosts and invalidates prior editor sessions. */
+    fun clearAll() {
+        synchronized(lock) {
+            globalEpoch += 1L
+            if (!dir.isDirectory) return
+            for (file in dir.listFiles().orEmpty()) {
+                if (!file.isFile) continue
+                val name = file.name
+                val stem = when {
+                    name.endsWith(DRAFT_EXT) -> name.removeSuffix(DRAFT_EXT)
+                    name.endsWith(".$TMP_SUFFIX") -> name.removeSuffix(".$TMP_SUFFIX")
+                    else -> null
+                }
+                if (stem != null && isValidDraftId(stem)) {
+                    rememberClosedLocked(stem)
+                }
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    /** Total bytes occupied by persisted editor drafts on disk. */
+    fun totalBytes(): Long = synchronized(lock) {
+        if (!dir.isDirectory) return@synchronized 0L
+        dir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    private fun rememberClosedLocked(draftId: String) {
+        closedDraftIds.remove(draftId)
+        closedDraftIds.add(draftId)
+        while (closedDraftIds.size > MAX_CLOSED_DRAFT_IDS) {
+            val iter = closedDraftIds.iterator()
+            if (iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            } else {
+                break
+            }
         }
     }
 
@@ -274,6 +405,7 @@ internal class FileEditorDraftStore(
         const val DEFAULT_MAX_ENTRIES: Int = 64
         const val DEFAULT_MAX_DRAFT_FILE_BYTES: Long = 16L * 1024L * 1024L
         private const val STALE_TMP_MILLIS: Long = 60L * 60L * 1000L
+        private const val MAX_CLOSED_DRAFT_IDS: Int = 512
 
         fun forContext(context: Context): FileEditorDraftStore =
             FileEditorDraftStore(File(context.noBackupFilesDir, DIR_NAME))

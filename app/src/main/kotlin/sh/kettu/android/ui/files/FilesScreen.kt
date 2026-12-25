@@ -1473,7 +1473,7 @@ fun FileViewerScreen(
     var editorDraftId by rememberSaveable(host.id, effectiveProjectPath, effectiveFilePath) {
         mutableStateOf(if (startInEditMode) FileEditorDraftStore.newDraftId() else null)
     }
-    val editorDraftStore = remember(context) { FileEditorDraftStore.forContext(context) }
+    val editorDraftStore = app.fileEditorDrafts
 
     fun shareExistingOrDownloadFile(preferOpen: Boolean) {
         if (viewerTarget is FileViewerTarget.Invalid) {

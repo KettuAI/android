@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.files.FileEditorDraftStore
 import sh.kettu.android.ui.marketplace.MarketplaceStateHolder
 import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.BotScreens
@@ -839,6 +840,8 @@ class HostModel(
     }
 
     val id: String = knownHost.id
+    /** Test-only override for [AppModel.fileEditorDrafts] when [app] is null. */
+    internal var fileEditorDraftsOverride: FileEditorDraftStore? = null
     /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */
     @Volatile
     internal var homeDerivedCache: Any? = null
@@ -1681,6 +1684,7 @@ class HostModel(
                     clearPendingDeleteDrafts()
                     stopSavingDrafts()
                     drafts?.remove(id)
+                    (fileEditorDraftsOverride ?: app?.fileEditorDrafts)?.removeHost(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
             }

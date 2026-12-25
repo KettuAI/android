@@ -5175,18 +5175,20 @@ private fun StorageSettingsSubScreen(
     }
 
     val sizes = remember { mutableStateMapOf<String, Long>() }
+    var hasFileEditorDrafts by remember { mutableStateOf(false) }
     var measured by remember { mutableStateOf(false) }
     var clearingKind by remember { mutableStateOf<String?>(null) }
 
     suspend fun refreshSizes() {
-        val result = withContext(Dispatchers.IO) {
+        val (result, draftBytes) = withContext(Dispatchers.IO) {
             mapOf(
                 "sessions" to app.cacheSizeBytes("sessions"),
                 "artifacts" to app.cacheSizeBytes("artifacts"),
                 "favicons" to app.cacheSizeBytes("favicons"),
-            )
+            ) to app.fileEditorDrafts.totalBytes()
         }
         sizes.putAll(result)
+        hasFileEditorDrafts = draftBytes > 0L
         measured = true
     }
 
@@ -5348,7 +5350,7 @@ private fun StorageSettingsSubScreen(
             }
 
             // 3. 全部清理快捷按钮
-            if (measured && totalBytes > 0L) {
+            if (measured && (totalBytes > 0L || hasFileEditorDrafts)) {
                 item(key = "storage_clear_all") {
                     KettuButton(
                         text = if (KettuStrings.isChinese()) "清理全部本机缓存" else "Clear all cached data",
@@ -5359,9 +5361,7 @@ private fun StorageSettingsSubScreen(
                             clearingKind = "all"
                             scope.launch {
                                 withContext(Dispatchers.IO) {
-                                    app.clearCache("sessions")
-                                    app.clearCache("artifacts")
-                                    app.clearCache("favicons")
+                                    app.clearCache("all")
                                 }
                                 refreshSizes()
                                 clearingKind = null
