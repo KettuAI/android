@@ -3477,7 +3477,7 @@ private fun TaskFlowchartContent(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Bottom-left zoom capsule (Out, In, Fit — matching iOS TaskFlowchart.swift)
@@ -3538,38 +3538,40 @@ private fun TaskFlowchartContent(
                     }
                 }
 
-                Spacer(Modifier.weight(1f))
-
                 // Bottom-right Wait Pill opens the Review Dock over the Flowchart; for a stopped
                 // task, show the "Workflow stopped" pill alongside TaskKeptPill so kept worktrees
-                // remain reachable.
-                if (firstNeed != null) {
-                    TaskWaitPill(
-                        title = taskNeedTitle(firstNeed, view, agents, localeKey),
-                        onOpen = {
-                            onDockNeedKeyChange(taskNeedKey(firstNeed))
-                            onSetDockExpanded(true)
-                        },
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                } else if (view.status == TaskStatus.CANCELLED || !view.keptWorktrees.isNullOrEmpty()) {
-                    Column(
-                        modifier = Modifier.weight(1f, fill = false),
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!view.keptWorktrees.isNullOrEmpty()) {
-                            TaskKeptPill(
-                                count = view.keptWorktrees!!.size,
-                                onOpen = onShowKept,
-                            )
-                        }
-                        if (view.status == TaskStatus.CANCELLED) {
-                            TaskWaitPill(
-                                title = KettuStrings.t("Workflow stopped"),
-                                dotColor = colors.warning,
-                                onOpen = onShowKept,
-                            )
+                // remain reachable. Use a single weighted Box instead of Spacer + weighted child so
+                // right-aligned pills can use the full remaining width without premature truncation.
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.BottomEnd,
+                ) {
+                    if (firstNeed != null) {
+                        TaskWaitPill(
+                            title = taskNeedTitle(firstNeed, view, agents, localeKey),
+                            onOpen = {
+                                onDockNeedKeyChange(taskNeedKey(firstNeed))
+                                onSetDockExpanded(true)
+                            },
+                        )
+                    } else if (view.status == TaskStatus.CANCELLED || !view.keptWorktrees.isNullOrEmpty()) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!view.keptWorktrees.isNullOrEmpty()) {
+                                TaskKeptPill(
+                                    count = view.keptWorktrees!!.size,
+                                    onOpen = onShowKept,
+                                )
+                            }
+                            if (view.status == TaskStatus.CANCELLED) {
+                                TaskWaitPill(
+                                    title = KettuStrings.t("Workflow stopped"),
+                                    dotColor = colors.warning,
+                                    onOpen = onShowKept,
+                                )
+                            }
                         }
                     }
                 }
