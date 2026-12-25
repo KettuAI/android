@@ -3,14 +3,17 @@ package sh.kettu.android.ui.common
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -23,6 +26,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.kit.model.ModelOrigin
 import sh.kettu.kit.model.modelWords
+import kotlin.math.ceil
 
 /** A model in a menu of them: its name, and where it comes from under that. */
 @Composable
@@ -61,15 +65,11 @@ internal fun ModelWithOrigin(
 ) {
     val source = origin?.source.orEmpty()
     val upstream = origin?.upstream.orEmpty()
-    val quiet: @Composable (String) -> Unit = { words ->
-        if (words.isNotEmpty()) {
-            Text(text = words, style = quietStyle, color = quietColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
+    val quiet: @Composable (String) -> Unit = { if (it.isNotEmpty()) CutText(it, quietStyle, quietColor) }
     val spoken = listOfNotNull(modelWords(origin?.text, name), effort).joinToString(" ")
     Layout(
         contents = listOf(
-            { Text(text = name, style = nameStyle, color = nameColor, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            { CutText(name, nameStyle, nameColor) },
             badge,
             { quiet(effort.orEmpty()) },
             { quiet(source) },
@@ -82,7 +82,6 @@ internal fun ModelWithOrigin(
         // Three or four letters.
         val least = 34.sp.roundToPx()
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val room = loose.maxWidth
         fun List<Measurable>.width() = firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
         fun List<Measurable>.cutTo(width: Int) = firstOrNull()?.measure(loose.copy(maxWidth = width.coerceAtLeast(0)))
         val (nameText, badgeRow, effortText, sourceText, tailText) = measurables
@@ -94,6 +93,9 @@ internal fun ModelWithOrigin(
         val nearest = upstreamText.ifEmpty { sourceText }
         val cutSource = minOf(least, sourceText.width())
         val tail = tailText.width()
+        val originWidth = if (sourceText.isEmpty()) nearest.width() else sourceText.width() + tail
+        // No more than all of it takes, for a parent that asks without a limit.
+        val room = minOf(loose.maxWidth, whole + if (nearest.isEmpty()) 0 else originWidth + gap)
         val besideWhole = room - whole - gap
         val besideAlone = room - alone - gap
 
@@ -143,4 +145,24 @@ internal fun ModelWithOrigin(
             }
         }
     }
+}
+
+/** One line of text that ends with its letters where it is cut, instead of filling the room it was given. */
+@Composable
+private fun CutText(text: String, style: TextStyle, color: Color) {
+    val measured = remember { arrayOfNulls<TextLayoutResult>(1) }
+    Text(
+        text = text,
+        style = style,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { measured[0] = it },
+        modifier = Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            val end = measured[0]?.takeIf { it.hasVisualOverflow && placeable.width == constraints.maxWidth }
+                ?.let { ceil(it.getLineRight(0)).toInt() } ?: placeable.width
+            layout(end.coerceIn(0, placeable.width), placeable.height) { placeable.placeRelative(0, 0) }
+        },
+    )
 }

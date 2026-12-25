@@ -367,10 +367,10 @@ private fun SubagentLine(
         ),
     ) { (models, facts, lines), constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val room = loose.maxWidth
         val model = models.firstOrNull()
-        val modelWidth = model?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
-        fun fits(fact: Measurable?) = modelWidth + (fact?.maxIntrinsicWidth(Constraints.Infinity) ?: 0) <= room
+        fun width(part: Measurable?) = part?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
+        val room = minOf(loose.maxWidth, width(model) + width(facts.firstOrNull()))
+        fun fits(fact: Measurable?) = width(model) + width(fact) <= room
         if (lines.isNotEmpty() && !fits(facts.firstOrNull())) {
             val placed = lines.map { it.measure(loose) }
             return@Layout layout(placed.maxOf { it.width }, placed.sumOf { it.height }) {

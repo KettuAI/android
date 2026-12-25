@@ -90,6 +90,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -1432,7 +1433,7 @@ fun ComposerTray(
                 }
             }
 
-            // 7.3 Control row: bare +, bare icon-only mode, right-aligned bare model chip, and trailing actions
+            // 7.3 Control row: bare +, bare mode, right-aligned bare model chip, and trailing actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1446,24 +1447,6 @@ fun ComposerTray(
                         showPlusSheet = true
                     },
                 )
-
-                if (modeOption != null) {
-                    val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                    val modeName = modeOption.valueName
-                    ComposerModeIconButton(
-                        modeValue = modeValue,
-                        modeName = modeName,
-                        pending = modeOption.pending,
-                        pendingModeName = modeOption.pendingValueName,
-                        open = showModePicker,
-                        enabled = !isArchived,
-                        showShortLabel = true,
-                        onClick = {
-                            haptics.contextClick()
-                            showModePicker = true
-                        },
-                    )
-                }
 
                 // Right-aligned bare model chip (follows target agent and active custom provider)
                 val effectiveOfficialDisabled = hostState.isOfficialDisabled(effectiveAgentId)
@@ -1490,12 +1473,26 @@ fun ComposerTray(
                     hostState.modelOrigin(effectiveAgentId, activeProvider, effectiveOptions)
                 }.takeUnless { hideOfficialModelLabel }
 
-                BoxWithConstraints(
+                ComposerModeAndModel(
                     modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    val availableWidth = maxWidth
-                    val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
+                    mode = { label ->
+                        if (modeOption != null) {
+                            ComposerModeIconButton(
+                                modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty(),
+                                modeName = modeOption.valueName,
+                                pending = modeOption.pending,
+                                pendingModeName = modeOption.pendingValueName,
+                                open = showModePicker,
+                                enabled = !isArchived,
+                                showShortLabel = label,
+                                onClick = {
+                                    haptics.contextClick()
+                                    showModePicker = true
+                                },
+                            )
+                        }
+                    },
+                    model = { compactSpeed ->
                         ModelComposerPill(
                             agentId = effectiveAgentId,
                             modelName = currentModelName,
@@ -1508,17 +1505,8 @@ fun ComposerTray(
                             open = showModelPicker,
                             onClick = { showModelPicker = true },
                         )
-                    }
-                    if (chipSpeed?.isSelect == true) {
-                        HorizontalFitOrCompact(
-                            availableWidth = availableWidth,
-                            full = { modelChip(false) },
-                            compact = { modelChip(true) },
-                        )
-                    } else {
-                        modelChip(false)
-                    }
-                }
+                    },
+                )
 
                 // Trailing action controls: primary fixed on rightmost edge; separate Stop slides in on the left
                 val actionState = resolveComposerActionControls(
@@ -2927,6 +2915,35 @@ internal fun ComposerModeIconButton(
                         .padding(3.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * The mode button at the start of the room between the other buttons, and the model's at its end. Where they do
+ * not both fit whole, the mode leaves out its label, then the speed its word, and then the model's button decides.
+ */
+@Composable
+private fun ComposerModeAndModel(
+    mode: @Composable (label: Boolean) -> Unit,
+    model: @Composable (compactSpeed: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        contents = listOf({ mode(true) }, { mode(false) }, { model(false) }, { model(true) }),
+        modifier = modifier,
+    ) { (labelled, icon, whole, compact), constraints ->
+        val gap = 4.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        fun List<Measurable>.width() = firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
+        val modeFits = labelled.width() + gap + whole.width() <= loose.maxWidth
+        val start = (if (modeFits) labelled else icon).firstOrNull()?.measure(loose)
+        val room = (loose.maxWidth - (start?.let { it.width + gap } ?: 0)).coerceAtLeast(0)
+        val end = (if (whole.width() <= room) whole else compact).first().measure(loose.copy(maxWidth = room))
+        val height = maxOf(start?.height ?: 0, end.height)
+        layout(loose.maxWidth, height) {
+            start?.placeRelative(0, (height - start.height) / 2)
+            end.placeRelative(loose.maxWidth - end.width, (height - end.height) / 2)
         }
     }
 }
