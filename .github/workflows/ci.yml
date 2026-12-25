@@ -67,9 +67,14 @@ jobs:
         name: 核心协议单元测试
         run: ./gradlew :kettu-kit:test --no-parallel
       # 单测通过后再执行 Android Debug 构建与 Lint，复用已预热的 Gradle daemon 与模块产物。
+      # 仅在 CI 为 Kotlin 编译守护进程单独指定 -Xmx6g（与 gradle.properties 的 org.gradle.jvmargs=-Xmx4096m 分开设），
+      # 避免 :app Compose 编译 OOM，同时不改 gradle.properties 影响本地多会话并行构建。
       - if: steps.changes.outputs.gradle == 'true'
         name: Android 构建与 Lint 检查
-        run: ./gradlew :app:assembleDebug :app:lintDebug
+        run: |
+          echo "Runner CPU: $(nproc), Memory:"
+          free -m
+          ./gradlew :app:assembleDebug :app:lintDebug -Pkotlin.daemon.jvmargs=-Xmx6g
       # 代码调用的每个 KettuStrings 键都必须有中文文案，漏译时失败。
       - if: steps.changes.outputs.gradle == 'true'
         name: 中文漏译检查
