@@ -396,6 +396,7 @@ fun SecondaryRouteHost(
                 app = app,
                 activity = activity,
                 initialLink = route.initialLink,
+                confirmExternalLink = route.confirmExternalLink,
                 onBack = onBack,
                 onNavigate = onNavigate,
             )

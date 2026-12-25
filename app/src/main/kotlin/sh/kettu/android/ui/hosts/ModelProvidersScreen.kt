@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
@@ -96,8 +97,10 @@ import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderAuthKind
 import sh.kettu.kit.model.ProviderConnectionState
 import sh.kettu.kit.model.ProviderCreateInput
+import sh.kettu.kit.model.ProviderEndpointAssessment
 import sh.kettu.kit.model.ProviderEndpoints
 import sh.kettu.kit.model.ProviderFormat
+import sh.kettu.kit.model.ProviderImportGuard
 import sh.kettu.kit.model.ProviderImportInput
 import sh.kettu.kit.model.ProviderImportLink
 import sh.kettu.kit.model.ProviderModel
@@ -112,6 +115,7 @@ import sh.kettu.kit.model.ProviderTestInput
 import sh.kettu.kit.model.ProviderTestOutcome
 import sh.kettu.kit.model.ProviderTestResult
 import sh.kettu.kit.model.ProviderUpdatePatch
+import sh.kettu.kit.model.ResolvedProviderImport
 
 /**
  * Model Providers management screen for one computer (`g11-computers`).
@@ -1402,73 +1406,90 @@ private fun AddModelProviderSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    val initialMatchedPreset = remember(initialImport, presetsState) {
-        val pid = initialImport?.presetId?.takeIf { it.isNotBlank() } ?: return@remember null
-        presetsState?.presets?.firstOrNull { it.id.equals(pid, ignoreCase = true) }
+    val presetsList = presetsState?.presets.orEmpty()
+    val resolvedImport = remember(initialImport, presetsList) {
+        initialImport?.let { ProviderImportGuard.resolveImport(it, presetsList) }
     }
 
     var step by remember(initialImport) { mutableStateOf(if (initialImport != null) 1 else 0) }
-    var selectedPreset by remember(initialImport) { mutableStateOf(initialMatchedPreset) }
-    var name by remember(initialImport) {
-        mutableStateOf(initialImport?.name ?: initialMatchedPreset?.name.orEmpty())
-    }
-    var apiKey by remember(initialImport) { mutableStateOf(initialImport?.apiKey.orEmpty()) }
+    var selectedPreset by remember(initialImport) { mutableStateOf(resolvedImport?.verifiedPreset) }
+    var name by remember(initialImport) { mutableStateOf(resolvedImport?.name.orEmpty()) }
+    var apiKey by remember(initialImport) { mutableStateOf(resolvedImport?.apiKey.orEmpty()) }
     var authKind by remember(initialImport) {
-        mutableStateOf(initialImport?.authKind ?: initialMatchedPreset?.authKind ?: ProviderAuthKind.BEARER)
+        mutableStateOf(resolvedImport?.authKind ?: ProviderAuthKind.BEARER)
     }
     var anthropicUrl by remember(initialImport) {
-        mutableStateOf(initialImport?.endpoints?.anthropic ?: initialMatchedPreset?.endpoints?.anthropic.orEmpty())
+        mutableStateOf(resolvedImport?.endpoints?.anthropic.orEmpty())
     }
     var chatUrl by remember(initialImport) {
-        mutableStateOf(
-            initialImport?.endpoints?.chat
-                ?: initialImport?.baseUrl
-                ?: initialMatchedPreset?.endpoints?.chat.orEmpty(),
-        )
+        mutableStateOf(resolvedImport?.endpoints?.chat.orEmpty())
     }
     var responsesUrl by remember(initialImport) {
-        mutableStateOf(initialImport?.endpoints?.responses ?: initialMatchedPreset?.endpoints?.responses.orEmpty())
+        mutableStateOf(resolvedImport?.endpoints?.responses.orEmpty())
+    }
+    var geminiUrl by remember(initialImport) {
+        mutableStateOf(resolvedImport?.endpoints?.gemini.orEmpty())
     }
     var customModelId by remember { mutableStateOf("") }
     val draftModels = remember(initialImport) {
         mutableStateListOf<ProviderModel>().apply {
-            val importedModels = initialImport?.models.orEmpty()
-            if (importedModels.isNotEmpty()) {
-                importedModels.forEach { mid ->
-                    add(ProviderModel(id = mid, enabled = true, source = ProviderModelSource.CUSTOM))
-                }
-            } else {
-                initialMatchedPreset?.models?.forEach { pm ->
-                    add(pm.toProviderModel(enabled = pm.recommended != false))
-                }
-            }
+            addAll(resolvedImport?.models.orEmpty())
         }
     }
 
-    // Backfill preset endpoints/defaults when presets finish loading asynchronously after an import link opened.
-    LaunchedEffect(initialImport, initialMatchedPreset) {
-        if (initialImport != null && initialMatchedPreset != null && selectedPreset == null) {
-            selectedPreset = initialMatchedPreset
-            if (name.isBlank()) name = initialMatchedPreset.name
-            if (initialImport.authKind == null) authKind = initialMatchedPreset.authKind
-            if (anthropicUrl.isBlank()) anthropicUrl = initialMatchedPreset.endpoints.anthropic.orEmpty()
-            if (chatUrl.isBlank()) chatUrl = initialMatchedPreset.endpoints.chat.orEmpty()
-            if (responsesUrl.isBlank()) responsesUrl = initialMatchedPreset.endpoints.responses.orEmpty()
+    // Backfill verified preset endpoints/defaults when presets finish loading asynchronously after an import link opened.
+    // Never backfill official endpoints when the link carries non-official URLs (mismatchedPreset != null).
+    LaunchedEffect(initialImport, resolvedImport) {
+        val resolved = resolvedImport ?: return@LaunchedEffect
+        val verified = resolved.verifiedPreset ?: return@LaunchedEffect
+        if (selectedPreset == null) {
+            selectedPreset = verified
+            if (name.isBlank()) name = resolved.name
+            if (initialImport?.authKind == null) authKind = resolved.authKind
+            if (anthropicUrl.isBlank()) anthropicUrl = resolved.endpoints.anthropic.orEmpty()
+            if (chatUrl.isBlank()) chatUrl = resolved.endpoints.chat.orEmpty()
+            if (responsesUrl.isBlank()) responsesUrl = resolved.endpoints.responses.orEmpty()
+            if (geminiUrl.isBlank()) geminiUrl = resolved.endpoints.gemini.orEmpty()
             if (draftModels.isEmpty()) {
-                initialMatchedPreset.models.forEach { pm ->
-                    draftModels.add(pm.toProviderModel(enabled = pm.recommended != false))
-                }
+                draftModels.addAll(resolved.models)
             }
         }
     }
 
-    val mergedHeaders: Map<String, String>? = remember(selectedPreset, initialImport) {
+    fun draftEndpoints() = ProviderEndpoints(
+        anthropic = anthropicUrl.trim().ifEmpty { null },
+        chat = chatUrl.trim().ifEmpty { null },
+        responses = responsesUrl.trim().ifEmpty { null },
+        gemini = geminiUrl.trim().ifEmpty { null },
+    )
+
+    val currentEndpoints = draftEndpoints()
+    val endpointAssessment = remember(
+        selectedPreset,
+        name,
+        initialImport,
+        currentEndpoints,
+        presetsList,
+    ) {
+        ProviderImportGuard.assessEndpoints(
+            selectedPreset = selectedPreset,
+            claimedName = name,
+            claimedPresetId = initialImport?.presetId,
+            endpoints = currentEndpoints,
+            presets = presetsList,
+            fromImportLink = initialImport != null,
+        )
+    }
+    // Keep preset identity for matching endpoints, or hand-picked local presets targeting a LAN/custom host.
+    val effectivePreset = if (endpointAssessment.preservesPresetIdentity) selectedPreset else null
+
+    val mergedHeaders: Map<String, String>? = remember(effectivePreset, initialImport) {
         val combined = LinkedHashMap<String, String>()
-        selectedPreset?.headers?.let(combined::putAll)
+        effectivePreset?.headers?.let(combined::putAll)
         initialImport?.headers?.let(combined::putAll)
         combined.takeIf { it.isNotEmpty() }
     }
-    val effectiveCurrency: String? = initialImport?.currency ?: selectedPreset?.currency
+    val effectiveCurrency: String? = initialImport?.currency ?: effectivePreset?.currency
 
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<ProviderTestResult?>(null) }
@@ -1478,12 +1499,6 @@ private fun AddModelProviderSheet(
     var pickedAgents by remember(initialImport) { mutableStateOf(emptySet<String>()) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    fun draftEndpoints() = ProviderEndpoints(
-        anthropic = anthropicUrl.trim().ifEmpty { null },
-        chat = chatUrl.trim().ifEmpty { null },
-        responses = responsesUrl.trim().ifEmpty { null },
-    )
-
     fun applyPreset(preset: ProviderPreset?) {
         selectedPreset = preset
         name = preset?.name.orEmpty()
@@ -1491,6 +1506,7 @@ private fun AddModelProviderSheet(
         anthropicUrl = preset?.endpoints?.anthropic.orEmpty()
         chatUrl = preset?.endpoints?.chat.orEmpty()
         responsesUrl = preset?.endpoints?.responses.orEmpty()
+        geminiUrl = preset?.endpoints?.gemini.orEmpty()
         draftModels.clear()
         preset?.models?.forEach { pm ->
             draftModels.add(pm.toProviderModel(enabled = pm.recommended != false))
@@ -1578,6 +1594,13 @@ private fun AddModelProviderSheet(
                     }
 
                     1 -> {
+                        ProviderImportVerificationBanners(
+                            initialImport = initialImport,
+                            resolvedImport = resolvedImport,
+                            effectivePreset = effectivePreset,
+                            assessment = endpointAssessment,
+                        )
+
                         KettuCard(modifier = Modifier.fillMaxWidth()) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 HostTextField(
@@ -1684,7 +1707,10 @@ private fun AddModelProviderSheet(
                                 modifier = Modifier.weight(1f),
                                 onClick = { step = 0 },
                             )
-                            val hasUrl = anthropicUrl.isNotBlank() || chatUrl.isNotBlank() || responsesUrl.isNotBlank()
+                            val hasUrl = anthropicUrl.isNotBlank() ||
+                                chatUrl.isNotBlank() ||
+                                responsesUrl.isNotBlank() ||
+                                geminiUrl.isNotBlank()
                             KettuButton(
                                 text = KettuStrings.t("Next"),
                                 enabled = name.trim().isNotEmpty() && hasUrl,
@@ -1695,6 +1721,12 @@ private fun AddModelProviderSheet(
                     }
 
                     else -> {
+                        ProviderImportVerificationBanners(
+                            initialImport = initialImport,
+                            resolvedImport = resolvedImport,
+                            effectivePreset = effectivePreset,
+                            assessment = endpointAssessment,
+                        )
                         val draft = HostModelProvider(id = "", name = name, endpoints = draftEndpoints())
                         val able = hostUi.agentsTakingProviders.filter { draft.reaches(it) }
                         if (able.isNotEmpty()) {
@@ -1782,15 +1814,15 @@ private fun AddModelProviderSheet(
                                             host.client.createProvider(
                                                 ProviderCreateInput(
                                                     name = name.trim(),
-                                                    icon = selectedPreset?.icon,
-                                                    presetId = selectedPreset?.id,
-                                                    followPresetUpdates = selectedPreset != null,
+                                                    icon = effectivePreset?.icon,
+                                                    presetId = effectivePreset?.id,
+                                                    followPresetUpdates = effectivePreset != null,
                                                     endpoints = draftEndpoints(),
                                                     authKind = authKind,
                                                     headers = mergedHeaders,
                                                     apiKey = apiKey.trim().ifEmpty { null },
                                                     currency = effectiveCurrency,
-                                                    balanceSpec = selectedPreset?.balance,
+                                                    balanceSpec = effectivePreset?.balance,
                                                     models = draftModels.toList(),
                                                 ),
                                             )
@@ -1820,6 +1852,163 @@ private fun AddModelProviderSheet(
     }
 }
 
+/**
+ * Verification and warning banners shown when importing a provider from a link or configuring
+ * endpoints that diverge from an official preset or use unencrypted `http://`.
+ */
+@Composable
+private fun ProviderImportVerificationBanners(
+    initialImport: ProviderImportLink?,
+    resolvedImport: ResolvedProviderImport?,
+    effectivePreset: ProviderPreset?,
+    assessment: ProviderEndpointAssessment,
+) {
+    val colors = Palette.colors
+    val mismatched = assessment.mismatchedPreset
+    val hasKey = !initialImport?.apiKey.isNullOrEmpty()
+
+    if (mismatched != null) {
+        val officialHosts = assessment.expectedOfficialHosts.joinToString(", ")
+        val actualAddresses = assessment.endpointUrls.joinToString("\n")
+        ProviderImportNoticeCard(
+            tone = "warn",
+            icon = KettuIcon.Alert,
+            title = KettuStrings.tf("Address does not match %@", mismatched.name),
+            body = buildString {
+                if (officialHosts.isNotEmpty()) {
+                    append(KettuStrings.tf("Official %@ host: %@", mismatched.name, officialHosts))
+                    append('\n')
+                }
+                append(
+                    KettuStrings.t(
+                        "This provider will be added as a custom endpoint, not the official preset. Only continue if you trust this address.",
+                    ),
+                )
+            },
+            actualAddress = actualAddresses.takeIf { it.isNotEmpty() },
+            tag = if (hasKey) KettuStrings.t("API key prefilled (masked)") else null,
+        )
+    } else if (initialImport != null && effectivePreset != null) {
+        ProviderImportNoticeCard(
+            tone = "ok",
+            icon = KettuIcon.ShieldCheck,
+            title = KettuStrings.t("Prefilled from built-in preset"),
+            body = KettuStrings.t("Matched a catalog preset. Endpoints are verified; review before creating."),
+            actualAddress = assessment.endpointUrls.joinToString("\n").takeIf { it.isNotEmpty() },
+            tag = if (hasKey) KettuStrings.t("API key prefilled (masked)") else null,
+        )
+    } else if (initialImport != null) {
+        val unknownPresetId = resolvedImport?.unknownPresetId
+        ProviderImportNoticeCard(
+            tone = "warn",
+            icon = KettuIcon.Shield,
+            title = KettuStrings.t("Prefilled from an external link"),
+            body = buildString {
+                append(KettuStrings.t("Verify the actual address below before testing or creating."))
+                if (!unknownPresetId.isNullOrBlank()) {
+                    append('\n')
+                    append(
+                        KettuStrings.tf(
+                            "Preset “%@” is not in this catalog; using the custom address from the link instead.",
+                            unknownPresetId,
+                        ),
+                    )
+                }
+            },
+            actualAddress = assessment.endpointUrls.joinToString("\n").takeIf { it.isNotEmpty() },
+            tag = if (hasKey) KettuStrings.t("API key prefilled (masked)") else null,
+        )
+    }
+
+    if (assessment.hasUnencryptedHttp) {
+        HostBanner(
+            title = KettuStrings.t("Unencrypted HTTP endpoint"),
+            text = KettuStrings.tf(
+                "Requests and API keys sent to %@ are not encrypted in transit. Use https:// unless this is a trusted local network.",
+                assessment.unencryptedHttpUrls.joinToString(", "),
+            ),
+            icon = KettuIcon.Alert,
+            tone = "danger",
+        )
+    }
+}
+
+@Composable
+private fun ProviderImportNoticeCard(
+    tone: String,
+    icon: KettuIcon,
+    title: String,
+    body: String,
+    actualAddress: String?,
+    tag: String?,
+) {
+    val colors = Palette.colors
+    val (bg, border, fg) = when (tone) {
+        "ok" -> Triple(colors.successTint, colors.successEdge, colors.success)
+        "danger" -> Triple(colors.dangerTint, colors.dangerBorder, colors.dangerStrong)
+        else -> Triple(colors.warningTint, colors.warning.copy(alpha = 0.25f), colors.warning)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(0.5.dp, border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            KettuIconView(icon = icon, size = 18.dp, tint = fg, modifier = Modifier.padding(top = 1.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                    color = fg,
+                )
+                Text(
+                    text = body,
+                    style = KettuType.facts,
+                    color = colors.ink2,
+                )
+            }
+        }
+        if (!actualAddress.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.card.copy(alpha = 0.72f))
+                    .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = KettuStrings.t("Actual address"),
+                    style = KettuType.facts,
+                    color = colors.ink3,
+                )
+                SelectionContainer {
+                    Text(
+                        text = actualAddress,
+                        style = KettuType.mono,
+                        color = colors.ink,
+                    )
+                }
+            }
+        }
+        if (!tag.isNullOrBlank()) {
+            KettuTag(text = tag)
+        }
+    }
+}
+
 private fun protocolLabel(proto: ProviderProtocol): String = when (proto) {
     ProviderProtocol.ANTHROPIC -> "Anthropic"
     ProviderProtocol.CHAT -> "OpenAI Chat"
@@ -1831,6 +2020,7 @@ private fun presetCategoryLabel(cat: ProviderPresetCategory): String = when (cat
     ProviderPresetCategory.OFFICIAL -> KettuStrings.t("Official")
     ProviderPresetCategory.CODING_PLAN -> KettuStrings.t("Coding plans")
     ProviderPresetCategory.AGGREGATOR -> KettuStrings.t("Aggregators")
+    ProviderPresetCategory.LOCAL -> KettuStrings.t("Local")
 }
 
 private fun connectionStateLabel(state: ProviderConnectionState): String = when (state) {

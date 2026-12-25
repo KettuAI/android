@@ -251,7 +251,11 @@ data class ExternalNavCommand(
 )
 
 /** A pairing link another app opened: its code, or null for a link without one. */
-data class OpenedPairingLink(val code: String?, val id: Long = System.nanoTime())
+data class OpenedPairingLink(
+    val code: String?,
+    val fromExternalLink: Boolean = false,
+    val id: Long = System.nanoTime(),
+)
 
 /** The account's computers with their state, and what the relay said of them. */
 data class AccountComputerList(val rows: List<AccountComputer>, val relay: AccountHosts)
@@ -475,6 +479,7 @@ class AppModel(val context: Context) {
     /** 等待系统浏览器 OAuth 重定向回调的挂起点。 */
     private var pendingOAuthCallback: CompletableDeferred<String>? = null
     private var oauthResumeCancelJob: Job? = null
+    @Volatile private var ignoreNextResumeOAuthCancel: Boolean = false
     private var incomingLinkJob: Job? = null
     private val hostModels = LinkedHashMap<String, HostModel>()
 
@@ -2161,6 +2166,7 @@ class AppModel(val context: Context) {
         ensurePreSignInDeviceNamePreserved()
         return account.signIn { authUrl ->
             oauthResumeCancelJob?.cancel()
+            ignoreNextResumeOAuthCancel = false
             val deferred = CompletableDeferred<String>()
             pendingOAuthCallback = deferred
             try {
@@ -2261,16 +2267,26 @@ class AppModel(val context: Context) {
      */
     fun handleIncomingUri(uri: Uri, preferredHostId: String? = null) {
         val str = uri.toString()
-        val scheme = uri.scheme?.lowercase()
-        if (scheme == "sh.kettu.android" || scheme == "sh.kettu.ios" || scheme == "kettu") {
-            val isCallback = uri.host.equals("callback", ignoreCase = true) ||
-                uri.path?.contains("callback", ignoreCase = true) == true ||
-                uri.getQueryParameter("code") != null
-            if (isCallback) {
-                completeOAuthCallbackUri(str)
-                return
+        if (account.isCallbackAddress(str)) {
+            val waiting = pendingOAuthCallback
+            if (waiting != null) {
+                if (account.matchesActiveSignIn(str)) {
+                    completeOAuthCallbackUri(str)
+                } else {
+                    // Do not let an unrelated callback cancel or consume the active sign-in.
+                    ignoreNextResumeOAuthCancel = true
+                }
+            } else {
+                // Process may have restarted while the browser was open; KettuAccount validates state before consuming.
+                scope.launch { account.completeSignIn(str)?.let { _resumedSignIn.value = it } }
             }
+            return
         }
+        // Any other incoming URI bringing the activity forward must not auto-cancel a pending browser sign-in.
+        if (pendingOAuthCallback != null) {
+            ignoreNextResumeOAuthCancel = true
+        }
+        val scheme = uri.scheme?.lowercase()
         if (scheme == "kettu") {
             if (handleShortcutUri(str)) return
             handleKettuDeepLink(str, preferredHostId)
@@ -2280,17 +2296,31 @@ class AppModel(val context: Context) {
             (uri.path == "/pair" || uri.path.orEmpty().startsWith("/pair/"))
         ) {
             val code = uri.encodedFragment?.takeIf { it.isNotEmpty() }
+            val needsConfirm = !code.isNullOrBlank()
             if (_state.value.phase == AppPhase.Welcome) {
                 // The onboarding opens it over its own step, which Back returns to.
-                _state.update { it.copy(openedPairingLink = OpenedPairingLink(code)) }
+                _state.update {
+                    it.copy(
+                        openedPairingLink = OpenedPairingLink(
+                            code = code,
+                            fromExternalLink = needsConfirm,
+                        ),
+                    )
+                }
             } else {
-                navigateTo(AppRoute.Pairing(initialLink = code))
+                navigateTo(
+                    AppRoute.Pairing(
+                        initialLink = code,
+                        confirmExternalLink = needsConfirm,
+                    ),
+                )
             }
         }
     }
 
     private fun completeOAuthCallbackUri(rawUri: String) {
         oauthResumeCancelJob?.cancel()
+        ignoreNextResumeOAuthCancel = false
         val waiting = pendingOAuthCallback
         pendingOAuthCallback = null
         if (waiting == null || !waiting.complete(rawUri)) {
@@ -2299,11 +2329,6 @@ class AppModel(val context: Context) {
     }
 
     private fun handleKettuDeepLink(rawUri: String, preferredHostId: String?) {
-        val parsed = KettuLink.parse(rawUri)
-        if (parsed == KettuLink.OAuthCallback) {
-            completeOAuthCallbackUri(rawUri)
-            return
-        }
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
             // On cold start from an external link, wait briefly for paired hosts to finish connecting.
@@ -2323,7 +2348,6 @@ class AppModel(val context: Context) {
                     otherAccountHostCount = _state.value.otherAccountHostCount,
                 )
             ) {
-                is KettuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
                 is KettuLinkResolution.OpenRoute -> {
                     val notice = resolution.noticeKey?.let { key ->
                         val arg = resolution.noticeArg
@@ -2390,6 +2414,10 @@ class AppModel(val context: Context) {
         updater.onActivityResumed()
         apkInstaller.onActivityResumed()
         val pending = pendingOAuthCallback ?: return
+        if (ignoreNextResumeOAuthCancel) {
+            ignoreNextResumeOAuthCancel = false
+            return
+        }
         oauthResumeCancelJob?.cancel()
         oauthResumeCancelJob = scope.launch {
             delay(600L)
@@ -2416,6 +2444,7 @@ class AppModel(val context: Context) {
 
     fun cancelPendingOAuth() {
         oauthResumeCancelJob?.cancel()
+        ignoreNextResumeOAuthCancel = false
         pendingOAuthCallback?.completeExceptionally(SignInCancelledException())
         pendingOAuthCallback = null
     }

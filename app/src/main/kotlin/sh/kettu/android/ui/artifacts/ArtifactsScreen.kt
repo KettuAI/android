@@ -1807,6 +1807,7 @@ fun ArtifactsTabScreen(
                         scope.launch {
                             runCatching { item.host.client.deleteArtifact(item.artifact.id, permanently = true) }
                                 .onSuccess {
+                                    clearArtifactWebStorage(item.host.id, item.artifact.id)
                                     loadHost(item.host)
                                     app.showToast(KettuStrings.t("Deleted"))
                                 }

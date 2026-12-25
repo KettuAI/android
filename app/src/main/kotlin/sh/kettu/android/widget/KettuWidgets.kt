@@ -851,38 +851,50 @@ private suspend fun GlanceAppWidgetReceiver.updateInstances(context: Context) {
 }
 
 private fun usageIntent(context: Context, hostId: String?): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(MainActivity.EXTRA_OPEN_USAGE_HOST_ID, hostId.orEmpty())
-    }
+    sh.kettu.android.system.InternalIntentAuth.sign(
+        context,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_USAGE_HOST_ID, hostId.orEmpty())
+        },
+    )
 
 private fun overviewIntent(context: Context): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
-    }
+    sh.kettu.android.system.InternalIntentAuth.sign(
+        context,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+        },
+    )
 
 private fun newSessionIntent(context: Context, hostId: String? = null): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(MainActivity.EXTRA_OPEN_NEW_SESSION, true)
-        if (!hostId.isNullOrBlank()) {
-            putExtra(KettuNotificationManager.EXTRA_HOST_ID, hostId)
-        }
-    }
+    sh.kettu.android.system.InternalIntentAuth.sign(
+        context,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_NEW_SESSION, true)
+            if (!hostId.isNullOrBlank()) {
+                putExtra(KettuNotificationManager.EXTRA_HOST_ID, hostId)
+            }
+        },
+    )
 
 private fun sessionOrTaskIntent(context: Context, item: WidgetSessionItem): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        if (item.hostId.isNotBlank() && item.sessionId.isNotBlank()) {
-            putExtra(KettuNotificationManager.EXTRA_HOST_ID, item.hostId)
-            if (item.isTask) {
-                putExtra(MainActivity.EXTRA_TASK_ID, item.sessionId)
-            } else {
-                putExtra(KettuNotificationManager.EXTRA_SESSION_ID, item.sessionId)
+    sh.kettu.android.system.InternalIntentAuth.sign(
+        context,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (item.hostId.isNotBlank() && item.sessionId.isNotBlank()) {
+                putExtra(KettuNotificationManager.EXTRA_HOST_ID, item.hostId)
+                if (item.isTask) {
+                    putExtra(MainActivity.EXTRA_TASK_ID, item.sessionId)
+                } else {
+                    putExtra(KettuNotificationManager.EXTRA_SESSION_ID, item.sessionId)
+                }
             }
-        }
-    }
+        },
+    )
 
 private fun quickApprovalBroadcastIntent(
     context: Context,

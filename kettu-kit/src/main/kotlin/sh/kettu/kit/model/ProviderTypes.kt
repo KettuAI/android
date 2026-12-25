@@ -84,7 +84,8 @@ private object ProviderAuthKindSerializer : KSerializer<ProviderAuthKind> {
 enum class ProviderPresetCategory(val rawValue: String) {
     OFFICIAL("official"),
     CODING_PLAN("coding_plan"),
-    AGGREGATOR("aggregator");
+    AGGREGATOR("aggregator"),
+    LOCAL("local");
 
     companion object {
         fun fromRaw(raw: String?): ProviderPresetCategory =
@@ -439,15 +440,25 @@ data class ProviderPresetModel(
 }
 
 @Serializable
+data class ProviderPresetRoute(
+    val id: String,
+    val label: String = "",
+    val zhLabel: String? = null,
+    val endpoints: ProviderEndpoints = ProviderEndpoints(),
+)
+
+@Serializable
 data class ProviderPreset(
     val id: String,
     val name: String,
+    val zhName: String? = null,
     val icon: String = "",
     val category: ProviderPresetCategory = ProviderPresetCategory.OFFICIAL,
     val currency: String? = null,
     val keyUrl: String? = null,
     val isCodingPlan: Boolean? = null,
     val endpoints: ProviderEndpoints = ProviderEndpoints(),
+    val routes: List<ProviderPresetRoute> = emptyList(),
     val authKind: ProviderAuthKind = ProviderAuthKind.BEARER,
     val headers: Map<String, String>? = null,
     val balance: ProviderBalanceSpec? = null,

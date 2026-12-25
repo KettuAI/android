@@ -41,7 +41,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import sh.kettu.android.app.KettuStrings
-import java.io.ByteArrayInputStream
+import sh.kettu.kit.model.LocalFileLink
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
@@ -291,10 +291,22 @@ internal fun formulaExpectsVisibleInk(source: String): Boolean {
     return !PURE_SPACING_LATEX_REGEX.matches(trimmed)
 }
 
-/** Allows only bundled `assets/render/` files and `data:` URIs; blocks all network/external URLs. */
+/** Allows only bundled `assets/render/` files (without path traversal) and `data:` URIs. */
 internal fun isAllowedRenderAssetUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
-    return url.startsWith(RENDER_ASSET_BASE_URL) || url.startsWith("data:")
+    if (url.any { it.code < 0x20 || it.code == 0x7F }) return false
+    if (url.startsWith("data:")) return true
+    if (!url.startsWith(RENDER_ASSET_BASE_URL)) return false
+    val tail = url.removePrefix(RENDER_ASSET_BASE_URL)
+    if (tail.isEmpty() || '?' in tail || '#' in tail || '\\' in tail) return false
+    for (rawSegment in tail.split('/')) {
+        if (rawSegment.isEmpty()) return false
+        val decoded = LocalFileLink.percentDecode(rawSegment) ?: return false
+        if (decoded.isEmpty() || decoded == "." || decoded == ".." || '/' in decoded || '\\' in decoded) {
+            return false
+        }
+    }
+    return true
 }
 
 /** Returns true when display density changed enough to require recreating the off-screen WebView. */
@@ -1779,22 +1791,15 @@ internal object RichBlockRenderer {
                 isFocusableInTouchMode = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 translationX = -20_000f
-                settings.apply {
-                    javaScriptEnabled = true
-                    allowFileAccess = true
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = true
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    allowContentAccess = false
-                    domStorageEnabled = false
-                    blockNetworkLoads = true
-                    javaScriptCanOpenWindowsAutomatically = false
-                    textZoom = 100
-                    setSupportZoom(false)
-                    builtInZoomControls = false
-                    displayZoomControls = false
-                }
+                settings.applyKettuSandboxDefaults(
+                    javaScriptEnabled = true,
+                    domStorageEnabled = false,
+                    blockNetworkLoads = true,
+                    allowFileAccess = true,
+                    allowFileAccessFromFileURLs = true,
+                    cacheMode = null,
+                    textZoom = 100,
+                )
                 addJavascriptInterface(RenderBridge(), BRIDGE_NAME)
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -1808,14 +1813,7 @@ internal object RichBlockRenderer {
                     ): WebResourceResponse? {
                         val url = request?.url?.toString()
                         if (isAllowedRenderAssetUrl(url)) return null
-                        return WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            403,
-                            "Blocked",
-                            emptyMap(),
-                            ByteArrayInputStream(ByteArray(0)),
-                        )
+                        return sandboxForbiddenResponse()
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
