@@ -285,6 +285,7 @@ private sealed interface ViewerPayload {
     data class Document(val content: ArtifactContent, val markdown: String) : ViewerPayload
     data class Slides(val content: ArtifactContent, val deck: SlideDeck) : ViewerPayload
     data class Sheet(val content: ArtifactContent, val workbook: Workbook) : ViewerPayload
+    data class Diagram(val content: ArtifactContent, val diagram: sh.kettu.kit.model.Diagram) : ViewerPayload
     data class Board(val content: ArtifactContent, val document: CanvasDocument, val files: Set<String>) : ViewerPayload
     data class UnknownType(val content: ArtifactContent, val typeName: String? = null) : ViewerPayload
     data class Unreadable(val reason: String) : ViewerPayload
@@ -413,6 +414,7 @@ fun ArtifactViewerScreen(
         is ViewerPayload.Document -> p.content.version
         is ViewerPayload.Slides -> p.content.version
         is ViewerPayload.Sheet -> p.content.version
+        is ViewerPayload.Diagram -> p.content.version
         is ViewerPayload.Board -> p.content.version
         is ViewerPayload.UnknownType -> p.content.version
         else -> pickedVersion ?: headVersion ?: 1
@@ -424,6 +426,7 @@ fun ArtifactViewerScreen(
             is ViewerPayload.Document -> p.content.title
             is ViewerPayload.Slides -> p.content.title
             is ViewerPayload.Sheet -> p.content.title
+            is ViewerPayload.Diagram -> p.content.title
             is ViewerPayload.Board -> p.content.title
             is ViewerPayload.UnknownType -> p.content.title
             else -> KettuStrings.t("Artifact")
@@ -473,6 +476,17 @@ fun ArtifactViewerScreen(
                                 ViewerPayload.Sheet(content, workbook)
                             } else {
                                 ViewerPayload.Unreadable(KettuStrings.t("This spreadsheet could not be parsed."))
+                            }
+                        }
+                        ArtifactTypeName.DIAGRAM -> {
+                            val jsonStr = runCatching {
+                                String(fetchArtifactFile(content.version, ArtifactTypeName.DIAGRAM.entry), Charsets.UTF_8)
+                            }.getOrNull()
+                            val diagram = jsonStr?.let { sh.kettu.kit.model.Diagram.parseLenient(it) }
+                            if (diagram != null) {
+                                ViewerPayload.Diagram(content, diagram)
+                            } else {
+                                ViewerPayload.Unreadable(KettuStrings.t("This diagram could not be parsed."))
                             }
                         }
                         null -> ViewerPayload.UnknownType(content, content.unknownTypeName ?: summary?.unknownTypeName)
@@ -693,6 +707,7 @@ fun ArtifactViewerScreen(
         is ViewerPayload.Document -> ArtifactKind.DOCUMENT
         is ViewerPayload.Slides -> ArtifactKind.SLIDES
         is ViewerPayload.Sheet -> ArtifactKind.SHEET
+        is ViewerPayload.Diagram -> ArtifactKind.DIAGRAM
         is ViewerPayload.Board -> ArtifactKind.CANVAS
         is ViewerPayload.Page -> if (summary?.kind == ArtifactKind.CANVAS) ArtifactKind.CANVAS else ArtifactKind.WEB
         is ViewerPayload.UnknownType -> ArtifactKind.UNKNOWN
@@ -982,6 +997,13 @@ fun ArtifactViewerScreen(
                             SheetArtifactView(
                                 workbook = p.workbook,
                                 initialRange = parsedInitialPlace as? KettuLink.Artifact.Place.Range,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        is ViewerPayload.Diagram -> {
+                            DiagramArtifactView(
+                                diagram = p.diagram,
+                                initialPageId = (parsedInitialPlace as? KettuLink.Artifact.Place.Page)?.id,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -1309,6 +1331,9 @@ private fun ArtifactViewerTopBar(
                     viewingEarlier && headVersion != null -> "v$shownVersion / v$headVersion · $placeName"
                     payload is ViewerPayload.Slides -> {
                         "${KettuStrings.tf("%lld slides", payload.deck.slides.size)} · $placeName"
+                    }
+                    payload is ViewerPayload.Diagram && payload.diagram.pages.size > 1 -> {
+                        "${KettuStrings.tf("%lld pages", payload.diagram.pages.size)} · $placeName"
                     }
                     else -> "v$shownVersion · $placeName"
                 }

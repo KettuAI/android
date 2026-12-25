@@ -1443,6 +1443,7 @@ private fun PanoramaDeliveriesSection(
                         ArtifactKind.DOCUMENT -> KettuIcon.Doc to KettuStrings.t("Doc")
                         ArtifactKind.SLIDES -> KettuIcon.Slides to KettuStrings.t("Slides")
                         ArtifactKind.SHEET -> KettuIcon.Table to KettuStrings.t("Sheet")
+                        ArtifactKind.DIAGRAM -> KettuIcon.Flowchart to KettuStrings.t("Diagram")
                         ArtifactKind.CANVAS -> KettuIcon.Paint to KettuStrings.t("Canvas")
                         ArtifactKind.WEB -> KettuIcon.Globe to KettuStrings.t("Web")
                         ArtifactKind.UNKNOWN -> KettuIcon.Artifacts to KettuStrings.t("Artifact")

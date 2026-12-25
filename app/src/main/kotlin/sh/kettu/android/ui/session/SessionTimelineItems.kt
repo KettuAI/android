@@ -117,6 +117,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.InlineMdNode
 import sh.kettu.android.ui.common.parsePlainTextLinks
 import sh.kettu.android.ui.common.KettuButton
+import sh.kettu.android.ui.artifacts.artifactKindPalette
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMarkdown
@@ -3590,10 +3591,12 @@ internal fun ArtifactRow(
     val deletedAt = artifact?.deletedAt
     val isDeleted = deletedAt != null || gonePermanently
     val kind = artifact?.kind ?: ArtifactKind.WEB
+    val diagramPal = if (kind == ArtifactKind.DIAGRAM) artifactKindPalette(ArtifactKind.DIAGRAM) else null
     val (kindIcon, kindTint, kindBg, kindLabel) = when (kind) {
         ArtifactKind.DOCUMENT -> arrayOf(KettuIcon.Doc, colors.info, colors.infoTint, KettuStrings.t("Document"))
         ArtifactKind.SLIDES -> arrayOf(KettuIcon.Slides, colors.violet, colors.violetTint, KettuStrings.t("Slides"))
         ArtifactKind.SHEET -> arrayOf(KettuIcon.Table, colors.ok, colors.successTint, KettuStrings.t("Sheet"))
+        ArtifactKind.DIAGRAM -> arrayOf(KettuIcon.Flowchart, diagramPal!!.color, diagramPal.tint, KettuStrings.t("Diagram"))
         ArtifactKind.CANVAS -> arrayOf(KettuIcon.Board, colors.ok, colors.successTint, KettuStrings.t("Canvas"))
         ArtifactKind.WEB -> arrayOf(KettuIcon.Artifacts, colors.control, colors.primaryBg, KettuStrings.t("Page"))
         ArtifactKind.UNKNOWN -> arrayOf(KettuIcon.Artifacts, colors.ink2, colors.subtle, KettuStrings.t("Artifact"))

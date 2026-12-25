@@ -142,15 +142,17 @@ class ArtifactsAndMcpLogicTest {
         assertTrue(futureTyped.isUnknownType)
         assertEquals("future_kind", futureTyped.unknownTypeName)
 
-        val diagramBeforeSupport = ArtifactSummary(id = "u2", title = "Flow", project = "/p", type = "diagram")
-        assertEquals(ArtifactKind.UNKNOWN, diagramBeforeSupport.kind)
-        assertTrue(diagramBeforeSupport.isUnknownType)
-        assertEquals("diagram", diagramBeforeSupport.unknownTypeName)
+        val diagram = ArtifactSummary(id = "u2", title = "Flow", project = "/p", type = "diagram")
+        assertEquals(ArtifactKind.DIAGRAM, diagram.kind)
+        assertFalse(diagram.isUnknownType)
+        assertNull(diagram.unknownTypeName)
+        assertTrue("diagram" in ArtifactTypeName.knownRawValues)
 
         assertEquals(ArtifactKind.WEB, ArtifactKind.fromWireKind(null))
         assertEquals(ArtifactKind.WEB, ArtifactKind.fromWireKind("web"))
         assertEquals(ArtifactKind.CANVAS, ArtifactKind.fromWireKind("canvas"))
         assertEquals(ArtifactKind.DOCUMENT, ArtifactKind.fromWireKind("document"))
+        assertEquals(ArtifactKind.DIAGRAM, ArtifactKind.fromWireKind("diagram"))
         assertEquals(ArtifactKind.UNKNOWN, ArtifactKind.fromWireKind("whiteboard"))
     }
 
@@ -212,12 +214,22 @@ class ArtifactsAndMcpLogicTest {
         assertTrue(unknownType.isUnknown)
         assertEquals("whiteboard", unknownType.unknownTypeName)
 
-        // Host stripped an unrecognized type to null, leaving only its non-HTML entry file.
-        val strippedUnknown = ArtifactContent(
+        // Known diagram artifact at matching format version.
+        val knownDiagram = ArtifactContent(
             title = "Flow",
             version = 1,
             html = "",
             files = listOf(ArtifactFileInfo("diagram.json", 128, "application/json")),
+            type = ArtifactTypeInfo("diagram", 1),
+        )
+        assertFalse(knownDiagram.isUnknown)
+
+        // Host stripped an unrecognized type to null, leaving only its non-HTML entry file.
+        val strippedUnknown = ArtifactContent(
+            title = "Future Board",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("future.json", 128, "application/json")),
             type = null,
         )
         assertTrue(strippedUnknown.isUnknown)

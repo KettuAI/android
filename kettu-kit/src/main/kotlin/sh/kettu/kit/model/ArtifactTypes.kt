@@ -47,6 +47,7 @@ enum class ArtifactKind(val rawValue: String) {
     DOCUMENT("document"),
     SLIDES("slides"),
     SHEET("sheet"),
+    DIAGRAM("diagram"),
     UNKNOWN("unknown");
 
     companion object {
@@ -853,7 +854,8 @@ object ArtifactComments {
 enum class ArtifactTypeName(val rawValue: String) {
     DOCUMENT("document"),
     SLIDES("slides"),
-    SHEET("sheet");
+    SHEET("sheet"),
+    DIAGRAM("diagram");
 
     val format: Int get() = 1
     val entry: String
@@ -861,6 +863,7 @@ enum class ArtifactTypeName(val rawValue: String) {
             DOCUMENT -> "document.md"
             SLIDES -> "slides.json"
             SHEET -> "workbook.json"
+            DIAGRAM -> DiagramLimits.FILE_NAME
         }
 
     val kind: ArtifactKind
@@ -868,6 +871,7 @@ enum class ArtifactTypeName(val rawValue: String) {
             DOCUMENT -> ArtifactKind.DOCUMENT
             SLIDES -> ArtifactKind.SLIDES
             SHEET -> ArtifactKind.SHEET
+            DIAGRAM -> ArtifactKind.DIAGRAM
         }
 
     companion object {

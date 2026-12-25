@@ -1145,6 +1145,7 @@ private fun SearchArtifactRow(
         ArtifactKind.DOCUMENT -> KettuIcon.Doc
         ArtifactKind.SLIDES -> KettuIcon.Slides
         ArtifactKind.SHEET -> KettuIcon.Table
+        ArtifactKind.DIAGRAM -> KettuIcon.Flowchart
         ArtifactKind.CANVAS -> KettuIcon.Layers
         ArtifactKind.WEB -> KettuIcon.Globe
         ArtifactKind.UNKNOWN -> KettuIcon.Artifacts
