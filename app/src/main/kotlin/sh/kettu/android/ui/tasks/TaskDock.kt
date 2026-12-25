@@ -70,6 +70,7 @@ import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuGlassStyle
+import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.dropsPausedTaps
 import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.view
@@ -170,12 +171,17 @@ internal fun taskNeedTitle(
         view.workflow.stepName(need.stepId, localeKey),
     )
     is TaskNeed.Asking -> {
-        val round = view.rounds.firstOrNull { it.id == need.roundId }
-        KettuStrings.tf(
-            "%@ in %@ is asking you",
-            taskAgentName(round, agents),
-            view.workflow.stepName(need.stepId, localeKey),
-        )
+        val stepName = view.workflow.stepName(need.stepId, localeKey)
+        if (!need.question.isNullOrBlank()) {
+            KettuStrings.tf("Waiting for you · %@ (step)", stepName)
+        } else {
+            val round = view.rounds.firstOrNull { it.id == need.roundId }
+            KettuStrings.tf(
+                "%@ in %@ is asking you",
+                taskAgentName(round, agents),
+                stepName,
+            )
+        }
     }
     is TaskNeed.Blocked -> KettuStrings.tf(
         "%@ can't start",
@@ -254,6 +260,7 @@ internal fun TaskReviewDock(
     onFold: (() -> Unit)? = null,
     onOpenDocument: (roundId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
+    onOpenRemoteSession: ((hostId: String?, sessionId: String) -> Unit)? = null,
     onPickStep: (stepId: String) -> Unit,
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
@@ -588,11 +595,19 @@ internal fun TaskReviewDock(
                         }
 
                         is TaskNeed.Asking -> {
-                            Text(
-                                text = KettuStrings.t("Its session waits for a permission or an answer."),
-                                style = KettuType.facts.copy(fontSize = 14.sp),
-                                color = colors.ink2,
-                            )
+                            val question = need.question?.takeIf { it.isNotBlank() }
+                            if (question != null) {
+                                KettuMarkdown(
+                                    markdown = question,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                Text(
+                                    text = KettuStrings.t("Its session waits for a permission or an answer."),
+                                    style = KettuType.facts.copy(fontSize = 14.sp),
+                                    color = colors.ink2,
+                                )
+                            }
                         }
 
                         is TaskNeed.Blocked -> {
@@ -785,12 +800,24 @@ internal fun TaskReviewDock(
                     }
 
                     is TaskNeed.Asking -> {
+                        val hasQuestion = !need.question.isNullOrBlank()
                         KettuButton(
-                            text = KettuStrings.t("Open session"),
-                            icon = KettuIcon.External,
+                            text = if (hasQuestion) {
+                                KettuStrings.t("Open session to reply")
+                            } else {
+                                KettuStrings.t("Open session")
+                            },
+                            icon = if (hasQuestion) KettuIcon.Chat else KettuIcon.External,
                             style = KettuButtonStyle.Primary,
                             enabled = !busy,
-                            onClick = { onOpenSession(need.sessionId) },
+                            maxLines = Int.MAX_VALUE,
+                            onClick = {
+                                if (onOpenRemoteSession != null) {
+                                    onOpenRemoteSession(need.hostId, need.sessionId)
+                                } else {
+                                    onOpenSession(need.sessionId)
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp),

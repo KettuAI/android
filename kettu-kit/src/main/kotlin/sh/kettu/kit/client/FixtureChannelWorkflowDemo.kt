@@ -21,6 +21,9 @@ private const val WF_DESIGN_ID = "sess-wf-design"
 private const val WF_API_R1_ID = "sess-wf-api-r1"
 private const val WF_API_R2_ID = "sess-wf-api-r2"
 private const val WF_UI_ID = "sess-wf-ui"
+private const val WF_Q_TASK_ID = "task-demo-workflow-question"
+private const val WF_Q_SESSION_ID = "sess-wf-question"
+private const val WF_Q_TEXT = "Should we keep the existing bottom bar height on compact phones, or collapse labels when font scale exceeds 1.5x?"
 
 private fun wfJson(text: String): JsonObject =
     KettuJson.parseToJsonElement(text.trimIndent()) as JsonObject
@@ -354,14 +357,165 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
             wfJson("""{ "id": "wf-u1", "kind": "user", "content": [{ "type": "text", "text": "Build expandable workflow task rows and interrupted recovery banners." }], "at": ${nowMs - 45 * WF_SECOND} }"""),
             wfJson("""{ "id": "wf-u2", "kind": "agent", "markdown": "Wiring expandable child rows across Home tree, Pinned, and Project pages…", "streaming": true, "at": ${nowMs - 15 * WF_SECOND} }"""),
         ),
+        WF_Q_SESSION_ID to listOf(
+            wfJson("""{ "id": "wf-q1", "kind": "user", "content": [{ "type": "text", "text": "Review compact phone bottom bar spacing and font scaling." }], "at": ${nowMs - 5 * WF_MINUTE} }"""),
+            wfJson("""{ "id": "wf-q2", "kind": "agent", "markdown": "I checked the compact phone widths across light and dark modes. Before updating the layout tokens, I need one product call from you.", "streaming": false, "at": ${nowMs - 2 * WF_MINUTE} }"""),
+            wfJson(
+                """
+                {
+                  "id": "wf-q3",
+                  "kind": "tool",
+                  "title": "mcp__kettu__report_step",
+                  "toolKind": "other",
+                  "status": "completed",
+                  "rawInput": "{\"waiting_for_user\":\"$WF_Q_TEXT\"}",
+                  "structured": {
+                    "accepted": true,
+                    "checks": [{ "check": "step_open", "ok": true }],
+                    "next": { "kind": "user" }
+                  }
+                }
+                """,
+            ),
+            wfJson("""{ "id": "wf-q4", "kind": "turn_end", "stopReason": "end_turn", "durationMs": 5400.0 }"""),
+        ),
+    )
+
+    val questionSessionSummary = wfJson(
+        """
+        {
+          "id": "$WF_Q_SESSION_ID",
+          "agentId": "claude-code",
+          "projectPath": "$WF_PROJECT",
+          "title": "Design Review · Compact bottom bar",
+          "status": "ready",
+          "attention": "none",
+          "permissionCount": 0,
+          "origin": "task",
+          "task": { "taskId": "$WF_Q_TASK_ID", "stepId": "design-review", "roundId": "rnd-q-1" },
+          "branch": "feat/compact-bar",
+          "createdAt": ${nowMs - 5 * WF_MINUTE},
+          "updatedAt": ${nowMs - 20 * WF_SECOND},
+          "lastTurn": { "reason": "end_turn", "endedAt": ${nowMs - 20 * WF_SECOND} }
+        }
+        """,
+    )
+
+    val questionTaskSummary = wfJson(
+        """
+        {
+          "id": "$WF_Q_TASK_ID",
+          "projectPath": "$WF_PROJECT",
+          "title": "Refine compact bottom bar layout",
+          "workflowId": "wf-design-review",
+          "workflowName": "UI Polish Flow",
+          "status": "running",
+          "end": null,
+          "steps": [
+            {
+              "id": "design-review",
+              "name": "Design Review",
+              "state": "needs_you",
+              "question": "$WF_Q_TEXT",
+              "rounds": 1,
+              "agentId": "claude-code",
+              "sessionId": "$WF_Q_SESSION_ID",
+              "startedAt": ${nowMs - 5 * WF_MINUTE},
+              "endedAt": null
+            },
+            {
+              "id": "implement",
+              "name": "Implement",
+              "state": "not_reached",
+              "rounds": 0
+            }
+          ],
+          "at": 1,
+          "needsYou": true,
+          "needKinds": ["question"],
+          "error": false,
+          "running": false,
+          "branch": "feat/compact-bar",
+          "agents": ["claude-code"],
+          "pinnedAt": null,
+          "archivedAt": null,
+          "unread": false,
+          "createdAt": ${nowMs - 6 * WF_MINUTE},
+          "updatedAt": ${nowMs - 20 * WF_SECOND}
+        }
+        """,
+    )
+
+    val questionTaskView = JsonObject(
+        questionTaskSummary + wfJson(
+            """
+            {
+              "text": "Audit compact phone bottom bar height and label behavior at large font scales.",
+              "pace": "balanced",
+              "workflowHash": "demo-wf-q-hash-01",
+              "workflow": {
+                "name": "UI Polish Flow",
+                "description": "Design review followed by implementation.",
+                "sendBackLimit": 3,
+                "steps": [
+                  {
+                    "id": "design-review",
+                    "name": "Design Review",
+                    "by": "agent",
+                    "prompt": "Check compact layout and ask the user if a product trade-off comes up.",
+                    "outcomes": [{ "name": "Done", "to": ["implement"] }]
+                  },
+                  {
+                    "id": "implement",
+                    "name": "Implement",
+                    "by": "agent",
+                    "prompt": "Apply the approved layout changes.",
+                    "outcomes": [{ "name": "Done", "end": "done" }]
+                  }
+                ]
+              },
+              "pins": {},
+              "notes": [],
+              "rounds": [
+                {
+                  "id": "rnd-q-1",
+                  "stepId": "design-review",
+                  "n": 1,
+                  "state": "working",
+                  "by": { "agentId": "claude-code" },
+                  "pickedBy": { "kind": "first" },
+                  "sessionId": "$WF_Q_SESSION_ID",
+                  "branch": "feat/compact-bar",
+                  "queuedAt": ${nowMs - 5 * WF_MINUTE},
+                  "startedAt": ${nowMs - 5 * WF_MINUTE},
+                  "endedAt": null,
+                  "asking": true,
+                  "awaitingUser": true,
+                  "question": "$WF_Q_TEXT"
+                }
+              ],
+              "waiting": [],
+              "arrows": [],
+              "needs": [
+                {
+                  "kind": "asking",
+                  "stepId": "design-review",
+                  "roundId": "rnd-q-1",
+                  "sessionId": "$WF_Q_SESSION_ID",
+                  "question": "$WF_Q_TEXT"
+                }
+              ]
+            }
+            """,
+        ),
     )
 
     fun snapshotFor(sid: String, from: Int): JsonObject? {
         val entries = threadEntriesBySession[sid] ?: return null
-        val summary = if (sid == WF_ORIGIN_ID) {
-            originSummary
-        } else {
-            stepSessionSummaries().firstOrNull { it.str("id") == sid } ?: return null
+        val summary = when (sid) {
+            WF_ORIGIN_ID -> originSummary
+            WF_Q_SESSION_ID -> questionSessionSummary
+            else -> stepSessionSummaries().firstOrNull { it.str("id") == sid } ?: return null
         }
         val start = from.coerceIn(0, entries.size)
         return buildJsonObject {
@@ -387,20 +541,20 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
     channel.wrapWf("tasks.list") { _, next ->
         val existing = (next() as? JsonArray).orEmpty()
         val own = synchronized(lock) { taskSummaryJson() }
-        JsonArray(listOf(own) + existing)
+        JsonArray(listOf(questionTaskSummary, own) + existing)
     }
     channel.wrapWf("tasks.get") { params, next ->
-        if (params.str("taskId") == WF_TASK_ID) {
-            synchronized(lock) { taskViewJson() }
-        } else {
-            next()
+        when (params.str("taskId")) {
+            WF_TASK_ID -> synchronized(lock) { taskViewJson() }
+            WF_Q_TASK_ID -> questionTaskView
+            else -> next()
         }
     }
     channel.wrapWf("tasks.sessions") { params, next ->
-        if (params.str("taskId") == WF_TASK_ID) {
-            synchronized(lock) { JsonArray(stepSessionSummaries()) }
-        } else {
-            next()
+        when (params.str("taskId")) {
+            WF_TASK_ID -> synchronized(lock) { JsonArray(stepSessionSummaries()) }
+            WF_Q_TASK_ID -> JsonArray(listOf(questionSessionSummary))
+            else -> next()
         }
     }
     val resumeHandler: suspend (JsonObject, suspend () -> JsonElement?) -> JsonElement? = { params, next ->

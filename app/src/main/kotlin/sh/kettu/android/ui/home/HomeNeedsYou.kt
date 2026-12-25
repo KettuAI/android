@@ -32,6 +32,7 @@ import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
 import sh.kettu.android.app.collectPassedOnBotWorkTokens
+import sh.kettu.android.app.resolveTaskQuestionSessionTarget
 import sh.kettu.android.app.unpassedBotWorkRequests
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuType
@@ -50,6 +51,7 @@ import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.ThreadRequest
+import sh.kettu.kit.model.formatWorkflowQuestionPreview
 
 /** Pure host snapshot input used to aggregate Home "Needs you" rows without Android dependencies. */
 internal data class HomeNeedsYouHostData(
@@ -123,6 +125,7 @@ internal object HomeNeedsYouAggregator {
         askedAtResolver: ((hostId: String, sessionId: String) -> Double?)? = null,
         isAnsweredResolver: ((hostId: String, sessionId: String) -> Boolean)? = null,
         taskSummaryResolver: ((hostId: String, task: TaskSummary) -> String?)? = null,
+        taskDestinationResolver: ((hostId: String, task: TaskSummary) -> AppRoute?)? = null,
         /** What a session waits for, also what was answered here a moment ago. */
         waitingResolver: ((hostId: String, sessionId: String) -> List<ThreadRequest>)? = null,
         requestSummary: ((hostId: String, request: ThreadRequest) -> String)? = null,
@@ -130,6 +133,7 @@ internal object HomeNeedsYouAggregator {
         val out = mutableListOf<HomeNeedsYouItem>()
         val seenKeys = HashSet<String>()
         val seenSessions = HashSet<String>()
+        val knownHostIds = hosts.mapTo(HashSet()) { it.hostId }
 
         val botsByHostAndId = hosts.associate { host ->
             host.hostId to LazyListKeyUtils.deduplicateByKey(host.bots) { it.id }.associateBy { it.id }
@@ -223,8 +227,14 @@ internal object HomeNeedsYouAggregator {
                 if (task.status != TaskStatus.RUNNING || !task.needsYou) continue
                 val key = LazyListKeyUtils.scopedKey("home_needs_task_$hostId", task.id)
                 if (!seenKeys.add(key)) continue
+                val questionPreview = task.askingQuestionStep?.question?.let(::formatWorkflowQuestionPreview)
                 val summary = taskSummaryResolver?.invoke(hostId, task)
+                    ?: questionPreview
                     ?: KettuStrings.t("Needs your attention")
+                val destination = taskDestinationResolver?.invoke(hostId, task)
+                    ?: resolveTaskQuestionSessionTarget(hostId, task, view = null, knownHostIds = knownHostIds)
+                        ?.let { AppRoute.Session(it) }
+                    ?: AppRoute.Task(TaskRef(hostId, task.id))
                 out.add(
                     HomeNeedsYouItem(
                         key = key,
@@ -234,7 +244,7 @@ internal object HomeNeedsYouAggregator {
                         summary = summary,
                         timestampMs = task.updatedAt,
                         kind = HomeNeedsYouItem.Kind.Task(task),
-                        destination = AppRoute.Task(TaskRef(hostId, task.id)),
+                        destination = destination,
                     ),
                 )
             }

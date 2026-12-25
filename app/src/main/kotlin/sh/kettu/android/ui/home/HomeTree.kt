@@ -70,7 +70,7 @@ internal data class HomeChild(
     }
 
     val waits: Boolean
-        get() = asking != null || (isLatestRound && step?.state == StepState.NEEDS_YOU)
+        get() = asking != null || (isLatestRound && (step?.state == StepState.NEEDS_YOU || !step?.question.isNullOrBlank()))
 
     val failed: Boolean
         get() = (isLatestRound && step?.state == StepState.ERROR) ||

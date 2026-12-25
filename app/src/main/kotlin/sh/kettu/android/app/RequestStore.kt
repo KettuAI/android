@@ -153,8 +153,11 @@ internal data class NeedItem(
     fun name(hostStatesById: Map<String, HostUiState>): String =
         bot(hostStatesById)?.name ?: title
 
-    /** Destination route for "Open session" / "Open <Bot>" / "Open run". */
-    fun openRoute(hostStatesById: Map<String, HostUiState>): AppRoute = when (kind) {
+    /** Destination route for "Open session" / "Open <Bot>" / "Open run" / "Open task" / step reply session. */
+    fun openRoute(
+        hostStatesById: Map<String, HostUiState>,
+        taskView: TaskView? = null,
+    ): AppRoute = when (kind) {
         is Kind.BotMain -> AppRoute.BotChat(
             hostId = host.id,
             botId = kind.bot.id,
@@ -173,7 +176,19 @@ internal data class NeedItem(
                 else -> AppRoute.Session(SessionRef(host.id, kind.summary.id))
             }
         }
-        is Kind.Task -> AppRoute.Task(TaskRef(host.id, kind.task.id))
+        is Kind.Task -> {
+            val replySession = resolveTaskQuestionSessionTarget(
+                hostId = host.id,
+                task = kind.task,
+                view = taskView,
+                knownHostIds = hostStatesById.keys,
+            )
+            if (replySession != null) {
+                AppRoute.Session(replySession)
+            } else {
+                AppRoute.Task(TaskRef(host.id, kind.task.id))
+            }
+        }
         is Kind.Run -> AppRoute.RoutineRun(
             RoutineRunRef(
                 hostId = host.id,
@@ -186,11 +201,42 @@ internal data class NeedItem(
         )
     }
 
-    /** Selects the actionable human-facing [TaskNeed] (review, person, stuck, blocked, end_merge). */
+    /** Selects the actionable human-facing [TaskNeed] (including a step's own `Asking` question). */
     fun taskNeed(view: TaskView?): TaskNeed? =
-        view?.needs?.lastOrNull { need ->
-            need !is TaskNeed.Asking && need !is TaskNeed.Unknown
+        view?.needs?.lastOrNull { need -> need.isOwnTaskNeed }
+}
+
+/**
+ * Resolves the step session to open when a workflow task's active need is a step waiting for the
+ * user's reply to its own question (from host 0.1.103+); returns null for other needs or when the
+ * step's remote host is not paired on this device.
+ */
+internal fun resolveTaskQuestionSessionTarget(
+    hostId: String,
+    task: TaskSummary,
+    view: TaskView?,
+    knownHostIds: Set<String>,
+): SessionRef? {
+    if (view != null) {
+        val primaryNeed = view.needs.lastOrNull { it.isOwnTaskNeed } as? TaskNeed.Asking ?: return null
+        if (primaryNeed.question.isNullOrBlank() || primaryNeed.sessionId.isBlank()) return null
+        val remoteHostId = primaryNeed.hostId?.takeIf { it.isNotBlank() }
+        val resolvedHostId = when {
+            remoteHostId == null -> hostId
+            remoteHostId in knownHostIds -> remoteHostId
+            else -> return null
         }
+        return SessionRef(resolvedHostId, primaryNeed.sessionId)
+    }
+    val step = task.askingQuestionStep ?: return null
+    val sid = step.sessionId?.takeIf { it.isNotBlank() } ?: return null
+    val remoteHostId = step.hostId?.takeIf { it.isNotBlank() }
+    val resolvedHostId = when {
+        remoteHostId == null -> hostId
+        remoteHostId in knownHostIds -> remoteHostId
+        else -> return null
+    }
+    return SessionRef(resolvedHostId, sid)
 }
 
 /**

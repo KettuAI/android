@@ -76,6 +76,7 @@ import sh.kettu.kit.model.TaskDeliveryEntry
 import sh.kettu.kit.model.TaskNeed
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskView
+import sh.kettu.kit.model.formatWorkflowQuestionPreview
 
 /** Work bucket used by Home greeting ready counts and [OverviewDetailScreen]. */
 internal enum class OverviewBucket {
@@ -153,6 +154,7 @@ private data class OverviewDetailItem(
             taskView?.needs?.firstOrNull()?.let { need ->
                 return describeDetailTaskNeed(need, taskView)
             }
+            node.task?.askingQuestionStep?.question?.let(::formatWorkflowQuestionPreview)?.let { return it }
             outputs?.reply?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { return it.trim() }
             node.session?.description?.takeIf { it.isNotBlank() }?.let { return it }
             return taskView?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
@@ -673,7 +675,8 @@ private fun describeDetailTaskNeed(need: TaskNeed, view: TaskView): String {
     return when (need) {
         is TaskNeed.Person -> KettuStrings.tf("Your input is needed for %@", stepName)
         is TaskNeed.Review -> KettuStrings.tf("Ready for your review: %@", stepName)
-        is TaskNeed.Asking -> KettuStrings.tf("Agent is asking in %@", stepName)
+        is TaskNeed.Asking -> need.question?.takeIf { it.isNotBlank() }?.let(::formatWorkflowQuestionPreview)
+            ?: KettuStrings.tf("Agent is asking in %@", stepName)
         is TaskNeed.Blocked -> when (val r = need.reason) {
             is BlockedReason.Limit -> KettuStrings.tf("Paused at limit for %@", r.agentId)
             is BlockedReason.Unusable -> KettuStrings.tf("%@ unavailable: %@", r.agentId, r.why)

@@ -270,12 +270,17 @@ internal fun OverviewDecisionStage(
         )
     }
 
-    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates) {
+    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates, requestSnapshot) {
         when (item) {
             is OverviewReviewItem.Blocking -> {
-                val route = item.entry.needItem.openRoute(allHostStates)
+                val taskKind = item.entry.needItem.kind as? NeedItem.Kind.Task
+                val taskView = taskKind?.let { requestSnapshot.taskViewFor(item.host.id, it.task.id) }
+                val route = item.entry.needItem.openRoute(allHostStates, taskView)
                 val label = when (item.entry.needItem.kind) {
-                    is NeedItem.Kind.Task -> KettuStrings.t("Open task")
+                    is NeedItem.Kind.Task -> {
+                        val isQuestionReply = route is AppRoute.Session
+                        if (isQuestionReply) KettuStrings.t("Open session to reply") else KettuStrings.t("Open task")
+                    }
                     is NeedItem.Kind.BotMain -> KettuStrings.t("Open Bot")
                     else -> if (item.entry.needItem.bot(allHostStates) != null) {
                         KettuStrings.t("Open Bot")
@@ -1212,17 +1217,84 @@ private fun BlockingStageBody(
                     val kind = needItem.kind
                     val view = requestSnapshot.taskViewFor(item.host.id, kind.task.id)
                     val need = needItem.taskNeed(view)
+                    val askingQuestion = (need as? TaskNeed.Asking)?.question?.takeIf { it.isNotBlank() }
+                        ?: if (need == null) kind.task.askingQuestionStep?.question?.takeIf { it.isNotBlank() } else null
+                    val askingStepName = when {
+                        need is TaskNeed.Asking -> {
+                            val localeKey = if (KettuStrings.isChinese()) "zh-CN" else "en"
+                            view?.workflow?.stepName(need.stepId, localeKey)
+                                ?: kind.task.steps.firstOrNull { it.id == need.stepId }?.name
+                                ?: need.stepId
+                        }
+                        askingQuestion != null -> kind.task.askingQuestionStep?.name.orEmpty()
+                        else -> ""
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = view?.text?.takeIf { it.isNotBlank() } ?: kind.task.title,
-                            style = KettuType.body,
-                            color = colors.ink2,
-                        )
-                        when (need) {
-                            is TaskNeed.Review -> {
-                                AnswerRow {
+                        if (askingQuestion != null) {
+                            Text(
+                                text = if (askingStepName.isNotBlank()) {
+                                    KettuStrings.tf("Waiting for you · %@ (step)", askingStepName)
+                                } else {
+                                    KettuStrings.t("Waiting for you (step)")
+                                },
+                                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                color = colors.ink,
+                            )
+                            KettuMarkdown(
+                                markdown = askingQuestion,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            KettuButton(
+                                text = KettuStrings.t("Open session to reply"),
+                                icon = KettuIcon.Chat,
+                                style = KettuButtonStyle.Primary,
+                                maxLines = Int.MAX_VALUE,
+                                onClick = onOpenSource,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Text(
+                                text = view?.text?.takeIf { it.isNotBlank() } ?: kind.task.title,
+                                style = KettuType.body,
+                                color = colors.ink2,
+                            )
+                            when (need) {
+                                is TaskNeed.Review -> {
+                                    AnswerRow {
+                                        KettuButton(
+                                            text = KettuStrings.t("Approve"),
+                                            style = KettuButtonStyle.Primary,
+                                            enabled = connected && !busy,
+                                            onClick = {
+                                                onBusyChange(true)
+                                                onError(null)
+                                                scope.launch {
+                                                    item.host.answers.givenHere(entry.id) {
+                                                        runCatching {
+                                                            item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                        }
+                                                    }.onSuccess {
+                                                        item.host.scheduleRefresh()
+                                                        onResolved(KettuStrings.t("Approved"), false, null)
+                                                    }.onFailure {
+                                                        onError(it.message)
+                                                    }
+                                                    onBusyChange(false)
+                                                }
+                                            },
+                                            modifier = Modifier.mainAnswer().weight(1f),
+                                        )
+                                        KettuButton(
+                                            text = KettuStrings.t("Open task"),
+                                            style = KettuButtonStyle.Subtle,
+                                            onClick = onOpenSource,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                is TaskNeed.Stuck -> {
                                     KettuButton(
-                                        text = KettuStrings.t("Approve"),
+                                        text = KettuStrings.t("Retry step"),
                                         style = KettuButtonStyle.Primary,
                                         enabled = connected && !busy,
                                         onClick = {
@@ -1231,60 +1303,29 @@ private fun BlockingStageBody(
                                             scope.launch {
                                                 item.host.answers.givenHere(entry.id) {
                                                     runCatching {
-                                                        item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                        item.host.client.retryStep(kind.task.id, need.stepId, note = null)
                                                     }
                                                 }.onSuccess {
                                                     item.host.scheduleRefresh()
-                                                    onResolved(KettuStrings.t("Approved"), false, null)
+                                                    onResolved(KettuStrings.t("Retry step"), false, null)
                                                 }.onFailure {
                                                     onError(it.message)
                                                 }
                                                 onBusyChange(false)
                                             }
                                         },
-                                        modifier = Modifier.mainAnswer().weight(1f),
-                                    )
-                                    KettuButton(
-                                        text = KettuStrings.t("Open task"),
-                                        style = KettuButtonStyle.Subtle,
-                                        onClick = onOpenSource,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                            }
-                            is TaskNeed.Stuck -> {
-                                KettuButton(
-                                    text = KettuStrings.t("Retry step"),
-                                    style = KettuButtonStyle.Primary,
-                                    enabled = connected && !busy,
-                                    onClick = {
-                                        onBusyChange(true)
-                                        onError(null)
-                                        scope.launch {
-                                            item.host.answers.givenHere(entry.id) {
-                                                runCatching {
-                                                    item.host.client.retryStep(kind.task.id, need.stepId, note = null)
-                                                }
-                                            }.onSuccess {
-                                                item.host.scheduleRefresh()
-                                                onResolved(KettuStrings.t("Retry step"), false, null)
-                                            }.onFailure {
-                                                onError(it.message)
-                                            }
-                                            onBusyChange(false)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            else -> {
-                                KettuButton(
-                                    text = KettuStrings.t("Open task"),
-                                    icon = KettuIcon.External,
-                                    style = KettuButtonStyle.Primary,
-                                    onClick = onOpenSource,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                else -> {
+                                    KettuButton(
+                                        text = KettuStrings.t("Open task"),
+                                        icon = KettuIcon.External,
+                                        style = KettuButtonStyle.Primary,
+                                        onClick = onOpenSource,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                     }

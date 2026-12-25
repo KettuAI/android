@@ -77,5 +77,7 @@
   "Up (folder)": "Up",
   "Your turn (overview)": "Your turn",
   "Full (content)": "Full",
-  "only you (listing)": "only you"
+  "only you (listing)": "only you",
+  "Waiting for you · %@ (step)": "Waiting for you · %@",
+  "Waiting for you (step)": "Waiting for you"
 }
