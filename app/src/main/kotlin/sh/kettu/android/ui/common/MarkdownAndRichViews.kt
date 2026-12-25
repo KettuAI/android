@@ -14,6 +14,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,10 +24,13 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -39,6 +43,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -85,7 +90,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -1452,16 +1459,36 @@ internal fun BareIconAction(
     contentDescription: String,
     tint: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconAlignment: Alignment = Alignment.Center,
+    iconPadding: PaddingValues = PaddingValues(0.dp),
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
-        modifier = Modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .semantics { this.contentDescription = contentDescription },
-        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+                this.role = Role.Button
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = iconAlignment,
     ) {
-        KettuIconView(icon = icon, size = 15.dp, tint = tint)
+        Box(
+            modifier = Modifier
+                .padding(iconPadding)
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .indication(interactionSource, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            KettuIconView(icon = icon, size = 15.dp, tint = tint)
+        }
     }
 }
 
@@ -1509,15 +1536,15 @@ fun MarkdownCodeCard(
                 .clip(shape)
                 .background(colors.codeBlock)
                 .then(ringModifier)
-                .padding(start = 13.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 13.dp),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 3.dp),
+                    .padding(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 lines.forEach { line ->
@@ -1551,7 +1578,6 @@ fun MarkdownCodeCard(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 BareIconAction(
                     icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
@@ -1585,129 +1611,118 @@ fun MarkdownCodeCard(
         return
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(shape)
             .background(colors.codeBlock)
             .then(ringModifier),
     ) {
-        if (!isCompact) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = headerLabel,
-                    style = KettuType.tag.copy(fontFamily = KettuMonoFont),
-                    color = colors.threadMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                BareIconAction(
-                    icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
-                    contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
-                    tint = if (copied) colors.ok else colors.threadMuted,
-                    onClick = {
-                        clipboard.setText(AnnotatedString(code))
-                        copied = true
-                    },
-                )
-            }
-        }
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (isCollapsed) Modifier.heightIn(max = 160.dp).clipToBounds() else Modifier)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(
-                        start = 12.dp,
-                        end = if (isCompact) 38.dp else 12.dp,
-                        top = if (isCompact) 10.dp else 4.dp,
-                        bottom = if (isCollapsed) 26.dp else 10.dp,
-                    ),
-            ) {
-                Text(
-                    text = highlightedCode,
-                    style = KettuType.code.copy(lineHeight = 19.sp),
-                    color = colors.ink,
-                )
-            }
-            if (isCollapsed) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    colors.codeBlock.copy(alpha = 0f),
-                                    colors.codeBlock.copy(alpha = 0.92f),
-                                    colors.codeBlock,
-                                ),
-                            ),
-                        ),
-                )
-            }
-            if (isCompact) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 4.dp),
-                ) {
-                    BareIconAction(
-                        icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
-                        contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
-                        tint = if (copied) colors.ok else colors.threadMuted,
-                        onClick = {
-                            clipboard.setText(AnnotatedString(code))
-                            copied = true
-                        },
-                    )
-                }
-            }
-        }
-        if (canCollapse) {
-            val remaining = (lineCount - CODE_COLLAPSED_PREVIEW_LINES).coerceAtLeast(1)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (!isCompact) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.card.copy(alpha = 0.85f))
-                        .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(999.dp))
-                        .clickable { expanded = !expanded }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .fillMaxWidth()
+                        .heightIn(min = 34.dp)
+                        .padding(start = 12.dp, end = 48.dp, top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = if (expanded) {
-                            KettuStrings.t("Show less")
-                        } else {
-                            KettuStrings.tf("Show ^[%lld more line](inflect: true)", remaining)
-                        },
-                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink2,
-                    )
-                    KettuIconView(
-                        icon = if (expanded) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
-                        size = 12.dp,
-                        tint = colors.ink3,
+                        text = headerLabel,
+                        style = KettuType.tag.copy(fontFamily = KettuMonoFont),
+                        color = colors.threadMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isCollapsed) Modifier.heightIn(max = 160.dp).clipToBounds() else Modifier)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(
+                            start = 12.dp,
+                            end = if (isCompact) 48.dp else 12.dp,
+                            top = if (isCompact) 10.dp else 4.dp,
+                            bottom = if (isCollapsed) 26.dp else 10.dp,
+                        ),
+                ) {
+                    Text(
+                        text = highlightedCode,
+                        style = KettuType.code.copy(lineHeight = 19.sp),
+                        color = colors.ink,
+                    )
+                }
+                if (isCollapsed) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        colors.codeBlock.copy(alpha = 0f),
+                                        colors.codeBlock.copy(alpha = 0.92f),
+                                        colors.codeBlock,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+            }
+            if (canCollapse) {
+                val remaining = (lineCount - CODE_COLLAPSED_PREVIEW_LINES).coerceAtLeast(1)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.card.copy(alpha = 0.85f))
+                            .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(999.dp))
+                            .clickable { expanded = !expanded }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (expanded) {
+                                KettuStrings.t("Show less")
+                            } else {
+                                KettuStrings.tf("Show ^[%lld more line](inflect: true)", remaining)
+                            },
+                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink2,
+                        )
+                        KettuIconView(
+                            icon = if (expanded) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
+                            size = 12.dp,
+                            tint = colors.ink3,
+                        )
+                    }
+                }
+            }
         }
+        BareIconAction(
+            icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
+            contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
+            tint = if (copied) colors.ok else colors.threadMuted,
+            onClick = {
+                clipboard.setText(AnnotatedString(code))
+                copied = true
+            },
+            modifier = Modifier.align(Alignment.TopEnd),
+            iconAlignment = Alignment.TopEnd,
+            iconPadding = PaddingValues(top = 4.dp, end = 4.dp),
+        )
     }
 }
 
@@ -1983,6 +1998,7 @@ private fun MarkdownTableView(
                     clipboard.setText(AnnotatedString("| $escapedHeaders |\n| $sep |\n$body"))
                     copied = true
                 },
+                iconAlignment = Alignment.TopEnd,
             )
         }
     }
@@ -2139,35 +2155,59 @@ fun RichRenderCard(
         } else {
             Modifier
         }
-        Column(
+        Box(
             modifier = modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .clip(shape)
                 .background(colors.codeBlock)
                 .then(ringModifier),
         ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 34.dp)
+                        .padding(start = 12.dp, end = 96.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = when (kind) {
+                            "mermaid" -> "mermaid"
+                            "svg" -> "svg"
+                            else -> "latex"
+                        },
+                        style = KettuType.tag.copy(fontFamily = KettuMonoFont),
+                        color = colors.threadMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+                ) {
+                    Text(
+                        text = source,
+                        style = KettuType.code,
+                        color = colors.ink,
+                    )
+                }
+            }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.align(Alignment.TopEnd),
+                verticalAlignment = Alignment.Top,
             ) {
-                Text(
-                    text = when (kind) {
-                        "mermaid" -> "mermaid"
-                        "svg" -> "svg"
-                        else -> "latex"
-                    },
-                    style = KettuType.tag.copy(fontFamily = KettuMonoFont),
-                    color = colors.threadMuted,
-                    modifier = Modifier.weight(1f),
-                )
                 BareIconAction(
                     icon = KettuIcon.Image,
                     contentDescription = KettuStrings.t("Preview"),
                     tint = colors.threadMuted,
                     onClick = { showSource = false },
+                    iconAlignment = Alignment.TopCenter,
+                    iconPadding = PaddingValues(top = 4.dp),
                 )
                 BareIconAction(
                     icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
@@ -2177,18 +2217,8 @@ fun RichRenderCard(
                         clipboard.setText(AnnotatedString(source))
                         copied = true
                     },
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
-            ) {
-                Text(
-                    text = source,
-                    style = KettuType.code,
-                    color = colors.ink,
+                    iconAlignment = Alignment.TopCenter,
+                    iconPadding = PaddingValues(top = 4.dp),
                 )
             }
         }
@@ -2314,22 +2344,23 @@ private fun RichRenderedBlockBody(
                         }
                     }
                     Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 2.dp, end = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.align(Alignment.TopEnd),
                     ) {
                         BareIconAction(
                             icon = KettuIcon.SourceCode,
                             contentDescription = KettuStrings.t("Show the source"),
                             tint = colors.threadFaint,
                             onClick = onToggleSource,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 2.dp),
                         )
                         BareIconAction(
                             icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
                             contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
                             tint = if (copied) colors.ok else colors.threadFaint,
                             onClick = onCopy,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 2.dp),
                         )
                     }
                 }
@@ -2339,6 +2370,7 @@ private fun RichRenderedBlockBody(
                 Box(
                     modifier = modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .then(
                             if (useSvgPaper) {
                                 Modifier
@@ -2373,16 +2405,15 @@ private fun RichRenderedBlockBody(
                         )
                     }
                     Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 4.dp, end = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.align(Alignment.TopEnd),
                     ) {
                         BareIconAction(
                             icon = KettuIcon.Expand,
                             contentDescription = KettuStrings.t("Expand"),
                             tint = iconTint,
                             onClick = onExpand,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 4.dp),
                         )
                         if (kind == "svg" && colors.isDark) {
                             BareIconAction(
@@ -2394,6 +2425,8 @@ private fun RichRenderedBlockBody(
                                 },
                                 tint = iconTint,
                                 onClick = onTogglePaper,
+                                iconAlignment = Alignment.TopCenter,
+                                iconPadding = PaddingValues(top = 4.dp),
                             )
                         }
                         BareIconAction(
@@ -2401,12 +2434,16 @@ private fun RichRenderedBlockBody(
                             contentDescription = KettuStrings.t("Show the source"),
                             tint = iconTint,
                             onClick = onToggleSource,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 4.dp),
                         )
                         BareIconAction(
                             icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
                             contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
                             tint = if (copied) colors.ok else iconTint,
                             onClick = onCopy,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 4.dp),
                         )
                     }
                 }
@@ -2458,9 +2495,9 @@ private fun RichRenderedBlockBody(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         KettuIconView(icon = KettuIcon.AlertCircle, size = 14.dp, tint = colors.threadFaint)
                         Text(
