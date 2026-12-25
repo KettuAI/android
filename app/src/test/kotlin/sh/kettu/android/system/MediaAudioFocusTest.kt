@@ -213,6 +213,47 @@ class MediaAudioFocusTest {
     }
 
     @Test
+    fun `background host stop releases video focus idempotently and allows fresh focus acquisition on return`() {
+        val sm = AudioFocusStateMachine(supportsDucking = false)
+        var requests = 0
+        assertEquals(
+            listOf(AudioFocusAction.REGISTER_NOISY_RECEIVER, AudioFocusAction.START_PLAYBACK),
+            sm.onStartRequested {
+                requests += 1
+                AudioFocusRequestResult.GRANTED
+            },
+        )
+        assertEquals(1, requests)
+
+        // Pressing Home triggers surfaceDestroyed + ON_STOP; first call pauses & abandons, second is a no-op.
+        assertEquals(
+            listOf(
+                AudioFocusAction.PAUSE_PLAYBACK,
+                AudioFocusAction.UNREGISTER_NOISY_RECEIVER,
+                AudioFocusAction.ABANDON_FOCUS,
+            ),
+            sm.onDisplacedOrReleased(),
+        )
+        assertEquals(emptyList<AudioFocusAction>(), sm.onDisplacedOrReleased())
+        assertFalse(sm.isPlaying)
+        assertFalse(sm.hasFocusRequest)
+        assertFalse(sm.isNoisyReceiverRegistered)
+
+        // Returning to the video requests audio focus again instead of treating stale state as playing.
+        assertEquals(
+            listOf(AudioFocusAction.REGISTER_NOISY_RECEIVER, AudioFocusAction.START_PLAYBACK),
+            sm.onStartRequested {
+                requests += 1
+                AudioFocusRequestResult.GRANTED
+            },
+        )
+        assertEquals(2, requests)
+        assertTrue(sm.isPlaying)
+        assertTrue(sm.hasFocusRequest)
+        assertTrue(sm.isNoisyReceiverRegistered)
+    }
+
+    @Test
     fun `thread media playback and files inline preview wire shared audio focus controller and preserve media cache`() {
         val threadPlayback = locateSourceFile("app/src/main/kotlin/sh/kettu/android/ui/session/ThreadMediaPlayback.kt")
             .readText(Charsets.UTF_8)
@@ -225,11 +266,16 @@ class MediaAudioFocusTest {
         assertTrue(threadPlayback.contains("FocusManagedVideoView"))
         assertTrue(threadPlayback.contains("setAudioAttributes(focusController.audioAttributes)"))
         assertTrue(threadPlayback.contains("ThreadMediaCache.forContext"))
+        assertTrue(threadPlayback.contains("Lifecycle.Event.ON_STOP"))
         assertTrue(filesScreen.contains("FocusManagedVideoView"))
+        assertTrue(filesScreen.contains("Lifecycle.Event.ON_STOP"))
         assertTrue(focusHelper.contains("AUDIOFOCUS_GAIN_TRANSIENT"))
         assertTrue(focusHelper.contains("USAGE_MEDIA"))
         assertTrue(focusHelper.contains("ACTION_AUDIO_BECOMING_NOISY"))
         assertTrue(focusHelper.contains("AUDIOFOCUS_NONE"))
+        assertTrue(focusHelper.contains("SurfaceHolder.Callback"))
+        assertTrue(focusHelper.contains("surfaceDestroyed"))
+        assertTrue(focusHelper.contains("fun onHostStopped()"))
     }
 
     private fun locateSourceFile(relativeFromRepoRoot: String): File {

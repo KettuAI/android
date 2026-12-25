@@ -65,12 +65,13 @@ internal data class ShareFormState(
 /** Snapshot of currently available share destinations used to validate restored selections. */
 internal data class ShareDestinationSnapshot(
     val onlineHostIds: List<String>,
+    val connectingHostIds: Set<String> = emptySet(),
+    val loadedHostIds: Set<String> = onlineHostIds.toSet(),
     val recentSessions: List<SessionRef>,
     val projectsByHost: Map<String, List<String>> = emptyMap(),
     val agentsByHost: Map<String, List<AgentStatus>> = emptyMap(),
     val defaultAgentByHost: Map<String, String?> = emptyMap(),
     val disabledAgentsByHost: Map<String, Set<String>> = emptyMap(),
-    val hostSettingsLoadedByHost: Map<String, Boolean> = emptyMap(),
 )
 
 /** Result of reconciling [ShareFormState] against the current live host and session snapshot. */
@@ -83,11 +84,11 @@ internal data class ReconciledShareState(
 /**
  * Reconciles user selections against currently available online computers, recent sessions,
  * projects, and agents:
- * - While no hosts or sessions have appeared yet (e.g. first frame after process death), keeps
- *   the restored identifiers intact while reporting null effective destinations so submission stays
- *   disabled until hosts hydrate.
- * - Once destinations are available, preserves restored selections that still exist and falls back
- *   to defaults for any computer, session, project, or agent that disappeared.
+ * - While no hosts have appeared yet (e.g. first frame after process death), or while the saved
+ *   computer is still connecting / loading its session list, keeps the restored identifiers intact
+ *   while reporting null effective destinations so submission stays disabled until it settles.
+ * - Once the saved computer is online and loaded (or known to be offline/gone), preserves valid
+ *   restored selections and falls back to defaults for any destination that disappeared.
  */
 internal fun reconcileShareFormState(
     state: ShareFormState,
@@ -95,27 +96,46 @@ internal fun reconcileShareFormState(
 ): ReconciledShareState {
     val targetMode = if (state.targetMode == 1) 1 else 0
 
+    val savedSession = state.selectedSession
+    val savedSessionStillPending = savedSession != null && (
+        savedSession.hostId in snapshot.connectingHostIds ||
+            (savedSession.hostId in snapshot.onlineHostIds && savedSession.hostId !in snapshot.loadedHostIds)
+        )
     val nextSession: SessionRef?
     val effectiveSession: SessionRef?
-    if (snapshot.recentSessions.isNotEmpty()) {
-        val matched = state.selectedSession?.takeIf { it in snapshot.recentSessions }
-        nextSession = matched ?: snapshot.recentSessions.first()
+    if (savedSession != null && savedSession in snapshot.recentSessions) {
+        nextSession = savedSession
+        effectiveSession = savedSession
+    } else if (savedSessionStillPending) {
+        nextSession = savedSession
+        effectiveSession = null
+    } else if (snapshot.recentSessions.isNotEmpty()) {
+        nextSession = snapshot.recentSessions.first()
         effectiveSession = nextSession
     } else {
-        nextSession = state.selectedSession
+        nextSession = savedSession
         effectiveSession = null
     }
 
+    val savedHostId = state.selectedHostId
+    val savedHostStillConnecting = savedHostId != null && savedHostId in snapshot.connectingHostIds
     val nextHostId: String?
     val effectiveHostId: String?
     val hostChanged: Boolean
-    if (snapshot.onlineHostIds.isNotEmpty()) {
-        val matched = state.selectedHostId?.takeIf { it in snapshot.onlineHostIds }
-        nextHostId = matched ?: snapshot.onlineHostIds.first()
+    if (savedHostId != null && savedHostId in snapshot.onlineHostIds) {
+        nextHostId = savedHostId
+        effectiveHostId = savedHostId
+        hostChanged = false
+    } else if (savedHostStillConnecting) {
+        nextHostId = savedHostId
+        effectiveHostId = null
+        hostChanged = false
+    } else if (snapshot.onlineHostIds.isNotEmpty()) {
+        nextHostId = snapshot.onlineHostIds.first()
         effectiveHostId = nextHostId
-        hostChanged = state.selectedHostId != null && state.selectedHostId != nextHostId
+        hostChanged = savedHostId != null && savedHostId != nextHostId
     } else {
-        nextHostId = state.selectedHostId
+        nextHostId = savedHostId
         effectiveHostId = null
         hostChanged = false
     }
@@ -127,13 +147,13 @@ internal fun reconcileShareFormState(
 
     if (effectiveHostId != null) {
         val projects = snapshot.projectsByHost[effectiveHostId].orEmpty()
-        val settingsLoaded = snapshot.hostSettingsLoadedByHost[effectiveHostId] == true
+        val hostLoaded = effectiveHostId in snapshot.loadedHostIds
         if (nextProjectPath != null) {
             if (nextProjectPath !in projects) {
                 if (projects.isNotEmpty()) {
                     nextProjectPath = projects.first()
                     nextProjectUserSelected = false
-                } else if (settingsLoaded) {
+                } else if (hostLoaded) {
                     nextProjectPath = null
                     nextProjectUserSelected = false
                 }
@@ -143,7 +163,7 @@ internal fun reconcileShareFormState(
         }
 
         val agents = snapshot.agentsByHost[effectiveHostId].orEmpty()
-        if (agents.isNotEmpty() || settingsLoaded) {
+        if (agents.isNotEmpty() || hostLoaded) {
             val reconciled = reconcileNewSessionAgent(
                 currentAgentId = nextAgentId,
                 agentNeedsChoice = false,

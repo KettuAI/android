@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.view.SurfaceHolder
 import android.widget.VideoView
 import androidx.core.content.ContextCompat
 
@@ -410,9 +411,18 @@ internal class FocusManagedVideoView(
         },
     )
 
+    private val surfaceCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            onHostStopped()
+        }
+    }
+
     init {
         setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE)
         setAudioAttributes(focusController.audioAttributes)
+        holder.addCallback(surfaceCallback)
         super.setOnCompletionListener { mp ->
             onPlaybackStateChanged(false)
             focusController.onPlaybackCompleted()
@@ -469,6 +479,22 @@ internal class FocusManagedVideoView(
     override fun suspend() {
         runCatching { super.suspend() }
         onPlaybackStateChanged(false)
+        focusController.release()
+    }
+
+    /**
+     * Releases audio focus and clears playing state when the video surface is destroyed or the
+     * hosting screen stops (VideoView tears down its internal MediaPlayer on surface destruction
+     * without invoking [pause] or [stopPlayback]).
+     */
+    fun onHostStopped() {
+        internalTransition = true
+        try {
+            runCatching { if (isPlaying) super.pause() }
+            onPlaybackStateChanged(false)
+        } finally {
+            internalTransition = false
+        }
         focusController.release()
     }
 

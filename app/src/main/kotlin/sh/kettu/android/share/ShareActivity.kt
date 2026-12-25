@@ -83,6 +83,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.SystemBarsFollowTheme
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.DropdownMenu
+import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
@@ -547,8 +548,19 @@ private fun ShareSheetScreen(
     val hostStates = appState.hosts.map { host ->
         key(host.id) { host to host.state.collectAsState().value }
     }
-    val onlineHostStates = hostStates.filter { (host, _) -> host.isOnline }
-    val offlineHostNames = hostStates.filter { (host, _) -> !host.isOnline }.map { (_, state) -> state.name }
+    val onlineHostStates = hostStates.filter { (_, state) -> state.linkVisual == HostLinkVisual.Online }
+    val connectingHostIds = hostStates
+        .filter { (_, state) ->
+            val visual = state.effectiveLinkVisual()
+            visual == HostLinkVisual.Connecting || visual == HostLinkVisual.Reconnecting
+        }
+        .mapTo(HashSet()) { (host, _) -> host.id }
+    val loadedHostIds = onlineHostStates
+        .filter { (_, state) -> state.loaded }
+        .mapTo(HashSet()) { (host, _) -> host.id }
+    val offlineHostNames = hostStates
+        .filter { (_, state) -> state.linkVisual != HostLinkVisual.Online }
+        .map { (_, state) -> state.name }
 
     val linkPreview = remember(payload) { payload.linkPreview }
     val sharesFiles = payload.sharesFiles
@@ -562,9 +574,11 @@ private fun ShareSheetScreen(
             .take(6)
     }
 
-    val destinationSnapshot = remember(onlineHostStates, recentSessions) {
+    val destinationSnapshot = remember(onlineHostStates, connectingHostIds, loadedHostIds, recentSessions) {
         ShareDestinationSnapshot(
             onlineHostIds = onlineHostStates.map { (host, _) -> host.id },
+            connectingHostIds = connectingHostIds,
+            loadedHostIds = loadedHostIds,
             recentSessions = recentSessions.map { (host, _, session) -> SessionRef(host.id, session.id) },
             projectsByHost = onlineHostStates.associate { (host, hostState) ->
                 host.id to hostState.projects
@@ -580,9 +594,6 @@ private fun ShareSheetScreen(
             },
             disabledAgentsByHost = onlineHostStates.associate { (host, hostState) ->
                 host.id to hostState.disabledAgentIds
-            },
-            hostSettingsLoadedByHost = onlineHostStates.associate { (host, hostState) ->
-                host.id to hostState.hostSettingsLoaded
             },
         )
     }
@@ -848,6 +859,7 @@ private fun ShareSheetScreen(
                 var agentMenuOpen by remember { mutableStateOf(false) }
 
                 val currentHostState = selectedOnlineHost?.second
+                    ?: hostStates.firstOrNull { (host, _) -> host.id == reconciled.state.selectedHostId }?.second
                 val currentProject = activeProjects.firstOrNull { it.path == effectiveProjectPath }
                 val currentAgent = activeAgents.firstOrNull { it.id == effectiveAgentId }
 
@@ -860,7 +872,7 @@ private fun ShareSheetScreen(
                             leading = {
                                 HostSystemIcon(currentHostState?.platform, size = 15.dp, tint = colors.ink2)
                             },
-                            enabled = onlineHostStates.size > 1,
+                            enabled = onlineHostStates.size > 1 || (selectedHostId == null && onlineHostStates.isNotEmpty()),
                             onClick = { hostMenuOpen = true },
                         )
                         DropdownMenu(

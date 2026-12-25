@@ -219,7 +219,6 @@ class ShareDraftStateTest {
                 projectsByHost = mapOf("host-2" to listOf("/repo/a", "/repo/b")),
                 agentsByHost = mapOf("host-2" to listOf(claude, codex)),
                 defaultAgentByHost = mapOf("host-2" to "claude-code"),
-                hostSettingsLoadedByHost = mapOf("host-2" to true),
             ),
         )
         assertEquals(SessionRef("host-2", "sess-2"), hydrated.effectiveSession)
@@ -237,7 +236,6 @@ class ShareDraftStateTest {
                 projectsByHost = mapOf("host-1" to listOf("/repo/x")),
                 agentsByHost = mapOf("host-1" to listOf(claude)),
                 defaultAgentByHost = mapOf("host-1" to "claude-code"),
-                hostSettingsLoadedByHost = mapOf("host-1" to true),
             ),
         )
         assertEquals(SessionRef("host-1", "sess-1"), fallback.effectiveSession)
@@ -246,6 +244,117 @@ class ShareDraftStateTest {
         assertEquals("claude-code", fallback.state.selectedAgentId)
         assertFalse(fallback.state.agentUserSelected)
         assertEquals("Keep this note", fallback.state.note)
+    }
+
+    @Test
+    fun `reconcileShareFormState keeps restored destination on a second computer while it is still connecting and disables submit`() {
+        val claude = AgentStatus(id = "claude-code", name = "Claude Code", state = "ready", isDefault = true)
+        val codex = AgentStatus(id = "codex", name = "Codex", state = "ready")
+        val saved = ShareFormState(
+            targetMode = 1,
+            selectedSession = SessionRef("host-2", "sess-2"),
+            selectedHostId = "host-2",
+            selectedProjectPath = "/repo/b",
+            projectUserSelected = true,
+            selectedAgentId = "codex",
+            agentUserSelected = true,
+            note = "Wait for host-2",
+        )
+
+        // Host-1 connects first while host-2 is still connecting: must keep host-2 and disable submission.
+        val host2Connecting = reconcileShareFormState(
+            state = saved,
+            snapshot = ShareDestinationSnapshot(
+                onlineHostIds = listOf("host-1"),
+                connectingHostIds = setOf("host-2"),
+                loadedHostIds = setOf("host-1"),
+                recentSessions = listOf(SessionRef("host-1", "sess-1")),
+                projectsByHost = mapOf("host-1" to listOf("/repo/a")),
+                agentsByHost = mapOf("host-1" to listOf(claude)),
+            ),
+        )
+        assertEquals(SessionRef("host-2", "sess-2"), host2Connecting.state.selectedSession)
+        assertEquals("host-2", host2Connecting.state.selectedHostId)
+        assertEquals("/repo/b", host2Connecting.state.selectedProjectPath)
+        assertEquals("codex", host2Connecting.state.selectedAgentId)
+        assertNull(host2Connecting.effectiveSession)
+        assertNull(host2Connecting.effectiveHostId)
+        assertFalse(
+            canSubmitShare(
+                copies = SharedCopies(),
+                targetMode = 0,
+                selectedSession = host2Connecting.effectiveSession,
+                selectedHostId = host2Connecting.effectiveHostId,
+            ),
+        )
+        assertFalse(
+            canSubmitShare(
+                copies = SharedCopies(),
+                targetMode = 1,
+                selectedSession = host2Connecting.effectiveSession,
+                selectedHostId = host2Connecting.effectiveHostId,
+            ),
+        )
+
+        // Host-2 connects online, before its session/project lists finish loading: keep restored choices.
+        val host2LoadingLists = reconcileShareFormState(
+            state = host2Connecting.state,
+            snapshot = ShareDestinationSnapshot(
+                onlineHostIds = listOf("host-1", "host-2"),
+                connectingHostIds = emptySet(),
+                loadedHostIds = setOf("host-1"),
+                recentSessions = listOf(SessionRef("host-1", "sess-1")),
+                projectsByHost = mapOf("host-1" to listOf("/repo/a")),
+                agentsByHost = mapOf("host-1" to listOf(claude)),
+            ),
+        )
+        assertEquals(SessionRef("host-2", "sess-2"), host2LoadingLists.state.selectedSession)
+        assertNull(host2LoadingLists.effectiveSession)
+        assertEquals("host-2", host2LoadingLists.effectiveHostId)
+        assertEquals("/repo/b", host2LoadingLists.state.selectedProjectPath)
+        assertEquals("codex", host2LoadingLists.state.selectedAgentId)
+
+        // Host-2 finishes loading with sess-2 present: restores cleanly and enables submission.
+        val host2Ready = reconcileShareFormState(
+            state = host2LoadingLists.state,
+            snapshot = ShareDestinationSnapshot(
+                onlineHostIds = listOf("host-1", "host-2"),
+                connectingHostIds = emptySet(),
+                loadedHostIds = setOf("host-1", "host-2"),
+                recentSessions = listOf(SessionRef("host-1", "sess-1"), SessionRef("host-2", "sess-2")),
+                projectsByHost = mapOf("host-1" to listOf("/repo/a"), "host-2" to listOf("/repo/b")),
+                agentsByHost = mapOf("host-1" to listOf(claude), "host-2" to listOf(claude, codex)),
+            ),
+        )
+        assertEquals(SessionRef("host-2", "sess-2"), host2Ready.effectiveSession)
+        assertEquals("host-2", host2Ready.effectiveHostId)
+        assertEquals("/repo/b", host2Ready.state.selectedProjectPath)
+        assertEquals("codex", host2Ready.state.selectedAgentId)
+        assertTrue(
+            canSubmitShare(
+                copies = SharedCopies(),
+                targetMode = 0,
+                selectedSession = host2Ready.effectiveSession,
+                selectedHostId = host2Ready.effectiveHostId,
+            ),
+        )
+
+        // If host-2 instead turns out offline (leaves connectingHostIds without entering onlineHostIds), fall back.
+        val host2Offline = reconcileShareFormState(
+            state = host2Connecting.state,
+            snapshot = ShareDestinationSnapshot(
+                onlineHostIds = listOf("host-1"),
+                connectingHostIds = emptySet(),
+                loadedHostIds = setOf("host-1"),
+                recentSessions = listOf(SessionRef("host-1", "sess-1")),
+                projectsByHost = mapOf("host-1" to listOf("/repo/a")),
+                agentsByHost = mapOf("host-1" to listOf(claude)),
+            ),
+        )
+        assertEquals(SessionRef("host-1", "sess-1"), host2Offline.effectiveSession)
+        assertEquals("host-1", host2Offline.effectiveHostId)
+        assertEquals("/repo/a", host2Offline.state.selectedProjectPath)
+        assertEquals("claude-code", host2Offline.state.selectedAgentId)
     }
 
     @Test
