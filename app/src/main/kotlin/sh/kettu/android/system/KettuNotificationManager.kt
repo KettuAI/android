@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -231,6 +232,8 @@ class KettuNotificationManager(
     /**
      * Resolves the notification channel ID for [scenario], creating a themed sound channel when
      * the active theme supplies a custom audio cue and falling back to [defaultChannelId] otherwise.
+     * Preserves user-configured mute, importance, vibration, and badge settings from both the base
+     * channel and any previous themed channel for this scenario.
      */
     private fun resolveChannelForScenario(
         defaultChannelId: String,
@@ -243,31 +246,83 @@ class KettuNotificationManager(
         val (soundUri, tag) = soundInfo
         val nm = context.getSystemService(NotificationManager::class.java) ?: return defaultChannelId
         val themedChannelId = "${defaultChannelId}_$tag"
-        if (nm.getNotificationChannel(themedChannelId) == null) {
-            // Prune outdated themed channels for this base channel + scenario without disturbing sibling scenarios.
-            val prefix = "${defaultChannelId}_kettu-theme-${scenario.wireValue}-"
+        val prefix = "${defaultChannelId}_kettu-theme-${scenario.wireValue}-"
+
+        val baseSnapshot = runCatching { nm.getNotificationChannel(defaultChannelId)?.toSettingsSnapshot() }.getOrNull()
+        val existingSnapshot = runCatching { nm.getNotificationChannel(themedChannelId)?.toSettingsSnapshot() }.getOrNull()
+        val outdatedSnapshots = if (existingSnapshot == null) {
             runCatching {
                 nm.notificationChannels
                     .filter { it.id.startsWith(prefix) && it.id != themedChannelId }
-                    .forEach { nm.deleteNotificationChannel(it.id) }
-            }
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            val channel = NotificationChannel(themedChannelId, channelTitle, importance).apply {
-                description = channelDescription
-                setSound(soundUri, attrs)
-                if (importance >= NotificationManager.IMPORTANCE_HIGH) {
-                    enableVibration(true)
+                    .map { it.toSettingsSnapshot() }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val plan = resolveThemedChannelPlan(
+            defaultChannelId = defaultChannelId,
+            themedChannelId = themedChannelId,
+            defaultImportance = importance,
+            defaultVibrate = importance >= NotificationManager.IMPORTANCE_HIGH,
+            baseChannel = baseSnapshot,
+            existingThemedChannel = existingSnapshot,
+            outdatedThemedChannels = outdatedSnapshots,
+        )
+
+        return when (plan) {
+            is ThemedChannelPlan.UseExisting -> {
+                if (plan.deleteChannelIds.isNotEmpty()) {
+                    runCatching { plan.deleteChannelIds.forEach { nm.deleteNotificationChannel(it) } }
                 }
+                plan.channelId
             }
-            runCatching { nm.createNotificationChannel(channel) }.onFailure {
-                return defaultChannelId
+            is ThemedChannelPlan.Create -> {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val channel = NotificationChannel(plan.channelId, channelTitle, plan.importance).apply {
+                    description = channelDescription
+                    if (plan.useCustomSound) {
+                        setSound(soundUri, attrs)
+                    } else {
+                        setSound(null, null)
+                    }
+                    enableVibration(plan.shouldVibrate)
+                    if (plan.shouldVibrate && plan.vibrationPattern != null) {
+                        vibrationPattern = plan.vibrationPattern
+                    }
+                    setShowBadge(plan.canShowBadge)
+                    if (plan.lockscreenVisibility != CHANNEL_VISIBILITY_UNSET) {
+                        lockscreenVisibility = plan.lockscreenVisibility
+                    }
+                    enableLights(plan.shouldShowLights)
+                    if (plan.shouldShowLights && plan.lightColor != 0) {
+                        lightColor = plan.lightColor
+                    }
+                }
+                val created = runCatching { nm.createNotificationChannel(channel) }.isSuccess
+                if (!created) return defaultChannelId
+                if (plan.deleteChannelIds.isNotEmpty()) {
+                    runCatching { plan.deleteChannelIds.forEach { nm.deleteNotificationChannel(it) } }
+                }
+                plan.channelId
             }
         }
-        return themedChannelId
     }
+
+    private fun NotificationChannel.toSettingsSnapshot(): ChannelSettingsSnapshot = ChannelSettingsSnapshot(
+        id = id,
+        importance = importance,
+        soundMuted = sound == null || sound == Uri.EMPTY,
+        shouldVibrate = shouldVibrate(),
+        canShowBadge = canShowBadge(),
+        lockscreenVisibility = lockscreenVisibility,
+        shouldShowLights = shouldShowLights(),
+        lightColor = lightColor,
+        vibrationPattern = vibrationPattern,
+    )
 
     /** Returns true on Android 16 (API 36) and later where Promoted Live Updates are supported. */
     fun supportsPromotedLiveUpdates(): Boolean = LiveUpdatesController.supportsPromotedLiveUpdates()
@@ -1272,6 +1327,148 @@ class NotificationActionReceiver : BroadcastReceiver() {
 }
 
 internal enum class NoticeStep { KEEP, WITHDRAW, WAIT }
+
+/** Sentinel matching Android's default unset `NotificationChannel.lockscreenVisibility`. */
+internal const val CHANNEL_VISIBILITY_UNSET = -1000
+
+/** Snapshot of user-editable Android notification channel settings used when rotating themed sound channels. */
+internal data class ChannelSettingsSnapshot(
+    val id: String,
+    val importance: Int,
+    val soundMuted: Boolean,
+    val shouldVibrate: Boolean,
+    val canShowBadge: Boolean,
+    val lockscreenVisibility: Int = CHANNEL_VISIBILITY_UNSET,
+    val shouldShowLights: Boolean = false,
+    val lightColor: Int = 0,
+    val vibrationPattern: LongArray? = null,
+) {
+    val isSilenced: Boolean
+        get() = importance <= NotificationManager.IMPORTANCE_LOW || soundMuted
+}
+
+/** Resolution plan for selecting or creating a themed notification sound channel without overriding user settings. */
+internal sealed interface ThemedChannelPlan {
+    data class UseExisting(
+        val channelId: String,
+        val deleteChannelIds: List<String> = emptyList(),
+    ) : ThemedChannelPlan
+
+    data class Create(
+        val channelId: String,
+        val importance: Int,
+        val useCustomSound: Boolean,
+        val shouldVibrate: Boolean,
+        val canShowBadge: Boolean,
+        val lockscreenVisibility: Int = CHANNEL_VISIBILITY_UNSET,
+        val shouldShowLights: Boolean = false,
+        val lightColor: Int = 0,
+        val vibrationPattern: LongArray? = null,
+        val deleteChannelIds: List<String> = emptyList(),
+    ) : ThemedChannelPlan
+}
+
+/**
+ * Computes which notification channel to post to for a themed sound cue while preserving any
+ * mute, importance, vibration, or badge changes the user made on the base channel or on an
+ * outdated themed channel for the same scenario.
+ */
+internal fun resolveThemedChannelPlan(
+    defaultChannelId: String,
+    themedChannelId: String,
+    defaultImportance: Int,
+    defaultVibrate: Boolean,
+    baseChannel: ChannelSettingsSnapshot?,
+    existingThemedChannel: ChannelSettingsSnapshot?,
+    outdatedThemedChannels: List<ChannelSettingsSnapshot>,
+): ThemedChannelPlan {
+    if (existingThemedChannel != null) {
+        if (baseChannel != null) {
+            val baseBlockedWhileThemedActive =
+                baseChannel.importance == NotificationManager.IMPORTANCE_NONE &&
+                    existingThemedChannel.importance > NotificationManager.IMPORTANCE_NONE
+            val baseSilencedWhileThemedAudible =
+                baseChannel.isSilenced && !existingThemedChannel.isSilenced
+            val baseLoweredBelowDefaultAndThemed =
+                baseChannel.importance < defaultImportance &&
+                    baseChannel.importance < existingThemedChannel.importance
+            if (baseBlockedWhileThemedActive || baseSilencedWhileThemedAudible || baseLoweredBelowDefaultAndThemed) {
+                return ThemedChannelPlan.UseExisting(channelId = defaultChannelId)
+            }
+        }
+        return ThemedChannelPlan.UseExisting(channelId = themedChannelId)
+    }
+
+    val outdatedIds = outdatedThemedChannels.map { it.id }
+    val sources = buildList {
+        if (baseChannel != null) add(baseChannel)
+        addAll(outdatedThemedChannels)
+    }
+
+    if (sources.isEmpty()) {
+        return ThemedChannelPlan.Create(
+            channelId = themedChannelId,
+            importance = defaultImportance,
+            useCustomSound = defaultImportance >= NotificationManager.IMPORTANCE_DEFAULT,
+            shouldVibrate = defaultVibrate,
+            canShowBadge = true,
+            deleteChannelIds = outdatedIds,
+        )
+    }
+
+    val inheritedImportance: Int
+    val inheritedSoundMuted: Boolean
+    val inheritedVibrate: Boolean
+    val inheritedBadge: Boolean
+    val preferredExtras: ChannelSettingsSnapshot
+
+    if (sources.size == 1) {
+        val only = sources.single()
+        inheritedImportance = only.importance
+        inheritedSoundMuted = only.soundMuted
+        inheritedVibrate = only.shouldVibrate
+        inheritedBadge = only.canShowBadge
+        preferredExtras = only
+    } else {
+        val minImp = sources.minOf { it.importance }
+        val maxImp = sources.maxOf { it.importance }
+        inheritedImportance = when {
+            minImp < defaultImportance -> minImp
+            maxImp > defaultImportance -> maxImp
+            else -> defaultImportance
+        }
+        inheritedSoundMuted = sources.any { it.soundMuted }
+        inheritedVibrate = when {
+            inheritedImportance <= NotificationManager.IMPORTANCE_LOW -> false
+            defaultVibrate -> sources.all { it.shouldVibrate }
+            else -> sources.any { it.shouldVibrate }
+        }
+        inheritedBadge = sources.all { it.canShowBadge }
+        preferredExtras = outdatedThemedChannels.firstOrNull() ?: baseChannel ?: sources.first()
+    }
+
+    // If the base channel itself is already silenced and no outdated themed channel is even
+    // stricter, post straight to the base channel instead of spawning a redundant muted channel.
+    if (baseChannel != null && baseChannel.isSilenced && baseChannel.importance <= inheritedImportance) {
+        return ThemedChannelPlan.UseExisting(
+            channelId = defaultChannelId,
+            deleteChannelIds = outdatedIds,
+        )
+    }
+
+    return ThemedChannelPlan.Create(
+        channelId = themedChannelId,
+        importance = inheritedImportance,
+        useCustomSound = !inheritedSoundMuted && inheritedImportance >= NotificationManager.IMPORTANCE_DEFAULT,
+        shouldVibrate = inheritedVibrate,
+        canShowBadge = inheritedBadge,
+        lockscreenVisibility = preferredExtras.lockscreenVisibility,
+        shouldShowLights = preferredExtras.shouldShowLights,
+        lightColor = preferredExtras.lightColor,
+        vibrationPattern = preferredExtras.vibrationPattern,
+        deleteChannelIds = outdatedIds,
+    )
+}
 
 /**
  * What a change of its session means for a notification of [kind], null when this run of the app
